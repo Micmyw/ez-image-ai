@@ -26,6 +26,7 @@ vi.mock("@repo/database", async (importOriginal) => ({
 	})),
 }));
 
+import { dispatchGeneration } from "./handlers/dispatch-generation";
 import { createDatabaseDispatchStore, createDatabaseGuestAdmissionDependencies } from "./runtime";
 
 const now = new Date("2026-10-19T12:00:00Z");
@@ -36,7 +37,7 @@ const route = {
 	weight: 100,
 };
 
-function fixture(guest = false) {
+function fixture(guest = false, databaseClock = () => new Date()) {
 	const job = {
 		id: "provider-queue-job",
 		version: 4,
@@ -98,9 +99,11 @@ function fixture(guest = false) {
 			return 0;
 		}),
 		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ..._values: unknown[]) =>
-			sql.join("?").includes('UPDATE "generation_attempt" AS attempt')
-				? [{ attemptRowVersion: "101", jobRowVersion: "101" }]
-				: [{ id: "guest-trial" }],
+			sql.join("?").includes("clock_timestamp()")
+				? [{ now: databaseClock() }]
+				: sql.join("?").includes('UPDATE "generation_attempt" AS attempt')
+					? [{ attemptRowVersion: "101", jobRowVersion: "101" }]
+					: [{ id: "guest-trial" }],
 		),
 		generationJob: {
 			findUnique: vi.fn(async () => job),
@@ -166,6 +169,26 @@ describe("durable provider dispatch waiting", () => {
 		dispatchOrder.length = 0;
 	});
 	afterEach(() => vi.useRealTimers());
+
+	it("never contacts the provider early even when the worker clock is ahead", async () => {
+		const f = fixture(false, () => now);
+		f.job.dispatchEligibleAt = new Date(now.getTime() + 10_000);
+		vi.setSystemTime(new Date(now.getTime() + 60_000));
+		const getProvider = vi.fn();
+		const send = () =>
+			dispatchGeneration(
+				{ jobId: f.job.id, version: 4 },
+				{
+					store: f.store,
+					getProvider,
+					isGenerationEnabled: () => true,
+				},
+			);
+		expect(await send()).toMatchObject({ outcome: "DEFERRED", retryAfterMs: 10_000 });
+		expect(await send()).toMatchObject({ outcome: "DEFERRED", retryAfterMs: 10_000 });
+		expect(getProvider).not.toHaveBeenCalled();
+		expect(f.events.size).toBe(1);
+	});
 
 	it("dispatches four independently accepted jobs despite an unverified project limit of two", async () => {
 		const fixtures = Array.from({ length: 4 }, (_, index) => {
@@ -274,9 +297,7 @@ describe("durable provider dispatch waiting", () => {
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		expect(f.tx.guestRiskBudgetBucket.updateMany).not.toHaveBeenCalled();
 		expect(f.tx.guestMediaTrial.updateMany).not.toHaveBeenCalled();
-		expect(f.tx.generationJob.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({ data: { dispatchEligibleAt: f.job.dispatchEligibleAt } }),
-		);
+		expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
 		expect(dispatchOrder).toEqual([`lock:generation-dispatch:${f.job.id}`, "read-job"]);
 		expect(f.database.$transaction).toHaveBeenCalledWith(expect.any(Function), {
 			isolationLevel: "ReadCommitted",

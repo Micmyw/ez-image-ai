@@ -13,7 +13,7 @@ export async function getVideoWorkflowCheckpoint(jobId: string, now = new Date()
 			where: { jobId, job: { executionEngine: ENGINE } },
 			include: {
 				job: {
-					select: { videoTemplateExecution: { select: { jobId: true } } },
+					select: { dispatchEligibleAt: true, videoTemplateExecution: { select: { jobId: true } } },
 				},
 			},
 		});
@@ -54,6 +54,9 @@ export async function getVideoWorkflowCheckpoint(jobId: string, now = new Date()
 		return {
 			jobId,
 			stage: execution.stage,
+			...(execution.stage === "QUEUED" && execution.job.dispatchEligibleAt
+				? { dispatchEligibleAt: execution.job.dispatchEligibleAt.getTime() }
+				: {}),
 			terminal: TERMINAL.includes(execution.stage as (typeof TERMINAL)[number]),
 			// A frozen sidecar identifies only new template executions. Cached legacy
 			// checkpoints lack this field and retain their original durable step path.

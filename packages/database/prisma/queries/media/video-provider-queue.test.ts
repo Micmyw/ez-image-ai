@@ -13,6 +13,28 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("video sends preserve their paid request fences without a global provider lock", () => {
 	it.each(["generation", "scene"] as const)(
+		"holds a scheduled %s at its send fence",
+		async (phase) => {
+			const databaseNow = new Date("2025-01-01T00:00:00Z");
+			const f = queueFixture([], null, new Date(databaseNow.getTime() + 10_000), databaseNow);
+			const result =
+				phase === "generation"
+					? await claimVideoProviderSubmission({
+							jobId: "job",
+							callbackTokenHash: "callback",
+							providerModelId: "model",
+							ruleVersion: "rule",
+						})
+					: await claimVideoTemplateSceneSubmission({
+							jobId: "job",
+							callbackTokenHash: "callback",
+						});
+			expect(result).toEqual({ deferred: true, retryAfterMs: 10_000 });
+			expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+			expect(f.tx.videoTemplateExecution.update).not.toHaveBeenCalled();
+		},
+	);
+	it.each(["generation", "scene"] as const)(
 		"rechecks %s safety instead of waiting on an unverified project quota",
 		async (phase) => {
 			const fixture = queueFixture();
@@ -103,7 +125,12 @@ describe("video sends preserve their paid request fences without a global provid
 	);
 });
 
-function queueFixture(attempts: unknown[] = [], submittedAt: Date | null = null) {
+function queueFixture(
+	attempts: unknown[] = [],
+	submittedAt: Date | null = null,
+	dispatchEligibleAt: Date | null = null,
+	databaseNow = new Date(),
+) {
 	const order: string[] = [];
 	let active = 2n;
 	const job = {
@@ -111,6 +138,7 @@ function queueFixture(attempts: unknown[] = [], submittedAt: Date | null = null)
 		ownerType: "USER",
 		ownerId: "owner",
 		executionEngine: "video-workflow-v1",
+		dispatchEligibleAt,
 		attempts,
 		inputSnapshot: { mode: "text-to-video", textSafetyProfile: createVideoTextSafetyProfile() },
 		videoExecution: { stage: "INPUT_REVIEW", stageData: { inputReview: { status: "ALLOW" } } },
@@ -126,7 +154,11 @@ function queueFixture(attempts: unknown[] = [], submittedAt: Date | null = null)
 			return 1;
 		}),
 		$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
-			sql.join("").includes('AS "active"') ? [{ active }] : [{ id: "job" }],
+			sql.join("").includes("clock_timestamp()")
+				? [{ now: databaseNow }]
+				: sql.join("").includes('AS "active"')
+					? [{ active }]
+					: [{ id: "job" }],
 		),
 		generationJob: { findFirst: vi.fn(async () => job) },
 		generationAttempt: { create: vi.fn() },

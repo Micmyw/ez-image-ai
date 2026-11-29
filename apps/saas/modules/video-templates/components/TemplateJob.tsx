@@ -1,5 +1,6 @@
 "use client";
 
+import { GenerationQueueNotice } from "@media/components/GenerationQueueNotice";
 import { schedulePrivatePlaybackRefresh } from "@media/lib/private-playback-refresh";
 import type { SourceTemplateKey } from "@repo/config/video-template-library";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -60,6 +61,7 @@ export function TemplateJob({ ownerId, jobId }: { ownerId: string; jobId: string
 			</h2>
 			{state.data && (
 				<>
+					{state.data.queueWait && <GenerationQueueNotice wait={state.data.queueWait} />}
 					<p>{t(`creditState.${state.data.creditState}`, { credits: state.data.credits })}</p>
 					{state.data.output && <VideoOutputDetails output={state.data.output} />}
 					{state.data.canPlay && state.data.stage === "READY" ? (

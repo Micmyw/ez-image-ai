@@ -9,6 +9,8 @@ import type {
 	VideoWorkflowParams,
 } from "@repo/jobs/video-v1/contracts";
 
+import { waitForDueTime } from "./wait-for-due-time";
+
 type WaitPhase = "input" | "provider" | "output";
 export interface VideoDurableSteps {
 	do<T>(
@@ -22,12 +24,18 @@ export interface VideoDurableSteps {
 		options: { type: "provider-result" | "moderation-result"; timeout: string },
 	): Promise<unknown>;
 	sleep(this: void, name: string, duration: string): Promise<void>;
+	sleepUntil?(name: string, timestamp: Date | number): Promise<void>;
 }
 export interface VideoWorkflowServices {
 	checkpoint(
 		this: void,
 		jobId: string,
-	): Promise<{ stage: VideoStage; terminal: boolean; template?: boolean }>;
+	): Promise<{
+		stage: VideoStage;
+		terminal: boolean;
+		template?: boolean;
+		dispatchEligibleAt?: number;
+	}>;
 	window(
 		this: void,
 		jobId: string,
@@ -81,6 +89,8 @@ export async function runVideoGenerationV1(
 	const jobId = params.jobId;
 	const checkpoint = await steps.do("video-v1-start", STANDARD, () => services.checkpoint(jobId));
 	if (checkpoint.terminal) return { completed: true, stage: checkpoint.stage };
+	if (checkpoint.dispatchEligibleAt !== undefined)
+		await waitForDueTime(steps, "video-v1-free-credit-wait", checkpoint.dispatchEligibleAt);
 	const step = <T>(name: string, action: () => Promise<T>) =>
 		steps.do(`video-v1-${name}`, STANDARD, action);
 	const reviewRequired = async (code: string) => {

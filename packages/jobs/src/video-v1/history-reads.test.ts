@@ -97,6 +97,7 @@ function historyRow(id: string) {
 	return {
 		...playback,
 		creditsReserved: 12n,
+		dispatchEligibleAt: null,
 		pricingSnapshot: {},
 		failureCode: null,
 		updatedAt: new Date(0),

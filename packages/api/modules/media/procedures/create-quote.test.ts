@@ -12,10 +12,13 @@ vi.mock("@repo/database", () => ({
 	unexpiredStorageReservations: () => ({}),
 }));
 
+import { toMediaOrpcError } from "../lib/errors";
 import { createGenerationRateLimitReceipt } from "../lib/generation-authorization";
 import { signTemporaryReference } from "../lib/temporary-reference-token";
+import { TEXT_MODERATION_RULE_VERSION } from "../lib/text-moderation";
 import { createQuoteInputSchema } from "../types";
-import { createQuoteForUser } from "./create-quote";
+import { createQuoteForUser, prepareGenerationQuoteForUser } from "./create-quote";
+import { submitGenerationForUser } from "./submit-generation";
 
 const SOURCE_ASSET_ID = "asset_01J5ABCD1234EFGH5678JKLMNP";
 
@@ -31,6 +34,89 @@ const INPUT = {
 };
 
 describe("createQuoteForUser", () => {
+	it("reuses the same rejection for preparation, Generate and a replacement reference", async () => {
+		vi.stubEnv("MEDIA_MINIMAX_H3_IMAGE_ENABLED", "true");
+		const verdict = {
+			decision: "REJECT" as const,
+			ruleVersion: TEXT_MODERATION_RULE_VERSION,
+			reasonCode: "SEEAPI_TEXT_CONTENT_NOT_ALLOWED",
+			evidence: {
+				requestId: "detector-1",
+				models: ["text-nsfw-filter"],
+				operations: 1,
+				scores: {},
+				seeapiText: {
+					taskId: "detector-1",
+					model: "text-nsfw-filter" as const,
+					flagged: true,
+					threshold: 0.3 as const,
+					categories: { violence: { score: 0.9, flagged: true } },
+				},
+			},
+		};
+		const moderateText = vi.fn(async () => verdict);
+		const recordDenied = vi.fn();
+		const findRecentRejection = vi.fn(async () =>
+			recordDenied.mock.calls.length ? recordDenied.mock.calls[0]![0] : null,
+		);
+		const dependencies = {
+			now: () => new Date(),
+			assertAllowed: vi.fn(async () => undefined),
+			createAdapter: () => ({ provider: "seeapi" as const, adapter: { moderateText } }),
+			findRecentRejection,
+			persistApproved: vi.fn(),
+			recordDenied,
+		};
+		const createQuote: typeof createQuoteForUser = (user, input, _deps, submission, timing) =>
+			createQuoteForUser(user, input, dependencies, submission, timing);
+		const admission = {
+			enforceRateLimit: vi.fn(async () => undefined),
+			findQuote: vi.fn(async () => null),
+			createQuote,
+			createJob: vi.fn(),
+			dispatch: vi.fn(),
+		};
+		const original = { ...INPUT.input, skuKey: "minimax-h3-1k" as const };
+		const textOnly = {
+			kind: "text-to-image" as const,
+			prompt: original.prompt,
+			skuKey: original.skuKey,
+			aspectRatio: original.aspectRatio,
+		};
+		for (const [index, input] of [
+			original,
+			original,
+			textOnly,
+			{ ...original, sourceAssetId: "asset_01J5ABCD1234EFGH5678JKLMNQ" },
+		].entries()) {
+			const request = { productKey: "image-minimax-h3" as const, input };
+			const preparation = {
+				idempotencyKey: index < 2 ? "original-draft" : `changed-draft-${index}`,
+				expectedCredits: "5",
+			};
+			const attempt =
+				index === 1
+					? submitGenerationForUser("owner", { ...request, ...preparation }, admission)
+					: prepareGenerationQuoteForUser("owner", { ...request, preparation }, admission);
+			const error = await attempt.catch((cause: unknown) => cause);
+			expect(toMediaOrpcError(error).data).toEqual({
+				code: "CONTENT_NOT_ALLOWED",
+				moderationReason: "violence",
+			});
+		}
+		expect(moderateText).toHaveBeenCalledOnce();
+		expect(findRecentRejection).toHaveBeenCalledWith({
+			userId: "owner",
+			prompt: INPUT.input.prompt,
+			provider: "seeapi",
+			ruleVersion: TEXT_MODERATION_RULE_VERSION,
+		});
+		expect(recordDenied).toHaveBeenCalledOnce();
+		expect(dependencies.persistApproved).not.toHaveBeenCalled();
+		expect(dependencies.assertAllowed).toHaveBeenCalledTimes(4);
+		expect(admission.enforceRateLimit).toHaveBeenCalledTimes(4);
+		expect(admission.createJob).not.toHaveBeenCalled();
+	});
 	it("freezes and authorizes a paid template with an editable prompt and basic model", async () => {
 		const assertAllowed = vi.fn(async () => undefined);
 		const persistApproved = vi.fn(async (quote) => ({ id: "paid-template-quote", ...quote }));

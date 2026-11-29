@@ -16,7 +16,14 @@ import {
 } from "@repo/ui";
 import { UserAvatar } from "@shared/components/UserAvatar";
 import { clearPurchaseAttributionOnLogout } from "@shared/lib/purchase-attribution";
-import { BookIcon, HomeIcon, LogOutIcon, MoreVerticalIcon, SettingsIcon } from "lucide-react";
+import {
+	BookIcon,
+	CalendarCheckIcon,
+	HomeIcon,
+	LogOutIcon,
+	MoreVerticalIcon,
+	SettingsIcon,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { type MouseEvent, useRef, useState } from "react";
@@ -165,6 +172,17 @@ export function UserMenu({
 
 				<DropdownMenuSeparator />
 
+				{!user.isAnonymous && (
+					<DropdownMenuItem
+						nativeButton={false}
+						render={(props) => (
+							<Link {...props} href="/settings/billing#daily-check-in" prefetch={false}>
+								<CalendarCheckIcon className="mr-2 size-4" aria-hidden />
+								{t("studio.dailyCheckIn.title")}
+							</Link>
+						)}
+					/>
+				)}
 				{studio && (
 					<>
 						<DropdownMenuItem

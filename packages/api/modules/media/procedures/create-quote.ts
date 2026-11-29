@@ -2,6 +2,7 @@ import type { ExecutableRouteGraphOptions, MediaModelInput, ModerationDecision }
 import { EZPIC_PRODUCT_KEYS } from "@repo/config";
 import {
 	findGenerationSubmissionQuote,
+	findRecentImagePromptRejection,
 	recordBlockedPromptAttempt,
 	type BlockedPromptContext,
 } from "@repo/database";
@@ -53,6 +54,9 @@ interface CreatedGenerationQuote {
 
 interface CreateQuoteDependencies {
 	now(): Date;
+	findRecentRejection?: (
+		input: Parameters<typeof findRecentImagePromptRejection>[0],
+	) => Promise<unknown>;
 	assertAllowed: typeof assertGenerationAllowed;
 	findEligibleEditParent?(
 		userId: string,
@@ -105,6 +109,7 @@ const defaultDependencies: CreateQuoteDependencies = {
 		),
 	getRouteGraphOptions: () => getCurrentExecutableRouteGraphOptions(),
 	createAdapter: () => createTextModerationAdapter(process.env),
+	findRecentRejection: (input) => findRecentImagePromptRejection(input, db),
 	persistApproved: (input) => createModeratedGenerationQuoteTransaction(input, db),
 	recordDenied: (evidence, context) => recordBlockedPromptAttempt(evidence, context, db),
 };
@@ -192,6 +197,7 @@ export async function createQuoteForUser(
 	let preparedQuote: CreateModeratedGenerationQuoteInput | undefined;
 	const moderated = moderateQuoteInput(quoteInput, {
 		provider: selection.provider,
+		findRecentRejection: dependencies.findRecentRejection,
 		moderateText: (moderationInput) =>
 			timing.measure("admission.waffo", () => selection.adapter.moderateText(moderationInput)),
 		persistApproved: async (moderation) => {

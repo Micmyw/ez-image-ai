@@ -6,6 +6,7 @@ import { getMediaDatabaseClient, type MediaDatabaseClient } from "./types";
 export const MEDIA_JOB_STATUS_SELECT = {
 	id: true,
 	status: true,
+	dispatchEligibleAt: true,
 	version: true,
 	productKey: true,
 	inputSnapshot: true,
@@ -127,6 +128,7 @@ export async function getOwnedGenerationJobStatus(
 	// joins and the lateral asset aggregate cannot multiply a job's bindings.
 	const [row] = await getMediaDatabaseClient(client).$queryRaw<JobStatusRow[]>`
 		SELECT job."id", job."status", job."version", job."productKey", job."inputSnapshot",
+			CASE WHEN job."serviceClass" = 'STANDARD' THEN job."dispatchEligibleAt" END AS "dispatchEligibleAt",
 			job."creditsReserved", job."fundingSource", job."archivedCreditsCharged",
 			job."archivedCreditsReleased", job."failureCode", job."createdAt", job."updatedAt",
 			EXISTS (SELECT 1 FROM "moderation_review" review WHERE review."targetType"='QUOTE'

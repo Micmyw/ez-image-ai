@@ -988,6 +988,8 @@ model CreditAccount {
   reservedCredits  BigInt              @default(0)
   /// @zod.custom.use(z.bigint().default(BigInt(0)))
   creditDebt       BigInt              @default(0)
+  /// Number of accepted generations funded entirely by free credits since pacing began.
+  freeGenerationCount Int              @default(0)
   /// Lifetime grace belongs to the billing account; survives job history cleanup.
   outputModerationGraceJobId String?
   version          Int                 @default(0)

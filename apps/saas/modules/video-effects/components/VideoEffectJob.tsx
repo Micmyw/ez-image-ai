@@ -1,6 +1,7 @@
 "use client";
 
 import { useSession } from "@auth/hooks/use-session";
+import { GenerationQueueNotice } from "@media/components/GenerationQueueNotice";
 import { schedulePrivatePlaybackRefresh } from "@media/lib/private-playback-refresh";
 import { useQuery } from "@tanstack/react-query";
 import { DownloadIcon, FilmIcon, RefreshCwIcon } from "lucide-react";
@@ -46,6 +47,7 @@ export function VideoEffectJob({ jobId }: { jobId: string }) {
 			{state.data ? (
 				<>
 					<h2>{t(`stages.${state.data.stage}`)}</h2>
+					{state.data.queueWait && <GenerationQueueNotice wait={state.data.queueWait} />}
 					{state.data.output ? (
 						<VideoOutputDetails output={state.data.output} />
 					) : (

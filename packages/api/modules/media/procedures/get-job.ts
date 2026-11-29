@@ -5,6 +5,7 @@ import { providerSupportsCancellation } from "@repo/ai";
 import { generationFailureCategory, isTechnicalGenerationFailureCode } from "@repo/config";
 import { db } from "@repo/database/client";
 import { hasCurrentApprovedMediaAssetEvidence } from "@repo/database/media-assets";
+import { generationQueueWait } from "@repo/database/media-dispatch-eligibility";
 import { getOwnedGenerationJobStatus } from "@repo/database/media-job-status";
 import { readImageResult } from "@repo/jobs/realtime/image-result";
 
@@ -206,6 +207,9 @@ export const getJob = protectedProcedure
 			observedAt,
 			displayVersion,
 			id: job.id,
+			...(["RESERVED", "DISPATCH_QUEUED"].includes(job.status) && job.dispatchEligibleAt
+				? { queueWait: generationQueueWait(job.dispatchEligibleAt) }
+				: {}),
 			status:
 				outputs.length > 0 && ["PROVIDER_PENDING", "PROVIDER_RUNNING"].includes(job.status)
 					? ("FINALIZING" as const)

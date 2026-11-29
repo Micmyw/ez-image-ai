@@ -19,6 +19,7 @@ export * from "../../shared/admin-analytics-payment-evidence";
 
 export * from "./aggregate-traffic";
 export * from "./guest-entitlement";
+export { claimDailyCheckIn, getDailyCheckIn } from "../../prisma/queries/media/daily-check-in";
 export { getAdminGuestPrincipalCapacity } from "../../prisma/queries/media/guest-capacity";
 export { setAdminGuestPrincipalCapacity } from "../../prisma/queries/media/admin-operations";
 export {

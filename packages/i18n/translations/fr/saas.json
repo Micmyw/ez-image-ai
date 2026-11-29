@@ -2496,6 +2496,7 @@
 				"before": "Original",
 				"after": "Résultat"
 			},
+			"queueWait": "La génération pourra commencer dans {seconds, plural, one {# seconde} other {# secondes}}.",
 			"generatedReady": "Votre image est prête",
 			"generatedAlt": "Image générée",
 			"moderationWaived": "Cette image générée a été bloquée par le contrôle de sécurité et ne peut pas être affichée. Aucun crédit n’a été facturé : l’exonération unique prévue par la politique tarifaire enregistrée pour cette génération a été appliquée. Modifiez l’instruction ou l’image de référence avant de réessayer. Contactez l’assistance si vous pensez qu’il s’agit d’une erreur.",
@@ -2737,6 +2738,16 @@
 		"viewStatus": "Voir l’état de l’achat"
 	},
 	"studio": {
+		"dailyCheckIn": {
+			"title": "Bonus quotidien",
+			"rules": "Récupérez 2 crédits par jour et 4 tous les trois jours consécutifs. Si vous manquez un jour, la série repart à zéro.",
+			"streak": "{days, plural, one {# jour de suite} other {# jours de suite}}",
+			"reset": "Une nouvelle journée commence à 00:00 UTC",
+			"claim": "Récupérer {credits} crédits",
+			"claimed": "{credits} crédits récupérés",
+			"claimError": "Votre bonus n’a pas pu être confirmé. Réessayez.",
+			"unavailable": "Le bonus quotidien est indisponible dans votre région actuelle."
+		},
 		"navigation": "Navigation de l’espace de travail",
 		"pageNavigation": "Navigation de la page",
 		"create": "Créer une image",

@@ -54,7 +54,10 @@ describe("authenticated video layout translation boundary", () => {
 			mocks.getMessages.mockResolvedValue(messages);
 			const layout = await VideoLayout({ children: <VideoCopy /> });
 
-			expect(layout.props.messages).toEqual({ videoV1: messages.videoV1 });
+			expect(layout.props.messages).toEqual({
+				videoV1: messages.videoV1,
+				media: { status: { queueWait: messages.media.status.queueWait } },
+			});
 			const markup = renderToStaticMarkup(
 				<NextIntlClientProvider locale={locale} messages={{ app: messages.app }} timeZone="UTC">
 					<AccountNavigationCopy />

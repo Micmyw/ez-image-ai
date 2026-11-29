@@ -28,6 +28,30 @@ export const notificationTypeEnum = mysqlEnum("NotificationType", [
 export const notificationTargetEnum = mysqlEnum("NotificationTarget", ["IN_APP", "EMAIL"]);
 
 // Tables
+export const creditAccount = mysqlTable(
+	"credit_account",
+	{
+		id: varchar("id", { length: 255 })
+			.primaryKey()
+			.$defaultFn(() => cuid()),
+		ownerType: mysqlEnum("ownerType", ["USER", "ORGANIZATION"]).notNull(),
+		ownerId: varchar("ownerId", { length: 255 }).notNull(),
+		spendableCredits: bigint("spendableCredits", { mode: "bigint" }).notNull().default(0n),
+		reservedCredits: bigint("reservedCredits", { mode: "bigint" }).notNull().default(0n),
+		creditDebt: bigint("creditDebt", { mode: "bigint" }).notNull().default(0n),
+		freeGenerationCount: int("freeGenerationCount").notNull().default(0),
+		outputModerationGraceJobId: varchar("outputModerationGraceJobId", { length: 255 }),
+		version: int("version").notNull().default(0),
+		createdAt: timestamp("createdAt", { fsp: 3 }).notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt", { fsp: 3 })
+			.notNull()
+			.$onUpdate(() => new Date()),
+	},
+	(table) => [
+		uniqueIndex("credit_account_ownerType_ownerId_key").on(table.ownerType, table.ownerId),
+	],
+);
+
 export const portraitPackTrial = mysqlTable(
 	"portrait_pack_trial",
 	{

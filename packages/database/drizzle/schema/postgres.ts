@@ -25,6 +25,30 @@ export const paymentProductKindEnum = pgEnum("PaymentProductKind", [
 
 export const ownerTypeEnum = pgEnum("OwnerType", ["USER", "ORGANIZATION"]);
 
+export const creditAccount = pgTable(
+	"credit_account",
+	{
+		id: text("id")
+			.primaryKey()
+			.$defaultFn(() => cuid()),
+		ownerType: ownerTypeEnum("ownerType").notNull(),
+		ownerId: text("ownerId").notNull(),
+		spendableCredits: bigint("spendableCredits", { mode: "bigint" }).notNull().default(0n),
+		reservedCredits: bigint("reservedCredits", { mode: "bigint" }).notNull().default(0n),
+		creditDebt: bigint("creditDebt", { mode: "bigint" }).notNull().default(0n),
+		freeGenerationCount: integer("freeGenerationCount").notNull().default(0),
+		outputModerationGraceJobId: text("outputModerationGraceJobId"),
+		version: integer("version").notNull().default(0),
+		createdAt: timestamp("createdAt", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt", { withTimezone: true, precision: 3 })
+			.notNull()
+			.$onUpdate(() => new Date()),
+	},
+	(table) => [
+		uniqueIndex("credit_account_ownerType_ownerId_key").on(table.ownerType, table.ownerId),
+	],
+);
+
 export const portraitPackTrial = pgTable(
 	"portrait_pack_trial",
 	{

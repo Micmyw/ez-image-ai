@@ -42,6 +42,7 @@ import { createGuestDraftUploadIntent } from "./procedures/create-guest-upload-i
 import { createMultipartPartUrl } from "./procedures/create-multipart-part-url";
 import { createQuote } from "./procedures/create-quote";
 import { createUploadSession } from "./procedures/create-upload-session";
+import { claimDailyCheckIn, getDailyCheckIn } from "./procedures/daily-check-in";
 import { deleteAsset } from "./procedures/delete-asset";
 import { getAccountInputCopyStatus } from "./procedures/get-account-input-copy-status";
 import { getAssetAccessUrl } from "./procedures/get-asset-access-url";
@@ -117,6 +118,8 @@ export const mediaRouter = {
 	renameEditSession,
 	listAssets,
 	getCreditAccount,
+	getDailyCheckIn,
+	claimDailyCheckIn,
 	adminMediaDiagnostics,
 	adminMediaHealth,
 	adminMediaTotals,

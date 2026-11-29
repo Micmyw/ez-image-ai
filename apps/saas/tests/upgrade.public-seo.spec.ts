@@ -20,6 +20,8 @@ type BillingFixtures = {
 };
 
 async function mockBilling(page: Page, options: BillingFixtures = {}) {
+	let checkedIn = false;
+	const checkInDay = new Date().toISOString().slice(0, 10);
 	await page.context().addCookies([
 		{
 			name: "consent",
@@ -56,8 +58,16 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 		const path = new URL(route.request().url()).pathname;
 		let json: unknown;
 		if (path.endsWith("getCreditAccount"))
-			json = { spendableCredits: "1250", reservedCredits: "0", creditDebt: "0", version: 1 };
-		else if (
+			json = {
+				spendableCredits: checkedIn ? "1254" : "1250",
+				reservedCredits: "0",
+				creditDebt: "0",
+				version: 1,
+			};
+		else if (path.endsWith("getDailyCheckIn") || path.endsWith("claimDailyCheckIn")) {
+			if (path.endsWith("claimDailyCheckIn")) checkedIn = true;
+			json = { day: checkInDay, checkedIn, streakDays: checkedIn ? 3 : 2, rewardCredits: 4 };
+		} else if (
 			path.endsWith("getProviderAvailability") ||
 			path.endsWith("getCreditPackProviderAvailability")
 		)
@@ -106,6 +116,36 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 		}),
 	);
 }
+
+test("daily check-in from the header awards the third-day bonus and refreshes the balance", async ({
+	page,
+}) => {
+	await mockBilling(page);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/pricing");
+	const credits = page.locator('[data-test="header-credits"]');
+	await expect(credits).toHaveText("1,250");
+	await credits.click();
+	const card = page.getByRole("region", { name: "Daily check-in", exact: true });
+	await expect(card.getByText("2 days in a row")).toBeVisible();
+	const claim = card.getByRole("button", { name: "Claim 4 credits" });
+	await expect(claim).toBeInViewport();
+	const posted = page.waitForRequest((request) =>
+		new URL(request.url()).pathname.endsWith("/claimDailyCheckIn"),
+	);
+	await claim.click();
+	expect((await posted).postDataJSON().json).toEqual({
+		expectedOwnerId: "checkout-ui-user",
+		day: new Date().toISOString().slice(0, 10),
+	});
+	await expect(card.getByText("3 days in a row")).toBeVisible();
+	await expect(card.getByRole("button", { name: "Claimed 4 credits" })).toBeDisabled();
+	await page.keyboard.press("Escape");
+	await expect(credits).toHaveText("1,254");
+	await page.reload();
+	await credits.click();
+	await expect(card.getByRole("button", { name: "Claimed 4 credits" })).toBeDisabled();
+});
 
 test("header shows real available credits and opens the upgrade picker at desktop and mobile widths", async ({
 	page,

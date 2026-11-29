@@ -20,6 +20,7 @@ export * from "./drafts";
 export * from "./edit-sessions";
 export * from "./free-plan-credits";
 export * from "./login-bonus";
+export * from "./daily-check-in";
 export * from "./guest-bootstrap";
 export * from "./guest-capacity";
 export * from "./guest-admission";

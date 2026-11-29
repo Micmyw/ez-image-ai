@@ -718,6 +718,7 @@ export async function createGenerationJobTransaction(
 								jobId: job.id,
 								amount: quote.credits,
 								referenceKey: `job:${job.id}:reserve`,
+								paceFreeGeneration: true,
 							},
 							tx,
 						);

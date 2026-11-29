@@ -1,5 +1,33 @@
-import type { Prisma } from "../../generated/client";
+import { Prisma } from "#prisma-runtime-client";
+
 import type { PaidCreditFundingPolicy } from "./types";
+
+/** The allocation already establishes spendability. Inspect its original purchase, including
+ * subscription compensation/repair grants that point to the paid period in their grant receipt. */
+export async function allocationUsesPurchasedCredits(
+	accountId: string,
+	lotIds: string[],
+	tx: Prisma.TransactionClient,
+) {
+	const [result] = await tx.$queryRaw<Array<{ purchased: boolean }>>`
+		SELECT EXISTS (
+			SELECT 1 FROM "credit_lot" lot
+			JOIN "credit_account" account ON account."id" = lot."accountId"
+			LEFT JOIN "credit_pack_fulfillment" pack ON pack."grantReferenceKey" = lot."grantReferenceKey"
+			LEFT JOIN "credit_ledger_entry" receipt ON receipt."referenceKey" = lot."grantReferenceKey"
+				AND receipt."accountId" = account."id" AND receipt."type" = 'GRANT'
+			LEFT JOIN "billing_period" period ON period."grantReferenceKey" = lot."grantReferenceKey"
+				OR period."id" = receipt."metadata" #>> '{command,metadata,billingPeriodId}'
+			LEFT JOIN "subscription" sub ON sub."id" = period."subscriptionId"
+			WHERE lot."accountId" = ${accountId} AND lot."id" IN (${Prisma.join(lotIds)})
+			  AND ((pack."ownerType" = account."ownerType" AND pack."ownerId" = account."ownerId"
+				AND pack."paidAmountMicros" > 0)
+				OR (sub."ownerType" = account."ownerType" AND sub."ownerId" = account."ownerId"
+				AND period."paidAmount" > 0))
+		) AS purchased`;
+	if (!result) throw new Error("CREDIT_FUNDING_SOURCE_UNAVAILABLE");
+	return result.purchased;
+}
 
 /** Ledger mutations must lock the account/lots first; advisory reads use a consistent snapshot. */
 export async function findPaidFundedCreditLotIds(

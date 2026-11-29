@@ -148,6 +148,7 @@ import {
 	recordAccountInputCopyOrphanPass,
 	reconcileAccountInputCopyTargetInTransaction,
 } from "@repo/database/media-account-input-copy";
+import { remainingDispatchWaitMs } from "@repo/database/media-dispatch-eligibility";
 import {
 	recordMediaJobNotification,
 	type MediaJobNotification,
@@ -672,9 +673,9 @@ export function createDatabaseDispatchStore(
 							existing.providerTaskId != null)
 					)
 						return null;
-					const dispatchNow = new Date();
-					if (job.dispatchEligibleAt && job.dispatchEligibleAt > dispatchNow) {
-						return deferProviderDispatch(tx, job, job.dispatchEligibleAt, dispatchNow);
+					if (job.dispatchEligibleAt) {
+						const waitMs = await remainingDispatchWaitMs(tx, job.dispatchEligibleAt);
+						if (waitMs > 0) return deferProviderDispatch(tx, job, job.dispatchEligibleAt, waitMs);
 					}
 					if (isGuest) {
 						const trial = job.guestTrial;
@@ -1549,18 +1550,14 @@ async function deferProviderDispatch(
 	tx: Prisma.TransactionClient,
 	job: { id: string; version: number },
 	retryAt: Date,
-	now: Date,
+	retryAfterMs: number,
 ): Promise<DispatchDeferred | null> {
-	const changed = await tx.generationJob.updateMany({
-		where: {
-			executionEngine: "legacy",
-			id: job.id,
-			version: job.version,
-			status: { in: ["RESERVED", "DISPATCH_QUEUED"] },
-		},
-		data: { dispatchEligibleAt: retryAt },
-	});
-	if (changed.count !== 1) return null;
+	// Fence cancellation or a changed schedule without rewriting the original release time.
+	const current = await tx.$queryRaw<Array<{ id: string }>>`
+		SELECT "id" FROM "generation_job" WHERE "id" = ${job.id} AND "version" = ${job.version}
+			AND "executionEngine" = 'legacy' AND "status" IN ('RESERVED','DISPATCH_QUEUED')
+			AND "dispatchEligibleAt" = ${retryAt.toISOString()}::timestamptz FOR UPDATE`;
+	if (!current.length) return null;
 	const dedupeKey = `generation-dispatch-provider-capacity:${job.id}:${job.version}:${retryAt.getTime()}`;
 	const event = await tx.outboxEvent.upsert({
 		where: { dedupeKey },
@@ -1577,7 +1574,7 @@ async function deferProviderDispatch(
 	});
 	return {
 		deferred: true,
-		retryAfterMs: Math.max(0, retryAt.getTime() - now.getTime()),
+		retryAfterMs,
 		continuation: { eventIds: [event.id], notBefore: retryAt.getTime() },
 	};
 }

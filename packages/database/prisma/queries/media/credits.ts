@@ -9,7 +9,7 @@ import {
 	resolveCreditLedgerUniqueRace,
 	throwReservationReplayConflict,
 } from "./idempotency";
-import { findPaidFundedCreditLotIds } from "./paid-credit-funding";
+import { allocationUsesPurchasedCredits, findPaidFundedCreditLotIds } from "./paid-credit-funding";
 import type {
 	CreditGrantInput,
 	CreditMutationInput,
@@ -303,6 +303,14 @@ export async function reserveCreditsInTransaction(
 		unallocated -= amount;
 	}
 	if (unallocated !== 0n) throw new Error("INSUFFICIENT_CREDITS");
+	const allFree =
+		input.paceFreeGeneration &&
+		!eligibleLots &&
+		!(await allocationUsesPurchasedCredits(
+			input.accountId,
+			allocations.map(({ lotId }) => lotId),
+			tx,
+		));
 
 	const reservation = await tx.creditReservation.create({
 		data: { accountId: input.accountId, jobId: input.jobId, amount: input.amount },
@@ -313,14 +321,23 @@ export async function reserveCreditsInTransaction(
 			...allocation,
 		})),
 	});
-	await tx.creditAccount.update({
+	const updatedAccount = await tx.creditAccount.update({
 		where: { id: input.accountId },
 		data: {
 			spendableCredits: { decrement: input.amount },
 			reservedCredits: { increment: input.amount },
 			version: { increment: 1 },
+			...(allFree ? { freeGenerationCount: { increment: 1 } } : {}),
 		},
+		select: { freeGenerationCount: true },
 	});
+	if (allFree && updatedAccount.freeGenerationCount > 1) {
+		const waitSeconds = (updatedAccount.freeGenerationCount - 1) * 10;
+		await tx.$executeRaw`
+			UPDATE "generation_job"
+			SET "dispatchEligibleAt" = clock_timestamp() + ${waitSeconds} * interval '1 second'
+			WHERE "id" = ${input.jobId}`;
+	}
 	await tx.creditLedgerEntry.create({
 		data: {
 			accountId: input.accountId,
@@ -332,6 +349,7 @@ export async function reserveCreditsInTransaction(
 				createReserveCommand(input),
 				{ ledgerAmount: input.amount },
 				{ spendable: -input.amount, reserved: input.amount },
+				allFree ? { freeGenerationNumber: updatedAccount.freeGenerationCount } : {},
 			),
 		},
 	});

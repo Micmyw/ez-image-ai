@@ -75,7 +75,11 @@ export async function RaindanceArticle({
 					</p>
 				</header>
 				<NextIntlClientProvider
-					messages={{ videoEffects: videoMessages, videoV1: { output: messages.videoV1.output } }}
+					messages={{
+						videoEffects: videoMessages,
+						media: { status: { queueWait: messages.media.status.queueWait } },
+						videoV1: { output: messages.videoV1.output },
+					}}
 				>
 					<RaindanceWorkbench
 						initialJobId={jobId}

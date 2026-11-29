@@ -11,6 +11,7 @@ import { getDatabaseClient } from "../../client";
 import type { Prisma } from "../../generated/client";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
 import { releaseCreditsInTransaction } from "./credits";
+import { remainingDispatchWaitMs } from "./dispatch-eligibility";
 import { runReadCommitted } from "./types";
 import {
 	clearVideoProviderDispatch,
@@ -378,6 +379,8 @@ export async function claimVideoProviderSubmission(input: {
 		if (terminal.has(job.videoExecution!.stage) || job.videoExecution!.stage === "NEEDS_REVIEW")
 			throw new Error("VIDEO_JOB_TERMINAL");
 		// Retain per-job funding, review and send fences; the old project cap is retired.
+		const retryAfterMs = await remainingDispatchWaitMs(tx, job.dispatchEligibleAt);
+		if (retryAfterMs > 0) return { deferred: true, retryAfterMs };
 		const sourceTemplate =
 			object(job.inputSnapshot).requestKind === "source-template-video"
 				? object(object(job.inputSnapshot).sourceTemplate)

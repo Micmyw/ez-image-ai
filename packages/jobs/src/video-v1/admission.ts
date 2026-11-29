@@ -31,6 +31,7 @@ import {
 	VIDEO_V1_PRODUCT_KEY,
 } from "@repo/config/video-v1";
 import { db } from "@repo/database/client";
+import { generationQueueWait } from "@repo/database/media-dispatch-eligibility";
 import { resolveVideoRetailEligibility } from "@repo/database/video-retail-eligibility";
 import {
 	createVideoJobRecord,
@@ -356,6 +357,9 @@ export function toVideoPublicState(job: PublicRecord): VideoPublicState {
 				}
 			: {}),
 		stage: job.videoExecution.stage,
+		...(job.status === "RESERVED" && job.dispatchEligibleAt
+			? { queueWait: generationQueueWait(job.dispatchEligibleAt) }
+			: {}),
 		creditState: job.reservation.status === "ACTIVE" ? "RESERVED" : job.reservation.status,
 		credits: job.creditsReserved.toString(),
 		output: readVideoOutputReport(job.videoExecution.stageData),

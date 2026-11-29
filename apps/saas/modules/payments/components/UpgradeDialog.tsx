@@ -13,6 +13,7 @@ import { useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
 import type { UpgradeSelection } from "../lib/upgrade-selection";
+import { DailyCheckInCard } from "./DailyCheckInCard";
 import { PricingTable } from "./PricingTable";
 import { PublicPricingPlans } from "./PublicPricingPlans";
 
@@ -113,6 +114,11 @@ export function UpgradeDialog({
 							hidden={view !== "credit-packs"}
 							className="studio-upgrade-packs min-h-0 overflow-y-auto overscroll-contain"
 						>
+							{view === "credit-packs" && registered && user && (
+								<div className="mb-4">
+									<DailyCheckInCard key={user.id} ownerId={user.id} />
+								</div>
+							)}
 							<PublicPricingPlans locale={locale} initialView="credit-packs" hideViewToggle />
 						</div>
 						<div hidden={view !== "plans"} className="studio-upgrade-plans min-h-0 flex-1">

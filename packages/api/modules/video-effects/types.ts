@@ -6,6 +6,8 @@ import {
 import { videoOutputReportSchema } from "@repo/config/video-output-report";
 import { z } from "zod";
 
+import { generationQueueWaitSchema } from "../video-v1/types";
+
 export const videoEffectStageSchema = z.enum([
 	"PREPARING_PHOTOS",
 	"CREATING_SCENE",
@@ -23,6 +25,7 @@ export const videoEffectStateSchema = z
 		presetKey: z.literal("standard"),
 		templateVersion: z.string(),
 		stage: videoEffectStageSchema,
+		queueWait: generationQueueWaitSchema.optional(),
 		creditState: z.enum(["RESERVED", "SETTLED", "RELEASED"]),
 		credits: z.string(),
 		duration: videoEffectDurationSchema.optional(),

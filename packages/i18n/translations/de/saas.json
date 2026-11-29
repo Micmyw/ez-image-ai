@@ -2496,6 +2496,7 @@
 				"before": "Original",
 				"after": "Ergebnis"
 			},
+			"queueWait": "Die Generierung kann in {seconds, plural, one {# Sekunde} other {# Sekunden}} starten.",
 			"generatedReady": "Dein Bild ist fertig",
 			"generatedAlt": "Generiertes Bild",
 			"moderationWaived": "Dieses generierte Bild wurde von der Sicherheitsprüfung gesperrt und kann nicht angezeigt werden. Es wurden keine Credits berechnet: Der einmalige Erlass aus der für diese Generierung gespeicherten Preisregel wurde angewendet. Bitte ändere die Anweisung oder das Referenzbild vor einem weiteren Versuch. Kontaktiere den Support, wenn du einen Fehler vermutest.",
@@ -2737,6 +2738,16 @@
 		"viewStatus": "Kaufstatus ansehen"
 	},
 	"studio": {
+		"dailyCheckIn": {
+			"title": "Täglicher Check-in",
+			"rules": "Für jeden Check-in bekommst du 2 Credits, an jedem dritten Tag in Folge 4. Lässt du einen Tag aus, beginnt die Serie von vorn.",
+			"streak": "{days, plural, one {# Tag in Folge} other {# Tage in Folge}}",
+			"reset": "Ein neuer Tag beginnt um 00:00 UTC",
+			"claim": "{credits} Credits abholen",
+			"claimed": "{credits} Credits abgeholt",
+			"claimError": "Dein Check-in konnte nicht bestätigt werden. Versuche es erneut.",
+			"unavailable": "Check-in-Prämien sind in deiner aktuellen Region nicht verfügbar."
+		},
 		"navigation": "Arbeitsbereich-Navigation",
 		"pageNavigation": "Seitennavigation",
 		"create": "Bild erstellen",

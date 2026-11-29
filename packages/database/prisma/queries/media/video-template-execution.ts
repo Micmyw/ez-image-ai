@@ -12,6 +12,7 @@ import {
 import { getDatabaseClient } from "../../client";
 import type { Prisma } from "../../generated/client";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
+import { remainingDispatchWaitMs } from "./dispatch-eligibility";
 import { runReadCommitted } from "./types";
 import {
 	clearVideoProviderDispatch,
@@ -276,6 +277,8 @@ export async function claimVideoTemplateSceneSubmission(input: {
 			throw new Error("VIDEO_TEMPLATE_REFERENCE_HAS_NO_SCENE");
 		if (e.submittedAt) return { execution: e, claimed: false };
 		active(e);
+		const retryAfterMs = await remainingDispatchWaitMs(tx, e.job.dispatchEligibleAt);
+		if (retryAfterMs > 0) return { deferred: true, retryAfterMs };
 		// Retain per-job funding, review and send fences; the old project cap is retired.
 		assertVideoTemplateRoleIdentities(e.job);
 		const review = json(e.inputReview);

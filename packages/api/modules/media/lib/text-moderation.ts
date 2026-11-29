@@ -32,6 +32,12 @@ export interface TextModerationEvidence extends Omit<ModerationDecision, "decisi
 
 interface ModerateQuoteDependencies<T> {
 	provider: TextModerationEvidence["provider"];
+	findRecentRejection?(input: {
+		userId: string;
+		prompt: string;
+		provider: string;
+		ruleVersion: string;
+	}): Promise<unknown>;
 	moderateText(input: {
 		text: string;
 		ruleVersion: string;
@@ -81,6 +87,16 @@ export async function moderateQuoteInput<T>(
 	dependencies: ModerateQuoteDependencies<T>,
 ): Promise<T> {
 	const text = (input.inputSnapshot as { prompt: string }).prompt;
+	if (dependencies.findRecentRejection) {
+		const previous = await dependencies.findRecentRejection({
+			userId: input.ownerId,
+			prompt: text,
+			provider: dependencies.provider,
+			ruleVersion: TEXT_MODERATION_RULE_VERSION,
+		});
+		const rejection = previous ? TextModerationError.fromRecordedRejection(previous) : null;
+		if (rejection) throw rejection;
+	}
 	// Competing first requests may reuse a quote key with different text before
 	// either quote is stored. Bind the provider identity to the reviewed content.
 	const reviewKey = input.quoteId

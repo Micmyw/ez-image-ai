@@ -1,7 +1,11 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import { createVideoAudioSafetyPolicy } from "@repo/config/video-output";
+import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
+import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildMediaQuote } from "../../../../api/modules/media/lib/quote";
+import { runWithDatabaseClient } from "../../client";
 import { PrismaClient } from "../../generated/client";
 import {
 	createCreditGrant,
@@ -9,11 +13,14 @@ import {
 	refundCreditGrant,
 	releaseCredits,
 } from "./credits";
+import { getOwnedGenerationJobStatus } from "./job-status";
 import { createGenerationJobTransaction, transitionGenerationJob } from "./jobs";
 import {
 	createModeratedGenerationQuoteTransaction,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
+import { createVideoJobRecord, createVideoQuoteRecord } from "./video-v1";
+import { claimVideoProviderSubmission } from "./video-v1-execution";
 
 let client: PrismaClient;
 let overrideVersion = Math.floor(Date.now() / 1000);
@@ -48,6 +55,7 @@ async function fixture(
 		assetBytes?: bigint;
 		catalogSelection?: Parameters<typeof buildMediaQuote>[0];
 		grantExpiresAt?: Date;
+		grantKey?: (ownerId: string) => string;
 	} = {},
 ) {
 	const catalogQuote = options.catalogSelection
@@ -62,7 +70,7 @@ async function fixture(
 		{
 			accountId: account.id,
 			amount: options.amount ?? 100n,
-			referenceKey: `${ownerId}:grant`,
+			referenceKey: options.grantKey?.(ownerId) ?? `${ownerId}:grant`,
 			expiresAt: options.grantExpiresAt,
 		},
 		client,
@@ -255,6 +263,126 @@ describe("combined generation final atomic qualification", () => {
 		if (!client) return;
 		await client.runtimeConfigOverride.deleteMany({ where: { reason: prefix } });
 		await client.$disconnect();
+	});
+
+	it("paces only the allocated free credits, sharing one sequence across images, videos and replays", async () => {
+		const f = await fixture({ amount: 8n, grantKey: (owner) => `login-bonus:user:${owner}:v1` });
+		const grant = (referenceKey: string, amount: bigint) =>
+			createCreditGrant({ accountId: f.account.id, referenceKey, amount }, client);
+		const subscription = await subscribeOwner(f.ownerId);
+		const paidKey = `stripe-invoice:${f.ownerId}:period:0:grant`;
+		await client.billingPeriod.updateMany({
+			where: { subscriptionId: subscription.id },
+			data: {
+				status: "ACTIVE",
+				grantReferenceKey: paidKey,
+				providerInvoicePaymentId: f.ownerId,
+				creditAmount: 7n,
+			},
+		});
+		await grant(paidKey, 7n);
+		const image = async (input = f.input) =>
+			(await createGenerationJobTransaction(input, client)).job.id;
+		const read = (id: string) => getOwnedGenerationJobStatus(id, f.ownerId, client);
+		const first = await image();
+		const mixed = await image(await f.makeInput());
+		const paid = await image(await f.makeInput());
+		const allocations = await client.creditReservationAllocation.findMany({
+			where: { reservation: { jobId: mixed } },
+			select: { amount: true },
+			orderBy: { amount: "asc" },
+		});
+		expect(allocations).toEqual([{ amount: 2n }, { amount: 3n }]);
+		for (const id of [first, mixed, paid]) expect((await read(id))?.dispatchEligibleAt).toBeNull();
+		expect(
+			await client.creditAccount.findUniqueOrThrow({ where: { id: f.account.id } }),
+		).toMatchObject({ freeGenerationCount: 1 });
+		await expect(image(await f.makeInput())).rejects.toThrow("INSUFFICIENT_CREDITS");
+		await grant(`daily-check-in:user:${f.ownerId}:2026-11-29`, 4n);
+		await grant(`free-plan:user:${f.ownerId}:2026-09`, 3n);
+		await grant(`admin-credit:fixture:${f.ownerId}`, 10n);
+
+		const input = {
+			ownerId: f.ownerId,
+			request: {
+				mode: "text-to-video",
+				prompt: "A boat on a lake",
+				duration: 5,
+				sound: false,
+				aspectRatio: "16:9",
+			} as const,
+			price: {
+				credits: 7n,
+				pricingVersion: "test",
+				providerCostMicros: 1n,
+				moderationCostMicros: 0n,
+				pricingBasis: "test",
+			},
+			visualSafetyProfile: createVideoVisualSafetyProfile("seeapi", 5),
+			textSafetyProfile: createVideoTextSafetyProfile(),
+			audioSafetyPolicy: createVideoAudioSafetyPolicy(),
+			maximumInputBytes: 10_000_000,
+		};
+		const quote = await createVideoQuoteRecord(input, client);
+		const videoInput = {
+			...input,
+			quoteId: quote.quoteId,
+			idempotencyKey: crypto.randomUUID(),
+			limits: {
+				ownerConcurrency: 10,
+				globalConcurrency: 10,
+				providerConcurrency: 10,
+				maximumStorageBytes: 4_000_000_000n,
+				maximumInputBytes: input.maximumInputBytes,
+			},
+		};
+		const clock = async () =>
+			(
+				await client.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`
+			)[0]!.now.getTime();
+		const before = await clock();
+		const [video, videoReplay] = await Promise.all([
+			createVideoJobRecord(videoInput, client),
+			createVideoJobRecord(videoInput, client),
+		]);
+		expect(video.jobId).toBe(videoReplay.jobId);
+		expect(video.replayed).not.toBe(videoReplay.replayed);
+		const videoJob = await client.generationJob.findUniqueOrThrow({ where: { id: video.jobId } });
+		const afterVideo = await clock();
+		expect(videoJob.dispatchEligibleAt!.getTime()).toBeGreaterThanOrEqual(before + 9_999);
+		expect(videoJob.dispatchEligibleAt!.getTime()).toBeLessThanOrEqual(afterVideo + 10_001);
+		const claim = await runWithDatabaseClient(client, () =>
+			claimVideoProviderSubmission({
+				jobId: video.jobId,
+				callbackTokenHash: "test",
+				providerModelId: "test",
+				ruleVersion: "test",
+			}),
+		);
+		expect(claim).toMatchObject({ deferred: true, retryAfterMs: expect.any(Number) });
+		expect(await client.generationAttempt.count({ where: { jobId: video.jobId } })).toBe(0);
+
+		const [a, b] = await Promise.all([f.makeInput(), f.makeInput()]);
+		const [jobA, jobB, replayA] = await Promise.all([image(a), image(b), image(a)]);
+		expect(replayA).toBe(jobA);
+		expect(jobA).not.toBe(jobB);
+		const [third, fourth] = (await Promise.all([read(jobA), read(jobB)]))
+			.map((job) => job!.dispatchEligibleAt!.getTime())
+			.sort((x, y) => x - y);
+		const afterImages = await clock();
+		for (const [time, delay] of [
+			[third!, 20_000],
+			[fourth!, 30_000],
+		] as const) {
+			expect(time).toBeGreaterThanOrEqual(afterVideo + delay - 1);
+			expect(time).toBeLessThanOrEqual(afterImages + delay + 1);
+		}
+		const due = (await read(jobA))!.dispatchEligibleAt;
+		expect((await read(await image(a)))!.dispatchEligibleAt).toEqual(due);
+		expect(
+			await client.creditAccount.findUniqueOrThrow({ where: { id: f.account.id } }),
+		).toMatchObject({ freeGenerationCount: 4 });
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
 	});
 
 	it("reserves normal GIF credits for a granted admin and preserves accepted replay after revocation", async () => {

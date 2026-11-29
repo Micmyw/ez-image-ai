@@ -3,9 +3,17 @@ import { videoOutputReportSchema } from "@repo/config/video-output-report";
 import { videoRetailDisplaySchema } from "@repo/config/video-submission";
 import { z } from "zod";
 
+export const generationQueueWaitSchema = z
+	.object({
+		eligibleAt: z.iso.datetime(),
+		seconds: z.number().int().positive(),
+	})
+	.strict();
+
 export const videoPublicStateSchema = z
 	.object({
 		jobId: z.string(),
+		queueWait: generationQueueWaitSchema.optional(),
 		stage: z.enum([
 			"QUEUED",
 			"INPUT_REVIEW",

@@ -551,6 +551,18 @@ describe("video V1 admission isolated PostgreSQL", () => {
 		await createCreditGrant({ accountId, amount: 100n + bonusCredits, referenceKey }, client);
 		return referenceKey;
 	}
+	it("keeps a purchased pack with bonus credits out of the free generation count", async () => {
+		const f = await fixture(0n);
+		await paidPackGrant(f.ownerId, f.account.id, 20n);
+		const { jobId } = await createVideoJobRecord(f.input, client);
+		expect(await getVideoJobRecord(f.ownerId, jobId, client)).toMatchObject({
+			dispatchEligibleAt: null,
+		});
+		expect(
+			await client.creditAccount.findUniqueOrThrow({ where: { id: f.account.id } }),
+		).toMatchObject({ freeGenerationCount: 0 });
+	});
+
 	it("atomic submit commits quote, job, reservation and start intent in one transaction", async () => {
 		const f = await fixture();
 		const input = { ...f.input, expectedCredits: "7", expectedPricing: null };

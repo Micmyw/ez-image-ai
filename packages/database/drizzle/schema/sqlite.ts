@@ -17,6 +17,32 @@ const sqliteBigInt = customType<{ data: bigint; driverData: string }>({
 	toDriver: (value) => value.toString(),
 });
 // Tables
+export const creditAccount = sqliteTable(
+	"credit_account",
+	{
+		id: text("id")
+			.primaryKey()
+			.$defaultFn(() => cuid()),
+		ownerType: text("ownerType", { enum: ["USER", "ORGANIZATION"] }).notNull(),
+		ownerId: text("ownerId").notNull(),
+		spendableCredits: sqliteBigInt("spendableCredits").notNull().default(0n),
+		reservedCredits: sqliteBigInt("reservedCredits").notNull().default(0n),
+		creditDebt: sqliteBigInt("creditDebt").notNull().default(0n),
+		freeGenerationCount: integer("freeGenerationCount").notNull().default(0),
+		outputModerationGraceJobId: text("outputModerationGraceJobId"),
+		version: integer("version").notNull().default(0),
+		createdAt: integer("createdAt", { mode: "timestamp_ms" })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
+			.notNull()
+			.$onUpdate(() => new Date()),
+	},
+	(table) => [
+		uniqueIndex("credit_account_ownerType_ownerId_key").on(table.ownerType, table.ownerId),
+	],
+);
+
 export const portraitPackTrial = sqliteTable(
 	"portrait_pack_trial",
 	{

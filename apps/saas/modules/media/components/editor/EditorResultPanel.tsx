@@ -30,6 +30,7 @@ import { recordOutputLoaded } from "../../lib/preview-timing";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
 import { GenerationDurationEstimate } from "../GenerationDurationEstimate";
 import { GenerationFailureNotice } from "../GenerationFailureNotice";
+import { GenerationQueueNotice } from "../GenerationQueueNotice";
 import { ImagePrintButton } from "../ImagePrintButton";
 import { ModerationNotice } from "../ModerationNotice";
 import { RetryGenerationButton } from "../RetryGenerationButton";
@@ -175,10 +176,11 @@ export function EditorResultPanel({
 					? t("generatedReady")
 					: t(`headings.${presentation.stage}`)}
 			</h2>
+			{job.data.queueWait && <GenerationQueueNotice wait={job.data.queueWait} />}
 			<GenerationDurationEstimate
 				productKey={productKey}
 				skuKey={job.data.skuKey}
-				active={!presentation.terminal && presentation.stage !== "ready"}
+				active={!job.data.queueWait && !presentation.terminal && presentation.stage !== "ready"}
 				className="mt-3"
 			/>
 			{presentation.progress !== null && (

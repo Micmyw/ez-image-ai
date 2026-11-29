@@ -50,6 +50,13 @@ async function mockCustomerReads(page: Page, signedIn = false) {
 		if (url.pathname === "/api/rpc/notifications/unreadCount") return reply({ count: 0 });
 		if (url.pathname === "/api/rpc/notifications/getPreferences") return reply({ disabled: [] });
 		if (url.pathname === "/api/rpc/payments/listPurchases") return reply([]);
+		if (url.pathname === "/api/rpc/media/getDailyCheckIn")
+			return reply({
+				day: new Date().toISOString().slice(0, 10),
+				checkedIn: false,
+				streakDays: 0,
+				rewardCredits: 2,
+			});
 		if (url.pathname === "/api/rpc/media/listJobs" || url.pathname === "/api/rpc/media/listAssets")
 			return reply({ items: [], nextCursor: null });
 		if (url.pathname === "/api/rpc/media/getCreditAccount")
@@ -297,7 +304,12 @@ test("account panels switch independently while the editor draft stays mounted",
 	await expect(panel.getByRole("table").first()).toBeVisible();
 	await page.locator(".studio-credit-link").click();
 	panel = page.getByRole("region", { name: "Credits & billing", exact: true });
+	await expect(panel.getByRole("button", { name: "Claim 2 credits" })).toBeVisible();
 	await expect(panel.getByText("Change your plan", { exact: true })).toBeVisible();
+	await panel.getByRole("button", { name: /close/i }).click();
+	await page.locator(".studio-sidebar").getByRole("button", { name: "User menu" }).click();
+	await page.getByRole("menuitem", { name: "Daily check-in" }).click();
+	await expect(panel.getByRole("button", { name: "Claim 2 credits" })).toBeVisible();
 	await panel.getByRole("button", { name: /close/i }).click();
 	await expect(prompt).toHaveValue("Keep the account panel draft");
 	await expect(page).toHaveURL(/\/create$/);

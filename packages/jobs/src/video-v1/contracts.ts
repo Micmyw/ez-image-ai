@@ -29,6 +29,7 @@ export type VideoStartState = "PENDING" | "STARTED" | "FAILED";
 export type VideoPublicState = {
 	jobId: string;
 	stage: VideoStage;
+	queueWait?: { eligibleAt: string; seconds: number };
 	creditState: "RESERVED" | "SETTLED" | "RELEASED";
 	credits: string;
 	pricing?: VideoRetailDisplay;

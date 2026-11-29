@@ -86,6 +86,32 @@ function fixture(template?: boolean) {
 }
 
 describe("direct video V1 workflow", () => {
+	it.each([true, false])(
+		"waits for the saved release time before review or submission (template %s)",
+		async (template) => {
+			const f = fixture(template);
+			const dispatchEligibleAt = Date.now() + 20_000;
+			vi.mocked(f.services.checkpoint).mockResolvedValue({
+				stage: "QUEUED",
+				terminal: false,
+				template,
+				dispatchEligibleAt,
+			});
+			f.services.prepareTemplate = vi.fn(async () => ({ status: "ALLOW" as const }));
+			const sleepUntil = vi.fn(async () => {
+				expect(f.services.prepareTemplate).not.toHaveBeenCalled();
+				expect(f.services.reviewInput).not.toHaveBeenCalled();
+				expect(f.services.submit).not.toHaveBeenCalled();
+			});
+			f.steps.sleepUntil = sleepUntil;
+			expect(await f.run()).toMatchObject({ stage: "READY" });
+			expect(sleepUntil).toHaveBeenCalledExactlyOnceWith(
+				"video-v1-free-credit-wait",
+				dispatchEligibleAt,
+			);
+			expect(f.services.submit).toHaveBeenCalledOnce();
+		},
+	);
 	it("parks source generation on callback timeout without a second query, timer poll or resubmission", async () => {
 		const f = fixture();
 		vi.mocked(f.services.confirm).mockResolvedValue({

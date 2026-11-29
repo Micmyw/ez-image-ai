@@ -1,6 +1,7 @@
 "use client";
 
 import { useSession } from "@auth/hooks/use-session";
+import { GenerationQueueNotice } from "@media/components/GenerationQueueNotice";
 import { useGenerationMode } from "@media/lib/generation-mode-context";
 import { schedulePrivatePlaybackRefresh } from "@media/lib/private-playback-refresh";
 import { Button } from "@repo/ui/components/button";
@@ -166,7 +167,11 @@ export function VideoStateCard({ state }: { state: VideoState }) {
 		>
 			<div aria-live="polite" aria-atomic="true" className="space-y-2">
 				<h2 className="text-lg font-semibold">{t(`stages.${state.stage}`)}</h2>
-				<p className="text-sm text-muted-foreground">{t(`stageDescriptions.${state.stage}`)}</p>
+				{state.queueWait ? (
+					<GenerationQueueNotice wait={state.queueWait} />
+				) : (
+					<p className="text-sm text-muted-foreground">{t(`stageDescriptions.${state.stage}`)}</p>
+				)}
 				<p className="text-sm font-medium">
 					{t(`credits.${state.creditState}`, { credits: state.credits })}
 				</p>

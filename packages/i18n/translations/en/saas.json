@@ -2496,6 +2496,7 @@
 				"before": "Original",
 				"after": "Result"
 			},
+			"queueWait": "Generation can start in {seconds, plural, one {# second} other {# seconds}}.",
 			"generatedReady": "Your image is ready",
 			"generatedAlt": "Generated image",
 			"moderationWaived": "This generated image was blocked by the content-safety check and cannot be shown. No credits were charged: the one-time waiver in this generation’s saved pricing policy was used. Please change the instruction or reference image before trying again. Contact support if you believe this was a mistake.",
@@ -2737,6 +2738,16 @@
 		"viewStatus": "View checkout status"
 	},
 	"studio": {
+		"dailyCheckIn": {
+			"title": "Daily check-in",
+			"rules": "Get 2 credits each day you check in and 4 on every third consecutive day. Missing a day resets your streak.",
+			"streak": "{days, plural, one {# day in a row} other {# days in a row}}",
+			"reset": "New day at 00:00 UTC",
+			"claim": "Claim {credits} credits",
+			"claimed": "Claimed {credits} credits",
+			"claimError": "We couldn’t confirm your check-in. Try again.",
+			"unavailable": "Check-in rewards are unavailable in your current region."
+		},
 		"navigation": "Workspace navigation",
 		"pageNavigation": "Page navigation",
 		"create": "Create image",

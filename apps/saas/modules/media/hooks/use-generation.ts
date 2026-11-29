@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { creditAccountQueryKey, creditAccountQueryOptions } from "../lib/credit-account-query";
 import { createEditorActionController, type EditorQuoteRequest } from "../lib/editor-action";
-import { getEditorErrorKey } from "../lib/editor-error";
+import { getEditorErrorKey, getModerationErrorReason } from "../lib/editor-error";
 import { isEditorProductKey, type EditorProductKey } from "../lib/editor-recovery";
 import type { GenerationInput } from "../lib/form-schema";
 import { imagePassBalanceQueryKey, imagePassBalanceQueryOptions } from "../lib/image-pass-query";
@@ -60,6 +60,7 @@ export function useGeneration({
 		expiresAt?: number;
 	} | null>(null);
 	const submittedKey = useRef<string | null>(null);
+	const pendingPromptChecks = useRef(new Map<string, Promise<Error | void>>());
 	const duplicate = useRef<{
 		ownerId: string | null;
 		prompt: string;
@@ -73,6 +74,7 @@ export function useGeneration({
 		pendingSubmission.current = null;
 		submissionAttribution.current = null;
 		preparation.current = null;
+		pendingPromptChecks.current.clear();
 		submittedKey.current = null;
 		duplicate.current = null;
 	}
@@ -113,22 +115,36 @@ export function useGeneration({
 		const prepared = { key, inputKey, promise: Promise.resolve() } as NonNullable<
 			typeof preparation.current
 		>;
-		prepared.promise = orpcClient.media
-			.createQuote({
+		const prompt = input.input.prompt;
+		const previous = pendingPromptChecks.current.get(prompt);
+		preparation.current = prepared;
+		const prepare = async () => {
+			const rejection = previous && (await previous);
+			if (
+				currentOwner.current !== ownerId ||
+				!action.current!.acceptQuote(request) ||
+				preparation.current !== prepared
+			)
+				return;
+			if (rejection) throw rejection;
+			const value = await orpcClient.media.createQuote({
 				...input,
 				...(parentJobId ? { parentJobId } : {}),
 				preparation: { idempotencyKey: key, expectedCredits },
-			})
-			.then((value) => {
-				if (
-					currentOwner.current === ownerId &&
-					action.current!.acceptQuote(request) &&
-					preparation.current === prepared
-				) {
-					prepared.expiresAt = Date.parse(value.expiresAt);
-				}
 			});
-		preparation.current = prepared;
+			prepared.expiresAt = Date.parse(value.expiresAt);
+		};
+		prepared.promise = prepare();
+		// Only an explicit prompt refusal applies to a different reference or
+		// price. Every changed draft still needs its own approved quote.
+		const outcome = prepared.promise.catch((error: unknown) =>
+			error instanceof Error && getModerationErrorReason(error) ? error : undefined,
+		);
+		pendingPromptChecks.current.set(prompt, outcome);
+		void outcome.then(() => {
+			if (pendingPromptChecks.current.get(prompt) === outcome)
+				pendingPromptChecks.current.delete(prompt);
+		});
 		return prepared.promise;
 	}
 	function checkDuplicatePrompt(prompt: string) {
@@ -202,16 +218,14 @@ export function useGeneration({
 			}
 			const attribution = submissionAttribution.current.snapshot;
 			const submit = async () => {
-				const prepared = preparation.current;
-				if (
-					prepared?.key === idempotencyKey &&
-					prepared.inputKey === preparationInputKey(submission)
-				) {
-					// A failed/unknown preparation is recovered by the same server identity.
-					await prepared.promise.catch(() => undefined);
-				}
+				// An uncertain submission must recover its original server identity.
+				const checking =
+					submittedKey.current !== idempotencyKey &&
+					pendingPromptChecks.current.get(submission.input.prompt);
+				const rejection = checking && (await checking);
 				if (currentOwner.current !== submissionOwner || !action.current!.acceptQuote(request))
 					return null;
+				if (rejection) throw rejection;
 				submittedKey.current = idempotencyKey;
 				// The server owns the frozen quote and price check. Preserve the same key
 				// after a lost response; settings changes explicitly start a new action.

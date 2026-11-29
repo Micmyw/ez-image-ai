@@ -157,6 +157,70 @@ describe("one-request generation", () => {
 			api.createQuote.mock.calls[0]![0].preparation.idempotencyKey,
 		);
 	});
+	it.each(["prepare", "generate"] as const)(
+		"shares an in-flight text refusal when changing reference before %s",
+		async (next) => {
+			const refusal = Object.assign(new Error("CONTENT_NOT_ALLOWED"), {
+				data: { code: "CONTENT_NOT_ALLOWED", moderationReason: "restrictedContent" },
+			});
+			let reject!: (error: Error) => void;
+			api.createQuote.mockReturnValueOnce(
+				new Promise((_resolve, fail) => {
+					reject = fail;
+				}),
+			);
+			const generation = renderGeneration();
+			const original = expect(generation.prepareGeneration(submission)).rejects.toBe(refusal);
+			generation.beginNewAction();
+			const edited = {
+				...submission,
+				input: { ...submission.input, kind: "image-to-image" as const, sourceAssetId: "new-photo" },
+			};
+			const attempt =
+				next === "prepare"
+					? generation.prepareGeneration(edited)
+					: generation.createGeneration.mutateAsync(edited);
+			await flush();
+			expect(api.createQuote).toHaveBeenCalledOnce();
+			expect(api.submitGeneration).not.toHaveBeenCalled();
+			reject(refusal);
+			await original;
+			await expect(attempt).rejects.toBe(refusal);
+			expect(api.createQuote).toHaveBeenCalledOnce();
+			expect(api.submitGeneration).not.toHaveBeenCalled();
+		},
+	);
+	it.each(["allowed", "offline"] as const)(
+		"prepares a changed draft with its own identity after the first check is %s",
+		async (outcome) => {
+			const firstQuote = Promise.withResolvers<typeof response.quote>();
+			api.createQuote.mockReturnValueOnce(firstQuote.promise);
+			const generation = renderGeneration();
+			const first = generation.prepareGeneration(submission).catch(() => undefined);
+			generation.beginNewAction();
+			const edited = { ...submission, input: { ...submission.input, aspectRatio: "1:1" as const } };
+			const second = generation.prepareGeneration(edited);
+			expect(api.createQuote).toHaveBeenCalledOnce();
+			if (outcome === "allowed") firstQuote.resolve(response.quote);
+			else firstQuote.reject(new Error("Network response lost"));
+			await Promise.all([first, second]);
+			expect(api.createQuote).toHaveBeenCalledTimes(2);
+			const [original, changed] = api.createQuote.mock.calls;
+			expect(changed![0].input).toEqual(edited.input);
+			expect(changed![0].preparation.idempotencyKey).not.toBe(
+				original![0].preparation.idempotencyKey,
+			);
+		},
+	);
+	it("allows another owner to prepare the same text while the first owner's check is pending", async () => {
+		const firstQuote = Promise.withResolvers<typeof response.quote>();
+		api.createQuote.mockReturnValueOnce(firstQuote.promise);
+		const first = renderGeneration({ ownerId: "owner-a" }).prepareGeneration(submission);
+		await renderGeneration({ ownerId: "owner-b" }).prepareGeneration(submission);
+		expect(api.createQuote).toHaveBeenCalledTimes(2);
+		firstQuote.resolve(response.quote);
+		await first;
+	});
 	it.each(["owner", "draft"])(
 		"does not submit after a pending preparation loses its %s",
 		async (boundary) => {

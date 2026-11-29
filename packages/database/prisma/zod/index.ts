@@ -186,7 +186,7 @@ export type StorageUsageReservationScalarFieldEnum = z.infer<typeof StorageUsage
 
 // File: CreditAccountScalarFieldEnum.schema.ts
 
-export const CreditAccountScalarFieldEnumSchema = z.enum(['id', 'ownerType', 'ownerId', 'spendableCredits', 'reservedCredits', 'creditDebt', 'outputModerationGraceJobId', 'version', 'createdAt', 'updatedAt'])
+export const CreditAccountScalarFieldEnumSchema = z.enum(['id', 'ownerType', 'ownerId', 'spendableCredits', 'reservedCredits', 'creditDebt', 'freeGenerationCount', 'outputModerationGraceJobId', 'version', 'createdAt', 'updatedAt'])
 
 export type CreditAccountScalarFieldEnum = z.infer<typeof CreditAccountScalarFieldEnumSchema>;
 
@@ -1400,6 +1400,7 @@ export const CreditAccountSchema = z.object({
   spendableCredits: z.bigint().default(BigInt(0)),
   reservedCredits: z.bigint().default(BigInt(0)),
   creditDebt: z.bigint().default(BigInt(0)),
+  freeGenerationCount: z.number().int(),
   outputModerationGraceJobId: z.string().nullish(),
   version: z.number().int(),
   createdAt: z.date(),

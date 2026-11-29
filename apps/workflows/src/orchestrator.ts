@@ -26,6 +26,9 @@ import {
 } from "@repo/jobs/orchestration/registry";
 
 import { isVideoEventTimeout as isWorkflowEventTimeout } from "./video-orchestrator";
+import { waitForDueTime } from "./wait-for-due-time";
+
+export { waitForDueTime } from "./wait-for-due-time";
 
 export interface DurableSteps {
 	/** Opt-in only after receivers support private event receipts. Old adapters stay compatible. */
@@ -41,25 +44,6 @@ export interface DurableSteps {
 	sleep(name: string, duration: string): Promise<void>;
 	sleepUntil?(name: string, timestamp: Date | number): Promise<void>;
 	waitForEvent?(name: string, options: { type: string; timeout: string }): Promise<unknown>;
-}
-
-/** Keep the stored deadline and sleep identity; an elapsed deadline needs no wait. */
-export async function waitForDueTime(
-	step: DurableSteps,
-	name: string,
-	dueAt: number,
-): Promise<void> {
-	const remaining = Math.ceil(dueAt - Date.now());
-	if (remaining <= 0) return;
-	if (step.sleepUntil) {
-		try {
-			await step.sleepUntil(name, dueAt);
-		} catch (error) {
-			// The binding may observe a later clock than this caller. Only this wait
-			// is satisfied by elapsed time; no failed invocation is replayed here.
-			if (Date.now() < dueAt) throw error;
-		}
-	} else await step.sleep(name, `${remaining} milliseconds`);
 }
 
 export function withTargetedEventDelivery(step: DurableSteps, executionVersion?: 2): DurableSteps {

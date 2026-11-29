@@ -256,6 +256,7 @@ export async function listVideoTemplateJobRecords(
 		where,
 		select: {
 			...videoPlaybackSelect,
+			dispatchEligibleAt: true,
 			creditsReserved: true,
 			updatedAt: true,
 			videoTemplateExecution: {

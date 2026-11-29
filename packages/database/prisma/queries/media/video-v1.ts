@@ -800,6 +800,7 @@ async function createVideoJobInTransaction(
 			jobId: job.id,
 			amount: quote.credits,
 			referenceKey: `job:${job.id}:reserve`,
+			paceFreeGeneration: true,
 			paidFundingPolicy: input.paidFundingPolicy,
 		},
 		tx,
@@ -872,6 +873,7 @@ export async function getVideoJobRecord(ownerId: string, jobId: string, tx: Medi
 		select: {
 			...videoPlaybackSelect,
 			productKey: true,
+			dispatchEligibleAt: true,
 			creditsReserved: true,
 			pricingSnapshot: true,
 			failureCode: true,
@@ -920,6 +922,7 @@ export async function listVideoJobRecords(
 		select: {
 			...videoPlaybackSelect,
 			creditsReserved: true,
+			dispatchEligibleAt: true,
 			pricingSnapshot: true,
 			failureCode: true,
 			updatedAt: true,

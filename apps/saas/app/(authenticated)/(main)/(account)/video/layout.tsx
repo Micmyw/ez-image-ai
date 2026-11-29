@@ -8,7 +8,12 @@ export const metadata: Metadata = { title: "Video beta", robots: { index: false,
 export default async function VideoLayout({ children }: PropsWithChildren) {
 	const messages = await getMessages();
 	return (
-		<NextIntlClientProvider messages={{ videoV1: messages.videoV1 }}>
+		<NextIntlClientProvider
+			messages={{
+				videoV1: messages.videoV1,
+				media: { status: { queueWait: messages.media.status.queueWait } },
+			}}
+		>
 			{children}
 		</NextIntlClientProvider>
 	);

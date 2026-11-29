@@ -1,5 +1,25 @@
 import { isImageContentRejection, type ModerationDecision } from "@repo/ai";
 import type { PublicModerationReason } from "@repo/config/client";
+import { z } from "zod";
+
+// Reconstruct the public reason from the same fields in the saved detector evidence.
+const recordedRejection = z.object({
+	decision: z.literal("REJECT"),
+	ruleVersion: z.string(),
+	reasonCode: z.string(),
+	evidence: z
+		.object({
+			seeapiText: z
+				.object({
+					flagged: z.boolean(),
+					categories: z.record(z.string(), z.object({ flagged: z.boolean() })),
+				})
+				.optional(),
+			waffo: z.object({ action: z.string(), matchedCategories: z.array(z.string()) }).optional(),
+		})
+		.optional(),
+});
+type TextDecision = ModerationDecision | z.infer<typeof recordedRejection>;
 
 function categoryForReasonCode(reasonCode?: string): PublicModerationReason {
 	switch (reasonCode) {
@@ -28,7 +48,7 @@ export function publicImageModerationReason(
 		: null;
 }
 
-function publicTextModerationReason(result: ModerationDecision): PublicModerationReason | null {
+function publicTextModerationReason(result: TextDecision): PublicModerationReason | null {
 	if (result.decision !== "REJECT") return null;
 	if (
 		result.reasonCode === "SEEAPI_TEXT_CONTENT_NOT_ALLOWED" &&
@@ -66,7 +86,12 @@ export class TextModerationError extends Error {
 		| "CONTENT_REVIEW_REQUIRED"
 		| "TEXT_LANGUAGE_UNSUPPORTED"
 		| "SAFETY_CHECK_UNAVAILABLE";
-	constructor(result: ModerationDecision) {
+	static fromRecordedRejection(value: unknown): TextModerationError | null {
+		const parsed = recordedRejection.safeParse(value);
+		return parsed.success ? new TextModerationError(parsed.data) : null;
+	}
+
+	constructor(result: TextDecision) {
 		super(`TEXT_MODERATION_${result.decision}`);
 		this.name = "TextModerationError";
 		this.moderationReason = publicTextModerationReason(result);

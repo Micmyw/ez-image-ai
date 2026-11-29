@@ -366,6 +366,7 @@ describe("bounded owner-scoped video history reads", () => {
 			select: {
 				...videoPlaybackSelect,
 				productKey: true,
+				dispatchEligibleAt: true,
 				creditsReserved: true,
 				pricingSnapshot: true,
 				failureCode: true,
@@ -387,6 +388,7 @@ describe("bounded owner-scoped video history reads", () => {
 			select: {
 				...videoPlaybackSelect,
 				creditsReserved: true,
+				dispatchEligibleAt: true,
 				pricingSnapshot: true,
 				failureCode: true,
 				updatedAt: true,

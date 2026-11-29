@@ -2496,6 +2496,7 @@
 				"before": "Original",
 				"after": "Resultado"
 			},
+			"queueWait": "La generación podrá empezar en {seconds, plural, one {# segundo} other {# segundos}}.",
 			"generatedReady": "Tu imagen está lista",
 			"generatedAlt": "Imagen generada",
 			"moderationWaived": "Esta imagen generada fue bloqueada por la revisión de seguridad y no puede mostrarse. No se cobraron créditos: se aplicó la exención única de la política de precios guardada para esta generación. Cambia la instrucción o la imagen de referencia antes de volver a intentarlo. Contacta con soporte si crees que se trata de un error.",
@@ -2737,6 +2738,16 @@
 		"viewStatus": "Ver estado de la compra"
 	},
 	"studio": {
+		"dailyCheckIn": {
+			"title": "Recompensa diaria",
+			"rules": "Recoge 2 créditos cada día y 4 cada tercer día consecutivo. Si te saltas un día, la racha vuelve a empezar.",
+			"streak": "{days, plural, one {# día seguido} other {# días seguidos}}",
+			"reset": "El día comienza a las 00:00 UTC",
+			"claim": "Recoger {credits} créditos",
+			"claimed": "{credits} créditos recogidos",
+			"claimError": "No se pudo confirmar tu recompensa de hoy. Vuelve a intentarlo.",
+			"unavailable": "La recompensa diaria no está disponible en tu región actual."
+		},
 		"navigation": "Navegación del espacio de trabajo",
 		"pageNavigation": "Navegación de la página",
 		"create": "Crear imagen",

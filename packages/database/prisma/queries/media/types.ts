@@ -114,6 +114,8 @@ export interface ReserveCreditsInput {
 	jobId: string;
 	amount: bigint;
 	referenceKey: string;
+	/** Apply the account's free-credit queue to a registered generation, inside admission. */
+	paceFreeGeneration?: true;
 	/** Opt-in funding restriction; image reservations retain their existing lot policy. */
 	paidFundingPolicy?: PaidCreditFundingPolicy;
 }

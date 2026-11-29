@@ -67,6 +67,7 @@ export default async function HotelLobbyVideoPage({
 				<NextIntlClientProvider
 					messages={{
 						videoEffects: messages.videoEffects,
+						media: { status: { queueWait: messages.media.status.queueWait } },
 						videoV1: { output: messages.videoV1.output },
 					}}
 				>

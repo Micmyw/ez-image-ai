@@ -15,6 +15,7 @@ import { isEditorProductKey } from "../lib/editor-recovery";
 import { isPublicImageSkuKey } from "../lib/image-sku-selection";
 import { getJobPresentation } from "../lib/job-status";
 import { GenerationFailureNotice } from "./GenerationFailureNotice";
+import { GenerationQueueNotice } from "./GenerationQueueNotice";
 import { ModerationNotice } from "./ModerationNotice";
 import { RetryGenerationButton } from "./RetryGenerationButton";
 
@@ -62,6 +63,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
 					</div>
 					<Badge status="info">{stages(presentation.stage)}</Badge>
 				</div>
+				{job.data.queueWait && <GenerationQueueNotice wait={job.data.queueWait} />}
 				{job.data.fundingSource === "IMAGE_PASS" ? (
 					<p className="mt-8 py-5 text-sm border-y">
 						{pass("onePass")} · {pass("singleOutput")}

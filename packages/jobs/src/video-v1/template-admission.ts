@@ -25,6 +25,7 @@ import type { VideoRetailPricingContext } from "@repo/config/video-pricing.serve
 import { applyVideoSharedFunding } from "@repo/config/video-shared-funding";
 import type { VideoV1Bindings } from "@repo/config/video-v1";
 import { db } from "@repo/database/client";
+import { generationQueueWait } from "@repo/database/media-dispatch-eligibility";
 import { resolveVideoRetailEligibility } from "@repo/database/video-retail-eligibility";
 import {
 	createVideoTemplateQuoteRecord,
@@ -305,6 +306,9 @@ async function toVideoTemplatePublicState(
 	return {
 		jobId: job.id,
 		output: readVideoOutputReport(job.videoExecution.stageData),
+		...(job.status === "RESERVED" && job.dispatchEligibleAt
+			? { queueWait: generationQueueWait(job.dispatchEligibleAt) }
+			: {}),
 		effectId: template.effectId,
 		name: videoEffectName(template.effectId),
 		presetKey: template.presetKey,
