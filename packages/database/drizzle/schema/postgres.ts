@@ -180,6 +180,7 @@ export const user = pgTable("user", {
 	lastActiveOrganizationId: text("lastActiveOrganizationId"),
 	isAnonymous: boolean("isAnonymous").default(false).notNull(),
 	registrationAttribution: jsonb("registrationAttribution"),
+	pvuvAnalyticsUntil: timestamp("pvuvAnalyticsUntil", { withTimezone: true, precision: 3 }),
 });
 
 export const session = pgTable(

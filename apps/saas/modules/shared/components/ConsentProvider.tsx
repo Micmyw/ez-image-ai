@@ -115,12 +115,14 @@ export function ConsentProvider({
 					Cookies.get("consent") !== "false" &&
 					!explicitChoice
 				) {
-					Cookies.set("consent", "regional", {
+					const regionalCookie = {
 						expires: 1,
 						path: "/",
-						sameSite: "Lax",
+						sameSite: "Lax" as const,
 						secure: location.protocol === "https:",
-					});
+					};
+					Cookies.set("consent", "regional", regionalCookie);
+					Cookies.set("pvuv_consent_until", String(Date.now() + 86_400_000), regionalCookie);
 					Cookies.set("consent_version", ANALYTICS_CONSENT_VERSION, {
 						expires: 30,
 						path: "/",
@@ -142,12 +144,14 @@ export function ConsentProvider({
 		if (!policy || policy.privacySignal) return;
 		Cookies.set("consent_version", ANALYTICS_CONSENT_VERSION, cookieOptions);
 		Cookies.set("consent", "true", cookieOptions);
+		Cookies.set("pvuv_consent_until", String(Date.now() + 30 * 86_400_000), cookieOptions);
 		setConsentStatus("accepted");
 		setPreferencesTrigger(null);
 	};
 
 	const declineCookies = () => {
 		Cookies.set("consent", "false", cookieOptions);
+		Cookies.remove("pvuv_consent_until", { path: "/" });
 		Cookies.set("consent_version", ANALYTICS_CONSENT_VERSION, cookieOptions);
 		withdrawSiteAnalyticsConsent(window);
 		clearVendorAnalyticsCookies(window);

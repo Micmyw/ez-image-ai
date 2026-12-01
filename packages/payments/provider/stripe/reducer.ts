@@ -3,6 +3,7 @@ import {
 	ensureCreditAccountInTransaction,
 	refundCreditGrant,
 	runSerializable,
+	type PaymentSubscriptionOwner,
 	type Prisma,
 } from "@repo/database";
 
@@ -30,19 +31,22 @@ export interface ApplyStripeBillingFactOptions {
 	now?: Date;
 }
 
+interface AppliedBillingFact {
+	grantsCreated: number;
+	reconciledPayer?: PaymentSubscriptionOwner;
+}
+
 export async function applyStripeBillingFact(
 	fact: StripeBillingFact,
 	client: TransactionClient,
 	options: ApplyStripeBillingFactOptions = {},
-): Promise<{ grantsCreated: number }> {
+): Promise<AppliedBillingFact> {
 	switch (fact.kind) {
 		case "SUBSCRIPTION":
 			await applySubscriptionFact(fact, client);
 			return { grantsCreated: 0 };
 		case "PAID_INVOICE":
-			return {
-				grantsCreated: await applyPaidInvoiceFact(fact, client, options.now ?? new Date()),
-			};
+			return applyPaidInvoiceFact(fact, client, options.now ?? new Date());
 		case "INVOICE_PAYMENT_FAILED":
 			await applyInvoicePaymentFailedFact(fact, client);
 			return { grantsCreated: 0 };
@@ -56,7 +60,7 @@ async function applyPaidInvoiceFact(
 	fact: StripePaidInvoiceFact,
 	client: TransactionClient,
 	operationNow: Date,
-): Promise<number> {
+): Promise<AppliedBillingFact> {
 	await lockStripeSubscriptionAndCustomer(fact.providerSubscriptionId, fact.customerId, client);
 	const subscription = await exactlyOneSubscription(fact.providerSubscriptionId, client);
 	await assertInvoiceSubscriptionCompatibility(subscription, fact.customerId, client);
@@ -132,6 +136,7 @@ async function applyPaidInvoiceFact(
 				];
 
 	let activePeriodId: string | null = null;
+	const result: AppliedBillingFact = { grantsCreated: 0 };
 	for (const [index, period] of periods.entries()) {
 		const grantReferenceKey = `stripe-invoice:${fact.providerInvoiceId}:period:${index}:grant`;
 		const temporalStatus = billingPeriodStatusAt(period, operationNow);
@@ -145,6 +150,15 @@ async function applyPaidInvoiceFact(
 		});
 		if (existing) {
 			assertCompatibleBillingPeriod(existing, fact, period, grantReferenceKey);
+		}
+		if (index === 0 && !existing?.providerInvoicePaymentId && fact.reconciledLivePaidAt) {
+			result.reconciledPayer = {
+				provider: "stripe",
+				providerSubscriptionId: fact.providerSubscriptionId,
+				ownerId: subscription.ownerId,
+				ownerType: subscription.ownerType,
+				initialPaymentEvidence: subscription.initialPaymentEvidence,
+			};
 		}
 		const saved = existing
 			? await client.billingPeriod.update({
@@ -177,7 +191,7 @@ async function applyPaidInvoiceFact(
 		if (saved.status === "ACTIVE") activePeriodId = saved.id;
 	}
 
-	if (!activePeriodId) return 0;
+	if (!activePeriodId) return result;
 	const activePeriod = await client.billingPeriod.findUniqueOrThrow({
 		where: { id: activePeriodId },
 	});
@@ -187,7 +201,7 @@ async function applyPaidInvoiceFact(
 			where: { id: activePeriod.id },
 			data: { status: "REFUNDED" },
 		});
-		return 0;
+		return result;
 	}
 	const account = await ensureCreditAccount(subscription.ownerType, subscription.ownerId, client);
 	const existingGrant = await client.creditLedgerEntry.findUnique({
@@ -209,7 +223,8 @@ async function applyPaidInvoiceFact(
 		},
 		client,
 	);
-	return existingGrant ? 0 : 1;
+	result.grantsCreated = existingGrant ? 0 : 1;
+	return result;
 }
 
 function shouldActivateSubscriptionFromInvoice(

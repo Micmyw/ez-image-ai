@@ -140,6 +140,7 @@ function reducerClient(input: {
 	let currentSubscription = input.existingSubscription ?? null;
 	let currentPurchase = input.existingPurchase ?? currentSubscription?.purchase ?? null;
 	const lookupPlan = input.lookupPlan ?? billingPlan();
+	let billingPeriod: Record<string, unknown> | null = null;
 
 	const client = {
 		$queryRaw: async () => [],
@@ -189,11 +190,15 @@ function reducerClient(input: {
 			updateMany: async () => ({ count: 1 }),
 		},
 		billingPeriod: {
-			findUnique: async () => null,
-			create: async ({ data }: { data: Record<string, unknown> }) => ({
-				id: "stripe-period-1",
-				...data,
-			}),
+			findUnique: async () => billingPeriod,
+			create: async ({ data }: { data: Record<string, unknown> }) => {
+				billingPeriod = { id: "stripe-period-1", ...data };
+				return billingPeriod;
+			},
+			update: async ({ data }: { data: Record<string, unknown> }) => {
+				billingPeriod = { ...billingPeriod, ...data };
+				return billingPeriod;
+			},
 		},
 		auditLog: {
 			create: async ({ data }: { data: Record<string, unknown> }) => data,
@@ -207,6 +212,24 @@ function reducerClient(input: {
 }
 
 describe("Stripe subscription product-kind isolation", () => {
+	it("returns a payer only for the first reconciled payment binding, even before credits are due", async () => {
+		const fixture = reducerClient({ existingSubscription: subscription() });
+		const fact = paidInvoiceFact();
+		fact.context.origin = "RECONCILIATION";
+		fact.reconciledLivePaidAt = new Date("2026-12-30T10:00:00Z");
+		const options = { now: new Date("2026-12-30T12:00:00Z") };
+		await expect(applyStripeBillingFact(fact, fixture.client, options)).resolves.toMatchObject({
+			grantsCreated: 0,
+			reconciledPayer: {
+				ownerType: "USER",
+				ownerId: "user-1",
+				providerSubscriptionId: fact.providerSubscriptionId,
+			},
+		});
+		await expect(applyStripeBillingFact(fact, fixture.client, options)).resolves.toEqual({
+			grantsCreated: 0,
+		});
+	});
 	it("rejects a Credit Pack plan already bound to a subscription", async () => {
 		const fixture = reducerClient({
 			existingSubscription: subscription({ planProductKind: "CREDIT_PACK" }),

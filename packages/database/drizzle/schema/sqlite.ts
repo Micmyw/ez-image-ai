@@ -141,6 +141,7 @@ export const user = sqliteTable("user", {
 	lastActiveOrganizationId: text("lastActiveOrganizationId"),
 	isAnonymous: integer("isAnonymous", { mode: "boolean" }).default(false).notNull(),
 	registrationAttribution: text("registrationAttribution", { mode: "json" }),
+	pvuvAnalyticsUntil: integer("pvuvAnalyticsUntil", { mode: "timestamp_ms" }),
 });
 
 export const session = sqliteTable(

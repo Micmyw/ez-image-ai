@@ -1006,6 +1006,9 @@ importers:
       '@repo/notifications':
         specifier: workspace:*
         version: link:../notifications
+      '@repo/utils':
+        specifier: workspace:*
+        version: link:../utils
       '@waffo/pancake-ts':
         specifier: 0.19.1
         version: 0.19.1

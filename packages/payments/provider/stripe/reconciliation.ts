@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { runSerializable, type Prisma } from "@repo/database";
 
+import { observeReconciledStripePayment } from "../payment-observers";
 import type {
 	StripeBillingPage,
 	StripeBillingPageInput,
@@ -232,12 +233,15 @@ export async function reconcileStripeBilling(
 				}
 				const factLease = lease;
 				try {
-					await runSerializable(client, async (tx) => {
+					const payer = await runSerializable(client, async (tx) => {
 						const operationTime = clock();
 						await lockAndRenewCheckpointLease(factLease, operationTime, tx);
-						await applyStripeBillingFact(fact, tx, { now: operationTime });
+						const result = await applyStripeBillingFact(fact, tx, { now: operationTime });
 						await markSubscriptionSeen(factIdentity(fact), factLease, operationTime, true, tx);
+						return result.reconciledPayer;
 					});
+					if (payer && fact.kind === "PAID_INVOICE")
+						await observeReconciledStripePayment(payer, fact, client);
 				} catch (error) {
 					if (isLeaseLost(error)) throw error;
 					const code = reviewableFactError(error);

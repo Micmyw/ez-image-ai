@@ -75,8 +75,40 @@ export interface PaymentBotReference {
 	providerSubscriptionId?: string;
 }
 
+export interface PaymentSubscriptionOwner {
+	provider: string;
+	providerSubscriptionId: string;
+	ownerType: "USER" | "ORGANIZATION";
+	ownerId: string;
+	initialPaymentEvidence: unknown;
+}
+
+export function getSubscriptionPaymentCheckout(
+	owner: PaymentSubscriptionOwner,
+	client: Prisma.TransactionClient,
+) {
+	const initial = readInitialSubscriptionPaymentEvidence(owner.initialPaymentEvidence);
+	return client.paymentCheckoutIntent.findFirst({
+		where: {
+			provider: owner.provider,
+			ownerType: owner.ownerType,
+			ownerId: owner.ownerId,
+			...(initial
+				? { id: initial.checkoutIntentId }
+				: {
+						OR: [
+							{ providerOrderId: owner.providerSubscriptionId },
+							{ providerSessionId: owner.providerSubscriptionId },
+						],
+					}),
+		},
+		select: { submittedByUserId: true, attribution: true },
+		orderBy: { createdAt: "asc" },
+	});
+}
+
 /** Re-read committed money and identity. Raw callback fields never become a bot receipt. */
-export async function getPaymentBotData(
+export async function getCommittedPaymentData(
 	input: PaymentBotReference,
 	client: Prisma.TransactionClient = db,
 ) {
@@ -124,7 +156,6 @@ export async function getPaymentBotData(
 		]);
 		if (!!pack === !!pass) return null;
 		const payment = pack ?? pass!;
-		const user = await getSupportBotIdentity(payment.checkoutIntent.submittedByUserId, client);
 		return {
 			eventKey: `payment:${input.provider}:${event.providerEnvironment ?? "unknown"}:${input.providerPaymentId}`,
 			provider: input.provider,
@@ -135,7 +166,8 @@ export async function getPaymentBotData(
 			paidAt: payment.paidAt.toISOString(),
 			chargeType: "one-time" as const,
 			plan: payment.checkoutIntent.planKey,
-			user,
+			userId: payment.checkoutIntent.submittedByUserId,
+			providerEnvironment: event.providerEnvironment,
 			attribution: payment.checkoutIntent.attribution,
 		};
 	}
@@ -174,28 +206,19 @@ export async function getPaymentBotData(
 		[event],
 	);
 	if (facts.evidence !== "verified") return null;
-	const initial = readInitialSubscriptionPaymentEvidence(subscription.initialPaymentEvidence);
-	const checkout = await client.paymentCheckoutIntent.findFirst({
-		where: {
+	const checkout = await getSubscriptionPaymentCheckout(
+		{
 			provider: input.provider,
+			providerSubscriptionId: input.providerSubscriptionId,
 			ownerType: subscription.ownerType,
 			ownerId: subscription.ownerId,
-			...(initial
-				? { id: initial.checkoutIntentId }
-				: {
-						OR: [
-							{ providerOrderId: input.providerSubscriptionId },
-							{ providerSessionId: input.providerSubscriptionId },
-						],
-					}),
+			initialPaymentEvidence: subscription.initialPaymentEvidence,
 		},
-		select: { submittedByUserId: true, attribution: true },
-		orderBy: { createdAt: "asc" },
-	});
+		client,
+	);
 	const userId =
 		checkout?.submittedByUserId ??
 		(subscription.ownerType === "USER" ? subscription.ownerId : null);
-	const user = userId ? await getSupportBotIdentity(userId, client) : null;
 	const firstPayment =
 		facts.firstPayment ??
 		classifyInitialSubscriptionPayment(
@@ -218,7 +241,19 @@ export async function getPaymentBotData(
 					? ("renewal" as const)
 					: ("subscription" as const),
 		plan: subscription.plan.name,
-		user,
+		userId,
+		providerEnvironment: facts.providerEnvironment,
 		attribution: checkout?.attribution ?? subscription.purchase?.attribution ?? null,
 	};
+}
+
+export async function getPaymentBotData(
+	input: PaymentBotReference,
+	client: Prisma.TransactionClient = db,
+) {
+	const paid = await getCommittedPaymentData(input, client);
+	if (!paid) return null;
+	const { userId, providerEnvironment: _environment, ...receipt } = paid;
+	const user = userId ? await getSupportBotIdentity(userId, client) : null;
+	return { ...receipt, user };
 }

@@ -50,12 +50,14 @@ describe("Stripe billing source", () => {
 		});
 	});
 
-	it("lists paid invoice payments and normalizes their charge instead of reading invoice.charge", async () => {
+	it.each([true, false])("retains the paid timestamp in live mode (%s)", async (livemode) => {
 		const invoicesList = vi.fn().mockResolvedValue({
 			data: [
 				{
 					id: "in_page_1",
 					object: "invoice",
+					livemode,
+					status_transitions: { paid_at: 1_800_000_100 },
 					created: 1_800_000_000,
 					amount_paid: 1_900,
 					customer: "cus_page_1",
@@ -120,15 +122,14 @@ describe("Stripe billing source", () => {
 			invoicePayments: { list: invoicePaymentsList },
 		} as unknown as Stripe);
 
-		await expect(
-			source.listPaidInvoicesPage({
-				cutoff: new Date("2027-01-15T12:00:00.000Z"),
-				cursor: null,
-				limit: 25,
-				sweepId: "sweep_fixed",
-				requestTimeoutMs: 4_321,
-			}),
-		).resolves.toMatchObject({
+		const page = await source.listPaidInvoicesPage({
+			cutoff: new Date("2027-01-15T12:00:00.000Z"),
+			cursor: null,
+			limit: 25,
+			sweepId: "sweep_fixed",
+			requestTimeoutMs: 4_321,
+		});
+		expect(page).toMatchObject({
 			facts: [
 				{
 					providerInvoiceId: "in_page_1",
@@ -138,6 +139,9 @@ describe("Stripe billing source", () => {
 				},
 			],
 		});
+		expect(page.facts[0]?.reconciledLivePaidAt).toEqual(
+			livemode ? new Date(1_800_000_100_000) : undefined,
+		);
 		expect(invoicesList).toHaveBeenCalledWith(expect.objectContaining({ limit: 25 }), {
 			timeout: 4_321,
 		});

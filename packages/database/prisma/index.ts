@@ -1,4 +1,5 @@
 export * from "./client";
+export { stripeMinorToMicros } from "../shared/admin-payment-facts";
 export type { Prisma } from "./generated/client";
 export {
 	CreditPackAdjustmentStatus,

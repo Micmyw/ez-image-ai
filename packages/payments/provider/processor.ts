@@ -7,7 +7,6 @@ import {
 } from "@repo/database";
 import { getImagePassPurchaseByProviderPayment } from "@repo/database";
 import { logger } from "@repo/logs";
-import { notifyAdminPaymentSuccess } from "@repo/notifications/admin-bots";
 
 import { applyCreditPackPaymentFact, applyCreditPackRefundFact } from "./credit-pack-reducer";
 import {
@@ -21,6 +20,7 @@ import {
 	type NormalizedProviderPaymentEvent,
 } from "./lifecycle-normalization";
 import { applyProviderBillingFact } from "./lifecycle-reducer";
+import { observeCommittedPayment } from "./payment-observers";
 import { applyProviderRefundFact } from "./refund-reducer";
 import type { PaymentEventAttempt } from "./stripe/processor";
 
@@ -250,15 +250,13 @@ export async function processClaimedProviderPaymentEvent(
 							}
 						: null;
 			if (payment)
-				await notifyAdminPaymentSuccess({
-					paymentEventId: input.paymentEventId,
-					provider,
-					...payment,
-				}).catch(() =>
-					logger.warn(
-						{ paymentEventId: input.paymentEventId },
-						"Admin payment notification failed",
-					),
+				await observeCommittedPayment(
+					{
+						paymentEventId: input.paymentEventId,
+						provider,
+						...payment,
+					},
+					client,
 				);
 		}
 		return { outcome: committed.outcome, grantsCreated: committed.grantsCreated };

@@ -3,6 +3,7 @@ import type { RouterClient } from "@orpc/server";
 import { adminRouter } from "../modules/admin/router";
 import { ingestGrowthEvent } from "../modules/analytics/ingest";
 import { getAnalyticsPolicy } from "../modules/analytics/policy";
+import { syncPvuvConsent } from "../modules/analytics/procedures/sync-pvuv-consent";
 import { ingestAggregateTraffic } from "../modules/analytics/traffic";
 import { mediaRouter } from "../modules/media/router";
 import { notificationsRouter } from "../modules/notifications/router";
@@ -21,6 +22,7 @@ export const router = publicProcedure.router({
 	analytics: {
 		ingest: ingestGrowthEvent,
 		policy: getAnalyticsPolicy,
+		syncPvuvConsent,
 		traffic: ingestAggregateTraffic,
 	},
 	organizations: organizationsRouter,

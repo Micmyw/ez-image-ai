@@ -1,3 +1,4 @@
+import { setPvuvAnalyticsConsent } from "@repo/database";
 import {
 	collectFirstTouchAttribution,
 	parseCheckoutAttribution,
@@ -8,10 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const findUser = vi.hoisted(() => vi.fn());
 vi.mock("@repo/database/client", () => ({ db: { user: { findUnique: findUser } } }));
+vi.mock("@repo/database", () => ({ setPvuvAnalyticsConsent: vi.fn(async () => {}) }));
 import { captureCheckoutAttribution, checkoutTriggerInputSchema } from "./checkout-attribution";
 
 const origin = "https://ezimageai.com";
 const now = new Date("2026-10-08T12:00:00Z");
+function checkout(headers: Headers) {
+	return { headers, user: { id: "user-a" }, session: {} };
+}
 describe("bounded acquisition attribution", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -89,9 +94,8 @@ describe("bounded acquisition attribution", () => {
 		async (cookie) => {
 			expect(
 				await captureCheckoutAttribution(
-					new Headers({ cookie }),
+					checkout(new Headers({ cookie })),
 					{ triggerPath: "/create" },
-					"user-a",
 					now,
 				),
 			).toBeUndefined();
@@ -105,9 +109,8 @@ describe("bounded acquisition attribution", () => {
 		};
 		findUser.mockResolvedValue({ registrationAttribution: registration });
 		const result = await captureCheckoutAttribution(
-			new Headers({ cookie: "consent=true; consent_version=2" }),
+			checkout(new Headers({ cookie: "consent=true; consent_version=2" })),
 			{ triggerPath: `${origin}/video?token=secret#private` },
-			"user-a",
 			now,
 		);
 		expect(findUser).toHaveBeenCalledWith({
@@ -138,9 +141,8 @@ describe("bounded acquisition attribution", () => {
 			vi.stubEnv("ANALYTICS_OPT_OUT_COUNTRIES", "US");
 			expect(
 				await captureCheckoutAttribution(
-					new Headers(headers),
+					checkout(new Headers(headers)),
 					{ triggerPath: "/create" },
-					"user-a",
 					now,
 				),
 			).toBeUndefined();
@@ -156,13 +158,46 @@ describe("bounded acquisition attribution", () => {
 			"cf-ipcountry": "US",
 		});
 		expect(
-			await captureCheckoutAttribution(headers, { triggerPath: "/create" }, "user-a", now),
+			await captureCheckoutAttribution(checkout(headers), { triggerPath: "/create" }, now),
 		).toMatchObject({ triggerPath: "/create" });
 		findUser.mockClear();
 		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "");
 		expect(
-			await captureCheckoutAttribution(headers, { triggerPath: "/create" }, "user-a", now),
+			await captureCheckoutAttribution(checkout(headers), { triggerPath: "/create" }, now),
 		).toBeUndefined();
+		expect(findUser).not.toHaveBeenCalled();
+	});
+	it("captures payment permission from a same-origin customer checkout, including when attribution is absent", async () => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("PVUV_INGEST_TOKEN", "test-only-credential");
+		const until = now.getTime() + 86_400_000;
+		const customer = checkout(
+			new Headers({
+				origin,
+				cookie: `consent=true; consent_version=2; pvuv_consent_until=${until}`,
+			}),
+		);
+		await captureCheckoutAttribution(
+			{ ...customer, session: { impersonatedBy: "operator" } },
+			undefined,
+			now,
+		);
+		await captureCheckoutAttribution(
+			{ ...customer, user: { ...customer.user, role: "admin" } },
+			undefined,
+			now,
+		);
+		await captureCheckoutAttribution(
+			checkout(new Headers({ origin: "https://other.test" })),
+			undefined,
+			now,
+		);
+		expect(setPvuvAnalyticsConsent).not.toHaveBeenCalled();
+		await captureCheckoutAttribution(customer, undefined, now);
+		expect(setPvuvAnalyticsConsent).toHaveBeenCalledExactlyOnceWith("user-a", new Date(until));
+		customer.headers.set("cookie", "consent=false; consent_version=2");
+		await captureCheckoutAttribution(customer, undefined, now);
+		expect(setPvuvAnalyticsConsent).toHaveBeenLastCalledWith("user-a", null);
 		expect(findUser).not.toHaveBeenCalled();
 	});
 	it("preserves old frozen registration snapshots beyond cookie lifetime and old unknown data", () => {

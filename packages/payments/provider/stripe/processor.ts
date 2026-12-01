@@ -1,7 +1,7 @@
 import { claimPaymentEvent, failPaymentEvent, runSerializable, type Prisma } from "@repo/database";
 import { logger } from "@repo/logs";
-import { notifyAdminPaymentSuccess } from "@repo/notifications/admin-bots";
 
+import { observeCommittedPayment } from "../payment-observers";
 import type { StripeBillingSource } from "./billing-source";
 import { normalizeStripePaymentEvent } from "./event-normalizer";
 import { applyStripeBillingFact } from "./reducer";
@@ -165,14 +165,15 @@ export async function processClaimedStripePaymentEvent(
 			committed.paymentNewlyRecorded &&
 			normalized.fact?.kind === "PAID_INVOICE"
 		) {
-			await notifyAdminPaymentSuccess({
-				paymentEventId: input.paymentEventId,
-				provider: "stripe",
-				kind: "subscription",
-				providerPaymentId: normalized.fact.providerInvoicePaymentId,
-				providerSubscriptionId: normalized.fact.providerSubscriptionId,
-			}).catch(() =>
-				logger.warn({ paymentEventId: input.paymentEventId }, "Admin payment notification failed"),
+			await observeCommittedPayment(
+				{
+					paymentEventId: input.paymentEventId,
+					provider: "stripe",
+					kind: "subscription",
+					providerPaymentId: normalized.fact.providerInvoicePaymentId,
+					providerSubscriptionId: normalized.fact.providerSubscriptionId,
+				},
+				client,
 			);
 		}
 		return { outcome: committed.outcome, grantsCreated: committed.grantsCreated };

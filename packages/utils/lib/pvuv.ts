@@ -1,0 +1,21 @@
+import { analyticsCookieValue, resolveAnalyticsPolicy } from "./analytics-policy";
+
+export const PVUV_SITE = "rTVWLsSg";
+export const PVUV_ORIGIN = "https://ezimageai.com";
+
+export function pvuvVisitorId(cookie: string) {
+	const value = analyticsCookieValue(cookie, "_pv_id");
+	return value && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : undefined;
+}
+
+/** The server must be able to expire or withdraw permission even when a payment arrives without a browser. */
+export function pvuvConsentUntil(headers: Headers, now = Date.now()): Date | null {
+	if (!resolveAnalyticsPolicy(headers).analyticsAllowed) return null;
+	const cookie = headers.get("cookie") ?? "";
+	const explicit = analyticsCookieValue(cookie, "consent") === "true";
+	const deadline = Number(analyticsCookieValue(cookie, "pvuv_consent_until"));
+	const maximum = now + (explicit ? 30 : 1) * 86_400_000;
+	// Older consent cookies have no recorded expiry. Use the current visit for at most one day.
+	if (!Number.isSafeInteger(deadline) || !deadline) return new Date(now + 86_400_000);
+	return deadline > now ? new Date(Math.min(deadline, maximum)) : null;
+}

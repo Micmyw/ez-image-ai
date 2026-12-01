@@ -140,6 +140,7 @@ export const user = mysqlTable("user", {
 	lastActiveOrganizationId: text("lastActiveOrganizationId"),
 	isAnonymous: boolean("isAnonymous").default(false).notNull(),
 	registrationAttribution: json("registrationAttribution"),
+	pvuvAnalyticsUntil: timestamp("pvuvAnalyticsUntil", { fsp: 3 }),
 });
 
 export const session = mysqlTable(

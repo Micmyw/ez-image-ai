@@ -1,0 +1,231 @@
+import { analyticsPageLocation, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
+import { analyticsCookieValue } from "@repo/utils/lib/analytics-policy";
+import { hasGrowthAnalyticsConsent } from "@repo/utils/lib/growth-analytics-cookie";
+import { PVUV_ORIGIN, PVUV_SITE } from "@repo/utils/lib/pvuv";
+
+import { publicPageUpdates } from "../../../content/page-updates";
+import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
+
+const collector = "https://in.pvuv.ai";
+const ingest = collector + "/in";
+const pageEvents = new Set(["pageview", "page_pulse", "page_leave", "identify"]);
+const publicLandings = new Set<string>([
+	...publicPageUpdates.map((entry) => entry.path),
+	...Object.keys(PUBLIC_PAGE_LANGUAGES),
+]);
+const publicQueryKeys = new Set([
+	"lang",
+	"mode",
+	"model",
+	"utm_source",
+	"utm_medium",
+	"utm_campaign",
+	"utm_term",
+	"utm_content",
+	"gclid",
+	"fbclid",
+	"msclkid",
+]);
+type Browser = Window & { pvuv?: (command: string, value: string) => void };
+type State = {
+	allowed: boolean;
+	since: number;
+	userId?: string;
+	identified?: string;
+	loaded: boolean;
+	script?: HTMLScriptElement;
+};
+const documents = new WeakMap<Browser, State>();
+
+function publicPage(value: unknown) {
+	if (typeof value !== "string") return null;
+	try {
+		const url = new URL(value);
+		const path = url.pathname.replace(/\/$/, "") || "/";
+		if (
+			url.origin !== PVUV_ORIGIN ||
+			url.username ||
+			url.password ||
+			url.hash ||
+			(!publicLandings.has(path) && !publicAnalyticsPath(url))
+		)
+			return null;
+		for (const key of url.searchParams.keys()) if (!publicQueryKeys.has(key)) return null;
+		// Campaign sanitization also applies to newer landing pages outside the legacy GA4 list.
+		const clean = new URL(analyticsPageLocation(new URL("/" + url.search, PVUV_ORIGIN)));
+		clean.pathname = path;
+		return clean.href;
+	} catch {
+		return null;
+	}
+}
+
+function originOnly(value: unknown) {
+	if (typeof value !== "string") return undefined;
+	try {
+		const url = new URL(value);
+		return ["http:", "https:"].includes(url.protocol) ? url.origin + "/" : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function numbers(value: unknown) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	return Object.fromEntries(
+		Object.entries(value).filter(
+			([key, n]) => /^(?:x\d+|lcp|cls|inp|ttfb|fcp)$/.test(key) && Number.isFinite(n),
+		),
+	);
+}
+
+// f.js batches full URLs, click labels and error messages, including on SPA navigation.
+// Forward only public visits and numeric measurements. Server conversions have their own transport.
+function safeBody(browser: Browser, state: State, body: unknown) {
+	if (
+		!state.allowed ||
+		!hasGrowthAnalyticsConsent(browser.document.cookie) ||
+		!publicPage(browser.location.href) ||
+		typeof body !== "string"
+	)
+		return null;
+	try {
+		const parsed: unknown = JSON.parse(body);
+		const events = (Array.isArray(parsed) ? parsed : [parsed]).flatMap((event) => {
+			if (
+				!event ||
+				event.s !== PVUV_SITE ||
+				!pageEvents.has(event.e) ||
+				!Number.isFinite(event.ts) ||
+				event.ts < state.since
+			)
+				return [];
+			const url = publicPage(event.u);
+			if (!url || (event.e === "identify" && (!state.userId || event.uid !== state.userId)))
+				return [];
+			// Use the same campaign-value sanitizer as the site's GA4 integration for first touch.
+			const first = new URL("/", PVUV_ORIGIN);
+			for (const [key, field] of [
+				["s", "utm_source"],
+				["m", "utm_medium"],
+				["c", "utm_campaign"],
+			] as const)
+				if (typeof event.ft?.[key] === "string") first.searchParams.set(field, event.ft[key]);
+			const campaign = new URL(analyticsPageLocation(first)).searchParams;
+			const metrics = Object.fromEntries(
+				["sw", "sh", "hi", "hp", "cl", "d", "sd", "er", "rg", "dc"]
+					.filter((key) => Number.isFinite(event[key]))
+					.map((key) => [key, event[key]]),
+			);
+			return [
+				{
+					...metrics,
+					s: PVUV_SITE,
+					e: event.e,
+					u: url,
+					ts: event.ts,
+					r: originOnly(event.r),
+					vid: /^(?:cl-)?[a-f0-9-]{36}$/i.test(event.vid) ? event.vid : undefined,
+					sid: /^[a-f0-9-]{36}$/i.test(event.sid) ? event.sid : undefined,
+					uid: event.uid === state.userId ? state.userId : undefined,
+					lang: /^[a-z0-9-]{1,35}$/i.test(event.lang ?? "") ? event.lang : undefined,
+					x: numbers(event.x),
+					wv: numbers(event.wv),
+					ft: event.ft
+						? {
+								s: campaign.get("utm_source") ?? undefined,
+								m: campaign.get("utm_medium") ?? undefined,
+								c: campaign.get("utm_campaign") ?? undefined,
+								r: originOnly(event.ft.r),
+							}
+						: undefined,
+				},
+			];
+		});
+		return events.length ? JSON.stringify(events.length === 1 ? events[0] : events) : null;
+	} catch {
+		return null;
+	}
+}
+
+function guardCollector(browser: Browser, state: State) {
+	function collectorTarget(input: RequestInfo | URL) {
+		const raw = typeof input === "string" ? input : "url" in input ? input.url : input.href;
+		try {
+			const url = new URL(raw, browser.location.href);
+			return url.origin === collector ? url.href : null;
+		} catch {
+			return null;
+		}
+	}
+	const originalFetch = browser.fetch.bind(browser);
+	browser.fetch = (input, init) => {
+		const target = collectorTarget(input);
+		if (!target) return originalFetch(input, init);
+		const body = target === ingest && safeBody(browser, state, init?.body);
+		return body
+			? originalFetch(ingest, {
+					method: "POST",
+					headers: { "content-type": "text/plain" },
+					body,
+					keepalive: init?.keepalive,
+					credentials: "omit",
+					redirect: "error",
+					referrerPolicy: "no-referrer",
+				})
+			: Promise.resolve(new Response(null, { status: 204 }));
+	};
+	const sendBeacon = browser.navigator.sendBeacon?.bind(browser.navigator);
+	if (sendBeacon)
+		browser.navigator.sendBeacon = (url, data) => {
+			const target = collectorTarget(url);
+			if (!target) return sendBeacon(url, data);
+			const body = target === ingest && safeBody(browser, state, data);
+			return body ? sendBeacon(ingest, body) : true;
+		};
+}
+
+export function updatePvuvBrowser(browser: Browser, allowed: boolean, userId?: string) {
+	if (browser.location.origin !== PVUV_ORIGIN) return;
+	let state = documents.get(browser);
+	if (!state) {
+		state = { allowed: false, since: 0, loaded: false };
+		documents.set(browser, state);
+	}
+	const permitted = allowed && hasGrowthAnalyticsConsent(browser.document.cookie);
+	if (!state.allowed && permitted) state.since = Date.now();
+	state.allowed = permitted;
+	state.userId = userId && /^[a-zA-Z0-9_-]{1,128}$/.test(userId) ? userId : undefined;
+	if (!permitted) {
+		state.identified = undefined;
+		if (state.loaded) browser.pvuv?.("consent", "denied");
+		return;
+	}
+	if (!publicPage(browser.location.href)) return;
+	if (!state.script) {
+		guardCollector(browser, state);
+		const script = browser.document.createElement("script");
+		state.script = script;
+		script.async = true;
+		script.fetchPriority = "low";
+		script.src = "https://www.pvuv.ai/f.js";
+		script.dataset.site = PVUV_SITE;
+		script.dataset.api = collector;
+		script.dataset.spa = "true";
+		script.dataset.sensors = "off";
+		script.dataset.downloads = "off";
+		script.dataset.exitIntent = "off";
+		script.dataset.exclude = "/admin,/admin/*,/auth/*,/api/*,/settings/*,/edits/*,/*/settings/*";
+		const current = state;
+		script.onload = () => {
+			current.loaded = true;
+			updatePvuvBrowser(browser, current.allowed, current.userId);
+		};
+		browser.document.head.appendChild(script);
+	}
+	if (!state.loaded) return;
+	if (analyticsCookieValue(browser.document.cookie, "consent") === "true")
+		browser.pvuv?.("consent", "granted");
+	if (state.userId && state.identified !== state.userId) browser.pvuv?.("identify", state.userId);
+	state.identified = state.userId;
+}

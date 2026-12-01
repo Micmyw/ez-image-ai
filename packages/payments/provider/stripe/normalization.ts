@@ -43,6 +43,7 @@ export interface StripeInvoicePaymentFact {
 
 export interface StripePaidInvoiceFact {
 	kind: "PAID_INVOICE";
+	reconciledLivePaidAt?: Date;
 	billingReason: "SUBSCRIPTION_CREATE" | "SUBSCRIPTION_CYCLE";
 	providerInvoiceId: string;
 	providerSubscriptionId: string;
@@ -185,8 +186,16 @@ export function normalizeStripeInvoice(
 	const amountPaid = nonnegativeBigInt(invoice.amount_paid, "invoice.amount_paid");
 	if (payment.amountPaid !== amountPaid) throw new Error("STRIPE_INVOICE_PAYMENT_AMOUNT_MISMATCH");
 
+	const paidAt = invoice.status_transitions?.paid_at;
 	return {
 		kind: "PAID_INVOICE",
+		...(context.origin === "RECONCILIATION" &&
+		invoice.livemode === true &&
+		typeof paidAt === "number" &&
+		Number.isSafeInteger(paidAt) &&
+		paidAt > 0
+			? { reconciledLivePaidAt: new Date(paidAt * 1000) }
+			: {}),
 		billingReason,
 		providerInvoiceId: requiredId(invoice.id, "invoice.id"),
 		providerSubscriptionId,

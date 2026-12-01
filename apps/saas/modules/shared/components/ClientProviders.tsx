@@ -2,7 +2,7 @@
 
 import { ProgressProvider } from "@bprogress/next/app";
 import { UpgradeProvider } from "@payments/components/UpgradeProvider";
-import type { PropsWithChildren } from "react";
+import { Suspense, type PropsWithChildren } from "react";
 
 import { ConversionTracking } from "./ConversionTracking";
 import { PurchaseAttribution } from "./PurchaseAttribution";
@@ -17,7 +17,9 @@ export function ClientProviders({ children }: PropsWithChildren) {
 			delay={250}
 		>
 			<PurchaseAttribution />
-			<ConversionTracking />
+			<Suspense fallback={null}>
+				<ConversionTracking />
+			</Suspense>
 			<AggregateTrafficTracking />
 			<UpgradeProvider>{children}</UpgradeProvider>
 		</ProgressProvider>

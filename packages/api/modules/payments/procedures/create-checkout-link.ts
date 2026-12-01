@@ -56,7 +56,8 @@ export const createCheckoutLink = protectedProcedure
 	})
 	.input(checkoutInputSchema)
 	.output(z.object({ checkoutLink: z.url(), checkoutIntentId: z.string().min(1) }))
-	.handler(async ({ input, context: { session, user, headers } }) => {
+	.handler(async ({ input, context }) => {
+		const { session, user } = context;
 		assertNewBillingEnabled();
 		await assertBillingEnvironmentReady();
 		const { provider, planId, interval, idempotencyKey } = input;
@@ -126,7 +127,7 @@ export const createCheckoutLink = protectedProcedure
 						interval,
 						idempotencyKey,
 						checkoutRecovery: newSubscriptionCheckoutRecovery(provider),
-						attribution: await captureCheckoutAttribution(headers, input.attribution, user.id),
+						attribution: await captureCheckoutAttribution(context, input.attribution),
 					},
 					db,
 				);

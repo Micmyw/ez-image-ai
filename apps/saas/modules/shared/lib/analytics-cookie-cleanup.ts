@@ -3,7 +3,15 @@ export function clearVendorAnalyticsCookies(browser: Window) {
 	const names = browser.document.cookie
 		.split(";")
 		.map((part) => part.trim().split("=")[0]!)
-		.filter((name) => /^_ga(?:_|$)/.test(name) || ["_clck", "_clsk"].includes(name));
+		.filter(
+			(name) =>
+				/^_ga(?:_|$)|^_pv_(?:id|sid|ft|uid|c|v|t)$/.test(name) || ["_clck", "_clsk"].includes(name),
+		);
+	try {
+		browser.localStorage.removeItem("_pv_id");
+	} catch {
+		/* Storage may be unavailable. */
+	}
 	const labels = browser.location.hostname.split(".");
 	for (const name of names) {
 		const expired = `${name}=; Path=/; Max-Age=0; SameSite=Lax`;

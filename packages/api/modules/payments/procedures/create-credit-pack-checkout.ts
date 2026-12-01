@@ -55,7 +55,8 @@ export const createCreditPackCheckout = protectedProcedure
 	})
 	.input(creditPackCheckoutInputSchema)
 	.output(z.object({ checkoutLink: z.url(), intentId: z.string().min(1) }))
-	.handler(async ({ input, context: { session, user, headers } }) => {
+	.handler(async ({ input, context }) => {
+		const { session, user } = context;
 		assertNewBillingEnabled();
 		await assertBillingEnvironmentReady();
 		const { provider, packKey, idempotencyKey } = input;
@@ -117,7 +118,7 @@ export const createCreditPackCheckout = protectedProcedure
 						interval: "one-time",
 						idempotencyKey,
 						now,
-						attribution: await captureCheckoutAttribution(headers, input.attribution, user.id, now),
+						attribution: await captureCheckoutAttribution(context, input.attribution, now),
 						creditPackSnapshot: {
 							catalogVersion: snapshot.catalogVersion,
 							pricingVersion: snapshot.pricingVersion,

@@ -52,6 +52,21 @@ export async function setUserRegistrationAttributionOnce(
 	return changed.length === 1;
 }
 
+export async function setPvuvAnalyticsConsent(userId: string, until: Date | null) {
+	await db
+		.update(user)
+		.set({ pvuvAnalyticsUntil: until })
+		.where(and(eq(user.id, userId), eq(user.isAnonymous, false)));
+}
+
+export async function hasPvuvAnalyticsConsent(userId: string, now = new Date()) {
+	return !!(await db.query.user.findFirst({
+		columns: { id: true },
+		where: (table, { and, eq, gt }) =>
+			and(eq(table.id, userId), eq(table.isAnonymous, false), gt(table.pvuvAnalyticsUntil, now)),
+	}));
+}
+
 export async function getUserByEmail(email: string) {
 	return await db.query.user.findFirst({
 		where: (user, { eq }) => eq(user.email, email),
@@ -128,6 +143,10 @@ export async function createUserAccount({
 }
 
 export async function updateUser(updatedUser: z.infer<typeof UserUpdateSchema>) {
-	const { registrationAttribution: _registrationAttribution, ...mutableUser } = updatedUser;
+	const {
+		registrationAttribution: _registrationAttribution,
+		pvuvAnalyticsUntil: _pvuv,
+		...mutableUser
+	} = updatedUser;
 	return db.update(user).set(mutableUser).where(eq(user.id, updatedUser.id));
 }

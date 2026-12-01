@@ -70,6 +70,24 @@ export async function getUserById(id: string) {
 	});
 }
 
+export async function setPvuvAnalyticsConsent(userId: string, until: Date | null) {
+	await db.user.updateMany({
+		where: { id: userId, isAnonymous: false },
+		data: { pvuvAnalyticsUntil: until },
+	});
+}
+
+export async function hasPvuvAnalyticsConsent(
+	userId: string,
+	now = new Date(),
+	client: Prisma.TransactionClient = db,
+) {
+	return !!(await client.user.findFirst({
+		where: { id: userId, isAnonymous: false, pvuvAnalyticsUntil: { gt: now } },
+		select: { id: true },
+	}));
+}
+
 /** Persist only a server-sanitized registration snapshot; later visits cannot replace it. */
 export async function setUserRegistrationAttributionOnce(
 	userId: string,
@@ -154,7 +172,11 @@ export async function createUserAccount({
 
 export async function updateUser(user: Partial<z.infer<typeof UserSchema>> & { id: string }) {
 	// Profile/admin updates cannot replace the write-once acquisition snapshot.
-	const { registrationAttribution: _registrationAttribution, ...mutableUser } = user;
+	const {
+		registrationAttribution: _registrationAttribution,
+		pvuvAnalyticsUntil: _pvuv,
+		...mutableUser
+	} = user;
 	return await db.user.update({
 		where: {
 			id: user.id,

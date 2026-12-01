@@ -17,11 +17,12 @@ describe("attribution write protection in generic edits", () => {
 		mockDb.purchase.findUnique.mockResolvedValue({ id: "purchase-1" });
 	});
 
-	it("allows a profile edit while dropping a supplied registration overwrite", async () => {
+	it("allows a profile edit while dropping changes to registration attribution and payment analytics permission", async () => {
 		await updateUser({
 			id: "user-1",
 			name: "Updated Name",
 			registrationAttribution: { landingPath: "/pricing" },
+			pvuvAnalyticsUntil: new Date("2030-01-01T00:00:00Z"),
 		});
 		expect(mockDb.user.update).toHaveBeenCalledExactlyOnceWith({
 			where: { id: "user-1" },

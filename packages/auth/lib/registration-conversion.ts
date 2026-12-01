@@ -5,6 +5,8 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "@repo/utils/lib/growth-analytics-cookie";
+import { pvuvVisitorId } from "@repo/utils/lib/pvuv";
+import { reportPvuvEvent } from "@repo/utils/lib/pvuv-server";
 
 import { isAnonymousUser, type BetterAuthUserBoundary } from "./anonymous-boundary";
 import {
@@ -15,7 +17,7 @@ import {
 
 /** Called only from Better Auth's server user-create hook, never from browser analytics input. */
 export async function persistRegistrationConversion(
-	user: BetterAuthUserBoundary & { role?: string | null },
+	user: BetterAuthUserBoundary & { role?: string | null; createdAt?: Date },
 	context: RegistrationRequestContext | null | undefined,
 	dependencies: {
 		origin: string;
@@ -31,14 +33,18 @@ export async function persistRegistrationConversion(
 		return false;
 	const headers = context?.headers ?? context?.request?.headers;
 	const cookie = headers?.get("cookie") ?? "";
+	if (!headers || !resolveAnalyticsPolicy(headers).analyticsAllowed) return false;
+	if (user.role !== "admin") {
+		await reportPvuvEvent({
+			name: "signup",
+			userId: user.id,
+			key: `signup:${user.id}`,
+			visitorId: pvuvVisitorId(cookie),
+			timestamp: (user.createdAt ?? dependencies.now ?? new Date()).getTime(),
+		});
+	}
 	const sessionHash = readGrowthAnalyticsSessionHash(cookie);
-	if (
-		!headers ||
-		!resolveAnalyticsPolicy(headers).analyticsAllowed ||
-		!hasGrowthAnalyticsConsent(cookie) ||
-		!sessionHash
-	)
-		return false;
+	if (!hasGrowthAnalyticsConsent(cookie) || !sessionHash) return false;
 	const attribution = getRegistrationAttributionSnapshot(
 		context,
 		dependencies.origin,

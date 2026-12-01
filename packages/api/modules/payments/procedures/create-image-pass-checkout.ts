@@ -55,7 +55,8 @@ export const createImagePassCheckout = protectedProcedure
 	})
 	.input(imagePassCheckoutInputSchema)
 	.output(z.object({ checkoutLink: z.url(), intentId: z.string().min(1) }))
-	.handler(async ({ input, context: { session, user, headers } }) => {
+	.handler(async ({ input, context }) => {
+		const { session, user } = context;
 		assertNewBillingEnabled();
 		await assertBillingEnvironmentReady();
 		const { provider, idempotencyKey } = input;
@@ -112,7 +113,7 @@ export const createImagePassCheckout = protectedProcedure
 						interval: "one-time",
 						idempotencyKey,
 						now,
-						attribution: await captureCheckoutAttribution(headers, input.attribution, user.id, now),
+						attribution: await captureCheckoutAttribution(context, input.attribution, now),
 						imagePassOfferSnapshot: getImagePassOfferSnapshot(),
 					},
 					db,

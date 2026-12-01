@@ -17,6 +17,14 @@ Explicit acceptance writes `consent=true` and `consent_version=2` for up to 30 d
 
 A nonmodal banner appears only where a choice is required. The global Privacy settings control reopens choices on public and account pages. Declining removes optional attribution/browser state, cancels pending events, denies vendor consent and stops Clarity including cookieless replay. Essential product storage remains available.
 
+## PVUV
+
+The EzPic PVUV site has public ID `rTVWLsSg`. On the canonical website its tracker loads after analytics permission. It measures public pageviews, engagement and Web Vitals and identifies signed-in customers by opaque account ID. The browser filters both SDK transports, including beacon delivery on page exit. Only public page events, sanitized campaign values, referring origins and numeric measurements are forwarded.
+
+Better Auth reports `signup` from the committed user creation hook. A valid first-party `_pv_id` can link the signup to a visit. The Stripe, PayPal and Waffo settlement processors report `purchase` from a verified live payment, including eligible renewals, credit packs and Image Pass. When Stripe reconciliation records a live invoice first, it uses the same payment ID as the webhook. The payment read resolves the buyer and the actual currency and amount independently of the admin bot settings. A SHA-256 event ID identifies each creation or payment across duplicate callbacks and delivery retries. PVUV sums USD revenue. These events are best effort, with one bounded retry for an interrupted or transient delivery.
+
+Apply `20261201010000_pvuv_analytics_consent` before updating the site and jobs readers. Set the site-scoped, ingest-only `PVUV_INGEST_TOKEN` in the private runtime configuration for both the website and the payment jobs. To verify the credential, submit `{"events":[]}` to the site's events endpoint. A valid key returns HTTP 200 with zero accepted events. The canonical site origin enables reporting in production. Local development and sandbox payments do not feed the live reports. A signed-in choice or checkout updates the account permission used by asynchronous payments. It expires with the recorded choice, with a one-day fallback for an older consent cookie.
+
 ## GA4 and Clarity
 
 Set the public collection IDs `NEXT_PUBLIC_GOOGLE_ANALYTICS_ID` and `NEXT_PUBLIC_CLARITY_PROJECT_ID` before building. No management keys belong in public variables. Use the existing Cloudflare prepare/build workflow; build or secret preparation is not deployment. `ANALYTICS_OPT_OUT_COUNTRIES` is a runtime server setting.
