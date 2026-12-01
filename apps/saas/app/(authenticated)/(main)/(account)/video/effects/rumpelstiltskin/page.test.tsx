@@ -46,6 +46,7 @@ describe("authenticated Rumpelstiltskin page", () => {
 		expect(page.props.messages).toEqual({
 			videoEffects: en.videoEffects,
 			videoV1: { output: en.videoV1.output },
+			media: { status: { queueWait: en.media.status.queueWait } },
 		});
 		expect(page.props.children.props.initialJobId).toBe("owned-test");
 		expect(page.props.children.props.readOnly).toBe(true);
