@@ -1,0 +1,57 @@
+name: Refresh private growth reports
+
+on:
+  schedule:
+    - cron: "37 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ezpic-private-growth-reports
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.repository == 'Micmyw/ez-image-ai' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: ezpic-growth-reports
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify collection contract
+        run: |
+          node --test tooling/growth-reports/collect.test.mjs
+          node tooling/growth-reports/collect.mjs --verify-private
+      - name: Open the private report store
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Micmyw/ez-image-ai-growth-data
+          ref: main
+          path: private-reports
+          ssh-key: ${{ secrets.EZPIC_REPORTS_SSH_KEY }}
+          show-progress: false
+      - name: Read aggregate reports
+        env:
+          EZPIC_PVUV_READ_TOKEN: ${{ secrets.EZPIC_PVUV_READ_TOKEN }}
+          EZPIC_PVUV_FUNNEL_ID: ${{ vars.EZPIC_PVUV_FUNNEL_ID }}
+          EZPIC_GSC_READER: ${{ secrets.EZPIC_GSC_READER }}
+          EZPIC_BING_READER: ${{ secrets.EZPIC_BING_READER }}
+        run: node tooling/growth-reports/collect.mjs private-reports/reports
+      - name: Save private reports and collection status
+        working-directory: private-reports
+        run: |
+          set -eu
+          node ../tooling/growth-reports/collect.mjs --verify-private
+          git config user.name 'EzPic report collector'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- reports/
+          if ! git diff --cached --quiet; then
+            git commit --quiet -m 'Refresh aggregate report receipts'
+            git push --quiet origin HEAD:main
+          fi
+      - name: Check source availability
+        run: node tooling/growth-reports/collect.mjs --check private-reports/reports/status.json

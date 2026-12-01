@@ -1,0 +1,386 @@
+import { sign } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+import { pacificDate, shiftDate } from "../gsc/src/config.mjs";
+
+const origin = "https://ezimageai.com";
+const domain = "ezimageai.com";
+const site = "rTVWLsSg";
+const property = "sc-domain:ezimageai.com";
+const clean = [{ dim: "verdict", op: "is", value: "clean" }];
+
+function check(condition) {
+	if (!condition) throw new Error("Invalid source response");
+}
+
+function number(value) {
+	check(Number.isFinite(value) && value >= 0);
+	return value;
+}
+
+async function request(url, options = {}) {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		try {
+			const res = await fetch(url, {
+				...options,
+				redirect: "error",
+				signal: AbortSignal.timeout(25000),
+			});
+			if (res.ok) return res;
+			await res.body?.cancel();
+			if (res.status !== 429 && res.status < 500) break;
+		} catch {
+			// A failed read can be repeated. Provider bodies, URLs and request headers stay out of logs.
+		}
+		if (attempt < 2) await delay(1000 * (attempt + 1));
+	}
+	throw new Error("Source unavailable");
+}
+
+async function publishedPages() {
+	const xml = await (await request(origin + "/sitemap.xml")).text();
+	const pages = new Set();
+	for (const match of xml.matchAll(/<loc>\s*([^<]+)\s*<\/loc>/g)) {
+		const url = new URL(match[1].replaceAll("&amp;", "&"));
+		if (url.origin === origin) pages.add(url.pathname + url.search);
+	}
+	check(pages.has("/"));
+	return pages;
+}
+
+export function publicPage(value, pages) {
+	if (typeof value !== "string" || !value) return null;
+	try {
+		const url = new URL(value, origin);
+		if (url.origin !== origin || url.username || url.password) return null;
+		const lang = url.searchParams.get("lang");
+		const canonical = url.pathname + (["de", "es", "fr"].includes(lang) ? "?lang=" + lang : "");
+		return pages.has(canonical) ? canonical : null;
+	} catch {
+		return null;
+	}
+}
+
+function safeQuery(value) {
+	return (
+		typeof value === "string" &&
+		value.length > 0 &&
+		value.length <= 150 &&
+		!/@|https?:|www\.|[\p{Cc}]|\d[\s().-]*(?:\d[\s().-]*){7}|[\w-]{36,}/iu.test(value)
+	);
+}
+
+export async function pvuvSnapshot(call, today, funnelId, pages) {
+	const { sites } = await call("list_sites", {});
+	check(
+		sites?.length === 1 &&
+			sites[0].site_id === site &&
+			sites[0].domains.includes(domain) &&
+			sites[0].timezone === "UTC" &&
+			funnelId,
+	);
+	const start = shiftDate(today, -6);
+	const period = start + ".." + today;
+	const [overview, daily, entries, funnel] = await Promise.all([
+		call("get_overview", { period: today + ".." + today }),
+		call("get_timeseries", { period, metric: "pv", interval: "day", filters: clean }),
+		call("get_breakdown", { period, dimension: "entry_page", limit: 100, filters: clean }),
+		call("get_funnel", { period, funnel_id: funnelId, traffic: "clean" }),
+	]);
+	check(overview.period?.start === today && overview.period?.end === today);
+	check(daily.metric === "pv" && daily.interval === "day" && daily.points?.length === 7);
+	check(entries.dim === "entry_page" && Array.isArray(entries.rows));
+	check(
+		funnel.options?.mode === "ordered" &&
+			funnel.options?.window_days === 7 &&
+			funnel.options?.traffic === "clean" &&
+			funnel.steps?.length === 2 &&
+			funnel.steps.every((s, i) => s.type === "event" && s.value === ["signup", "purchase"][i]),
+	);
+	return {
+		site,
+		domain,
+		timezone: "UTC",
+		period: { start, end: today },
+		partialDay: today,
+		today: Object.fromEntries(
+			["pv", "uv_clean", "clean_count", "suspect_count", "bot_count", "crawler_count"].map((k) => [
+				k,
+				number(overview[k]),
+			]),
+		),
+		dailyCleanPageviews: daily.points.map((p, i) => {
+			check(p.from === shiftDate(start, i) && p.to === p.from && typeof p.status === "string");
+			return { date: p.from, status: p.status, pageviews: number(p.value) };
+		}),
+		topPublishedEntryPages: entries.rows.flatMap((r) => {
+			const path = publicPage(r.key, pages);
+			return path ? [{ path, cleanPageviews: number(r.pv_clean), visitors: number(r.uv) }] : [];
+		}),
+		funnel: {
+			id: funnelId,
+			mode: "ordered",
+			conversionDays: 7,
+			traffic: "clean",
+			steps: funnel.steps.map((r) => ({ event: r.value, visitors: number(r.visitors) })),
+		},
+	};
+}
+
+function mcp(token) {
+	return async (name, args) => {
+		const res = await request("https://api.pvuv.ai/mcp", {
+			method: "POST",
+			headers: {
+				Authorization: "Bearer " + token,
+				"Content-Type": "application/json",
+				Accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: { name, arguments: args },
+			}),
+		});
+		const envelope = await res.json();
+		check(
+			!envelope.error &&
+				!envelope.result?.isError &&
+				envelope.result?.content?.[0]?.type === "text",
+		);
+		return JSON.parse(envelope.result.content[0].text);
+	};
+}
+
+async function googleSnapshot(secret, today, pages) {
+	const account = JSON.parse(secret);
+	check(
+		account.type === "service_account" &&
+			account.client_email?.endsWith(".iam.gserviceaccount.com"),
+	);
+	const iat = Math.floor(Date.now() / 1000);
+	const tokenUrl = "https://oauth2.googleapis.com/token";
+	const encode = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+	const claim =
+		encode({ alg: "RS256", typ: "JWT" }) +
+		"." +
+		encode({
+			iss: account.client_email,
+			scope: "https://www.googleapis.com/auth/webmasters.readonly",
+			aud: tokenUrl,
+			iat,
+			exp: iat + 600,
+		});
+	const assertion =
+		claim + "." + sign("RSA-SHA256", Buffer.from(claim), account.private_key).toString("base64url");
+	const auth = await (
+		await request(tokenUrl, {
+			method: "POST",
+			body: new URLSearchParams({
+				grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+				assertion,
+			}),
+		})
+	).json();
+	check(typeof auth.access_token === "string" && auth.access_token.length > 0);
+	const headers = {
+		Authorization: "Bearer " + auth.access_token,
+		"Content-Type": "application/json",
+	};
+	const api = "https://www.googleapis.com/webmasters/v3/sites";
+	const sites = await (await request(api, { headers })).json();
+	const granted = sites.siteEntry?.filter((r) => r.permissionLevel !== "siteUnverifiedUser");
+	check(
+		granted?.length === 1 &&
+			granted[0].siteUrl === property &&
+			granted[0].permissionLevel === "siteRestrictedUser",
+	);
+	const end = shiftDate(today, -1);
+	const query = async (dimensions, startDate, endDate) => {
+		const data = await (
+			await request(api + "/" + encodeURIComponent(property) + "/searchAnalytics/query", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({
+					type: "web",
+					dataState: "final",
+					dimensions,
+					startDate,
+					endDate,
+					rowLimit: 1000,
+				}),
+			})
+		).json();
+		check(
+			Array.isArray(data.rows) ||
+				(data.rows === undefined && typeof data.responseAggregationType === "string"),
+		);
+		return data.rows ?? [];
+	};
+	const daily = await query(["date"], shiftDate(end, -34), end);
+	check(daily.length > 0);
+	const dates = daily.map((r) => r.keys[0]).sort();
+	const lastReportedDate = dates.at(-1);
+	const start = shiftDate(lastReportedDate, -27);
+	const rows = await query(["query", "page"], start, lastReportedDate);
+	return {
+		property,
+		timezone: "America/Los_Angeles",
+		type: "web",
+		dataState: "final",
+		period: { start, end: lastReportedDate },
+		lastReportedDate,
+		rowLimitReached: rows.length === 1000,
+		daily: daily
+			.filter((r) => r.keys[0] >= start)
+			.map((r) => ({
+				date: r.keys[0],
+				impressions: number(r.impressions),
+				clicks: number(r.clicks),
+			})),
+		queryPages: rows.flatMap((r) => {
+			const path = publicPage(r.keys[1], pages);
+			return path && safeQuery(r.keys[0])
+				? [
+						{
+							query: r.keys[0],
+							path,
+							impressions: number(r.impressions),
+							clicks: number(r.clicks),
+							position: number(r.position),
+						},
+					]
+				: [];
+		}),
+	};
+}
+
+async function bingSnapshot(key) {
+	const siteUrl = origin + "/";
+	const get = async (method, scoped = true) => {
+		const url = new URL("https://ssl.bing.com/webmaster/api.svc/json/" + method);
+		url.searchParams.set("apikey", key);
+		if (scoped) url.searchParams.set("siteUrl", siteUrl);
+		const data = await (await request(url)).json();
+		check(Array.isArray(data.d));
+		return data.d;
+	};
+	const sites = await get("GetUserSites", false);
+	check(
+		sites.length === 1 && new URL(sites[0].Url).href === siteUrl && sites[0].IsVerified === true,
+	);
+	const [traffic, queries] = await Promise.all([
+		get("GetRankAndTrafficStats"),
+		get("GetQueryStats"),
+	]);
+	const dateOf = (v) => {
+		const match = /^\/Date\((\d+)(?:[+-]\d{4})?\)\/$/.exec(v);
+		check(match);
+		return new Date(Number(match[1])).toISOString().slice(0, 10);
+	};
+	check(traffic.length > 0);
+	const daily = traffic
+		.map((r) => ({
+			date: dateOf(r.Date),
+			impressions: number(r.Impressions),
+			clicks: number(r.Clicks),
+		}))
+		.sort((a, b) => a.date.localeCompare(b.date));
+	const lastReportedDate = daily.at(-1).date;
+	const start = shiftDate(lastReportedDate, -27);
+	return {
+		siteUrl,
+		source: "Bing Webmaster API",
+		lastReportedDate,
+		traffic: daily.filter((r) => r.date >= start),
+		queryRows: queries
+			.filter((r) => safeQuery(r.Query))
+			.map((r) => ({
+				date: dateOf(r.Date),
+				query: r.Query,
+				impressions: number(r.Impressions),
+				clicks: number(r.Clicks),
+			}))
+			.filter((r) => r.date >= start),
+	};
+}
+
+async function save(path, data) {
+	await writeFile(path + ".tmp", JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+	await rename(path + ".tmp", path);
+}
+
+export async function refresh(dir, readers, now = new Date().toISOString()) {
+	await mkdir(dir, { recursive: true });
+	const statusPath = join(dir, "status.json");
+	let previous = {};
+	try {
+		previous = JSON.parse(await readFile(statusPath, "utf8")).sources;
+	} catch (err) {
+		if (err.code !== "ENOENT") throw err;
+	}
+	const sources = {};
+	for (const [name, reader] of Object.entries(readers)) {
+		const lastSuccess = previous[name]?.lastSuccess ?? null;
+		if (!reader) {
+			sources[name] = { status: "awaiting_authorization", lastSuccess };
+			continue;
+		}
+		let snapshot;
+		try {
+			snapshot = await reader();
+		} catch {
+			sources[name] = { status: "unavailable", lastSuccess };
+			continue;
+		}
+		await save(join(dir, name + ".json"), { fetchedAt: now, ...snapshot });
+		sources[name] = { status: "ok", lastSuccess: now };
+	}
+	await save(statusPath, { checkedAt: now, runId: process.env.GITHUB_RUN_ID ?? null, sources });
+	return sources;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+	try {
+		if (process.argv[2] === "--verify-private") {
+			const response = await fetch("https://api.github.com/repos/Micmyw/ez-image-ai-growth-data", {
+				redirect: "error",
+				signal: AbortSignal.timeout(15000),
+			});
+			check(response.status === 404);
+		} else if (process.argv[2] === "--check") {
+			const { sources } = JSON.parse(await readFile(process.argv[3], "utf8"));
+			const states = Object.values(sources).map((r) => r.status);
+			check(states.includes("ok") && !states.includes("unavailable"));
+		} else {
+			const env = process.env;
+			const today = new Date();
+			let published;
+			const pages = () => (published ??= publishedPages());
+			await refresh(process.argv[2], {
+				pvuv:
+					env.EZPIC_PVUV_READ_TOKEN &&
+					(() =>
+						pages().then((p) =>
+							pvuvSnapshot(
+								mcp(env.EZPIC_PVUV_READ_TOKEN),
+								today.toISOString().slice(0, 10),
+								env.EZPIC_PVUV_FUNNEL_ID,
+								p,
+							),
+						)),
+				gsc:
+					env.EZPIC_GSC_READER &&
+					(() => pages().then((p) => googleSnapshot(env.EZPIC_GSC_READER, pacificDate(today), p))),
+				bing: env.EZPIC_BING_READER && (() => bingSnapshot(env.EZPIC_BING_READER)),
+			});
+		}
+	} catch {
+		console.error("Collection check failed. Inspect the private report store.");
+		process.exitCode = 1;
+	}
+}
