@@ -110,10 +110,10 @@ export function CheckoutReturnContent({
 			? status === "PAST_DUE"
 				? "pastDue"
 				: "completed"
-			: canceled
-				? "canceled"
-				: confirmed && status === "REVIEW"
-					? "review"
+			: confirmed && status === "REVIEW"
+				? "review"
+				: canceled
+					? "canceled"
 					: confirmed && (status === "CANCELED" || status === "EXPIRED")
 						? "notCompleted"
 						: failed

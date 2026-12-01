@@ -182,9 +182,9 @@ describe("subscription checkout return intent", () => {
 		expect(texts(element)).toContain(status === "REVIEW" ? "review" : "notCompleted");
 		expect(texts(element)).not.toContain("completed");
 	});
-	it("offers human support instead of a new payment while a checkout is in review", async () => {
+	it.each([false, true])("offers human support in review with canceled=%s", async (canceled) => {
 		state.status = "REVIEW";
-		const element = render({ approved: true });
+		const element = render({ approved: true, canceled });
 		await flush();
 		const support = find(element, "subscription-contact-support");
 		expect(support.props).toMatchObject({ href: "/contact" });
