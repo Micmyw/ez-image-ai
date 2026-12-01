@@ -28,6 +28,7 @@ export function RegisteredWorkspaceProviders({
 	creditPackCheckoutReturnMessages,
 	settingsMessages,
 	supportMessages,
+	organizationMessages,
 }: PropsWithChildren<{
 	imagePassMessages: AbstractIntlMessages;
 	mediaMessages: AbstractIntlMessages;
@@ -35,6 +36,7 @@ export function RegisteredWorkspaceProviders({
 	creditPackCheckoutReturnMessages: AbstractIntlMessages;
 	settingsMessages: AbstractIntlMessages;
 	supportMessages: AbstractIntlMessages;
+	organizationMessages: AbstractIntlMessages;
 }>) {
 	const messages = useMessages();
 	const locale = useLocale();
@@ -49,6 +51,7 @@ export function RegisteredWorkspaceProviders({
 				creditPackCheckoutReturn: creditPackCheckoutReturnMessages,
 				settings: settingsMessages,
 				support: supportMessages,
+				organizations: organizationMessages,
 			}}
 		>
 			<SessionProvider>

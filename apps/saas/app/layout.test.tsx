@@ -220,6 +220,10 @@ describe("SaaS root layout", () => {
 			expect(clientMessages).not.toHaveProperty("publicContent");
 			expect(clientMessages).not.toHaveProperty("videoV1");
 			expect(clientMessages).not.toHaveProperty("videoTemplates");
+			expect(clientMessages.organizations).toEqual({
+				invitationAlert: fullMessages.organizations.invitationAlert,
+				organizationSelect: fullMessages.organizations.organizationSelect,
+			});
 			for (const namespace of ["blog", "changelog", "contact", "newsletter"] as const) {
 				expect(clientMessages).not.toHaveProperty(namespace);
 			}
@@ -359,6 +363,7 @@ describe("SaaS root layout", () => {
 						"home",
 						"videoV1",
 						"videoTemplates",
+						"organizations",
 						"imageToImage",
 						"videoEffects",
 						"imagePass",
