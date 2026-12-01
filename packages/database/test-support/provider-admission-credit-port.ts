@@ -64,6 +64,7 @@ export class CreditAdmissionPostgresFixture {
 				"spendableCredits" bigint NOT NULL DEFAULT 0 CHECK ("spendableCredits">=0),
 				"reservedCredits" bigint NOT NULL DEFAULT 0 CHECK ("reservedCredits">=0),
 				"creditDebt" bigint NOT NULL DEFAULT 0 CHECK ("creditDebt">=0), version integer NOT NULL DEFAULT 0,
+				"freeGenerationCount" integer NOT NULL DEFAULT 0,
 				UNIQUE ("ownerType", "ownerId")
 			);
 			CREATE TABLE ${this.table("credit_lot")} (
@@ -92,7 +93,8 @@ export class CreditAdmissionPostgresFixture {
 				"creditsReserved" bigint NOT NULL, "inputSnapshot" jsonb NOT NULL, "pricingSnapshot" jsonb NOT NULL,
 				"editSessionId" text, "parentJobId" text, status text NOT NULL DEFAULT 'RESERVED',
 				version integer NOT NULL DEFAULT 0, "executionEngine" text NOT NULL DEFAULT 'legacy',
-				"serviceClass" text NOT NULL DEFAULT 'STANDARD', "createdAt" timestamptz NOT NULL DEFAULT now(),
+				"serviceClass" text NOT NULL DEFAULT 'STANDARD', "dispatchEligibleAt" timestamptz,
+				"createdAt" timestamptz NOT NULL DEFAULT now(),
 				"updatedAt" timestamptz NOT NULL DEFAULT now(),
 				UNIQUE ("ownerType", "ownerId", "idempotencyKey")
 			);
@@ -118,6 +120,13 @@ export class CreditAdmissionPostgresFixture {
 			);
 			CREATE TABLE ${this.table("generation_job_asset")} ("jobId" text, "assetId" text, role text);
 			CREATE TABLE ${this.table("subscription")} (id text PRIMARY KEY, "ownerType" text, "ownerId" text);
+			CREATE TABLE ${this.table("credit_pack_fulfillment")} (
+				id text PRIMARY KEY, "grantReferenceKey" text, "ownerType" text, "ownerId" text,
+				"paidAmountMicros" bigint
+			);
+			CREATE TABLE ${this.table("billing_period")} (
+				id text PRIMARY KEY, "grantReferenceKey" text, "subscriptionId" text, "paidAmount" bigint
+			);
 			CREATE TABLE ${this.table("storage_usage_reservation")} (
 				id text PRIMARY KEY, "ownerType" text, "ownerId" text, bytes bigint,
 				status text, "referenceKey" text, "expiresAt" timestamptz
@@ -132,7 +141,7 @@ export class CreditAdmissionPostgresFixture {
 
 	async reset() {
 		await this.pool.query(
-			`TRUNCATE ${this.table("credit_account")}, ${this.table("generation_quote")}, ${this.table("outbox_event")}, ${this.table("generation_job_asset")}, ${this.table("subscription")}, ${this.table("storage_usage_reservation")}, ${this.table("media_owner_storage_fence")} CASCADE`,
+			`TRUNCATE ${this.table("credit_account")}, ${this.table("generation_quote")}, ${this.table("outbox_event")}, ${this.table("generation_job_asset")}, ${this.table("subscription")}, ${this.table("credit_pack_fulfillment")}, ${this.table("billing_period")}, ${this.table("storage_usage_reservation")}, ${this.table("media_owner_storage_fence")} CASCADE`,
 		);
 	}
 

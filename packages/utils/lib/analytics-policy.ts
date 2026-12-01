@@ -19,11 +19,12 @@ export function hasAnalyticsPrivacySignal(headers: Headers): boolean {
 }
 
 export function browserAnalyticsPrivacySignal(): boolean {
-	return (
-		typeof navigator !== "undefined" &&
-		((navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true ||
-			navigator.doNotTrack === "1")
-	);
+	if (typeof navigator === "undefined") return false;
+	const signals = navigator as Navigator & {
+		globalPrivacyControl?: boolean;
+		doNotTrack?: string | null;
+	};
+	return signals.globalPrivacyControl === true || signals.doNotTrack === "1";
 }
 
 export function setAnalyticsPolicyPrivacyHeaders(headers: Headers): void {

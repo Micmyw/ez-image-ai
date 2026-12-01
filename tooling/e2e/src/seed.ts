@@ -272,6 +272,7 @@ async function ensureCreatorSubscription(
 	});
 	const providerSubscriptionId =
 		fixture === "funded" ? `e2e:${runId}:creator` : `e2e:${runId}:creator:empty`;
+	const grantReferenceKey = fixture === "funded" ? `e2e:${runId}:funded` : null;
 	const now = new Date();
 	const startsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 	const endsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
@@ -299,8 +300,8 @@ async function ensureCreatorSubscription(
 				graceEndsAt: null,
 			},
 		});
-		// The local paid-plan fixture needs payment evidence independently of its
-		// test balance. In particular, the empty paid account must stay at zero.
+		// Link only the funded fixture's exact lot to the synthetic paid period.
+		// Its jobs must not enter free-credit pacing; the empty paid account stays empty.
 		await tx.billingPeriod.upsert({
 			where: { subscriptionId_startsAt: { subscriptionId: subscription.id, startsAt } },
 			create: {
@@ -311,8 +312,9 @@ async function ensureCreatorSubscription(
 				paidAmount: plan.priceMicros,
 				creditAmount: plan.creditsPerPeriod,
 				providerInvoicePaymentId: `${providerSubscriptionId}:local-payment`,
+				grantReferenceKey,
 			},
-			update: { endsAt, paidAmount: plan.priceMicros, status: "ACTIVE" },
+			update: { endsAt, paidAmount: plan.priceMicros, status: "ACTIVE", grantReferenceKey },
 		});
 		return subscription;
 	});
