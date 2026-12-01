@@ -1,4 +1,3 @@
-import { sign } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -156,39 +155,10 @@ function mcp(token) {
 	};
 }
 
-async function googleSnapshot(secret, today, pages) {
-	const account = JSON.parse(secret);
-	check(
-		account.type === "service_account" &&
-			account.client_email?.endsWith(".iam.gserviceaccount.com"),
-	);
-	const iat = Math.floor(Date.now() / 1000);
-	const tokenUrl = "https://oauth2.googleapis.com/token";
-	const encode = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-	const claim =
-		encode({ alg: "RS256", typ: "JWT" }) +
-		"." +
-		encode({
-			iss: account.client_email,
-			scope: "https://www.googleapis.com/auth/webmasters.readonly",
-			aud: tokenUrl,
-			iat,
-			exp: iat + 600,
-		});
-	const assertion =
-		claim + "." + sign("RSA-SHA256", Buffer.from(claim), account.private_key).toString("base64url");
-	const auth = await (
-		await request(tokenUrl, {
-			method: "POST",
-			body: new URLSearchParams({
-				grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-				assertion,
-			}),
-		})
-	).json();
-	check(typeof auth.access_token === "string" && auth.access_token.length > 0);
+async function googleSnapshot(accessToken, today, pages) {
+	check(typeof accessToken === "string" && accessToken.length > 0);
 	const headers = {
-		Authorization: "Bearer " + auth.access_token,
+		Authorization: "Bearer " + accessToken,
 		"Content-Type": "application/json",
 	};
 	const api = "https://www.googleapis.com/webmasters/v3/sites";
@@ -374,8 +344,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 							),
 						)),
 				gsc:
-					env.EZPIC_GSC_READER &&
-					(() => pages().then((p) => googleSnapshot(env.EZPIC_GSC_READER, pacificDate(today), p))),
+					env.EZPIC_GSC_PROVIDER &&
+					(() =>
+						pages().then((p) => googleSnapshot(env.EZPIC_GSC_ACCESS_TOKEN, pacificDate(today), p))),
 				bing: env.EZPIC_BING_READER && (() => bingSnapshot(env.EZPIC_BING_READER)),
 			});
 		}

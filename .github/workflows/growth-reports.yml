@@ -18,6 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment: ezpic-growth-reports
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,11 +37,25 @@ jobs:
           path: private-reports
           ssh-key: ${{ secrets.EZPIC_REPORTS_SSH_KEY }}
           show-progress: false
+      - name: Obtain a short-lived Search Console read token
+        id: google
+        if: vars.EZPIC_GSC_PROVIDER != ''
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.EZPIC_GSC_PROVIDER }}
+          service_account: gsc-seo-reader@ezpic-508305.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/webmasters.readonly
+          access_token_lifetime: 600s
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Read aggregate reports
         env:
           EZPIC_PVUV_READ_TOKEN: ${{ secrets.EZPIC_PVUV_READ_TOKEN }}
           EZPIC_PVUV_FUNNEL_ID: ${{ vars.EZPIC_PVUV_FUNNEL_ID }}
-          EZPIC_GSC_READER: ${{ secrets.EZPIC_GSC_READER }}
+          EZPIC_GSC_PROVIDER: ${{ vars.EZPIC_GSC_PROVIDER }}
+          EZPIC_GSC_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           EZPIC_BING_READER: ${{ secrets.EZPIC_BING_READER }}
         run: node tooling/growth-reports/collect.mjs private-reports/reports
       - name: Save private reports and collection status
