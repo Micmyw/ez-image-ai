@@ -16,6 +16,9 @@ vi.mock("@payments/components/CheckoutReturnContent", () => ({
 vi.mock("@shared/components/AuthWrapper", () => ({
 	AuthWrapper: ({ children }: { children: React.ReactNode }) => children,
 }));
+vi.mock("@shared/components/RegisteredWorkspaceBoundary", () => ({
+	RegisteredWorkspaceBoundary: ({ children }: { children: React.ReactNode }) => children,
+}));
 import { CheckoutReturnContent } from "@payments/components/CheckoutReturnContent";
 
 import CheckoutReturnPage from "./page";

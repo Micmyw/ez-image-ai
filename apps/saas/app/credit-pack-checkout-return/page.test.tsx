@@ -21,6 +21,9 @@ vi.mock("next-intl/server", () => ({
 vi.mock("@shared/components/AuthWrapper", () => ({
 	AuthWrapper: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
 }));
+vi.mock("@shared/components/RegisteredWorkspaceBoundary", () => ({
+	RegisteredWorkspaceBoundary: ({ children }: { children: React.ReactNode }) => children,
+}));
 vi.mock("@payments/components/CreditPackCheckoutReturnContent", () => ({
 	CreditPackCheckoutReturnContent: (props: { intentId: string; providerOrderId?: string }) => (
 		<div data-intent-id={props.intentId} data-provider-order-id={props.providerOrderId} />
@@ -32,9 +35,9 @@ describe("credit pack checkout return page", () => {
 		getSession.mockResolvedValue(null);
 		const module = await import("./page");
 
-		await expect(
-			module.default({ searchParams: Promise.resolve({ intentId: "intent-1" }) }),
-		).rejects.toThrow("REDIRECT:/login");
+		await expect(module.default({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+			"REDIRECT:/login",
+		);
 	});
 
 	it("rejects a return without the checkout intent", async () => {
@@ -52,7 +55,7 @@ describe("credit pack checkout return page", () => {
 		const result = await module.default({
 			searchParams: Promise.resolve({ intentId: "intent-1", token: "order-1" }),
 		});
-		const content = (result.props.children as React.ReactElement[])[1];
+		const content = (result.props.children.props.children as React.ReactElement[])[1];
 
 		expect(content.props).toEqual({
 			intentId: "intent-1",
@@ -72,7 +75,7 @@ describe("credit pack checkout return page", () => {
 				canceled: ["", "1"],
 			}),
 		});
-		const content = (result.props.children as React.ReactElement[])[1];
+		const content = (result.props.children.props.children as React.ReactElement[])[1];
 		expect(content.props).toMatchObject({
 			canceled: true,
 			approved: false,
@@ -96,7 +99,7 @@ describe("credit pack checkout return page", () => {
 				approved: ["1", "1"],
 			}),
 		});
-		const content = (result.props.children as React.ReactElement[])[1];
+		const content = (result.props.children.props.children as React.ReactElement[])[1];
 		expect(content.props).toMatchObject({ approved: false, providerOrderId: undefined });
 	});
 });

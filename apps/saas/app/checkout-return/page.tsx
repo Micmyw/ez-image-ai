@@ -1,7 +1,8 @@
-import { getSession } from "@auth/lib/server";
 import { CheckoutReturnContent } from "@payments/components/CheckoutReturnContent";
+import { getCheckoutReturnParams } from "@payments/lib/checkout-return-session";
 import { createChoosePlanPath, sanitizeEditorReturnPath } from "@payments/lib/editor-upgrade";
 import { AuthWrapper } from "@shared/components/AuthWrapper";
+import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
 import { getTranslations } from "next-intl/server";
 import { redirect } from "next/navigation";
 
@@ -26,17 +27,13 @@ export default async function CheckoutReturnPage({
 		checkoutIntentId?: string | string[];
 		canceled?: string | string[];
 		approved?: string | string[];
+		resume?: string | string[];
 	}>;
 }) {
-	const [session, t, params] = await Promise.all([
-		getSession(),
+	const [params, t] = await Promise.all([
+		searchParams.then((query) => getCheckoutReturnParams("/checkout-return", query)),
 		getTranslations("checkoutReturn"),
-		searchParams,
 	]);
-
-	if (!session) {
-		redirect("/login");
-	}
 	const { expectedPlanId } = params;
 	const organizationId =
 		typeof params.organizationId === "string" ? params.organizationId : undefined;
@@ -55,22 +52,26 @@ export default async function CheckoutReturnPage({
 	}
 
 	return (
-		<AuthWrapper>
-			<div className="mb-4 text-center">
-				<h1 className="font-bold text-2xl lg:text-3xl">{t("title")}</h1>
-				<p className="text-sm lg:text-base text-muted-foreground">{t("description")}</p>
-			</div>
+		<RegisteredWorkspaceBoundary>
+			<AuthWrapper>
+				<div className="mb-4 text-center">
+					<h1 className="font-bold text-2xl lg:text-3xl">{t("title")}</h1>
+					<p className="text-sm lg:text-base text-muted-foreground">{t("description")}</p>
+				</div>
 
-			<CheckoutReturnContent
-				organizationId={organizationId}
-				expectedPlanId={expectedPlanId}
-				returnTo={safeReturnTo}
-				checkoutIntentId={
-					checkoutIntentId?.length && checkoutIntentId.length <= 128 ? checkoutIntentId : undefined
-				}
-				canceled={canceled}
-				approved={!canceled && params.approved === "1"}
-			/>
-		</AuthWrapper>
+				<CheckoutReturnContent
+					organizationId={organizationId}
+					expectedPlanId={expectedPlanId}
+					returnTo={safeReturnTo}
+					checkoutIntentId={
+						checkoutIntentId?.length && checkoutIntentId.length <= 128
+							? checkoutIntentId
+							: undefined
+					}
+					canceled={canceled}
+					approved={!canceled && params.approved === "1"}
+				/>
+			</AuthWrapper>
+		</RegisteredWorkspaceBoundary>
 	);
 }
