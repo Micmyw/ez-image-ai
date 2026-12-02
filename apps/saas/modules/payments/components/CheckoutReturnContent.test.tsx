@@ -182,6 +182,20 @@ describe("subscription checkout return intent", () => {
 		expect(texts(element)).toContain(status === "REVIEW" ? "review" : "notCompleted");
 		expect(texts(element)).not.toContain("completed");
 	});
+	it.each([false, true])("offers human support in review with canceled=%s", async (canceled) => {
+		state.status = "REVIEW";
+		const element = render({ approved: true, canceled });
+		await flush();
+		const support = find(element, "subscription-contact-support");
+		expect(support.props).toMatchObject({ href: "/contact" });
+		expect(texts(support)).toContain("contactSupport");
+		expect(() => find(element, "subscription-return-plans")).toThrow();
+		expect(() => find(element, "subscription-confirm-payment")).toThrow();
+		click(element, "subscription-check-status");
+		await flush();
+		expect(state.refetch).toHaveBeenCalledOnce();
+		expect(state.refresh).not.toHaveBeenCalled();
+	});
 	it("does not use stale pending data when checking payment failed", async () => {
 		state.isError = true;
 		const element = render({ approved: true });

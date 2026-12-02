@@ -77,6 +77,7 @@ describe("registered image pass translations", () => {
 						creditPackCheckoutReturnMessages={messages.creditPackCheckoutReturn}
 						settingsMessages={messages.settings}
 						supportMessages={messages.support}
+						organizationMessages={messages.organizations}
 					>
 						<PaymentCopy
 							expected={messages.imagePass}

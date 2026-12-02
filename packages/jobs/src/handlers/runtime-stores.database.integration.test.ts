@@ -5406,6 +5406,12 @@ async function seedFinalizingJob(
 	options?: Parameters<typeof seedReservedJob>[1],
 ) {
 	const seeded = await seedReservedJob(productKey, options);
+	// Settlement fixtures start after any free-credit wait. Keep the real dispatch
+	// claim, but make this synthetic job's existing deadline elapsed.
+	await client.generationJob.updateMany({
+		where: { id: seeded.jobId, dispatchEligibleAt: { not: null } },
+		data: { dispatchEligibleAt: new Date(0) },
+	});
 	const store = createTestDispatchStore();
 	const claim = await store.claimDispatch({ jobId: seeded.jobId, version: 0 });
 	if (claim && ("deferred" in claim || "phaseOwnershipLost" in claim))

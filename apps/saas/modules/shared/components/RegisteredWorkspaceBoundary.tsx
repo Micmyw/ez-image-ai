@@ -26,22 +26,31 @@ export async function RegisteredWorkspaceBoundary({ children }: PropsWithChildre
 	const queryClient = getServerQueryClient();
 
 	queryClient.setQueryData(sessionQueryKey, session);
-	const [{ imagePass, media, checkoutReturn, creditPackCheckoutReturn, settings, support }] =
-		await Promise.all([
-			getMessages(),
-			authConfig.organizations.enable
-				? queryClient.prefetchQuery({
-						queryKey: organizationListQueryKey,
-						queryFn: getOrganizationList,
-					})
-				: undefined,
-			paymentsConfig.billingAttachedTo === "user"
-				? queryClient.prefetchQuery({
-						queryKey: orpc.payments.listPurchases.queryKey({ input: {} }),
-						queryFn: () => listPurchases(),
-					})
-				: undefined,
-		]);
+	const [
+		{
+			imagePass,
+			media,
+			checkoutReturn,
+			creditPackCheckoutReturn,
+			settings,
+			support,
+			organizations,
+		},
+	] = await Promise.all([
+		getMessages(),
+		authConfig.organizations.enable
+			? queryClient.prefetchQuery({
+					queryKey: organizationListQueryKey,
+					queryFn: getOrganizationList,
+				})
+			: undefined,
+		paymentsConfig.billingAttachedTo === "user"
+			? queryClient.prefetchQuery({
+					queryKey: orpc.payments.listPurchases.queryKey({ input: {} }),
+					queryFn: () => listPurchases(),
+				})
+			: undefined,
+	]);
 	return (
 		<HydrationBoundary state={dehydrate(queryClient)}>
 			{/* Full payment/library copy is serialized only after the registered-user boundary. */}
@@ -52,6 +61,7 @@ export async function RegisteredWorkspaceBoundary({ children }: PropsWithChildre
 				creditPackCheckoutReturnMessages={creditPackCheckoutReturn}
 				settingsMessages={settings}
 				supportMessages={support}
+				organizationMessages={organizations}
 			>
 				{children}
 			</RegisteredWorkspaceProviders>

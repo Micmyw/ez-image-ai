@@ -110,10 +110,10 @@ export function CheckoutReturnContent({
 			? status === "PAST_DUE"
 				? "pastDue"
 				: "completed"
-			: canceled
-				? "canceled"
-				: confirmed && status === "REVIEW"
-					? "review"
+			: confirmed && status === "REVIEW"
+				? "review"
+				: canceled
+					? "canceled"
 					: confirmed && (status === "CANCELED" || status === "EXPIRED")
 						? "notCompleted"
 						: failed
@@ -181,13 +181,23 @@ export function CheckoutReturnContent({
 				>
 					{t("continueGenerating")}
 				</Link>
-				<Link
-					href={createChoosePlanPath(returnTo)}
-					data-testid="subscription-return-plans"
-					className="min-h-11 px-4 text-sm inline-flex items-center underline underline-offset-4"
-				>
-					{t("returnToPlans")}
-				</Link>
+				{message === "review" ? (
+					<Link
+						href="/contact"
+						data-testid="subscription-contact-support"
+						className="min-h-11 px-4 text-sm inline-flex items-center underline underline-offset-4"
+					>
+						{t("contactSupport")}
+					</Link>
+				) : (
+					<Link
+						href={createChoosePlanPath(returnTo)}
+						data-testid="subscription-return-plans"
+						className="min-h-11 px-4 text-sm inline-flex items-center underline underline-offset-4"
+					>
+						{t("returnToPlans")}
+					</Link>
+				)}
 			</div>
 		</section>
 	);

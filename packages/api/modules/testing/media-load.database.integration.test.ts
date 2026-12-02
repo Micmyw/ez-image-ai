@@ -37,6 +37,45 @@ describe("controlled media load database path", () => {
 			},
 			client,
 		);
+		// This suite tests simultaneous paid requests, not the free-credit queue.
+		// Link the exact mock grant to a payment row in this loopback test database.
+		const provider = "load-test";
+		const startsAt = new Date();
+		const endsAt = new Date(startsAt.getTime() + 30 * 24 * 60 * 60 * 1_000);
+		const plan = await client.billingPlan.create({
+			data: {
+				provider,
+				providerPriceId: RUN_ID,
+				name: "Controlled load fixture",
+				currency: "USD",
+				creditsPerPeriod: configuration.creditGrant,
+				priceMicros: 1_000_000n,
+				metadata: {},
+			},
+		});
+		await client.subscription.create({
+			data: {
+				ownerType: "USER",
+				ownerId: OWNER_ID,
+				provider,
+				providerSubscriptionId: RUN_ID,
+				planId: plan.id,
+				status: "ACTIVE",
+				currentPeriodStart: startsAt,
+				currentPeriodEnd: endsAt,
+				periods: {
+					create: {
+						startsAt,
+						endsAt,
+						status: "ACTIVE",
+						creditAmount: configuration.creditGrant,
+						grantReferenceKey: `load-test:${RUN_ID}:grant`,
+						paidAmount: plan.priceMicros,
+						providerInvoicePaymentId: `load-test:${RUN_ID}:payment`,
+					},
+				},
+			},
+		});
 		// The obsolete project setting must not limit real claims, even with prior pending work.
 		vi.stubEnv("VIDEO_RUNTIME_CONFIG", undefined);
 		vi.stubEnv("VIDEO_V1_PROVIDER_CONCURRENCY", "2");
@@ -72,6 +111,7 @@ describe("controlled media load database path", () => {
 			});
 			expect(jobs).toHaveLength(3);
 			for (const job of jobs) {
+				expect(job.dispatchEligibleAt).toBeNull();
 				expect(job.reservation).toMatchObject({ amount: 5n, status: "ACTIVE" });
 				expect(job.attempts).toEqual([
 					expect.objectContaining({
@@ -84,6 +124,7 @@ describe("controlled media load database path", () => {
 			const account = await client.creditAccount.findUniqueOrThrow({
 				where: { ownerType_ownerId: { ownerType: "USER", ownerId: OWNER_ID } },
 			});
+			expect(account.freeGenerationCount).toBe(0);
 			expect(await getCreditInvariantReport(account.id, client)).toMatchObject({ valid: true });
 		});
 	});

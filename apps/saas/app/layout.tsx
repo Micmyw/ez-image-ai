@@ -77,6 +77,7 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		checkoutReturn,
 		creditPackCheckoutReturn,
 		settings,
+		organizations,
 		...messages
 	} = await getMessages();
 	const { items: showcaseItems, ...showcaseCopy } =
@@ -101,6 +102,16 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		// Account panels and routes restore their forms locally; public menus need only labels.
 		...(settings
 			? { settings: { menu: settings.menu, billing: { title: settings.billing.title } } }
+			: {}),
+		// Sign-in invitations and shared navigation use these labels without a workspace.
+		// Organization settings/forms are restored by RegisteredWorkspaceBoundary.
+		...(organizations
+			? {
+					organizations: {
+						invitationAlert: organizations.invitationAlert,
+						organizationSelect: organizations.organizationSelect,
+					},
+				}
 			: {}),
 		// Full return-page copy is restored inside RegisteredWorkspaceBoundary.
 		// Public pricing needs only these pending-checkout and recovery actions.

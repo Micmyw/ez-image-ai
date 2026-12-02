@@ -457,6 +457,16 @@ for (const viewport of [
 				await page.getByTestId("subscription-check-status").click();
 				await expect(status).toHaveAttribute("data-status", serverStatus);
 				await expect(status).not.toContainText("Your subscription is confirmed");
+				if (serverStatus === "REVIEW") {
+					await expect(status).toContainText("Your payment has not been confirmed.");
+					await expect(status).toContainText("Please do not pay again.");
+					await expect(status.getByRole("link", { name: "Contact support" })).toHaveAttribute(
+						"href",
+						"/contact",
+					);
+					await expect(status.getByTestId("subscription-return-plans")).toHaveCount(0);
+					expect(paymentMock.recoveries).toEqual([]);
+				}
 			}
 			paymentMock.subscriptionReadError = true;
 			await page.getByTestId("subscription-check-status").click();

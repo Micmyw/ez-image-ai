@@ -57,10 +57,11 @@ function PrivateMediaProbe() {
 	const imagePass = useTranslations("imagePass");
 	const settings = useTranslations("settings.account.changeName");
 	const support = useTranslations("support");
+	const organizations = useTranslations("organizations.createForm");
 	return (
 		<p>
 			{assets("subtitle")} {edits("subtitle")} {history("subtitle")} {preparation("copying")}{" "}
-			{imagePass("returnPending")} {settings("title")} {support("title")}
+			{imagePass("returnPending")} {settings("title")} {support("title")} {organizations("title")}
 		</p>
 	);
 }
@@ -123,6 +124,7 @@ describe("registered workspace private media messages", () => {
 						creditPackCheckoutReturnMessages={full.creditPackCheckoutReturn}
 						settingsMessages={full.settings}
 						supportMessages={full.support}
+						organizationMessages={full.organizations}
 					>
 						<PrivateMediaProbe />
 					</RegisteredWorkspaceProviders>
@@ -137,10 +139,12 @@ describe("registered workspace private media messages", () => {
 				creditPackCheckoutReturn: full.creditPackCheckoutReturn,
 				settings: full.settings,
 				support: full.support,
+				organizations: full.organizations,
 			});
 			expect(markup).toContain(full.media.assets.subtitle);
 			expect(markup).toContain(full.settings.account.changeName.title);
 			expect(markup).toContain(full.support.title);
+			expect(markup).toContain(full.organizations.createForm.title);
 			expect(onError).not.toHaveBeenCalled();
 		},
 	);
@@ -159,6 +163,7 @@ describe("registered workspace private media messages", () => {
 			creditPackCheckoutReturnMessages: full.creditPackCheckoutReturn,
 			settingsMessages: full.settings,
 			supportMessages: full.support,
+			organizationMessages: full.organizations,
 			children: "Workspace content",
 		});
 	});
