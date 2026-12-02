@@ -5,6 +5,7 @@ import {
 	mockCheckoutDiagnostic,
 	type CheckoutDiagnosticReceipt,
 } from "./helpers/checkout-diagnostics";
+import { submitPasswordSignIn } from "./helpers/password-sign-in";
 
 type Provider = "paypal" | "waffo";
 type CreditStatus = "PENDING" | "COMPLETED" | "REVIEW" | "EXPIRED" | "CANCELED";
@@ -235,6 +236,51 @@ for (const viewport of [
 	test.describe(`payment checkout returns (${viewport.name})`, () => {
 		test.use({ viewport: { width: viewport.width, height: viewport.height } });
 		test.describe.configure({ timeout: 120_000 });
+
+		for (const kind of ["credit pack", "subscription"] as const) {
+			test(`reopens the original ${kind} after signing back in`, async ({
+				page,
+				context,
+				paymentMock,
+			}) => {
+				await context.clearCookies();
+				const credit = kind === "credit pack";
+				const path = credit
+					? "/credit-pack-checkout-return?intentId=credit-mock&approved=1&token=credit-order"
+					: subscriptionPath("&approved=1");
+				await page.goto(path);
+				await expect(page).toHaveURL(/\/login\?redirectTo=/);
+				expect(page.url()).not.toMatch(/credit-mock|credit-order|subscription-mock/);
+				expect(paymentMock.captures).toHaveLength(0);
+				expect(paymentMock.recoveries).toHaveLength(0);
+				await expect(page.locator('button[type="submit"]')).toBeEnabled();
+				await page.getByRole("tab", { name: "Password", exact: true }).click();
+				await page
+					.getByLabel(/email/i)
+					.fill(`media-e2e-funded-${process.env.E2E_RUN_ID}@example.test`);
+				await page.locator('input[type="password"]').fill(process.env.E2E_USER_PASSWORD!);
+				await submitPasswordSignIn(page);
+				await expect(page).toHaveURL(
+					(url) => url.pathname === path.split("?")[0] && url.searchParams.has("resume"),
+					{ timeout: 60_000 },
+				);
+				if (credit) {
+					paymentMock.expectedCaptures = 1;
+					await expect
+						.poll(() => paymentMock.captures)
+						.toEqual([{ intentId: "credit-mock", providerOrderId: "credit-order" }]);
+				} else {
+					paymentMock.expectedRecoveries = 1;
+					await expect
+						.poll(() => paymentMock.recoveries)
+						.toMatchObject([{ checkoutIntentId: "subscription-mock" }]);
+				}
+				await expect(
+					page.getByTestId(credit ? "credit-pack-checkout-status" : "subscription-checkout-status"),
+				).toHaveAttribute("data-status", "PENDING");
+				await expectFitsViewport(page);
+			});
+		}
 
 		test("credit cancellation ignores approval, token and status URL and shows server outcomes", async ({
 			page,
