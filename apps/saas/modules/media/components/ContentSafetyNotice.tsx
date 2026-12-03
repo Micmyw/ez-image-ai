@@ -138,7 +138,13 @@ export function ContentSafetyNotice({
 						{t(blocked ? "appeal" : "support")}
 					</a>
 				</div>
-				{blocked && offerPortraitPack && <LazyPortraitPackInvitation />}
+				{blocked &&
+					offerPortraitPack && (
+						// Keep the next editing action available after a rejected reference upload.
+						<LazyPortraitPackInvitation
+							autoOpen={stage !== "input" || billing !== "beforeGeneration"}
+						/>
+					)}
 				{jobId && (
 					<p className="text-xs text-muted-foreground">
 						{t("reference")} <code className="mt-1 block break-all select-all">{jobId}</code>

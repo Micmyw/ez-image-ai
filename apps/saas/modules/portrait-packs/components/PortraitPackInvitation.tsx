@@ -21,8 +21,10 @@ let openInvitation: symbol | null = null;
 
 export function PortraitPackInvitation({
 	placement = "editor",
+	autoOpen = true,
 }: {
 	placement?: Exclude<PortraitPackPlacement, "public-page">;
+	autoOpen?: boolean;
 }) {
 	const t = useTranslations("portraitPacks");
 	const [instance] = useState(() => Symbol());
@@ -30,14 +32,14 @@ export function PortraitPackInvitation({
 	const [accepted, setAccepted] = useState(false);
 	const analytics = usePortraitPackAnalytics(placement, "invitation", open && !accepted);
 	useEffect(() => {
-		if (!openInvitation) {
+		if (autoOpen && !openInvitation) {
 			openInvitation = instance;
 			setOpen(true);
 		}
 		return () => {
 			if (openInvitation === instance) openInvitation = null;
 		};
-	}, [instance]);
+	}, [autoOpen, instance]);
 
 	function changeOpen(value: boolean) {
 		if (value && openInvitation && openInvitation !== instance) return;
