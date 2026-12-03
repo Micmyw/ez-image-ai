@@ -387,6 +387,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 
 	for (const { width, verdict } of [
 		{ width: 1280, verdict: "APPROVED" },
+		{ width: 1280, verdict: "REJECTED" },
 		{ width: 390, verdict: "REJECTED" },
 	] as const) {
 		test(`upload preview observes pending review then ${verdict.toLowerCase()} at ${width}px`, async ({
@@ -417,6 +418,12 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 				token: "receipt",
 				expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
 			};
+			const replacementReceipt = {
+				...receipt,
+				assetId: "16c9279d-9ac7-4166-9fdd-89bb8d3d2cb2",
+				token: "replacement-receipt",
+			};
+			let uploadReceipt = receipt;
 			page.on("request", (request) => {
 				if (
 					/createUploadSession|completeUploadSession|getAssetAccessUrl|submitGeneration/.test(
@@ -438,7 +445,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			});
 			await page.route("**/api/media/temporary-references", async (route) => {
 				await gate;
-				await route.fulfill({ json: receipt });
+				await route.fulfill({ json: uploadReceipt });
 			});
 			try {
 				await page
@@ -465,10 +472,11 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 					await expect(preview).toHaveAttribute("src", localUrl!);
 				} else {
 					const invitation = page.getByRole("dialog", { name: "Want to open a portrait pack?" });
-					await expect(invitation).toBeVisible();
-					await invitation.getByRole("button", { name: "Maybe later" }).click();
-					await expect(invitation).toBeHidden();
 					const notice = page.locator('[data-test="content-safety-notice"]');
+					await expect(
+						notice.getByRole("button", { name: "Portrait Packs", exact: true }),
+					).toBeVisible();
+					await expect(invitation).toBeHidden();
 					await expect(
 						notice.getByRole("heading", { name: "Please choose another image", exact: true }),
 					).toBeVisible();
@@ -490,7 +498,13 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 				await page
 					.locator('[data-test="registered-generator"]')
 					.screenshot({ path: testInfo.outputPath("temporary-upload-preview.png") });
-				await page.getByRole("button", { name: "Remove source", exact: true }).click();
+				await page
+					.getByRole("button", {
+						name: verdict === "REJECTED" ? "Choose another image" : "Remove source",
+						exact: true,
+					})
+					.click();
+				await expect(page.locator('[data-test="content-safety-notice"]')).toBeHidden();
 				await expect(preview).toHaveCount(0);
 				await expect
 					.poll(() =>
@@ -504,6 +518,20 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 						}, localUrl!),
 					)
 					.toBe(true);
+				if (verdict === "REJECTED") {
+					reviewStatus = "APPROVED";
+					uploadReceipt = replacementReceipt;
+					await page
+						.locator('[data-test="registered-generator"] input[type="file"]')
+						.setInputFiles("public/examples/case-cobalt-product.webp");
+					await expect(page.getByText("Source image ready", { exact: true })).toBeVisible();
+					expect(reviewRequests.at(-1)).toEqual({
+						assetId: replacementReceipt.assetId,
+						token: replacementReceipt.token,
+					});
+					await expect(review).toBeEnabled();
+					await expect(page.locator('[data-test="content-safety-notice"]')).toBeHidden();
+				}
 			} finally {
 				release();
 			}
