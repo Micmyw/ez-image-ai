@@ -1105,7 +1105,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		const card = page.locator(`[data-asset-id="${asset.id}"]`);
 		await card.getByRole("link", { name: /reuse/i }).click();
 		await expect(page).toHaveURL(new RegExp(`/create\\?asset=${asset.id}`));
-		await selectLiteFixtureModel(page);
+		await expectDefaultLiteModel(page);
 		const prompt = marker("reuse", "Turn the reference into a watercolor scene", testInfo.retry);
 		await page.getByLabel(/edit instruction|image prompt/i).fill(prompt);
 		await page.locator('[data-test="generation-submit"]').click();
@@ -1224,18 +1224,11 @@ async function openCreator(page: import("@playwright/test").Page, prompt: string
 	)[0];
 	if (!source) throw new Error(`Seed source image missing for ${email}`);
 	await page.goto(`/create?asset=${source.id}`);
-	await selectLiteFixtureModel(page);
+	await expectDefaultLiteModel(page);
 	await page.getByLabel(/edit instruction|image prompt/i).fill(prompt);
 }
 
-async function selectLiteFixtureModel(page: import("@playwright/test").Page) {
-	await expect(page.getByRole("button", { name: /^Model: / })).toContainText("MiniMax H3 Image", {
-		timeout: 30_000,
-	});
-	// Source-only recovery uses the public default; these fixtures exercise Lite.
-	await page.getByRole("button", { name: /^Model: / }).click();
-	await page.getByRole("button", { name: "Nano Banana", exact: true }).click();
-	await page.locator('[data-test="editor-model-image-nano-banana-2-lite"]').click();
+async function expectDefaultLiteModel(page: import("@playwright/test").Page) {
 	await expect(page.getByRole("button", { name: /^Model: / })).toContainText("Nano Banana 2 Lite", {
 		timeout: 30_000,
 	});
