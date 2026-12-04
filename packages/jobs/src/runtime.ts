@@ -52,6 +52,7 @@ import {
 } from "@repo/config";
 import { imageModerationProviderForEnvironment } from "@repo/config";
 import type { ProductModelKey } from "@repo/config";
+import { isGuestTrialModel } from "@repo/config/guest-trial";
 import { imageResultPriorReview, type ImageResultReceipt } from "@repo/config/image-result";
 import {
 	KIE_CREDIT_COST_MICROS,
@@ -7903,12 +7904,7 @@ async function guestDispatchChecksPass(
 	if (
 		job.serviceClass !== "GUEST_SLOW" ||
 		job.status !== "DISPATCH_QUEUED" ||
-		!(
-			(job.productKey === "image-minimax-h3" &&
-				objectRecord(job.inputSnapshot)?.skuKey === "minimax-h3-1k") ||
-			(job.productKey === "image-nano-banana-2-lite" &&
-				objectRecord(job.inputSnapshot)?.skuKey === "nano-banana-2-lite-1k")
-		) ||
+		!isGuestTrialModel(job.productKey, objectRecord(job.inputSnapshot)?.skuKey) ||
 		job.guestTrialId !== trial.id ||
 		job.ownerId !== trial.ownerId ||
 		job.creditsReserved <= 0n ||

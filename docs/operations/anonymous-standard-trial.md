@@ -15,6 +15,8 @@ Record only non-secret identifiers and redacted evidence references. Never paste
 Turnstile secrets, cookies, tokens, prompts, signed URLs, raw network addresses, device identifiers,
 private object keys, or raw service responses into the runbook or an incident record.
 
+The automatic website release waits for the matching Jobs commit at 100% traffic before starting website deployment. This keeps a new guest model from reaching an older worker.
+
 Before enabling admission, prove all of the following for the exact production revision:
 
 - the environment guest gate and audited `media.guestGeneration.enabled` runtime override are both

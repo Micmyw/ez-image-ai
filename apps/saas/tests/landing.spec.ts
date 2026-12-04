@@ -1962,6 +1962,8 @@ test("model families expose descriptions and quality changes update the quoted c
 	await page.locator('[data-test="landing-model-trigger"]').click();
 	const menu = page.getByRole("dialog", { name: "Image models", exact: true });
 	await expect(menu).toBeVisible();
+	await expect(menu.locator('[data-test="landing-model-image-gpt-image-2"]')).toBeVisible();
+	await menu.getByRole("button", { name: "Nano Banana", exact: true }).click();
 	await expect(menu.getByRole("button", { name: /Nano Banana 2 Lite/ })).toContainText(
 		"Portraits and everyday retouching",
 	);
