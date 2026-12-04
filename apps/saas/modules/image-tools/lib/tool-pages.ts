@@ -332,7 +332,7 @@ export const IMAGE_TOOL_PAGES: Record<ImageToolPageKey, ImageToolPageContent> = 
 			{
 				question: "Can I try MiniMax H3 Image for free?",
 				answer:
-					"Eligible registered accounts receive 10 one-time credits, enough for two MiniMax H3 Image 1K generations at 5 credits each. MiniMax H3 Image 1K is the default model for the free plan. There is no monthly refill; 2K and 4K require a paid subscription.",
+					"Yes. Select MiniMax H3 Image and choose 1K. Each generation costs 5 credits and eligible registered accounts can use their one-time sign-in credits.",
 			},
 			{
 				question: "How many credits does each image use?",

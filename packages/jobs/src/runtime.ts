@@ -44,10 +44,8 @@ import {
 	kieZeroCostRejectionEvidenceSchema,
 	isTemporaryReferenceObjectKey,
 	isRetryableModerationError,
-	isDelegatedImageInputEvidence,
-	SEEAPI_INPUT_DELEGATION_REASON,
-	SEEAPI_INPUT_DELEGATION_CODES,
 	MODERATION_RETRYABLE_ERROR_CODES,
+	isPermittedModerationEvidence,
 	moderationServiceErrorCode,
 	parseImageSelection,
 	getImageProductSelectionContract,
@@ -635,8 +633,8 @@ export function createDatabaseDispatchStore(
 						},
 					});
 					if (!job) return null;
-					// Historical bypass quotes remain recorded, but cannot start paid work.
-					if (job.quote.moderationDecision === "BYPASS") return null;
+					// Only an approved prompt can begin a new provider submission.
+					if (job.quote.moderationDecision !== "ALLOW") return null;
 					const isGuest = job.serviceClass === "GUEST_SLOW";
 					if (isGuest && job.status !== "DISPATCH_QUEUED") return null;
 					if (await isMediaGenerationDisabled(tx, job.productKey, environment)) {
@@ -766,38 +764,38 @@ export function createDatabaseDispatchStore(
 								},
 							},
 						});
-						if (binding && isTemporaryReferenceObjectKey(binding.asset.objectKey)) {
+						if (binding) {
+							const asset = binding.asset;
+							const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
+							const expired =
+								temporary && (!asset.deleteAfter || asset.deleteAfter.getTime() <= Date.now());
+							const evidence = asset.moderationResults[0];
+							const historicalFailure =
+								evidence?.status === "BYPASSED" &&
+								evidence.verificationGeneration === asset.verificationGeneration &&
+								evidence.attemptNumber === asset.verificationAttemptCount &&
+								evidence.assetChecksum === asset.checksum &&
+								evidence.providerTaskId === asset.verificationProviderTaskId;
 							if (
-								!binding.asset.deleteAfter ||
-								binding.asset.deleteAfter.getTime() <= Date.now() ||
-								binding.asset.deletedAt ||
-								["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(binding.asset.status)
+								historicalFailure ||
+								(temporary &&
+									(expired ||
+										asset.deletedAt ||
+										["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
+										(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
 							) {
 								await resolveJobsWaitingForMediaVerification(tx, {
-									assetId: binding.asset.id,
-									verificationGeneration: binding.asset.verificationGeneration,
+									assetId: asset.id,
+									verificationGeneration: asset.verificationGeneration,
 									approved: false,
-									failureCode:
-										binding.asset.deleteAfter && binding.asset.deleteAfter.getTime() > Date.now()
-											? "ASSET_VERIFICATION_FAILED"
-											: "TEMPORARY_REFERENCE_EXPIRED",
+									failureCode: expired
+										? "TEMPORARY_REFERENCE_EXPIRED"
+										: "ASSET_VERIFICATION_FAILED",
 								});
 								return null;
 							}
-							// The durable verification event will wake this same job. No model attempt yet.
-							if (binding.asset.status === "VERIFYING") return null;
-							if (
-								binding.asset.moderationResults[0]?.status !== "APPROVED" &&
-								!isDelegatedImageInputEvidence(binding.asset.moderationResults[0], binding.asset)
-							) {
-								await resolveJobsWaitingForMediaVerification(tx, {
-									assetId: binding.asset.id,
-									verificationGeneration: binding.asset.verificationGeneration,
-									approved: false,
-									failureCode: "ASSET_VERIFICATION_FAILED",
-								});
-								return null;
-							}
+							// The durable verification event wakes this job when its reference is ready.
+							if (temporary && asset.status === "VERIFYING") return null;
 						}
 						if (!binding || binding.asset.status !== "READY") {
 							throw new Error("Input asset is not ready");
@@ -2453,8 +2451,6 @@ export function createDatabaseVerifyUploadDependencies(
 						checksum,
 						{
 							decision,
-							allowInputDelegation:
-								environment.MEDIA_SEEAPI_INPUT_FAILURE_DELEGATION_ENABLED === "true",
 						},
 					);
 					return withPhase(failure);
@@ -2574,7 +2570,7 @@ export async function appendVerificationEvidence(
 		providerTaskId: string | null;
 		ruleVersion: string;
 		policyVersion: string;
-		status: "PENDING" | "APPROVED" | "BYPASSED" | "REJECTED" | "REVIEW" | "ERROR";
+		status: "PENDING" | "APPROVED" | "REJECTED" | "REVIEW" | "ERROR";
 		reasonCode: string;
 		rawEnvelope: Prisma.InputJsonValue;
 		scores?: Record<string, number>;
@@ -3792,15 +3788,13 @@ async function recordMediaVerificationWaitOrFailure(
 	reasonCode: string,
 	status: "PENDING" | "ERROR",
 	checksum: string | null,
-	options: { decision?: ModerationDecision; allowInputDelegation?: boolean } = {},
+	options: { decision?: ModerationDecision } = {},
 ): Promise<OutboxCommitResult> {
 	let transactionStage = "prompt_review";
 	const startedAt = Date.now();
 	const image = claim.mimeType.startsWith("image/");
 	const commitState = async (tx: Prisma.TransactionClient): Promise<OutboxCommitResult> => {
-		// PENDING cannot publish or delegate an asset, so it needs no prompt-publication lock.
-		const promptRejected =
-			image && status === "PENDING" ? false : await lockAssetPromptReview(claim.assetId, tx);
+		if (!image || status !== "PENDING") await lockAssetPromptReview(claim.assetId, tx);
 		transactionStage = "verification_lock";
 		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
 		transactionStage = "phase_owner";
@@ -3832,61 +3826,6 @@ async function recordMediaVerificationWaitOrFailure(
 			Boolean(asset.verificationProviderTaskId) &&
 			options.decision?.evidence?.requestId === asset.verificationProviderTaskId &&
 			["failed", "canceled", "refunded", "expired"].includes(failure?.status ?? "");
-		const delegationEvidence = {
-			status: "BYPASSED",
-			reasonCode: SEEAPI_INPUT_DELEGATION_REASON,
-			provider: claim.provider,
-			evidenceKind: asset.kind,
-			providerTaskId: asset.verificationProviderTaskId,
-		};
-		// Use database time for the new permission's deadlines without changing the
-		// existing callback/backoff and incident timestamp protocol.
-		const [delegationClock] =
-			options.allowInputDelegation && terminal
-				? await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`
-				: [{ now }];
-		if (!delegationClock) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
-		const delegationNow = delegationClock.now;
-		const delegated =
-			options.allowInputDelegation === true &&
-			terminal &&
-			failure?.status === "failed" &&
-			SEEAPI_INPUT_DELEGATION_CODES.some((code) => code === failure.code) &&
-			options.decision?.evidence?.models.length === 1 &&
-			options.decision.evidence.models[0] === "nsfw-filter-2" &&
-			isDelegatedImageInputEvidence(delegationEvidence, asset) &&
-			!promptRejected &&
-			claim.generation === 1 &&
-			!asset.verificationSubmissionUncertain &&
-			asset.deletedAt === null &&
-			!!asset.finalizedAt &&
-			!!checksum &&
-			/^[a-f0-9]{64}$/i.test(checksum) &&
-			checksum === asset.checksum &&
-			(!asset.deleteAfter || asset.deleteAfter > delegationNow) &&
-			claim.deadlineAt > delegationNow &&
-			asset.verificationLeasedUntil !== null &&
-			asset.verificationLeasedUntil > delegationNow &&
-			(
-				await tx.user.findUnique({
-					where: { id: asset.ownerId },
-					select: { isAnonymous: true },
-				})
-			)?.isAnonymous === false &&
-			!(await tx.moderationReview.findFirst({
-				where: { targetType: "ASSET", targetId: asset.id, resolvedBy: { not: null } },
-			})) &&
-			!(await tx.assetModerationResult.findFirst({
-				where: { assetId: asset.id, status: { in: ["REJECTED", "REVIEW", "BYPASSED"] } },
-			}));
-		const delegatedUntil = delegated
-			? new Date(
-					Math.min(
-						delegationNow.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.evidenceTtlMs,
-						asset.deleteAfter?.getTime() ?? Infinity,
-					),
-				)
-			: null;
 		transactionStage = "evidence";
 		await appendVerificationEvidence(tx, {
 			assetId: asset.id,
@@ -3898,13 +3837,13 @@ async function recordMediaVerificationWaitOrFailure(
 			providerTaskId: asset.verificationProviderTaskId,
 			ruleVersion: claim.ruleVersion,
 			policyVersion: claim.policyVersion,
-			status: delegated ? "BYPASSED" : status,
-			reasonCode: delegated ? SEEAPI_INPUT_DELEGATION_REASON : reasonCode,
+			status,
+			reasonCode,
 			rawEnvelope: {
 				decision: status,
 				...(options.decision?.evidence ? { evidence: options.decision.evidence } : {}),
 			},
-			validUntil: delegatedUntil,
+			validUntil: null,
 		});
 		const totalFailureCount =
 			status === "ERROR"
@@ -3970,12 +3909,12 @@ async function recordMediaVerificationWaitOrFailure(
 					provider: claim.provider,
 					stage: "IMAGE",
 					epoch: String(claim.generation),
-					failures: (imageRecovery ? failureCount : totalFailureCount) + (delegated ? 1 : 0),
+					failures: imageRecovery ? failureCount : totalFailureCount,
 					lastErrorCode: reasonCode,
 					startedAt: now,
 					lastFailureAt: now,
-					status: delegated ? "PENDING_REVIEW" : exhausted ? "BLOCKED" : "RETRYING",
-					bypassed: delegated,
+					status: exhausted ? "BLOCKED" : "RETRYING",
+					bypassed: false,
 				},
 				tx,
 			);
@@ -4008,8 +3947,7 @@ async function recordMediaVerificationWaitOrFailure(
 		await tx.mediaAsset.update({
 			where: { verificationEngine: "legacy", id: asset.id },
 			data: {
-				status: delegated ? "READY" : exhausted ? "VERIFICATION_FAILED" : "VERIFYING",
-				...(delegated ? { verificationValidUntil: delegatedUntil } : {}),
+				status: exhausted ? "VERIFICATION_FAILED" : "VERIFYING",
 				...([
 					"MODERATION_CONFIGURATION_ERROR",
 					"MODERATION_INVALID_INPUT",
@@ -4024,29 +3962,11 @@ async function recordMediaVerificationWaitOrFailure(
 				verificationLeaseToken: null,
 				verificationLeasedUntil: null,
 				verificationNextAttemptAt: retryAt,
-				verificationExhaustedAt: exhausted && !delegated ? now : null,
+				verificationExhaustedAt: exhausted ? now : null,
 				verificationLastErrorCode: reasonCode,
 			},
 		});
 		let outboxCommitted = false;
-		if (delegated) {
-			const continuationEvents: Array<{ id: string; availableAt: Date }> = [];
-			outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-				assetId: asset.id,
-				verificationGeneration: claim.generation,
-				approved: true,
-				continuationEvents,
-			});
-			return {
-				outboxCommitted,
-				verificationCommit: {
-					assetId: asset.id,
-					generation: claim.generation,
-					status: "READY",
-					eventIds: [...new Set(continuationEvents.map(({ id }) => id))].slice(0, 100),
-				},
-			};
-		}
 		if (exhausted) {
 			if (asset.kind === "INPUT")
 				outboxCommitted = (

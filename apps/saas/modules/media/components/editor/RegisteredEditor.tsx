@@ -14,6 +14,7 @@ import { publicAccountInputCopyStatus } from "@repo/api/modules/media/lib/accoun
 import { getCurrentExecutableRouteGraphOptions } from "@repo/api/modules/media/lib/executable-route-graph";
 import { materializeImageResultForEdit } from "@repo/api/modules/media/lib/image-result";
 import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS } from "@repo/config/client";
+import { DEFAULT_IMAGE_MODEL } from "@repo/config/guest-trial";
 import {
 	findEffectivePaidSubscription,
 	findEligibleImageEditParentForOwner,
@@ -124,12 +125,12 @@ export async function RegisteredEditor({
 							? buildEditAgainRecoveryCandidate(textResult, filters.asset)
 							: null
 						: {
-								productKey: "image-minimax-h3",
+								productKey: DEFAULT_IMAGE_MODEL.productKey,
 								input: {
 									kind: "image-to-image",
 									prompt: sourceOnlyPrompt,
 									sourceAssetId: filters.asset,
-									skuKey: "minimax-h3-1k",
+									skuKey: DEFAULT_IMAGE_MODEL.skuKey,
 									aspectRatio: "auto",
 								},
 							};

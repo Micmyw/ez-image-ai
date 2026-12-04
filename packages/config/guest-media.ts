@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 
+import { DEFAULT_IMAGE_MODEL } from "./guest-trial";
 import { IMAGE_SKU_CREDIT_COSTS } from "./product";
 
 export const GUEST_MEDIA_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
-export const GUEST_MEDIA_SPONSOR_CREDITS = BigInt(IMAGE_SKU_CREDIT_COSTS["nano-banana-2-lite-1k"]);
+export const GUEST_MEDIA_SPONSOR_CREDITS = BigInt(
+	IMAGE_SKU_CREDIT_COSTS[DEFAULT_IMAGE_MODEL.skuKey],
+);
 
 export type GuestMediaDisabledReason =
 	| "GUEST_ENVIRONMENT_INVALID"
@@ -42,8 +45,8 @@ export interface GuestMediaConfig {
 	enabled: boolean;
 	reason: GuestMediaDisabledReason | null;
 	promotionPeriod: string | null;
-	productKey: "image-minimax-h3";
-	skuKey: "minimax-h3-1k";
+	productKey: typeof DEFAULT_IMAGE_MODEL.productKey;
+	skuKey: typeof DEFAULT_IMAGE_MODEL.skuKey;
 	sponsorCredits: bigint;
 	maximumBytes: number;
 	mimeTypes: typeof GUEST_MEDIA_MIME_TYPES;
@@ -76,8 +79,7 @@ export interface GuestMediaConfig {
 }
 
 const FIXED_GUEST_MEDIA_CONFIG = {
-	productKey: "image-minimax-h3",
-	skuKey: "minimax-h3-1k",
+	...DEFAULT_IMAGE_MODEL,
 	sponsorCredits: GUEST_MEDIA_SPONSOR_CREDITS,
 	maximumBytes: 10 * 1024 * 1024,
 	mimeTypes: GUEST_MEDIA_MIME_TYPES,

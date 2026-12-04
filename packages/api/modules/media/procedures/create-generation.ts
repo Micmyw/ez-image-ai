@@ -3,7 +3,12 @@ import {
 	MEDIA_VERIFICATION_RULE_VERSION,
 	type ExecutableRouteGraphOptions,
 } from "@repo/ai";
-import { DEFAULT_PRODUCT_CONFIG, EZPIC_PRODUCT_KEYS, temporaryReferenceSchema } from "@repo/config";
+import {
+	DEFAULT_PRODUCT_CONFIG,
+	EZPIC_PRODUCT_KEYS,
+	imageModerationProviderForEnvironment,
+	temporaryReferenceSchema,
+} from "@repo/config";
 import { createGenerationJobTransaction, getInitialGenerationEventIds } from "@repo/database";
 import { db } from "@repo/database/client";
 import {
@@ -208,6 +213,7 @@ interface CreateGenerationDependencies {
 		inputAssetIds: string[];
 		expectedModerationRuleVersion: string;
 		expectedModerationProvider: string;
+		expectedAssetModerationProvider?: string;
 		expectedAssetModerationRuleVersion: string;
 		expectedAssetModerationPolicyVersion: string;
 		maximumDailyCostMicros: bigint;
@@ -404,6 +410,9 @@ async function createGenerationFromQuote(
 			inputAssetIds: sourceAssetId ? [sourceAssetId] : [],
 			expectedModerationRuleVersion: TEXT_MODERATION_RULE_VERSION,
 			expectedModerationProvider: textModerationProviderForEnvironment(process.env),
+			...(sourceAssetId
+				? { expectedAssetModerationProvider: imageModerationProviderForEnvironment(process.env) }
+				: {}),
 			expectedAssetModerationRuleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 			expectedAssetModerationPolicyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 			maximumDailyCostMicros: BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumDailyUserCostMicros),

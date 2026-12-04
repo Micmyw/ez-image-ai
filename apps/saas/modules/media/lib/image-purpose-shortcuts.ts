@@ -26,8 +26,8 @@ const PURPOSES = [
 	{
 		key: "everyday",
 		selections: [
-			["image-minimax-h3", "minimax-h3-1k"],
 			["image-nano-banana-2-lite", "nano-banana-2-lite-1k"],
+			["image-minimax-h3", "minimax-h3-1k"],
 		],
 	},
 	{ key: "layouts", selections: [["image-gpt-image-2-6-flare", "gpt-image-2-6-flare-1k"]] },

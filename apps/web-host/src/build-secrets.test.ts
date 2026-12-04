@@ -30,7 +30,6 @@ describe("Image models and recovery release controls", () => {
 	const controls = [
 		"MEDIA_MINIMAX_H3_IMAGE",
 		"MEDIA_SEEDREAM_5_5_IMAGE",
-		"MEDIA_SEEAPI_INPUT_FAILURE_DELEGATION",
 		"MEDIA_TECHNICAL_FAILURE_SUBSCRIPTION_BONUS",
 		"MEDIA_PROVIDER_ORIGINAL_DELIVERY",
 	];

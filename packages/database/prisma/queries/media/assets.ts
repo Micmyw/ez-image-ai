@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import {
 	isPermittedModerationEvidence,
-	isDelegatedImageInputEvidence,
 	TEMPORARY_REFERENCE_PREFIX,
 	TEMPORARY_REFERENCE_RESERVATION_PREFIX,
 } from "@repo/config";
@@ -101,13 +100,14 @@ function hasCurrentMediaAssetEvidence(
 		>;
 	},
 	verification: MediaAssetVerificationBoundary,
-	allowInputDelegation = false,
+	allowHistoricalApproval = true,
 ): boolean {
 	const evidence = asset.moderationResults[0];
 	// Retiring a provider does not erase an already completed approval. This
 	// compatibility only changes the selector comparison; exact content, rule,
 	// policy, lifetime, generation and latest APPROVED evidence remain mandatory.
 	const historicalApproval =
+		allowHistoricalApproval &&
 		verification.provider === "seeapi" &&
 		(asset.verificationEngine ?? "legacy") === "legacy" &&
 		asset.mimeType.startsWith("image/") &&
@@ -131,8 +131,7 @@ function hasCurrentMediaAssetEvidence(
 
 	return (
 		!!evidence &&
-		(isPermittedModerationEvidence(evidence) ||
-			(allowInputDelegation && isDelegatedImageInputEvidence(evidence, asset))) &&
+		isPermittedModerationEvidence(evidence) &&
 		evidence.assetChecksum === asset.checksum &&
 		evidence.verificationGeneration === asset.verificationGeneration &&
 		evidence.attemptNumber === asset.verificationAttemptCount &&
@@ -155,12 +154,12 @@ export function hasCurrentApprovedMediaAssetEvidence(
 	return hasCurrentMediaAssetEvidence(asset, verification);
 }
 
-/** Ordinary image inputs may carry an explicit, immutable technical-failure delegation. */
+/** New image inputs require current detector approval, including reused outputs. */
 export function hasCurrentImageInputEvidence(
 	asset: Parameters<typeof hasCurrentMediaAssetEvidence>[0],
 	verification: MediaAssetVerificationBoundary,
 ): boolean {
-	return hasCurrentMediaAssetEvidence(asset, verification, true);
+	return hasCurrentMediaAssetEvidence(asset, verification, false);
 }
 
 type CleanupReservationStatus = "EXPIRED" | "RELEASED";
@@ -2493,7 +2492,7 @@ export async function getOwnedMediaAssetReadState(
 	if (!asset) return null;
 	return {
 		asset,
-		readable: hasCurrentImageInputEvidence(asset, input.verification),
+		readable: hasCurrentApprovedMediaAssetEvidence(asset, input.verification),
 	};
 }
 

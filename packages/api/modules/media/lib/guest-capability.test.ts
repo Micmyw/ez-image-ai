@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call } from "@orpc/server";
+import * as guestConfig from "@repo/config/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const databaseMocks = vi.hoisted(() => ({
@@ -415,6 +416,26 @@ describe("guest capability snapshot", () => {
 		await expect(loadGuestCapabilitySnapshot(reorderedWithNoise)).resolves.toMatchObject({
 			version: baseline.version,
 		});
+	});
+
+	it("accepts an open guest upload after changing only the presented default model", async () => {
+		const getConfig = guestConfig.getGuestMediaConfig;
+		const legacyDefault = { productKey: "image-minimax-h3", skuKey: "minimax-h3-1k" };
+		const config = vi.spyOn(guestConfig, "getGuestMediaConfig");
+		try {
+			config.mockImplementationOnce(
+				(...args) =>
+					({
+						...getConfig(...args),
+						...legacyDefault,
+					}) as ReturnType<typeof getConfig>,
+			);
+			const openDraft = await loadGuestCapabilitySnapshot(enabledEnvironment);
+			const current = await loadGuestCapabilitySnapshot(enabledEnvironment);
+			expect(() => assertGuestCapabilityVersion(openDraft.version, current.version)).not.toThrow();
+		} finally {
+			config.mockRestore();
+		}
 	});
 
 	it("never serializes raw abuse or Turnstile secrets or their private identities", async () => {

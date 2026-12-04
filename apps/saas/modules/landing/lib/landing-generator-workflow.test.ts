@@ -102,9 +102,9 @@ describe("landing generator workflow", () => {
 				hasSource: true,
 				selectionSource: "implicit",
 			}),
-		).toBe("image-minimax-h3");
+		).toBe("image-nano-banana-2-lite");
 	});
-	it.each(["image-gpt-image-2", "image-gpt-image-2-6-flare"] as const)(
+	it.each(["image-minimax-h3", "image-gpt-image-2", "image-gpt-image-2-6-flare"] as const)(
 		"keeps an explicit model %s through upload and catalog changes",
 		(model) => {
 			expect(
@@ -131,17 +131,15 @@ describe("landing generator workflow", () => {
 			}),
 		).toBe("image-nano-banana-2-lite");
 	});
-	it("prefers H3 for a new workspace without replacing an explicit selection", () => {
+	it("prefers Nano Banana 2 Lite for a new workspace without replacing an explicit selection", () => {
 		const minimax = {
 			...products[0],
 			key: "image-minimax-h3",
 			accessHint: "paid-account",
 		} as GuestCapabilityProduct;
-		const available = [...products, minimax];
-		expect(resolveLandingProductSelection(available, null)).toBe("image-minimax-h3");
-		expect(resolveLandingProductSelection(available, "image-nano-banana-2-lite")).toBe(
-			"image-nano-banana-2-lite",
-		);
+		const available = [minimax, ...products];
+		expect(resolveLandingProductSelection(available, null)).toBe("image-nano-banana-2-lite");
+		expect(resolveLandingProductSelection(available, "image-minimax-h3")).toBe("image-minimax-h3");
 	});
 	it("does not silently substitute a requested unavailable model", () => {
 		expect(resolveLandingProductSelection(products, "image-gpt-image-2-6-flare", true)).toBe(

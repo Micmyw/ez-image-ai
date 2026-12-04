@@ -7,9 +7,10 @@ import {
 	type ImageOutputFormat,
 	type ImageSkuKey,
 } from "@repo/config/client";
+import { DEFAULT_IMAGE_MODEL } from "@repo/config/guest-trial";
 
 export type EditorProductKey = (typeof EZPIC_PRODUCT_KEYS)[number];
-export const DEFAULT_EDITOR_PRODUCT_KEY: EditorProductKey = "image-minimax-h3";
+export const DEFAULT_EDITOR_PRODUCT_KEY: EditorProductKey = DEFAULT_IMAGE_MODEL.productKey;
 
 export function isEditorProductKey(
 	productKey: string | null | undefined,
