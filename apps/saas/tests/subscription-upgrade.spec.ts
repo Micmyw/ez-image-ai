@@ -164,12 +164,9 @@ test.describe("subscription upgrade checkout recovery", () => {
 			"data-editor-ready",
 			"true",
 		);
-		await expect(page.getByRole("button", { name: /^Model: / })).toContainText(
-			"Nano Banana 2 Lite",
-			{
-				timeout: 30_000,
-			},
-		);
+		await expect(page.getByRole("button", { name: /^Model: / })).toContainText("GPT Image 2", {
+			timeout: 30_000,
+		});
 		await expect(page.locator('[data-test="registered-generator"]')).toHaveAttribute(
 			"aria-busy",
 			"false",
@@ -178,9 +175,11 @@ test.describe("subscription upgrade checkout recovery", () => {
 		const promptInput = page.getByLabel(/edit instruction|image prompt/i);
 		await promptInput.fill(prompt);
 		await expect(promptInput).toHaveValue(prompt);
-		await page.getByRole("button", { name: /^Model: / }).click();
-		await page.getByRole("button", { name: "GPT Image", exact: true }).click();
-		await page.locator('[data-test="editor-model-image-gpt-image-2"]').click();
+		await page.locator('[data-test="editor-output-settings-trigger"]').click();
+		const outputSettings = page.locator('[data-test="editor-output-settings-panel"]');
+		await outputSettings.getByRole("button", { name: "2K", exact: true }).click();
+		await page.keyboard.press("Escape");
+		await expect(outputSettings).toBeHidden();
 		const dialog = page.getByRole("dialog", { name: /unlock more image models/i });
 		await expect(dialog).toBeHidden();
 		await expect(page.getByRole("button", { name: /^Model: / })).toContainText("GPT Image 2");

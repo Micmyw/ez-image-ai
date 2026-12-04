@@ -33,6 +33,32 @@ const sourceAsset = {
 };
 
 describe("Kie image jobs", () => {
+	it("sends the standard GPT Image 2 1K text request without a reference field", async () => {
+		const captured: CapturedRequest[] = [];
+		const adapter = new KieProviderAdapter({
+			apiKey: "test",
+			fetch: capturingFetch({ code: 200, data: { taskId: "mock-text-job" } }, captured),
+		});
+		await adapter.submit({
+			attemptId: "attempt-text-1k",
+			providerModelId: "gpt-image-2-text-to-image",
+			input: {
+				kind: "text-to-image",
+				prompt: "A ceramic vase",
+				skuKey: "gpt-image-2-1k",
+				aspectRatio: "1:1",
+			},
+		});
+		expect(parseCapturedBody(captured)).toEqual({
+			model: "gpt-image-2-text-to-image",
+			input: {
+				prompt: "A ceramic vase",
+				aspect_ratio: "1:1",
+				resolution: "1K",
+				background: "opaque",
+			},
+		});
+	});
 	it("sends the server-owned completion callback alongside the image request", async () => {
 		const captured: CapturedRequest[] = [];
 		const adapter = new KieProviderAdapter({

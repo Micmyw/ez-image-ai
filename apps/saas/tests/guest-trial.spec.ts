@@ -12,7 +12,7 @@ const png = Buffer.from(
 	"base64",
 );
 
-test("anonymous Nano Banana 2 Lite lifetime trial is private, accessible, responsive, and temporary", async ({
+test("anonymous GPT Image 2 1K lifetime trial is private, accessible, responsive, and temporary", async ({
 	page,
 }, testInfo) => {
 	test.setTimeout(180_000);
@@ -40,7 +40,12 @@ test("anonymous Nano Banana 2 Lite lifetime trial is private, accessible, respon
 	await expect(viewStatus).toBeVisible({ timeout: 30_000 });
 	expect(submissions).toHaveLength(2);
 	expect(submissions[1]?.idempotencyKey).toBe(submissions[0]?.idempotencyKey);
-	expect(submissions[1]?.prompt).toBe(prompt);
+	expect(submissions[1]).toMatchObject({
+		prompt,
+		productKey: "image-gpt-image-2",
+		skuKey: "gpt-image-2-1k",
+		background: "transparent",
+	});
 	await assertGuestReducedMotion(page);
 	await viewStatus.click();
 	await expect(page.locator("#guest-status-region")).toBeFocused();
@@ -131,9 +136,20 @@ async function enterGuestWorkspace(page: Page, prompt: string, clientIp: string)
 	await (
 		await chooserPromise
 	).setFiles({ name: "guest-source.png", mimeType: "image/png", buffer: png });
+	const settingsTrigger = page.locator('[data-test="landing-output-settings-trigger"]');
+	await settingsTrigger.click();
+	const panel = page.locator('[data-test="landing-output-settings-panel"]');
+	await panel.getByRole("button", { name: "Transparent", exact: true }).click();
+	await page.keyboard.press("Escape");
+	await expect(panel).toBeHidden();
 	const trialAction = page.locator('[data-test="landing-generate"]');
 	await expect(trialAction).toHaveAccessibleName(/try free/i, { timeout: 30_000 });
-	const submissions: Array<{ idempotencyKey: string; prompt: string }> = [];
+	const submissions: Array<{
+		idempotencyKey: string;
+		prompt: string;
+		productKey: string;
+		skuKey: string;
+	}> = [];
 	await page.route("**/api/rpc/media/submitGuestGeneration", async (route) => {
 		submissions.push(route.request().postDataJSON().json);
 		if (submissions.length === 1) return route.abort("failed");
@@ -233,7 +249,7 @@ async function assertGuestAccessibility(page: Page): Promise<void> {
 	await page.keyboard.press("Tab");
 	await expect(primary).toBeFocused();
 	await expect(page.getByRole("combobox", { name: "Free trial model" })).toHaveValue(
-		"image-nano-banana-2-lite",
+		"image-gpt-image-2",
 	);
 }
 

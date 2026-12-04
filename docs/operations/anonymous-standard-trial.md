@@ -1,6 +1,6 @@
-# Anonymous Nano Banana 2 Lite trial operations
+# Anonymous 1K image trial operations
 
-This runbook covers the sponsored anonymous Nano Banana 2 Lite 1K trial. PostgreSQL remains the
+This runbook covers the sponsored guest reference-editing trial. PostgreSQL remains the
 business source of truth for the temporary principal, trial, EzPic Credits, job, attempts, result
 grant, private assets, cleanup, and audit trail. Cloudflare Workflows, storage, moderation, Turnstile,
 analytics, and Kie deliver or observe work; they do not own guest eligibility or financial state.
@@ -19,18 +19,18 @@ Before enabling admission, prove all of the following for the exact production r
 
 - the environment guest gate and audited `media.guestGeneration.enabled` runtime override are both
   enabled;
-- only product `image-nano-banana-2-lite` and SKU `nano-banana-2-lite-1k` are admitted, the output
-  count is one, the aspect ratio belongs to that SKU's own matrix, and the five-credit quote matches
-  the sponsor grant;
+- the default product/SKU is `image-gpt-image-2` / `gpt-image-2-1k`. Only that pair and the
+  retained MiniMax H3 and Nano Banana 2 Lite 1K pairs are eligible; all require a reference image,
+  produce one output and use a five-credit sponsored quote. Higher tiers remain account-only;
 - the trusted-proxy policy rejects direct origin bypass;
 - the independent versioned abuse HMAC configuration and promotion-period identifier are present;
 - Turnstile site, secret, hostname, and `guest_generate` action evidence is current;
 - every rate limit, queue limit/TTL, 24-hour media retention, and sponsored-risk budget is positive
   and fail-closed;
-- measured billed Kie cost for `nano-banana-2-lite-1k` is recorded through
+- measured billed Kie cost for the default `gpt-image-2-1k` is recorded through
   `GUEST_BILLED_SKU_COST_EVIDENCE_ID`, `GUEST_BILLED_SKU_COST_MICROS`,
-  `GUEST_BILLED_SKU_PRODUCT_KEY=image-nano-banana-2-lite`, and
-  `GUEST_BILLED_SKU_KEY=nano-banana-2-lite-1k`, and the internal risk ceiling covers that
+  `GUEST_BILLED_SKU_PRODUCT_KEY=image-gpt-image-2`, and
+  `GUEST_BILLED_SKU_KEY=gpt-image-2-1k`, and the internal risk ceiling covers that
   observation;
 - an external account hard budget and spend alert have operator evidence;
 - private upload/promotion, moderation, Outbox delivery, admission/cleanup tasks, watermarking,

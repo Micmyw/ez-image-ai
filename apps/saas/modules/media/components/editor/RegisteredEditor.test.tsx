@@ -150,12 +150,12 @@ describe("selected-image tool recovery", () => {
 			expect.objectContaining({ restoreState: "error", initialDraft: null }),
 		);
 	});
-	it("offers H3 1K and existing Lite access to an owner without a subscription", async () => {
+	it("offers the three approved 1K tiers to an owner without a subscription", async () => {
 		renderToStaticMarkup(await RegisteredEditor({ searchParams: Promise.resolve({}) }));
 		expect(mocks.workspace).toHaveBeenCalledWith(
 			expect.objectContaining({
-				allowedProductKeys: ["image-minimax-h3", "image-nano-banana-2-lite"],
-				allowedImageSkuKeys: ["minimax-h3-1k", "nano-banana-2-lite-1k"],
+				allowedProductKeys: ["image-minimax-h3", "image-nano-banana-2-lite", "image-gpt-image-2"],
+				allowedImageSkuKeys: ["minimax-h3-1k", "nano-banana-2-lite-1k", "gpt-image-2-1k"],
 			}),
 		);
 	});

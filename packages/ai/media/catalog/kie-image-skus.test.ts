@@ -47,7 +47,7 @@ const expectedSkus = [
 	["image-nano-banana-pro", "nano-banana-pro-4k", 25],
 	["image-gpt-image-1-5", "gpt-image-1-5-medium", 5, "1:1"],
 	["image-gpt-image-1-5", "gpt-image-1-5-high", 23, "1:1"],
-	["image-gpt-image-2", "gpt-image-2-1k", 7],
+	["image-gpt-image-2", "gpt-image-2-1k", 5],
 	["image-gpt-image-2", "gpt-image-2-2k", 11],
 	["image-gpt-image-2", "gpt-image-2-4k", 17],
 	["image-seedream-4-5", "seedream-4-5-basic-2k", 8],
@@ -127,12 +127,18 @@ describe("Kie image SKU catalog", () => {
 		}
 	});
 
-	it("keeps retail tier prices above the provider cost floor", () => {
+	it("keeps the public rate floor except for the approved standard GPT Image 2 1K price", () => {
 		for (const [productKey, matrix] of Object.entries(matricesByProduct)) {
 			for (const cell of matrix.cells) {
 				expect(cell.routes, `${productKey}/${cell.skuKey}`).toHaveLength(1);
 				const route = cell.routes[0]!;
 				expect(route.provider, `${productKey}/${cell.skuKey}`).toBe("kie");
+				if (productKey === "image-gpt-image-2" && cell.skuKey === "gpt-image-2-1k") {
+					// The provider budget retains the public ceiling; the approved retail price is independent.
+					expect(route.providerCostMicros).toBe(30_000);
+					expect(cell.credits).toBe(5);
+					continue;
+				}
 				expect(cell.credits, `${productKey}/${cell.skuKey}`).toBeGreaterThanOrEqual(
 					Math.ceil(route.providerCostMicros / 5_000) + 1,
 				);
@@ -395,7 +401,7 @@ describe("Kie image SKU catalog", () => {
 				defaultSkuKey: "gpt-image-2-1k",
 				dimensions: ["resolution"],
 				skus: [
-					["gpt-image-2-1k", 7],
+					["gpt-image-2-1k", 5],
 					["gpt-image-2-2k", 11],
 					["gpt-image-2-4k", 17],
 				],
@@ -579,7 +585,7 @@ describe("Kie image SKU catalog", () => {
 					background: "transparent",
 				},
 			}),
-		).toMatchObject({ skuKey: "gpt-image-2-1k", credits: 7 });
+		).toMatchObject({ skuKey: "gpt-image-2-1k", credits: 5 });
 	});
 
 	it("rejects a non-priced control that the selected SKU does not support", () => {

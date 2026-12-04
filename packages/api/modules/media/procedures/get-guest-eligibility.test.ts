@@ -100,6 +100,33 @@ describe("getGuestEligibility claimed draft recovery", () => {
 		);
 	});
 
+	it("restores the selected GPT Image 2 1K background without making higher tiers guest eligible", async () => {
+		const draft = validBootstrap({ productKey: "image-gpt-image-2", skuKey: "gpt-image-2-1k" });
+		const inputSnapshot = { ...draft.claimedDraft.inputSnapshot, background: "transparent" };
+		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue({
+			...draft,
+			claimedDraft: { ...draft.claimedDraft, inputSnapshot },
+		});
+		const context = { headers: new Headers() };
+		await expect(call(getGuestEligibility, undefined, { context })).resolves.toMatchObject({
+			eligible: true,
+			claimedDraft: {
+				productKey: "image-gpt-image-2",
+				skuKey: "gpt-image-2-1k",
+				background: "transparent",
+			},
+		});
+		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue({
+			...draft,
+			claimedDraft: {
+				...draft.claimedDraft,
+				inputSnapshot: { ...inputSnapshot, skuKey: "gpt-image-2-2k" },
+			},
+		});
+		await expect(call(getGuestEligibility, undefined, { context })).resolves.toMatchObject({
+			claimedDraft: null,
+		});
+	});
 	it("projects a legacy Standard draft onto the fixed Nano Banana 2 Lite guest SKU", async () => {
 		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue(
 			validBootstrap({ productKey: "image-fast", skuKey: null }),

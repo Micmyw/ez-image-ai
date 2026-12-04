@@ -1,6 +1,10 @@
 import { isPermittedModerationEvidence } from "@repo/config";
-import { IMAGE_SKU_CREDIT_COSTS } from "@repo/config";
-import { isGuestTrialModel, type GuestTrialProductKey } from "@repo/config/guest-trial";
+import {
+	GUEST_TRIAL_PRODUCT_KEYS,
+	isGuestTrialModel,
+	type GuestTrialProductKey,
+} from "@repo/config/guest-trial";
+import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 
 import type { Prisma } from "../../generated/client";
 import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
@@ -21,15 +25,7 @@ import type { CreateModeratedGenerationQuoteInput, MediaTransactionClient } from
 import { isDatabaseUniqueConflict, runReadCommitted } from "./types";
 
 export const GUEST_GENERATION_ELIGIBLE_EVENT = "GUEST_GENERATION_ELIGIBLE";
-const CURRENT_GUEST_PRODUCT_KEY = "image-nano-banana-2-lite" as const;
-const CURRENT_GUEST_SKU_KEY = "nano-banana-2-lite-1k" as const;
-const LEGACY_GUEST_PRODUCT_KEY = "image-fast" as const;
-const GUEST_JOB_PRODUCT_KEYS = [
-	CURRENT_GUEST_PRODUCT_KEY,
-	"image-minimax-h3",
-	LEGACY_GUEST_PRODUCT_KEY,
-] as const;
-const CURRENT_GUEST_SPONSOR_CREDITS = BigInt(IMAGE_SKU_CREDIT_COSTS[CURRENT_GUEST_SKU_KEY]);
+const GUEST_JOB_PRODUCT_KEYS = [...GUEST_TRIAL_PRODUCT_KEYS, "image-fast"] as const;
 
 export type GuestJobStage =
 	| "WAITING"
@@ -148,6 +144,7 @@ export async function getGuestSubmissionReplay(
 		sourceAssetId: string;
 		prompt: string;
 		aspectRatio?: string;
+		background?: string;
 		now: Date;
 		verification: { provider: string; ruleVersion: string; policyVersion: string };
 	},
@@ -180,7 +177,8 @@ export async function getGuestSubmissionReplay(
 		snapshot.sourceAssetId !== input.sourceAssetId ||
 		snapshot.prompt !== input.prompt.trim() ||
 		snapshot.skuKey !== input.skuKey ||
-		(snapshot.aspectRatio ?? "auto") !== (input.aspectRatio ?? "auto")
+		(snapshot.aspectRatio ?? "auto") !== (input.aspectRatio ?? "auto") ||
+		snapshot.background !== input.background
 	)
 		throw new Error("IDEMPOTENCY_CONFLICT");
 	const replay = await getGuestJobSnapshot(
@@ -481,7 +479,7 @@ async function assertCanonicalGuestQuote(
 		canonical.productKey !== input.quote.productKey ||
 		canonical.catalogVersion !== input.quote.catalogVersion ||
 		canonical.pricingVersion !== input.quote.pricingVersion ||
-		canonical.credits !== CURRENT_GUEST_SPONSOR_CREDITS ||
+		canonical.credits !== GUEST_MEDIA_SPONSOR_CREDITS ||
 		canonical.credits !== input.sponsorCredits ||
 		canonical.credits !== input.quote.credits ||
 		canonical.costMicros <= 0n ||
@@ -1156,7 +1154,7 @@ function validateAdmissionInput(input: CreateGuestGenerationTransactionInput): v
 			input.sourceAssetChecksum,
 			input.turnstile.tokenHash,
 		].every((value) => /^[a-f0-9]{64}$/.test(value)) ||
-		input.sponsorCredits !== CURRENT_GUEST_SPONSOR_CREDITS ||
+		input.sponsorCredits !== GUEST_MEDIA_SPONSOR_CREDITS ||
 		input.quote.credits !== input.sponsorCredits ||
 		!isCurrentGuestQuoteInput(input.quote.productKey, input.quote.inputSnapshot) ||
 		input.quote.ownerType !== "USER" ||

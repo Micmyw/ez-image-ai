@@ -2,6 +2,8 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Use GPT Image 2 at 1K and 5 credits for new images and reference edits. Eligible guests can choose it for their existing one-time photo trial, and eligible signed-in users can use their existing sign-in credits. Saved model choices stay unchanged.
+
 - Show the first homepage photo comparison as its images become ready, while the editor and other previews finish loading. Narrow screens download smaller comparison images.
 - Keep the editor in place when cookie choices or the Image Pass offer appear. Cookie choices are also available inside the homepage preview.
 - On narrow screens, swipe through the editing shortcuts in one row while keeping the Generate button in place as models load.

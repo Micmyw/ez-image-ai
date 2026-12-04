@@ -1,5 +1,6 @@
 "use client";
 
+import type { GuestTrialProductKey } from "@repo/config/guest-trial";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
@@ -209,12 +210,11 @@ export function GuestTrialWorkspace({
 											value={trial.draft.productKey}
 											disabled={trial.submissionLocked}
 											onChange={(event) =>
-												trial.setModel(
-													event.target.value as "image-minimax-h3" | "image-nano-banana-2-lite",
-												)
+												trial.setModel(event.target.value as GuestTrialProductKey)
 											}
 											className="min-h-11 min-w-0 px-2 py-1 text-sm w-full rounded-lg border border-input bg-background"
 										>
+											<option value="image-gpt-image-2">GPT Image 2 · 1K</option>
 											<option value="image-nano-banana-2-lite">Nano Banana 2 Lite · 1K</option>
 											<option value="image-minimax-h3">MiniMax H3 Image · 1K</option>
 										</select>

@@ -128,6 +128,43 @@ describe("guest admission pre-transaction boundary", () => {
 			}),
 		);
 	});
+	it("binds the approved GPT Image 2 guest background to its sponsored five-credit quote and request identity", async () => {
+		const dependencies = validDependencies();
+		dependencies.buildQuote.mockReturnValue({
+			...dependencies.buildQuote(),
+			productKey: "image-gpt-image-2",
+			costMicros: 30_000n,
+		});
+		const input = {
+			...validInput(),
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
+		} as const;
+		await submitGuestGenerationForGuest(validBoundary(), input, dependencies);
+		await submitGuestGenerationForGuest(
+			validBoundary(),
+			{ ...input, background: "transparent" },
+			dependencies,
+		);
+		expect(dependencies.createTransaction).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				sponsorCredits: 5n,
+				quote: expect.objectContaining({
+					productKey: input.productKey,
+					credits: 5n,
+					costMicros: 30_000n,
+					inputSnapshot: expect.objectContaining({
+						skuKey: input.skuKey,
+						background: "transparent",
+					}),
+				}),
+			}),
+		);
+		const calls = dependencies.createTransaction.mock.calls as Array<
+			[{ idempotencyFingerprint: string }]
+		>;
+		expect(calls[0]?.[0].idempotencyFingerprint).not.toBe(calls[1]?.[0].idempotencyFingerprint);
+	});
 	it("identifies the configured Waffo prompt policy on the guest quote", async () => {
 		vi.stubEnv("MEDIA_SAFETY_ADAPTER", "configured");
 		vi.stubEnv("MODERATION_TEXT_WAFFO_ENABLED", "true");

@@ -11,7 +11,7 @@ import {
 	imageGifFrameDurationMsSchema,
 	parseImageSelection,
 } from "@repo/config";
-import { isGuestTrialModel } from "@repo/config/guest-trial";
+import { isGuestTrialModel, PREVIOUS_GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
 import { finalizeGuestDraftFromReadyUploadTransaction } from "@repo/database";
 import { db } from "@repo/database/client";
 import { z } from "zod";
@@ -93,7 +93,11 @@ export const completeGuestDraftUpload = publicProcedure
 		if (!loaded.config.enabled || !loaded.config.promotionPeriod) {
 			throw new Error("GUEST_CAPABILITY_DISABLED");
 		}
-		assertGuestCapabilityVersion(input.capabilityVersion, loaded.snapshot.version);
+		assertGuestCapabilityVersion(
+			input.capabilityVersion,
+			loaded.snapshot.version,
+			loaded.previousUploadVersion,
+		);
 		const product = assertGuestProductAvailable(loaded.snapshot, input.productKey);
 		const selection = parseImageSelection(product.key, input);
 		const sku = selection
@@ -123,7 +127,7 @@ export const completeGuestDraftUpload = publicProcedure
 						`consumed:${input.sessionId}:${randomBytes(32).toString("base64url")}`,
 					),
 					claimTokenHash: hashDraftClaimToken(claimToken),
-					capabilityVersion: loaded.snapshot.version,
+					capabilityVersion: input.capabilityVersion,
 					promotionPeriod: loaded.config.promotionPeriod,
 					maximumOutstandingBootstraps: loaded.config.limits.maximumOutstandingBootstraps,
 					productKey: product.key,
@@ -178,7 +182,15 @@ export const completeGuestDraftUpload = publicProcedure
 			continueUrl: "/draft/continue" as const,
 			productKey: product.key,
 			skuKey: selection.skuKey,
-			accessHint: isGuestTrialModel(product.key, selection.skuKey)
+			// The old open client validates the hint against its original catalog.
+			// The trial submission itself still requires the current capability.
+			accessHint: (
+				input.capabilityVersion === loaded.snapshot.version
+					? isGuestTrialModel(product.key, selection.skuKey)
+					: PREVIOUS_GUEST_TRIAL_MODELS.some(
+							(model) => model.productKey === product.key && model.skuKey === selection.skuKey,
+						)
+			)
 				? ("guest-trial" as const)
 				: ("paid-account" as const),
 		};

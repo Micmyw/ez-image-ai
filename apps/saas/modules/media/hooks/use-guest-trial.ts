@@ -1,7 +1,16 @@
 "use client";
 
-import type { ImageAspectRatio, PublicModerationReason } from "@repo/config/client";
-import type { GuestTrialProductKey, GuestTrialSkuKey } from "@repo/config/guest-trial";
+import {
+	getImageProductSelectionContract,
+	type ImageAspectRatio,
+	type ImageBackground,
+	type PublicModerationReason,
+} from "@repo/config/client";
+import {
+	GUEST_TRIAL_MODELS,
+	type GuestTrialProductKey,
+	type GuestTrialSkuKey,
+} from "@repo/config/guest-trial";
 import { captureBrowserGrowthAnalyticsAttribution } from "@repo/utils";
 import {
 	createJourneyReference,
@@ -28,6 +37,7 @@ type GuestDraft = {
 	productKey: GuestTrialProductKey;
 	skuKey: GuestTrialSkuKey;
 	aspectRatio: ImageAspectRatio;
+	background?: ImageBackground;
 };
 type GuestErrorKey =
 	| "regionExcluded"
@@ -46,13 +56,7 @@ type GuestInitialLoad = { reason?: string; trialAllowance?: TrialAllowance | nul
 	| {
 			kind: "draft";
 			capabilityVersion: string;
-			draft: {
-				sourceAssetId: string;
-				prompt: string;
-				productKey: GuestTrialProductKey;
-				skuKey: GuestTrialSkuKey;
-				aspectRatio: ImageAspectRatio;
-			};
+			draft: GuestDraft;
 	  }
 	| { kind: "unavailable"; capabilityVersion: string; draft?: GuestDraft | null }
 );
@@ -66,13 +70,7 @@ export function useGuestTrial({
 		sanitizeEffectEditorReturnPath(effectReturnPath) ??
 		"/create";
 	const [capabilityVersion, setCapabilityVersion] = useState<string>();
-	const [draft, setDraft] = useState<{
-		sourceAssetId: string;
-		prompt: string;
-		productKey: GuestTrialProductKey;
-		skuKey: GuestTrialSkuKey;
-		aspectRatio: ImageAspectRatio;
-	}>();
+	const [draft, setDraft] = useState<GuestDraft>();
 	const [prompt, setPrompt] = useState("");
 	const [snapshot, setSnapshot] = useState<GuestTrialSnapshot | null>(null);
 	const [errorKey, setErrorKey] = useState<GuestErrorKey>();
@@ -269,6 +267,7 @@ export function useGuestTrial({
 			draft.productKey,
 			draft.skuKey,
 			draft.aspectRatio,
+			draft.background,
 			prompt.trim(),
 		]);
 		if (submissionAttempt.current && submissionAttempt.current.fingerprint !== fingerprint) return;
@@ -298,6 +297,7 @@ export function useGuestTrial({
 				sourceAssetId: draft.sourceAssetId,
 				prompt: prompt.trim(),
 				aspectRatio: draft.aspectRatio,
+				...(draft.background === undefined ? {} : { background: draft.background }),
 				idempotencyKey: submissionAttempt.current!.idempotencyKey,
 				deviceId: await getGuestDeviceId(),
 				turnstileToken,
@@ -388,16 +388,22 @@ export function useGuestTrial({
 		),
 		submissionLocked,
 		setModel(productKey: GuestTrialProductKey) {
-			if (submissionLocked) return;
-			setDraft((current) =>
-				current
-					? {
-							...current,
-							productKey,
-							skuKey: productKey === "image-minimax-h3" ? "minimax-h3-1k" : "nano-banana-2-lite-1k",
-						}
-					: current,
-			);
+			const model = GUEST_TRIAL_MODELS.find((candidate) => candidate.productKey === productKey);
+			if (submissionLocked || !model) return;
+			setDraft((current) => {
+				if (!current || current.productKey === productKey) return current;
+				const cell = getImageProductSelectionContract(model.productKey)?.cells.find(
+					(cell) => cell.skuKey === model.skuKey,
+				);
+				return {
+					...current,
+					...model,
+					aspectRatio: cell?.aspectRatios.includes(current.aspectRatio)
+						? current.aspectRatio
+						: "auto",
+					background: undefined,
+				};
+			});
 		},
 		isSubmitting,
 		errorKey,

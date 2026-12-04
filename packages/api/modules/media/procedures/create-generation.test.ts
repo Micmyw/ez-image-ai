@@ -317,7 +317,7 @@ describe("createGenerationForUser", () => {
 		};
 		const quote = buildMediaQuote({ productKey: "image-gpt-image-2", input }, KIE_ROUTE_OPTIONS);
 		const createGenerationJob = vi.fn(async (_request: unknown) => ({
-			job: { id: "text-job", status: "RESERVED", version: 0, creditsReserved: 7n },
+			job: { id: "text-job", status: "RESERVED", version: 0, creditsReserved: 5n },
 			replayed: false,
 		}));
 		const assertAllowed = vi.fn(async () => undefined);
@@ -342,7 +342,7 @@ describe("createGenerationForUser", () => {
 			expect.objectContaining({
 				userId: "user-1",
 				input,
-				credits: 7n,
+				credits: 5n,
 				enforceProspectiveDailyBudget: false,
 			}),
 		);

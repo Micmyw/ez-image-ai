@@ -26,6 +26,7 @@ const PURPOSES = [
 	{
 		key: "everyday",
 		selections: [
+			["image-gpt-image-2", "gpt-image-2-1k"],
 			["image-nano-banana-2-lite", "nano-banana-2-lite-1k"],
 			["image-minimax-h3", "minimax-h3-1k"],
 		],

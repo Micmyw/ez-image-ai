@@ -36,17 +36,21 @@ export async function prepareGuestUpload(
 		throw new Error("GUEST_CAPABILITY_DISABLED");
 	}
 	const { secretKey, keyVersion } = requireGuestAbuseHmac(loaded.config);
-	assertGuestCapabilityVersion(input.capabilityVersion, loaded.snapshot.version);
+	assertGuestCapabilityVersion(
+		input.capabilityVersion,
+		loaded.snapshot.version,
+		loaded.previousUploadVersion,
+	);
 	const identity = {
 		sessionId: input.sessionId,
 		completionTokenHash: hashGuestSecret(input.completionToken),
-		capabilityVersion: loaded.snapshot.version,
+		capabilityVersion: input.capabilityVersion,
 		originHash: hashGuestAbuseBinding(secretKey, keyVersion, "guest-origin", publicOrigin),
 		expectedSha256: input.sha256,
 	};
 	const completion = await loadGuestUploadCompletion(identity, db);
 	const sealed = { status: "SEALED" as const, assetId: completion.assetId };
-	assertGuestCapabilityVersion(completion.capabilityVersion, loaded.snapshot.version);
+	assertGuestCapabilityVersion(completion.capabilityVersion, input.capabilityVersion);
 	if (completion.status === "COMPLETED") return sealed;
 
 	if (completion.status === "PENDING") {

@@ -16,7 +16,7 @@ describe("Kie image SKU quotes", () => {
 		["image-nano-banana-pro", "nano-banana-pro-4k", 25n, 120_000n],
 		["image-gpt-image-1-5", "gpt-image-1-5-medium", 5n, 20_000n],
 		["image-gpt-image-1-5", "gpt-image-1-5-high", 23n, 110_000n],
-		["image-gpt-image-2", "gpt-image-2-1k", 7n, 30_000n],
+		["image-gpt-image-2", "gpt-image-2-1k", 5n, 30_000n],
 		["image-gpt-image-2", "gpt-image-2-2k", 11n, 50_000n],
 		["image-gpt-image-2", "gpt-image-2-4k", 17n, 80_000n],
 		["image-seedream-4-5", "seedream-4-5-basic-2k", 8n, 32_500n],

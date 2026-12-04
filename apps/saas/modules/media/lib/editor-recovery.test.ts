@@ -53,11 +53,12 @@ describe("resolveEditorRecovery", () => {
 		expect(hasEditorRecoveryRequest({}, null)).toBe(false);
 	});
 
-	it("defaults to Lite and keeps both free 1K choices available", () => {
-		expect(DEFAULT_EDITOR_PRODUCT_KEY).toBe("image-nano-banana-2-lite");
+	it("defaults to GPT Image 2 1K and retains the existing free 1K choices", () => {
+		expect(DEFAULT_EDITOR_PRODUCT_KEY).toBe("image-gpt-image-2");
 		expect(resolveEditorAllowedImageSkuKeys(undefined, undefined)).toEqual([
 			"minimax-h3-1k",
 			"nano-banana-2-lite-1k",
+			"gpt-image-2-1k",
 		]);
 		expect(resolveEditorAllowedProductKeys({ planId: "creator" }, "ignored")).toEqual([
 			...EZPIC_PRODUCT_KEYS,
@@ -65,10 +66,12 @@ describe("resolveEditorRecovery", () => {
 		expect(resolveEditorAllowedProductKeys(undefined, undefined)).toEqual([
 			"image-minimax-h3",
 			"image-nano-banana-2-lite",
+			"image-gpt-image-2",
 		]);
 		expect(resolveEditorAllowedProductKeys({}, "unknown-plan")).toEqual([
 			"image-minimax-h3",
 			"image-nano-banana-2-lite",
+			"image-gpt-image-2",
 		]);
 		expect(resolvePlanEntitlement(undefined, undefined)).toMatchObject({
 			id: "free",

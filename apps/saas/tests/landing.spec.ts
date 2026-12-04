@@ -91,9 +91,7 @@ for (const width of [1440, 390, 320]) {
 		await expect(prompt).toHaveValue(/^Restore this old photograph/);
 		await expect(prompt).toBeFocused();
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-			"Nano Banana 2 Lite",
-		);
+		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 		await ideas.getByRole("link", { name: /create a birthday card/i }).click();
 		await expect(prompt).toHaveValue(/^Create a playful birthday photo card/);
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
@@ -193,8 +191,8 @@ const capability = {
 			key: "image-gpt-image-2",
 			label: "GPT Image 2",
 			description: "Detailed private image editing with 1K, 2K, and 4K options",
-			credits: "7",
-			accessHint: "paid-account",
+			credits: "5",
+			accessHint: "guest-trial",
 			aspectRatios: [
 				"auto",
 				"1:1",
@@ -231,7 +229,7 @@ const capability = {
 						skuKey: "gpt-image-2-1k",
 						label: "1K",
 						parameterValues: { resolution: "1k" },
-						credits: 7,
+						credits: 5,
 						aspectRatios: [
 							"auto",
 							"1:1",
@@ -412,9 +410,7 @@ for (const width of [1440, 390]) {
 			}),
 		);
 		await page.goto("/");
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-			"Nano Banana 2 Lite",
-		);
+		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 		await expect(page.locator(".studio-sidebar")).toHaveCount(0);
 		const menu =
 			width <= 1200
@@ -542,9 +538,7 @@ test("keeps the sidebar header and account fixed while its navigation scrolls", 
 }) => {
 	await page.setViewportSize({ width: 1440, height: 520 });
 	await page.goto("/create");
-	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-		"Nano Banana 2 Lite",
-	);
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 	const navigation = page.locator(".studio-navigation");
 	const header = page.locator(".studio-sidebar-header");
 	const account = page.locator(".studio-account");
@@ -1017,8 +1011,8 @@ test("a guest text prompt is saved before sign-in navigation", async ({ page }) 
 	);
 	expect(draft).toMatchObject({
 		draft: {
-			productKey: "image-nano-banana-2-lite",
-			input: { kind: "text-to-image", prompt, skuKey: "nano-banana-2-lite-1k" },
+			productKey: "image-gpt-image-2",
+			input: { kind: "text-to-image", prompt, skuKey: "gpt-image-2-1k" },
 		},
 		sourceReady: false,
 	});
@@ -1247,9 +1241,7 @@ test("the public root exposes the image editor before authentication", async ({ 
 			.getByRole("button", { name: /add a reference image/i }),
 	).toBeVisible();
 	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toBeVisible();
-	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-		"Nano Banana 2 Lite",
-	);
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 	await expect(page.locator('[data-test="landing-model-image-gpt-image-2"]')).toHaveCount(0);
 	await expect(page.locator('[data-test="landing-model-image-seedream-5-pro"]')).toHaveCount(0);
 	await expect(page.getByRole("button", { name: /sign in to generate/i })).toBeVisible();
@@ -1457,6 +1449,8 @@ test("the landing generator supports model and SKU choice plus drop, replace, an
 	const nano = page.locator('[data-test="landing-model-trigger"]');
 	const gpt = page.locator('[data-test="landing-model-trigger"]');
 	const action = page.getByRole("button", { name: /sign in to generate/i });
+	await expect(gpt).toContainText("GPT Image 2");
+	await selectModel(page, "Nano Banana", "image-nano-banana-2-lite");
 	await expect(nano).toContainText("Nano Banana 2 Lite");
 	await expect(action).toBeDisabled();
 	await expect(page.getByText(/describe the image you want to continue/i)).toBeVisible();
@@ -1685,7 +1679,7 @@ test("a guest upload limit explains the wait and preserves the draft without aut
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 	expect(attempts).toBe(1);
 	// A user-initiated retry is allowed; rerenders above must not resubmit by themselves.
-	await page.getByRole("button", { name: /continue/i }).click();
+	await page.locator('[data-test="landing-generate"]').click();
 	await expect(stage(page, "failed")).toBeVisible();
 	expect(attempts).toBe(2);
 });
@@ -1844,9 +1838,7 @@ test("the landing tool stays usable at desktop and narrow mobile widths", async 
 				.getByRole("button", { name: /add a reference image/i }),
 		).toBeVisible();
 		await expect(page.getByRole("button", { name: /sign in to generate/i })).toBeVisible();
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-			"Nano Banana 2 Lite",
-		);
+		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 		if (viewport.width < 768) {
 			const navigation = page.locator('[data-test="header-navigation-trigger"]');
 			await expect(navigation).toBeVisible();

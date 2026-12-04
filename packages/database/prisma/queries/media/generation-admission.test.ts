@@ -130,7 +130,10 @@ describe("transaction-current admission", () => {
 	);
 	it.each(
 		EZPIC_PRODUCT_KEYS.filter(
-			(key) => key !== "image-nano-banana-2-lite" && key !== "image-minimax-h3",
+			(key) =>
+				key !== "image-nano-banana-2-lite" &&
+				key !== "image-minimax-h3" &&
+				key !== "image-gpt-image-2",
 		),
 	)("rejects %s without an effective paid subscription", async (productKey) => {
 		await expect(
@@ -140,6 +143,24 @@ describe("transaction-current admission", () => {
 			),
 		).rejects.toThrow("ENTITLEMENT_REQUIRED");
 	});
+	it.each(["gpt-image-2-1k", "gpt-image-2-2k", "gpt-image-2-4k"])(
+		"rechecks GPT Image 2 %s at the credit reservation boundary",
+		async (skuKey) => {
+			const result = loadCurrentGenerationAdmission(
+				{
+					ownerId: "owner",
+					productKey: "image-gpt-image-2",
+					skuKey,
+					costMicros: 30_000n,
+					now: new Date(),
+				},
+				transaction() as never,
+			);
+			if (skuKey === "gpt-image-2-1k")
+				await expect(result).resolves.toMatchObject({ maximumInputBytes: 10 * 1024 * 1024 });
+			else await expect(result).rejects.toThrow("ENTITLEMENT_REQUIRED");
+		},
+	);
 	it("retains Nano Banana 2 Lite 1K access without an effective paid subscription", async () => {
 		await expect(
 			loadCurrentGenerationAdmission(

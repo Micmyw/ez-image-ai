@@ -6,6 +6,7 @@ import { z } from "zod";
 export const BILLING_PRICING_VERSION = "2026-09-15.1";
 export const FREE_ACCOUNT_SIGN_IN_CREDITS = 8;
 
+import { GUEST_TRIAL_PRODUCT_KEYS, isGuestTrialModel } from "./guest-trial";
 import {
 	EZPIC_PRODUCT_KEYS,
 	IMAGE_SKU_CREDIT_COSTS,
@@ -41,7 +42,7 @@ export const PLAN_ENTITLEMENTS = z
 			id: "free",
 			monthlyCredits: 0,
 			maximumInputBytes: 10 * 1024 * 1024,
-			allowedProducts: ["image-minimax-h3", "image-nano-banana-2-lite"],
+			allowedProducts: GUEST_TRIAL_PRODUCT_KEYS,
 			prices: [],
 		},
 		{
@@ -90,10 +91,7 @@ export function planIncludesImageSelection(
 ): boolean {
 	return (
 		entitlement.allowedProducts.includes(productKey) &&
-		(entitlement.id !== "free" ||
-			productKey !== "image-minimax-h3" ||
-			skuKey === undefined ||
-			skuKey === "minimax-h3-1k")
+		(entitlement.id !== "free" || skuKey === undefined || isGuestTrialModel(productKey, skuKey))
 	);
 }
 
