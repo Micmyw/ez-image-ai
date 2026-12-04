@@ -215,8 +215,8 @@ export function GuestTrialWorkspace({
 											}
 											className="min-h-11 min-w-0 px-2 py-1 text-sm w-full rounded-lg border border-input bg-background"
 										>
-											<option value="image-minimax-h3">MiniMax H3 Image · 1K</option>
 											<option value="image-nano-banana-2-lite">Nano Banana 2 Lite · 1K</option>
+											<option value="image-minimax-h3">MiniMax H3 Image · 1K</option>
 										</select>
 									</span>
 								</div>

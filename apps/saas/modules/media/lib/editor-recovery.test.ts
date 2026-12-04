@@ -53,8 +53,8 @@ describe("resolveEditorRecovery", () => {
 		expect(hasEditorRecoveryRequest({}, null)).toBe(false);
 	});
 
-	it("defaults to H3 with only its 1K tier and Lite available to free accounts", () => {
-		expect(DEFAULT_EDITOR_PRODUCT_KEY).toBe("image-minimax-h3");
+	it("defaults to Lite and keeps both free 1K choices available", () => {
+		expect(DEFAULT_EDITOR_PRODUCT_KEY).toBe("image-nano-banana-2-lite");
 		expect(resolveEditorAllowedImageSkuKeys(undefined, undefined)).toEqual([
 			"minimax-h3-1k",
 			"nano-banana-2-lite-1k",

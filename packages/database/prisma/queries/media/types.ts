@@ -50,6 +50,7 @@ export interface CreateGenerationJobInput {
 	expectedInputAssets?: Array<{ assetId: string; assetChecksum: string }>;
 	expectedModerationRuleVersion: string;
 	expectedModerationProvider?: string;
+	expectedAssetModerationProvider?: string;
 	expectedAssetModerationRuleVersion?: string;
 	expectedAssetModerationPolicyVersion?: string;
 	maximumDailyCostMicros?: bigint;

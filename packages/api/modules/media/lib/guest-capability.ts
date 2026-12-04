@@ -98,8 +98,10 @@ function createGuestCapabilityVersion(
 		config.enabled,
 		config.reason ?? "",
 		config.promotionPeriod ?? "",
-		config.productKey,
-		config.skuKey,
+		// These v3 hash slots originally held the first eligible trial model.
+		// A presentation default change must not invalidate an upload already in progress.
+		GUEST_TRIAL_MODELS[0].productKey,
+		GUEST_TRIAL_MODELS[0].skuKey,
 		config.sponsorCredits.toString(),
 		DEFAULT_PRODUCT_CONFIG.catalogVersion,
 		DEFAULT_PRODUCT_CONFIG.pricingVersion,

@@ -634,7 +634,7 @@ describe("GenerationForm product copy", () => {
 		mocks.useGeneration.mockReturnValue(generationState());
 	});
 
-	it("starts a fresh free workspace on H3 1K at five credits", () => {
+	it("starts a fresh free workspace on Nano Banana 2 Lite 1K at five credits", () => {
 		const html = renderToStaticMarkup(
 			<GenerationForm
 				onCreated={vi.fn()}
@@ -642,13 +642,12 @@ describe("GenerationForm product copy", () => {
 				allowedImageSkuKeys={resolveEditorAllowedImageSkuKeys(undefined, undefined)}
 			/>,
 		);
-		expect(html).toContain("MiniMax H3 Image");
-		expect(html).toContain('data-model-icon="minimax"');
-		expect(html).toContain('data-test="editor-model-minimax-h3-1k"');
-		expect(html).toContain('data-test="editor-model-minimax-h3-2k"');
-		expect(html).toContain('data-test="editor-model-minimax-h3-4k"');
-		expect(mocks.modelOptions.mock.lastCall?.[0].skuKey).toBe("minimax-h3-1k");
-		expect(mocks.modelOptions.mock.lastCall?.[0].value).toBe("image-minimax-h3");
+		expect(html).toContain("Localized Nano Banana 2 Lite");
+		expect(
+			mocks.modelOptions.mock.lastCall?.[0].products.map((product: { key: string }) => product.key),
+		).toContain("image-minimax-h3");
+		expect(mocks.modelOptions.mock.lastCall?.[0].skuKey).toBe("nano-banana-2-lite-1k");
+		expect(mocks.modelOptions.mock.lastCall?.[0].value).toBe("image-nano-banana-2-lite");
 		expect(html).toContain("5 credits");
 	});
 

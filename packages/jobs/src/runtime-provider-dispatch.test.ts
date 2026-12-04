@@ -170,6 +170,16 @@ describe("durable provider dispatch waiting", () => {
 	});
 	afterEach(() => vi.useRealTimers());
 
+	it.each(["BYPASS", "REJECT", "REVIEW", "ERROR", "LEGACY_UNREVIEWED"])(
+		"stops an unapproved %s prompt before creating a model attempt",
+		async (moderationDecision) => {
+			const f = fixture();
+			f.job.quote.moderationDecision = moderationDecision;
+			expect(await f.store.claimDispatch({ jobId: f.job.id, version: f.job.version })).toBeNull();
+			expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		},
+	);
+
 	it("never contacts the provider early even when the worker clock is ahead", async () => {
 		const f = fixture(false, () => now);
 		f.job.dispatchEligibleAt = new Date(now.getTime() + 10_000);

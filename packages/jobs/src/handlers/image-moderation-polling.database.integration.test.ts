@@ -5,9 +5,7 @@ import {
 	SeeapiSafetyAdapter,
 	TestMediaSafetyAdapter,
 	createRouteGraphSnapshot,
-	type MediaProviderAdapter,
 } from "@repo/ai";
-import { SEEAPI_INPUT_DELEGATION_REASON } from "@repo/config";
 import {
 	wakeImageModeration,
 	createCreditGrant,
@@ -33,10 +31,8 @@ import { parsePollingTickResult, type PollingTickResult } from "../orchestration
 import { executeTask } from "../orchestration/executor";
 import {
 	createDatabaseVerifyUploadDependencies,
-	createDatabaseDispatchStore,
 	databaseVerifyUploadDependencies,
 } from "../runtime";
-import { dispatchGeneration } from "./dispatch-generation";
 
 const PNG_HEADER = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const context = { attempt: 1, maxAttempts: 1, runId: "moderation-polling-database-test" };
@@ -214,7 +210,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 	}
 
 	it.each(["RATE_LIMITED", "DETECTION_REPORT_FAILED", "PROVIDER_TIMEOUT"])(
-		"delegates a proven %s input failure once and permits one model submission with the existing reservation",
+		"blocks a confirmed %s input failure even with the retired deployment switch enabled",
 		async (code) => {
 			const f = await fixture("INPUT", "failed", { code, delegate: true });
 			await f.execute();
@@ -222,7 +218,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			await f.execute(true);
 			const asset = await f.read();
 			expect(asset).toMatchObject({
-				status: "READY",
+				status: "VERIFICATION_FAILED",
 				verificationProviderTaskId: f.taskId,
 				verificationNextAttemptAt: null,
 				verificationSubmissionUncertain: false,
@@ -233,9 +229,9 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 				where: { assetId: f.assetId },
 				orderBy: { attemptNumber: "desc" },
 			});
-			expect(evidence.map((entry) => entry.status)).toEqual(["BYPASSED", "PENDING"]);
+			expect(evidence.map((entry) => entry.status)).toEqual(["ERROR", "PENDING"]);
 			expect(evidence[0]).toMatchObject({
-				reasonCode: SEEAPI_INPUT_DELEGATION_REASON,
+				validUntil: null,
 				rawEnvelope: {
 					decision: "ERROR",
 					evidence: { seeapiFailure: { taskId: f.taskId, code, status: "failed" } },
@@ -249,7 +245,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			};
 			expect(
 				hasCurrentImageInputEvidence({ ...asset, moderationResults: evidence }, boundary),
-			).toBe(true);
+			).toBe(false);
 			expect(
 				hasCurrentApprovedMediaAssetEvidence({ ...asset, moderationResults: evidence }, boundary),
 			).toBe(false);
@@ -258,33 +254,14 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 					{ assetId: asset.id, ownerId: asset.ownerId, verification: boundary },
 					client,
 				),
-			).toMatchObject({ readable: true });
+			).toMatchObject({ readable: false });
 			const review = await client.moderationReview.findUniqueOrThrow({
 				where: { targetType_targetId: { targetType: "ASSET", targetId: asset.id } },
 			});
-			expect(review).toMatchObject({ status: "PENDING_REVIEW", bypassed: true, failureCount: 1 });
+			expect(review).toMatchObject({ status: "BLOCKED", bypassed: false, failureCount: 1 });
 			expect(
 				await client.moderationIncident.findUniqueOrThrow({ where: { id: review.incidentId! } }),
 			).toMatchObject({ status: "OPEN" });
-			if (code === "RATE_LIMITED") {
-				// The SQL guard must reject widening this input permission even if a writer errs.
-				await expect(
-					client.mediaAsset.update({ where: { id: asset.id }, data: { kind: "OUTPUT" } }),
-				).rejects.toThrow();
-				await expect(
-					client.mediaAsset.update({
-						where: { id: asset.id },
-						data: { verificationEngine: "video-workflow-v1" },
-					}),
-				).rejects.toThrow();
-				await expect(
-					client.mediaAsset.update({
-						where: { id: asset.id },
-						data: { retentionClass: "GUEST_TRIAL" },
-					}),
-				).rejects.toThrow();
-			}
-
 			const account = await client.creditAccount.create({
 				data: { ownerType: "USER", ownerId: asset.ownerId },
 			});
@@ -348,42 +325,9 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 				expectedAssetModerationRuleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 				expectedAssetModerationPolicyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 			};
-			const created = await createGenerationJobTransaction(admission, client);
-			expect((await createGenerationJobTransaction(admission, client)).job.id).toBe(created.job.id);
-			const store = createDatabaseDispatchStore(client, {
-				enabledProviders: new Set(["kie"]),
-				environment: {
-					NODE_ENV: "test",
-					MEDIA_SAFETY_ADAPTER: "configured",
-					MODERATION_TEXT_WAFFO_ENABLED: "true",
-					MODERATION_IMAGE_SEEAPI_ENABLED: "true",
-					MEDIA_GENERATION_ENABLED: "true",
-					MEDIA_NANO_BANANA_2_LITE_ENABLED: "true",
-				},
-				createSignedReadUrl: async () => "https://private.example/provider-input.png",
-			});
-			const submit = vi.fn(async () => ({
-				outcome: "accepted" as const,
-				providerTaskId: `model-${asset.id}`,
-				status: "RUNNING" as const,
-				idempotency: { providerSupported: false, replayed: false },
-				reconciliation: {},
-			}));
-			const dependencies = {
-				store,
-				getProvider: () => ({ submit }) as unknown as MediaProviderAdapter,
-				isGenerationEnabled: () => true,
-			};
-			const payload = { jobId: created.job.id, version: created.job.version };
-			expect(await dispatchGeneration(payload, dependencies)).toMatchObject({
-				outcome: "SUBMITTED",
-			});
-			await dispatchGeneration(payload, dependencies);
-			expect(submit).toHaveBeenCalledTimes(1);
-			expect(await client.generationAttempt.count({ where: { jobId: created.job.id } })).toBe(1);
-			expect(
-				await client.creditReservation.findUniqueOrThrow({ where: { jobId: created.job.id } }),
-			).toMatchObject({ amount: 4n, status: "ACTIVE" });
+			await expect(createGenerationJobTransaction(admission, client)).rejects.toThrow();
+			expect(await client.generationJob.count({ where: { quoteId: quote.id } })).toBe(0);
+			expect(await client.creditReservation.count({ where: { accountId: account.id } })).toBe(0);
 		},
 	);
 
@@ -494,7 +438,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 		).toBe(0);
 	});
 
-	it("atomically wakes an already reserved temporary-input job and reports availability without another review submission", async () => {
+	it("stops an already reserved temporary-input job and queues settlement without a model submission", async () => {
 		const f = await createPreReviewedAdmissionFixture(client, {
 			prefix: "seeapi-waiting",
 			reviewStatus: "NOT_STARTED",
@@ -550,7 +494,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			}),
 			createSignedReadUrl: async () => "https://private.example/reference.png",
 		});
-		const result = await worker.verify(f.asset.id);
+		await worker.verify(f.asset.id);
 		await worker.verify(f.asset.id);
 		expect(fetcher).toHaveBeenCalledTimes(2);
 		const events = await client.outboxEvent.findMany({
@@ -559,11 +503,16 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 				dedupeKey: { startsWith: "generation-dispatch-after-verification:" },
 			},
 		});
-		expect(events).toHaveLength(1);
-		expect(result.verificationCommit?.eventIds).toContain(events[0]!.id);
+		expect(events).toHaveLength(0);
+		expect(await client.generationAttempt.count({ where: { jobId: created.job.id } })).toBe(0);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: created.job.id, eventType: "GENERATION_SETTLE" },
+			}),
+		).toBe(1);
 		expect(
 			await client.generationJob.findUniqueOrThrow({ where: { id: created.job.id } }),
-		).toMatchObject({ status: "RESERVED", failureCode: null });
+		).toMatchObject({ status: "FINALIZING", failureCode: "INPUT_REVERIFICATION_FAILED" });
 		expect(
 			await client.creditReservation.findUniqueOrThrow({ where: { jobId: created.job.id } }),
 		).toMatchObject({ status: "ACTIVE", amount: 5n });
@@ -580,7 +529,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 				},
 				client,
 			),
-		).toMatchObject({ status: "AVAILABLE", moderationStatus: "BYPASSED" });
+		).toMatchObject({ status: "UNAVAILABLE", moderationStatus: "ERROR" });
 		expect((await createGenerationJobTransaction(admission, client)).job.id).toBe(created.job.id);
 	});
 

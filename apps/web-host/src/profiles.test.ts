@@ -395,7 +395,6 @@ describe("prepared deployment artifacts", () => {
 		(profile) => {
 			for (const key of [
 				"MEDIA_LOGIN_BONUS_READ_COMMITTED_ENABLED",
-				"MEDIA_SEEAPI_INPUT_FAILURE_DELEGATION_ENABLED",
 				"MEDIA_TECHNICAL_FAILURE_SUBSCRIPTION_BONUS_ENABLED",
 			]) {
 				const disabled = artifacts(profile);
