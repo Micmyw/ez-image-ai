@@ -72,7 +72,39 @@ function safeQuery(value) {
 	);
 }
 
-export async function pvuvSnapshot(call, today, funnelId, pages) {
+export async function pvuvEventInventory(read, today) {
+	const period = today + ".." + today;
+	const payload = await read(period);
+	if (payload.period !== undefined) {
+		check(
+			payload.period === period ||
+				(payload.period?.start === today && payload.period?.end === today),
+		);
+	}
+	const rows = payload.events ?? payload.rows;
+	check(Array.isArray(rows) && rows.every((r) => typeof r?.name === "string"));
+	const events = ["signup", "purchase"].flatMap((event) => {
+		const candidates = rows.filter((r) => r.name === event);
+		check(candidates.length <= 1);
+		const row = candidates[0];
+		if (!row) return [];
+		const { count, visitors, server = null } = row;
+		check(Number.isSafeInteger(count) && count >= 0);
+		check(Number.isSafeInteger(visitors) && visitors >= 0 && visitors <= count);
+		check(server === null || (Number.isSafeInteger(server) && server >= 0 && server <= count));
+		return [{ event, count, visitors, server }];
+	});
+	return { date: today, coverage: "partial_utc_day", events };
+}
+
+async function readPvuvEventInventory(token, period) {
+	const url = new URL(`https://api.pvuv.ai/v1/sites/${site}/event_inventory`);
+	url.searchParams.set("period", period);
+	const res = await request(url, { headers: { Authorization: "Bearer " + token } });
+	return res.json();
+}
+
+export async function pvuvSnapshot(call, today, funnelId, pages, readInventory) {
 	const { sites } = await call("list_sites", {});
 	check(
 		sites?.length === 1 &&
@@ -83,6 +115,10 @@ export async function pvuvSnapshot(call, today, funnelId, pages) {
 	);
 	const start = shiftDate(today, -6);
 	const period = start + ".." + today;
+	// A diagnostic inventory failure must not take down working traffic and funnel reports.
+	const eventInventory = readInventory
+		? await pvuvEventInventory(readInventory, today).catch(() => null)
+		: null;
 	const [overview, daily, entries, funnel] = await Promise.all([
 		call("get_overview", { period: today + ".." + today }),
 		call("get_timeseries", { period, metric: "pv", interval: "day", filters: clean }),
@@ -105,6 +141,7 @@ export async function pvuvSnapshot(call, today, funnelId, pages) {
 		timezone: "UTC",
 		period: { start, end: today },
 		partialDay: today,
+		eventInventory,
 		today: Object.fromEntries(
 			["pv", "uv_clean", "clean_count", "suspect_count", "bot_count", "crawler_count"].map((k) => [
 				k,
@@ -307,7 +344,29 @@ export async function refresh(dir, readers, now = new Date().toISOString()) {
 			sources[name] = { status: "unavailable", lastSuccess };
 			continue;
 		}
-		await save(join(dir, name + ".json"), { fetchedAt: now, ...snapshot });
+		const path = join(dir, name + ".json");
+		if (name === "pvuv" && Object.hasOwn(snapshot, "eventInventory")) {
+			const latest = snapshot.eventInventory;
+			let previousInventory = null;
+			if (!latest) {
+				try {
+					previousInventory = JSON.parse(await readFile(path, "utf8")).eventInventory ?? null;
+				} catch {
+					// A missing legacy diagnostic cannot prevent a fresh traffic snapshot.
+				}
+			}
+			snapshot = {
+				...snapshot,
+				eventInventory: latest
+					? { status: "ok", lastSuccess: now, latest }
+					: {
+							status: "unavailable",
+							lastSuccess: previousInventory?.lastSuccess ?? null,
+							latest: previousInventory?.latest ?? null,
+						},
+			};
+		}
+		await save(path, { fetchedAt: now, ...snapshot });
 		sources[name] = { status: "ok", lastSuccess: now };
 	}
 	await save(statusPath, { checkedAt: now, runId: process.env.GITHUB_RUN_ID ?? null, sources });
@@ -341,6 +400,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 								today.toISOString().slice(0, 10),
 								env.EZPIC_PVUV_FUNNEL_ID,
 								p,
+								(period) => readPvuvEventInventory(env.EZPIC_PVUV_READ_TOKEN, period),
 							),
 						)),
 				gsc:
