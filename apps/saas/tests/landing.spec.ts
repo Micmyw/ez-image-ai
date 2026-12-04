@@ -1644,7 +1644,9 @@ test("a retryable failure preserves the image, prompt, and selected model", asyn
 	await selectModel(page, "GPT Image", "image-gpt-image-2");
 	await page.locator("#landing-source-image").setInputFiles(pngFile("retry-source.png"));
 	await prompt.fill("Keep this prompt through the retry");
-	await page.getByRole("button", { name: /continue/i }).click();
+	const trial = page.locator('[data-test="landing-generate"]');
+	await expect(trial).toHaveAccessibleName(/try free/i);
+	await trial.click();
 
 	await expect(stage(page, "failed")).toBeVisible();
 	await expect(page.getByRole("img", { name: /preview of retry-source\.png/i })).toBeVisible();
