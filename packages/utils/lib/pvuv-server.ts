@@ -60,7 +60,9 @@ export async function reportPvuvEvent(event: PvuvEvent): Promise<void> {
 				signal = AbortSignal.timeout(1500);
 				const response = await fetch(`https://api.pvuv.ai/v1/sites/${PVUV_SITE}/events`, {
 					method: "POST",
-					redirect: "error",
+					// Workers can reject "error" before making the request.
+					// Keep redirects unfollowed; the non-2xx branch rejects them.
+					redirect: "manual",
 					headers: {
 						Authorization: `Bearer ${process.env.PVUV_INGEST_TOKEN}`,
 						"Content-Type": "application/json",
