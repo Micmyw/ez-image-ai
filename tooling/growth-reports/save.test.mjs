@@ -47,14 +47,14 @@ function fixture(t) {
 	return { remote, seed, collector, git, commit, snapshot, remoteTree, remoteHead, run };
 }
 
-test("pushes an uncontested snapshot without changing its commit", (t) => {
+await test("pushes an uncontested snapshot without changing its commit", (t) => {
 	const f = fixture(t);
 	const result = f.run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(f.remoteHead(), f.snapshot);
 });
 
-test("preserves an independent receipt when retrying from a shallow detached checkout", (t) => {
+await test("preserves an independent receipt when retrying from a shallow detached checkout", (t) => {
 	const f = fixture(t);
 	const competing = f.commit(f.seed, "reports/dot-receipts/other.md", "keep this receipt");
 	f.git(f.seed, "push", "origin", "main");
@@ -65,7 +65,7 @@ test("preserves an independent receipt when retrying from a shallow detached che
 	assert.equal(f.remoteTree("reports/dot-receipts/other.md"), "keep this receipt");
 });
 
-test("never replays an old status if a concurrent writer updated another collector file", (t) => {
+await test("never replays an old status if a concurrent writer updated another collector file", (t) => {
 	const f = fixture(t);
 	const competing = f.commit(f.seed, "reports/bing.json", "newer bing");
 	f.git(f.seed, "push", "origin", "main");
@@ -77,7 +77,7 @@ test("never replays an old status if a concurrent writer updated another collect
 	assert.equal(f.remoteTree("reports/bing.json"), "newer bing");
 });
 
-test("does not retry a push denied while the remote ref remains unchanged", (t) => {
+await test("does not retry a push denied while the remote ref remains unchanged", (t) => {
 	const f = fixture(t);
 	const hook = join(f.remote, "hooks", "pre-receive");
 	writeFileSync(hook, "#!/bin/sh\necho try >> denied-attempts\nexit 1\n", { mode: 0o755 });
@@ -88,7 +88,7 @@ test("does not retry a push denied while the remote ref remains unchanged", (t) 
 	assert.equal(f.remoteTree("reports/status.json"), "original status");
 });
 
-test("does not overwrite a second concurrent update made just before retry", (t) => {
+await test("does not overwrite a second concurrent update made just before retry", (t) => {
 	const f = fixture(t);
 	f.commit(f.seed, "reports/dot-receipts/first.md", "first receipt");
 	f.git(f.seed, "push", "origin", "main");
