@@ -233,7 +233,7 @@ async function assertGuestAccessibility(page: Page): Promise<void> {
 	await page.keyboard.press("Tab");
 	await expect(primary).toBeFocused();
 	await expect(page.getByRole("combobox", { name: "Free trial model" })).toHaveValue(
-		"image-minimax-h3",
+		"image-nano-banana-2-lite",
 	);
 }
 

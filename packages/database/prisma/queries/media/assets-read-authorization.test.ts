@@ -91,7 +91,7 @@ function readableAsset(id = "asset-readable"): MediaAssetReadRecord {
 }
 
 describe("media asset read authorization", () => {
-	it("accepts input delegation only with the complete current immutable identity", () => {
+	it("rejects historical SeeAPI failure evidence for input reuse and output access", () => {
 		const asset = readableAsset();
 		asset.verificationProvider = "seeapi";
 		Object.assign(asset.moderationResults[0]!, {
@@ -100,7 +100,7 @@ describe("media asset read authorization", () => {
 			reasonCode: SEEAPI_INPUT_DELEGATION_REASON,
 		});
 		const boundary = { ...verification, provider: "seeapi" };
-		expect(hasCurrentImageInputEvidence(asset, boundary)).toBe(true);
+		expect(hasCurrentImageInputEvidence(asset, boundary)).toBe(false);
 		expect(hasCurrentApprovedMediaAssetEvidence(asset, boundary)).toBe(false);
 		for (const change of [
 			{ kind: "OUTPUT" },
@@ -127,6 +127,9 @@ describe("media asset read authorization", () => {
 			expect(
 				hasCurrentApprovedMediaAssetEvidence(asset, { ...verification, provider: "seeapi" }),
 			).toBe(true);
+			expect(hasCurrentImageInputEvidence(asset, { ...verification, provider: "seeapi" })).toBe(
+				false,
+			);
 			expect(asset).toEqual(before);
 		},
 	);

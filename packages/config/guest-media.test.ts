@@ -187,12 +187,13 @@ describe("guest media configuration", () => {
 			).enabled,
 		).toBe(false);
 	});
-	it("exposes the default H3 1K trial envelope in non-production", () => {
+	it("exposes the default Nano Banana 2 Lite 1K trial envelope in non-production", () => {
 		expect(getGuestMediaConfig(developmentEnvironment, true)).toMatchObject({
 			enabled: true,
 			reason: null,
 			promotionPeriod: "2026-launch",
-			productKey: "image-minimax-h3",
+			productKey: "image-nano-banana-2-lite",
+			skuKey: "nano-banana-2-lite-1k",
 			sponsorCredits: 5n,
 			maximumBytes: 10 * 1024 * 1024,
 			mimeTypes: ["image/jpeg", "image/png", "image/webp"],

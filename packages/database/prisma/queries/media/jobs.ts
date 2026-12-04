@@ -1,6 +1,5 @@
 import {
 	isPermittedModerationEvidence,
-	isDelegatedImageInputEvidence,
 	MODERATION_BYPASS_REASON,
 	temporaryReferenceObjectKey,
 	temporaryReferenceSchema,
@@ -159,6 +158,8 @@ function isInitialPendingReview(
 		asset.verificationGeneration !== 1 ||
 		!asset.finalizedAt ||
 		!asset.verificationProvider ||
+		(input.expectedAssetModerationProvider !== undefined &&
+			asset.verificationProvider !== input.expectedAssetModerationProvider) ||
 		!input.expectedAssetModerationRuleVersion ||
 		!input.expectedAssetModerationPolicyVersion ||
 		asset.verificationRuleVersion !== input.expectedAssetModerationRuleVersion ||
@@ -614,8 +615,7 @@ export async function createGenerationJobTransaction(
 						asset.verificationValidUntil === null ||
 						asset.verificationValidUntil <= operationNow ||
 						!evidence ||
-						(!isPermittedModerationEvidence(evidence) &&
-							!isDelegatedImageInputEvidence(evidence, asset)) ||
+						!isPermittedModerationEvidence(evidence) ||
 						evidence.attemptNumber !== asset.verificationAttemptCount ||
 						evidence.assetChecksum !== asset.checksum ||
 						evidence.evidenceKind !== asset.kind ||
@@ -663,7 +663,9 @@ export async function createGenerationJobTransaction(
 				inputAssets.some(
 					(asset) =>
 						!(asset.id === temporaryReference?.assetId && asset.status === "VERIFYING") &&
-						(asset.verificationRuleVersion !== input.expectedAssetModerationRuleVersion ||
+						((input.expectedAssetModerationProvider !== undefined &&
+							asset.verificationProvider !== input.expectedAssetModerationProvider) ||
+							asset.verificationRuleVersion !== input.expectedAssetModerationRuleVersion ||
 							asset.verificationPolicyVersion !== input.expectedAssetModerationPolicyVersion),
 				)
 			) {

@@ -177,9 +177,9 @@ describe("selected-image tool recovery", () => {
 				restoreState: "ready",
 				parentJobId: null,
 				initialDraft: expect.objectContaining({
-					productKey: "image-minimax-h3",
+					productKey: "image-nano-banana-2-lite",
 					input: expect.objectContaining({
-						skuKey: "minimax-h3-1k",
+						skuKey: "nano-banana-2-lite-1k",
 						kind: "image-to-image",
 						sourceAssetId: "output",
 						prompt: buildColoringPrompt(),

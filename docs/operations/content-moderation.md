@@ -43,7 +43,7 @@ Preparing a local production environment file does not activate it on the deploy
 | SeeAPI images                                | One asynchronous task per verified image, then query the persisted task ID                                   |
 | Missing required check                       | Configuration error; that content cannot pass                                                                |
 | Retired Sightengine request                  | No external call; unfinished work requiring it remains held                                                  |
-| Confirmed SeeAPI input technical failure     | Versioned input delegation may continue to generation-provider checks when enabled; see the rollout below    |
+| Confirmed SeeAPI input technical failure     | Stop polling the failed task, block generation and record the failure                                        |
 | Other technical failure or incomplete review | Bounded recovery may run; exhausted retries alone do not authorize bypass                                    |
 
 Sightengine switches and the old `MEDIA_SAFETY_ADAPTER=sightengine` value do not restore
@@ -52,12 +52,7 @@ draining. Keep historical evidence unchanged: unfinished work requiring retired 
 is held, and previously completed private results remain subject to existing ownership,
 expiry, evidence and settlement checks. The test adapter remains forbidden in production.
 
-The earlier broad technical-outage `BYPASS`/`BYPASSED` policy remains superseded. The
-[2026-11-13 input delegation](seeapi-input-technical-delegation-2026-11-13.md) is a distinct,
-versioned permission for specific authenticated terminal SeeAPI failures on ordinary account
-image inputs. It is not approval and does not permit output delivery. Exhausted retries,
-unknown acceptance, malformed results, still-processing tasks and historical bypass records
-do not qualify. Incident/review records remain available for audit.
+Reference images require completed SeeAPI approval. A terminal failure blocks the input and sends any waiting job to its existing settlement path before model dispatch. The former input-delegation switch has no effect. Historical failure records remain available for incident review and compensation.
 
 Video uses a separately frozen Waffo text profile and SeeAPI visual policy. Its output
 confirmation is triggered by a verified, persisted callback with bounded transient GET
@@ -131,8 +126,7 @@ Validated SeeAPI failed-task codes are technical results: `MEDIA_INVALID` maps t
 `MODERATION_MEDIA_INVALID` (terminal for that immutable image); `PROVIDER_TIMEOUT` maps to
 `MODERATION_TIMEOUT`. `RATE_LIMITED` maps to `MODERATION_RATE_LIMITED`, and
 `DETECTION_REPORT_FAILED` maps to `MODERATION_DETECTION_REPORT_FAILED`. None means a
-content rejection. Authenticated terminal failures stop polling immediately; only the narrowly
-specified input delegation above can continue without detector approval. A valid failed POST still binds
+content rejection. Authenticated terminal failures stop polling immediately. The reference cannot start generation. A valid failed POST still binds
 its task ID and proceeds through authenticated retrieval; it does not authorize another POST.
 Conflicting status/result/error fields remain invalid responses, and raw provider messages are
 not exposed because they may contain private URLs.

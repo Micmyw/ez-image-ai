@@ -1,7 +1,11 @@
 import { isEditorProductKey } from "@media/lib/editor-recovery";
 import type { PublicCatalogEntry } from "@repo/ai";
 import type { ImageAspectRatio, ImageSkuKey } from "@repo/config/client";
-import { isGuestTrialModel } from "@repo/config/guest-trial";
+import {
+	DEFAULT_IMAGE_MODEL,
+	GUEST_TRIAL_MODELS,
+	isGuestTrialModel,
+} from "@repo/config/guest-trial";
 
 import type { GuestCapabilityProduct, GuestProductKey } from "./guest-draft-client";
 
@@ -94,10 +98,7 @@ export function resolveLandingProductSelection(
 	// An automatically chosen text model is not a user's selection. Re-evaluate
 	// that default when a reference arrives, using only an actual trial SKU.
 	if (context?.hasSource && context.selectionSource === "implicit") {
-		for (const [productKey, skuKey] of [
-			["image-minimax-h3", "minimax-h3-1k"],
-			["image-nano-banana-2-lite", "nano-banana-2-lite-1k"],
-		] as const) {
+		for (const { productKey, skuKey } of GUEST_TRIAL_MODELS) {
 			const trial = products.find(
 				(product) =>
 					product.key === productKey &&
@@ -112,7 +113,7 @@ export function resolveLandingProductSelection(
 	}
 
 	return (
-		products.find((product) => product.key === "image-minimax-h3")?.key ??
+		products.find((product) => product.key === DEFAULT_IMAGE_MODEL.productKey)?.key ??
 		products.find((product) => product.accessHint === "guest-trial")?.key ??
 		products.at(0)?.key ??
 		null

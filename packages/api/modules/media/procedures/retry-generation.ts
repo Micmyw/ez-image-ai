@@ -10,6 +10,7 @@ import {
 import {
 	DEFAULT_PRODUCT_CONFIG,
 	EZPIC_PRODUCT_KEYS,
+	imageModerationProviderForEnvironment,
 	productModelKeySchema,
 	type ImageAspectRatio,
 	type ImageSkuKey,
@@ -338,6 +339,9 @@ export async function retryGenerationForUser(
 			})),
 			expectedModerationRuleVersion: operation.moderationRuleVersion,
 			expectedModerationProvider: operation.moderationProvider,
+			...(operation.inputAssets.length
+				? { expectedAssetModerationProvider: imageModerationProviderForEnvironment(process.env) }
+				: {}),
 			expectedAssetModerationRuleVersion: operation.assetModerationRuleVersion,
 			expectedAssetModerationPolicyVersion: operation.assetModerationPolicyVersion,
 			maximumDailyCostMicros: BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumDailyUserCostMicros),
