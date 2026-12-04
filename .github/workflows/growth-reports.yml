@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - name: Verify collection contract
         run: |
-          node --test tooling/growth-reports/collect.test.mjs
+          node --test tooling/growth-reports/*.test.mjs
           node tooling/growth-reports/collect.mjs --verify-private
       - name: Open the private report store
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -68,7 +68,7 @@ jobs:
           git add -- reports/
           if ! git diff --cached --quiet; then
             git commit --quiet -m 'Refresh aggregate report receipts'
-            git push --quiet origin HEAD:main
+            sh ../tooling/growth-reports/save.sh
           fi
       - name: Check source availability
         run: node tooling/growth-reports/collect.mjs --check private-reports/reports/status.json
