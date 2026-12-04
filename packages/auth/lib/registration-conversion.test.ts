@@ -37,6 +37,7 @@ describe("server registration observation", () => {
 		expect(send).toHaveBeenCalledTimes(2);
 		const [target, request] = send.mock.calls[0]!;
 		expect(target).toBe("https://api.pvuv.ai/v1/sites/rTVWLsSg/events");
+		expect(request?.redirect).toBe("manual");
 		expect(request?.body).toEqual(send.mock.calls[1]![1]?.body);
 		if (typeof request?.body !== "string") throw new Error("Expected a JSON body");
 		expect(JSON.parse(request.body).events).toEqual([
@@ -149,6 +150,7 @@ describe("PVUV delivery diagnostics", () => {
 		["authorization", () => new Response(null, { status: 401 }), 1],
 		["authorization", () => new Response(null, { status: 403 }), 1],
 		["http_rejected", () => new Response(null, { status: 400 }), 1],
+		["http_rejected", () => Response.redirect("https://example.test/follow", 302), 1],
 		["temporary_http", () => new Response(null, { status: 503 }), 2],
 		["temporary_http", () => new Response(null, { status: 408 }), 2],
 		["timeout", () => new DOMException("fixture-timeout", "TimeoutError"), 2],
