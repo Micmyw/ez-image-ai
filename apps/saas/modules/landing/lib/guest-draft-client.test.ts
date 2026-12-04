@@ -302,7 +302,7 @@ describe("same-origin landing guest client", () => {
 		expect(fetcher).toHaveBeenCalledOnce();
 	});
 
-	it("keeps the server-authorized paid product and SKU in the account handoff", async () => {
+	it("keeps the server-authorized GPT Image 2 1K selection in the handoff", async () => {
 		const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
 			Response.json({
 				status: "READY",
@@ -310,7 +310,7 @@ describe("same-origin landing guest client", () => {
 				continueUrl: "/draft/continue",
 				productKey: "image-gpt-image-2",
 				skuKey: "gpt-image-2-1k",
-				accessHint: "paid-account",
+				accessHint: "guest-trial",
 			}),
 		);
 
@@ -334,7 +334,7 @@ describe("same-origin landing guest client", () => {
 			claimToken: "c".repeat(43),
 			productKey: "image-gpt-image-2",
 			skuKey: "gpt-image-2-1k",
-			accessHint: "paid-account",
+			accessHint: "guest-trial",
 		});
 		const requestBody = fetcher.mock.calls[0]?.[1]?.body;
 		expect(typeof requestBody).toBe("string");
@@ -429,8 +429,8 @@ function gptProduct() {
 		key: "image-gpt-image-2",
 		label: "GPT Image 2",
 		description: "Detailed private edits",
-		credits: "7",
-		accessHint: "paid-account",
+		credits: "5",
+		accessHint: "guest-trial",
 		aspectRatios: ["auto", "1:1", "16:9"],
 		skuMatrix: {
 			defaultSkuKey: "gpt-image-2-1k",
@@ -450,7 +450,7 @@ function gptProduct() {
 					skuKey: "gpt-image-2-1k",
 					label: "1K",
 					parameterValues: { resolution: "1k" },
-					credits: 7,
+					credits: 5,
 					aspectRatios: ["auto", "1:1", "16:9"],
 					controls: [
 						{

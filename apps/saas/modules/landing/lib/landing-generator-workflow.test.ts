@@ -38,22 +38,31 @@ const products = [
 		key: "image-gpt-image-2" as const,
 		label: "GPT Image 2",
 		description: "Higher fidelity",
-		credits: "11" as const,
-		accessHint: "paid-account" as const,
+		credits: "5" as const,
+		accessHint: "guest-trial" as const,
 		aspectRatios: ["1:1", "16:9", "9:16"] as const,
 		skuMatrix: {
-			defaultSkuKey: "gpt-image-2-2k" as const,
+			defaultSkuKey: "gpt-image-2-1k" as const,
 			dimensions: [
 				{
 					key: "resolution" as const,
 					label: "Resolution",
 					options: [
+						{ key: "1k", label: "1K" },
 						{ key: "2k", label: "2K" },
 						{ key: "4k", label: "4K" },
 					],
 				},
 			],
 			cells: [
+				{
+					skuKey: "gpt-image-2-1k" as const,
+					label: "1K",
+					parameterValues: { resolution: "1k" },
+					credits: 5,
+					aspectRatios: ["1:1", "16:9", "9:16"] as const,
+					controls: [],
+				},
 				{
 					skuKey: "gpt-image-2-2k" as const,
 					label: "2K",
@@ -87,7 +96,7 @@ describe("landing generator workflow", () => {
 				hasSource: true,
 				selectionSource: "implicit",
 			}),
-		).toBe("image-nano-banana-2-lite");
+		).toBe("image-gpt-image-2");
 		const trialH3 = {
 			...oldH3,
 			accessHint: "guest-trial",
@@ -102,9 +111,9 @@ describe("landing generator workflow", () => {
 				hasSource: true,
 				selectionSource: "implicit",
 			}),
-		).toBe("image-nano-banana-2-lite");
+		).toBe("image-gpt-image-2");
 	});
-	it.each(["image-minimax-h3", "image-gpt-image-2", "image-gpt-image-2-6-flare"] as const)(
+	it.each(["image-minimax-h3", "image-nano-banana-2-lite", "image-gpt-image-2-6-flare"] as const)(
 		"keeps an explicit model %s through upload and catalog changes",
 		(model) => {
 			expect(
@@ -115,7 +124,7 @@ describe("landing generator workflow", () => {
 			).toBe(model);
 		},
 	);
-	it("does not treat a premium H3 SKU as a guest default", () => {
+	it("falls back to Lite if the new default is unavailable and H3 is in a premium tier", () => {
 		const premium = {
 			...products[0],
 			key: "image-minimax-h3",
@@ -125,20 +134,20 @@ describe("landing generator workflow", () => {
 			},
 		} as GuestCapabilityProduct;
 		expect(
-			resolveLandingProductSelection([...products, premium], "image-minimax-h3", false, {
+			resolveLandingProductSelection([products[0], premium], "image-minimax-h3", false, {
 				hasSource: true,
 				selectionSource: "implicit",
 			}),
 		).toBe("image-nano-banana-2-lite");
 	});
-	it("prefers Nano Banana 2 Lite for a new workspace without replacing an explicit selection", () => {
+	it("prefers GPT Image 2 1K for a new workspace without replacing an explicit selection", () => {
 		const minimax = {
 			...products[0],
 			key: "image-minimax-h3",
 			accessHint: "paid-account",
 		} as GuestCapabilityProduct;
 		const available = [minimax, ...products];
-		expect(resolveLandingProductSelection(available, null)).toBe("image-nano-banana-2-lite");
+		expect(resolveLandingProductSelection(available, null)).toBe("image-gpt-image-2");
 		expect(resolveLandingProductSelection(available, "image-minimax-h3")).toBe("image-minimax-h3");
 	});
 	it("does not silently substitute a requested unavailable model", () => {
@@ -161,7 +170,7 @@ describe("landing generator workflow", () => {
 
 	it("keeps a valid tier selection and otherwise prefers the real guest trial", () => {
 		expect(resolveLandingProductSelection(products, "image-gpt-image-2")).toBe("image-gpt-image-2");
-		expect(resolveLandingProductSelection(products, null)).toBe("image-nano-banana-2-lite");
+		expect(resolveLandingProductSelection(products, null)).toBe("image-gpt-image-2");
 		expect(resolveLandingProductSelection(products.slice(1), "image-nano-banana-2-lite")).toBe(
 			"image-gpt-image-2",
 		);
@@ -179,7 +188,7 @@ describe("landing generator workflow", () => {
 	it("keeps a model-local SKU and otherwise selects that model's default cell", () => {
 		expect(resolveLandingSkuSelection(products[1]!, "gpt-image-2-4k")).toBe("gpt-image-2-4k");
 		expect(resolveLandingSkuSelection(products[1]!, "nano-banana-2-lite-1k")).toBe(
-			"gpt-image-2-2k",
+			"gpt-image-2-1k",
 		);
 		expect(resolveLandingSkuSelection(null, "gpt-image-2-2k")).toBeNull();
 	});

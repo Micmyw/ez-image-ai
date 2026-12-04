@@ -102,7 +102,7 @@ describe("media product catalog", () => {
 				},
 			],
 			cells: [
-				{ skuKey: "gpt-image-2-1k", credits: 7 },
+				{ skuKey: "gpt-image-2-1k", credits: 5 },
 				{ skuKey: "gpt-image-2-2k", credits: 11 },
 				{ skuKey: "gpt-image-2-4k", credits: 17 },
 			],

@@ -1,4 +1,5 @@
 import { getGuestRiskBudgetMicros } from "./guest-media";
+import { DEFAULT_IMAGE_MODEL } from "./guest-trial";
 import { parseEzPicLaunchEvidence, type EzPicLaunchEvidence } from "./launch-evidence";
 import { IMAGE_SKU_KEYS_BY_PRODUCT, type ImageSkuKey } from "./product";
 import {
@@ -153,7 +154,7 @@ function guestBilledSkuCostCheck(environment: Record<string, unknown>): EzPicCer
 			] as readonly string[]
 		).includes(skuKey);
 	const expectedGuestSku =
-		productKey === "image-nano-banana-2-lite" && skuKey === "nano-banana-2-lite-1k";
+		productKey === DEFAULT_IMAGE_MODEL.productKey && skuKey === DEFAULT_IMAGE_MODEL.skuKey;
 
 	return evidenceId && billedCostMicros && legalProductSkuPair && expectedGuestSku
 		? {

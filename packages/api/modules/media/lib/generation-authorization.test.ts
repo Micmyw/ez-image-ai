@@ -232,7 +232,8 @@ describe("generation authorization", () => {
 			);
 			if (
 				productKey === FREE_IMAGE_PRODUCT ||
-				(productKey === "image-minimax-h3" && skuKey === "minimax-h3-1k")
+				(productKey === "image-minimax-h3" && skuKey === "minimax-h3-1k") ||
+				(productKey === "image-gpt-image-2" && skuKey === "gpt-image-2-1k")
 			)
 				await expect(authorization).resolves.toBeUndefined();
 			else await expect(authorization).rejects.toThrow("ENTITLEMENT_REQUIRED");

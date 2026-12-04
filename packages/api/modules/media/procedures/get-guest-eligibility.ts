@@ -1,5 +1,8 @@
-import { getCatalogEntry, getCatalogImageSpecCell, imageAspectRatioSchema } from "@repo/ai";
+import { imageAspectRatioSchema } from "@repo/ai";
+import { parseImageSelection, imageBackgroundSchema, type ImageBackground } from "@repo/config";
 import {
+	GUEST_TRIAL_PRODUCT_KEYS,
+	GUEST_TRIAL_SKU_KEYS,
 	isGuestTrialModel,
 	type GuestTrialProductKey,
 	type GuestTrialSkuKey,
@@ -12,6 +15,8 @@ import { z } from "zod";
 import { guestMediaProcedure } from "../guest-procedure";
 import { readGuestBrowserSubject } from "../lib/guest-browser";
 import { loadGuestCapability } from "../lib/guest-capability";
+
+const RECOVERABLE_DRAFT_PRODUCTS: readonly string[] = [...GUEST_TRIAL_PRODUCT_KEYS, "image-fast"];
 
 export const getGuestEligibility = guestMediaProcedure
 	.route({
@@ -49,9 +54,10 @@ export const getGuestEligibility = guestMediaProcedure
 					.object({
 						sourceAssetId: z.string().min(1),
 						prompt: z.string().min(1),
-						productKey: z.enum(["image-minimax-h3", "image-nano-banana-2-lite"]),
-						skuKey: z.enum(["minimax-h3-1k", "nano-banana-2-lite-1k"]),
+						productKey: z.enum(GUEST_TRIAL_PRODUCT_KEYS),
+						skuKey: z.enum(GUEST_TRIAL_SKU_KEYS),
 						aspectRatio: imageAspectRatioSchema,
+						background: imageBackgroundSchema.optional(),
 					})
 					.strict()
 					.nullable(),
@@ -106,7 +112,7 @@ export const getGuestEligibility = guestMediaProcedure
 							submittedByUserId: context.user.id,
 							status: "SUBMITTED",
 							productKey: {
-								in: ["image-minimax-h3", "image-nano-banana-2-lite", "image-fast"],
+								in: [...RECOVERABLE_DRAFT_PRODUCTS],
 							},
 							expiresAt: { gt: now },
 						},
@@ -203,6 +209,7 @@ function resolveClaimedDraft(
 	productKey: GuestTrialProductKey;
 	skuKey: GuestTrialSkuKey;
 	aspectRatio: z.infer<typeof imageAspectRatioSchema>;
+	background?: ImageBackground;
 } | null {
 	const draft = bootstrap?.claimedDraft;
 	if (
@@ -216,9 +223,7 @@ function resolveClaimedDraft(
 		draft.ownerId !== ownerId ||
 		draft.submittedByUserId !== ownerId ||
 		draft.status !== "SUBMITTED" ||
-		!["image-minimax-h3", "image-nano-banana-2-lite", "image-fast"].includes(
-			draft.productKey ?? "",
-		) ||
+		!RECOVERABLE_DRAFT_PRODUCTS.includes(draft.productKey ?? "") ||
 		draft.assetId !== bootstrap.sourceAssetId ||
 		draft.expiresAt <= now ||
 		!isRecord(draft.inputSnapshot) ||
@@ -237,16 +242,19 @@ function resolveClaimedDraft(
 		draft.productKey === "image-fast" ? "nano-banana-2-lite-1k" : draft.inputSnapshot.skuKey
 	) as GuestTrialSkuKey;
 	if (!isGuestTrialModel(productKey, skuKey)) return null;
-	const sku = getCatalogImageSpecCell(getCatalogEntry(productKey), skuKey);
-	if (!sku?.aspectRatios.includes(aspectRatio.data)) {
-		return null;
-	}
+	const selection = parseImageSelection(productKey, {
+		skuKey,
+		aspectRatio: aspectRatio.data,
+		background: draft.inputSnapshot.background,
+	});
+	if (!selection) return null;
 	return {
 		sourceAssetId: bootstrap.sourceAssetId,
 		prompt,
 		productKey,
 		skuKey,
-		aspectRatio: aspectRatio.data,
+		aspectRatio: selection.aspectRatio,
+		...(selection.background === undefined ? {} : { background: selection.background }),
 	};
 }
 

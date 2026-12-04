@@ -5,7 +5,7 @@ import {
 	type MediaModelInput,
 	type ModerationDecision,
 } from "@repo/ai";
-import { imageModerationProviderForEnvironment } from "@repo/config";
+import { imageModerationProviderForEnvironment, type ImageBackground } from "@repo/config";
 import {
 	isGuestTrialModel,
 	type GuestTrialProductKey,
@@ -68,6 +68,7 @@ export interface SubmitGuestGenerationInput {
 	sourceAssetId: string;
 	prompt: string;
 	aspectRatio?: ImageAspectRatio;
+	background?: ImageBackground;
 	idempotencyKey: string;
 	deviceId: string;
 	turnstileToken: string;
@@ -165,6 +166,7 @@ interface GuestAdmissionDependencies {
 			sourceAssetId: string;
 			skuKey: GuestTrialSkuKey;
 			aspectRatio: ImageAspectRatio;
+			background?: ImageBackground;
 		};
 	}): GuestQuote;
 	moderatePrompt(input: { text: string; ruleVersion: string }): Promise<ModerationDecision>;
@@ -378,6 +380,7 @@ export async function submitGuestGenerationForGuest(
 		sourceAssetId: source.id,
 		skuKey: input.skuKey,
 		aspectRatio: input.aspectRatio ?? "auto",
+		...(input.background === undefined ? {} : { background: input.background }),
 	};
 	const quote = dependencies.buildQuote({
 		productKey: input.productKey,
@@ -490,6 +493,7 @@ export async function submitGuestGenerationForGuest(
 			modelInput.aspectRatio,
 			quote.catalogVersion,
 			quote.pricingVersion,
+			...(modelInput.background === undefined ? [] : [modelInput.background]),
 		].join("\n"),
 	);
 	const transactionInput = {

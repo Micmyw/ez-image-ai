@@ -28,7 +28,7 @@ describe("text generation uses the existing quote boundary", () => {
 			routeGraph: {
 				allowedRoutes: [{ provider: "kie", providerModelId: "gpt-image-2-text-to-image" }],
 			},
-			settlementPolicy: { requestedOutputCount: 1, maxCharge: "7" },
+			settlementPolicy: { requestedOutputCount: 1, unitCredits: "5", maxCharge: "5" },
 		});
 		expect(() => assertFrozenQuoteRouteGraphIsCurrent(quote, options)).not.toThrow();
 	});

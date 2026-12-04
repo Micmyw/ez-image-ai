@@ -11,11 +11,26 @@ import { DEFAULT_PRODUCT_CONFIG } from "./product";
 import { getPublicConfig } from "./public";
 
 describe("subscription plan catalog", () => {
-	it("includes only H3 1K and the existing Lite tier in free image access", () => {
+	it("includes GPT Image 2 1K alongside the two existing free 1K tiers", () => {
 		const free = getPlanEntitlement("free");
-		expect(free.allowedProducts).toEqual(["image-minimax-h3", "image-nano-banana-2-lite"]);
-		expect(getPlanAllowedImageSkuKeys(free)).toEqual(["minimax-h3-1k", "nano-banana-2-lite-1k"]);
+		expect(free.allowedProducts).toEqual([
+			"image-minimax-h3",
+			"image-nano-banana-2-lite",
+			"image-gpt-image-2",
+		]);
+		expect(getPlanAllowedImageSkuKeys(free)).toEqual([
+			"minimax-h3-1k",
+			"nano-banana-2-lite-1k",
+			"gpt-image-2-1k",
+		]);
 		expect(planIncludesImageSelection(free, "image-minimax-h3", "minimax-h3-1k")).toBe(true);
+		expect(planIncludesImageSelection(free, "image-gpt-image-2", "gpt-image-2-1k")).toBe(true);
+		for (const sku of ["gpt-image-2-2k", "gpt-image-2-4k"]) {
+			expect(planIncludesImageSelection(free, "image-gpt-image-2", sku)).toBe(false);
+			expect(
+				planIncludesImageSelection(getPlanEntitlement("creator"), "image-gpt-image-2", sku),
+			).toBe(true);
+		}
 		for (const sku of ["minimax-h3-2k", "minimax-h3-4k"]) {
 			expect(planIncludesImageSelection(free, "image-minimax-h3", sku)).toBe(false);
 			expect(

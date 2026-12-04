@@ -81,14 +81,33 @@ for (const width of [1440, 390]) {
 				await page.getByRole("button", { name: family, exact: true }).click();
 				const option = page.locator(`[data-test="editor-model-${productKey}"]`);
 				await expect(option).toBeEnabled();
-				if (productKey === "image-nano-banana-2-lite")
-					await expect(option).not.toContainText("Paid plan");
+				const freeDefault =
+					productKey === "image-nano-banana-2-lite" || productKey === "image-gpt-image-2";
+				if (freeDefault) await expect(option).not.toContainText("Paid plan");
 				else await expect(option).toContainText("Paid plan");
 				await option.click();
 				await expect(page).toHaveURL(new RegExp(`model=${productKey}(?:&|$)`));
-				if (productKey === "image-nano-banana-2-lite") {
-					await expect(page.locator('[data-test="generation-submit"]')).toBeEnabled();
+				if (freeDefault) {
+					const submit = page.locator('[data-test="generation-submit"]');
+					await expect(submit).toBeEnabled();
+					await expect(submit).toContainText("5 credits");
 					await expect(page.locator('[data-test="editor-model-upgrade"]')).toHaveCount(0);
+					if (productKey === "image-gpt-image-2") {
+						await page.locator('[data-test="editor-output-settings-trigger"]').click();
+						const settings = page.locator('[data-test="editor-output-settings-panel"]');
+						await expect(settings.getByRole("button", { name: "1K", exact: true })).toHaveAttribute(
+							"aria-pressed",
+							"true",
+						);
+						await settings.getByRole("button", { name: "2K", exact: true }).click();
+						await page.keyboard.press("Escape");
+						await expect(settings).toBeHidden();
+						await expect(submit).toHaveCount(0);
+						await expect(page.locator('[data-test="editor-model-upgrade"]')).toContainText(
+							"11 credits",
+						);
+						await expect(page.locator('[data-test="editor-model-access-notice"]')).toBeVisible();
+					}
 				} else {
 					await expect(page.locator('[data-test="generation-submit"]')).toHaveCount(0);
 					await expect(page.locator('[data-test="editor-model-upgrade"]')).toBeEnabled();

@@ -93,8 +93,8 @@ describe("EzPic production certification", () => {
 			environment: {
 				GUEST_BILLED_SKU_COST_EVIDENCE_ID: "guest-cost-run-2026-09-07",
 				GUEST_BILLED_SKU_COST_MICROS: "20000",
-				GUEST_BILLED_SKU_PRODUCT_KEY: "image-nano-banana-2-lite",
-				GUEST_BILLED_SKU_KEY: "nano-banana-2-lite-1k",
+				GUEST_BILLED_SKU_PRODUCT_KEY: "image-gpt-image-2",
+				GUEST_BILLED_SKU_KEY: "gpt-image-2-1k",
 			},
 			matrix: placeholderMatrix(),
 			evidence: incompleteEvidence(),
@@ -104,15 +104,16 @@ describe("EzPic production certification", () => {
 			id: "guest-billed-sku-cost",
 			status: "PASS",
 			evidence: "guest-cost-run-2026-09-07",
-			productKey: "image-nano-banana-2-lite",
-			skuKey: "nano-banana-2-lite-1k",
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
 		});
 		expect(JSON.stringify(report)).not.toContain("20000");
 	});
 
 	it.each([
 		["image-nano-banana-2-lite", "gpt-image-2-1k"],
-		["image-gpt-image-2", "gpt-image-2-1k"],
+		["image-gpt-image-2", "gpt-image-2-2k"],
+		["image-nano-banana-2-lite", "nano-banana-2-lite-1k"],
 		["image-fast", "nano-banana-2-lite-1k"],
 		["image-nano-banana-2-lite", "not-a-real-sku"],
 	] as const)(

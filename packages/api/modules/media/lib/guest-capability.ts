@@ -1,7 +1,12 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 import { DEFAULT_PRODUCT_CONFIG, EZPIC_PRODUCT_KEYS, type ImageAspectRatio } from "@repo/config";
-import { isGuestTrialModel, GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
+import {
+	DEFAULT_IMAGE_MODEL,
+	isGuestTrialModel,
+	GUEST_TRIAL_MODELS,
+	PREVIOUS_GUEST_TRIAL_MODELS,
+} from "@repo/config/guest-trial";
 import { getGuestMediaConfig, type GuestMediaConfig } from "@repo/config/server";
 import { resolveGuestRuntimeConfigOverride } from "@repo/database";
 import { db } from "@repo/database/client";
@@ -36,6 +41,8 @@ export interface LoadedGuestCapability {
 	snapshot: GuestCapabilitySnapshot;
 	config: GuestMediaConfig;
 	catalogRevision?: string;
+	/** Server-only compatibility for token-bound upload completion, not trial admission. */
+	previousUploadVersion?: string;
 }
 
 export async function loadGuestCapability(
@@ -70,6 +77,16 @@ export async function loadGuestCapability(
 	return {
 		config,
 		catalogRevision,
+		get previousUploadVersion() {
+			return enabled
+				? createGuestCapabilityVersion(
+						runtimeVersion,
+						config,
+						previousUploadProducts(products),
+						PREVIOUS_GUEST_TRIAL_MODELS,
+					)
+				: undefined;
+		},
 		snapshot: Object.freeze({
 			version: createGuestCapabilityVersion(runtimeVersion, config, products),
 			enabled,
@@ -86,14 +103,37 @@ export async function loadGuestCapability(
 	};
 }
 
+// Reconstruct the immediately preceding public projection without changing any
+// security field. Older policy, model or upload-boundary changes still fail closed.
+function previousUploadProducts(
+	products: readonly GuestCapabilityProduct[],
+): readonly GuestCapabilityProduct[] {
+	return products.map((product) =>
+		product.key === DEFAULT_IMAGE_MODEL.productKey
+			? {
+					...product,
+					credits: "7",
+					accessHint: "paid-account",
+					skuMatrix: {
+						...product.skuMatrix,
+						cells: product.skuMatrix.cells.map((cell) =>
+							cell.skuKey === DEFAULT_IMAGE_MODEL.skuKey ? { ...cell, credits: 7 } : cell,
+						),
+					},
+				}
+			: product,
+	);
+}
+
 function createGuestCapabilityVersion(
 	runtimeVersion: number,
 	config: GuestMediaConfig,
 	products: readonly GuestCapabilityProduct[],
+	trialModels: readonly (typeof GUEST_TRIAL_MODELS)[number][] = GUEST_TRIAL_MODELS,
 ): string {
 	const canonicalSecurityVector = [
 		"guest-capability-v3-lifetime",
-		GUEST_TRIAL_MODELS,
+		trialModels,
 		runtimeVersion,
 		config.enabled,
 		config.reason ?? "",
@@ -182,15 +222,26 @@ export async function loadGuestCapabilitySnapshot(
 	return (await loadGuestCapability(environment)).snapshot;
 }
 
-export function assertGuestCapabilityVersion(selected: string, current: string): void {
+export function assertGuestCapabilityVersion(
+	selected: string,
+	current: string,
+	previousUploadVersion?: string,
+): void {
+	if (
+		guestCapabilityVersionsMatch(selected, current) ||
+		(previousUploadVersion !== undefined &&
+			guestCapabilityVersionsMatch(selected, previousUploadVersion))
+	)
+		return;
+	throw new Error("GUEST_CAPABILITY_CHANGED");
+}
+
+function guestCapabilityVersionsMatch(selected: string, current: string): boolean {
 	const selectedBytes = Buffer.from(selected);
 	const currentBytes = Buffer.from(current);
-	if (
-		selectedBytes.length !== currentBytes.length ||
-		!timingSafeEqual(selectedBytes, currentBytes)
-	) {
-		throw new Error("GUEST_CAPABILITY_CHANGED");
-	}
+	return (
+		selectedBytes.length === currentBytes.length && timingSafeEqual(selectedBytes, currentBytes)
+	);
 }
 
 export function hashGuestSecret(value: string): string {

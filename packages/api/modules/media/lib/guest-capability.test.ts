@@ -58,7 +58,11 @@ vi.mock("./turnstile", () => ({
 import { completeGuestDraftUpload } from "../procedures/complete-guest-upload";
 import { createGuestDraftUploadIntent } from "../procedures/create-guest-upload-intent";
 import { prepareGuestDraftUpload } from "../procedures/prepare-guest-upload";
-import { assertGuestCapabilityVersion, loadGuestCapabilitySnapshot } from "./guest-capability";
+import {
+	assertGuestCapabilityVersion,
+	loadGuestCapability,
+	loadGuestCapabilitySnapshot,
+} from "./guest-capability";
 
 const enabledEnvironment = {
 	NODE_ENV: "development",
@@ -138,11 +142,11 @@ const expectedPublicProductSummaries = [
 	{
 		key: "image-gpt-image-2",
 		label: "GPT Image 2",
-		credits: "7",
-		accessHint: "paid-account",
+		credits: "5",
+		accessHint: "guest-trial",
 		defaultSkuKey: "gpt-image-2-1k",
 		skus: [
-			["gpt-image-2-1k", 7],
+			["gpt-image-2-1k", 5],
 			["gpt-image-2-2k", 11],
 			["gpt-image-2-4k", 17],
 		],
@@ -833,9 +837,73 @@ describe("guest private upload handoff", () => {
 			status: "READY",
 			productKey: "image-gpt-image-2",
 			skuKey: "gpt-image-2-1k",
-			accessHint: "paid-account",
+			accessHint: "guest-trial",
 		});
 	});
+
+	it.each([
+		{
+			productKey: "image-nano-banana-2-lite",
+			skuKey: "nano-banana-2-lite-1k",
+			hint: "guest-trial",
+		},
+		{ productKey: "image-gpt-image-2", skuKey: "gpt-image-2-1k", hint: "paid-account" },
+	] as const)(
+		"honors only the original token-bound upload and hint for $productKey",
+		async ({ productKey, skuKey, hint }) => {
+			const loaded = await loadGuestCapability();
+			const previous = loaded.previousUploadVersion!;
+			expect(previous).toBeDefined();
+			expect(previous).not.toBe(loaded.snapshot.version);
+			expect(() => assertGuestCapabilityVersion(previous, loaded.snapshot.version)).toThrow(
+				"GUEST_CAPABILITY_CHANGED",
+			);
+			databaseMocks.loadCompletion.mockResolvedValueOnce({
+				...(await databaseMocks.loadCompletion.mock.results.at(-1)?.value),
+				status: "COMPLETED",
+				assetId: "asset_1",
+				capabilityVersion: previous,
+			});
+			const request = {
+				sessionId: "session_1",
+				completionToken: "b".repeat(43),
+				capabilityVersion: previous,
+				productKey,
+				skuKey,
+				sha256: "a".repeat(64),
+				prompt: "A handmade ceramic cup",
+				aspectRatio: "auto" as const,
+			};
+			const context = {
+				headers: new Headers({ origin: "https://saas.test" }),
+				responseHeaders: new Headers(),
+			};
+			await expect(call(completeGuestDraftUpload, request, { context })).resolves.toMatchObject({
+				status: "READY",
+				productKey: request.productKey,
+				skuKey: request.skuKey,
+				accessHint: hint,
+			});
+			expect(databaseMocks.loadCompletion).toHaveBeenLastCalledWith(
+				expect.objectContaining({ sessionId: request.sessionId, capabilityVersion: previous }),
+				expect.anything(),
+			);
+			expect(databaseMocks.finalizeDraft).toHaveBeenLastCalledWith(
+				expect.objectContaining({ capabilityVersion: previous, productKey: request.productKey }),
+				expect.anything(),
+			);
+			await expect(
+				call(
+					completeGuestDraftUpload,
+					{
+						...request,
+						capabilityVersion: previous + "x",
+					},
+					{ context },
+				),
+			).rejects.toThrow("GUEST_CAPABILITY_CHANGED");
+		},
+	);
 
 	it("rejects a non-billing control that the selected cell does not expose", async () => {
 		await expect(

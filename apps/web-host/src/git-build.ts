@@ -15,6 +15,7 @@ import {
 } from "./release-environment";
 import { verifyApprovedVideoEffectPrices } from "./video-effect-retail-preflight";
 import { verifyApprovedVideoRetailPrices } from "./video-retail-preflight";
+import { readFullWorkerDeployment, waitForJobsDeployment } from "./workers-release-order";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const inputFile = path.join(root, ".wrangler/ci/production.env");
@@ -133,6 +134,8 @@ if (command === "build") {
 		throw new Error("CLOUDFLARE_BUILD_WORKER_NAME_MISMATCH");
 	}
 	if (target === "website") {
+		const jobs = JSON.parse(await readFile(path.join(prepared, "workflows.json"), "utf8"));
+		await waitForJobsDeployment(jobs, sha, process.env.CLOUDFLARE_API_TOKEN ?? "");
 		runPnpm(
 			[
 				"--filter",
@@ -186,34 +189,10 @@ if (command === "build") {
 	const evidence: string[] = [];
 	for (const name of [configName]) {
 		const config = JSON.parse(await readFile(path.join(prepared, `${name}.json`), "utf8"));
-		const api = async <T>(suffix: string): Promise<T> => {
-			const response = await fetch(
-				`https://api.cloudflare.com/client/v4/accounts/${config.account_id}/workers/scripts/${config.name}/${suffix}`,
-				{
-					headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
-					signal: AbortSignal.timeout(30_000),
-				},
-			);
-			if (!response.ok) throw new Error(`DEPLOYMENT_VERIFICATION_API_FAILED: ${response.status}`);
-			const body = (await response.json()) as { success: boolean; result: T };
-			if (!body.success) throw new Error("DEPLOYMENT_VERIFICATION_API_FAILED");
-			return body.result;
-		};
-		const result = await api<{
-			deployments?: Array<{ versions?: Array<{ version_id: string; percentage: number }> }>;
-		}>("deployments");
-		const deployment = result.deployments?.[0];
-		const versions = deployment?.versions;
-		if (versions?.length !== 1 || versions[0].percentage !== 100) {
-			throw new Error(`EXPECTED_FULL_DEPLOYMENT: ${config.name}`);
-		}
-		const version = await api<{ annotations?: Record<string, string> }>(
-			`versions/${versions[0].version_id}`,
-		);
-		if (version.annotations?.["workers/tag"] !== sha) {
-			throw new Error(`LIVE_VERSION_SHA_MISMATCH: ${config.name}`);
-		}
-		evidence.push(`${config.name}: version ${versions[0].version_id}, 100% traffic, ${sha}`);
+		const version = await readFullWorkerDeployment(config, process.env.CLOUDFLARE_API_TOKEN ?? "");
+		if (!version) throw new Error(`EXPECTED_FULL_DEPLOYMENT: ${config.name}`);
+		if (version.tag !== sha) throw new Error(`LIVE_VERSION_SHA_MISMATCH: ${config.name}`);
+		evidence.push(`${config.name}: version ${version.id}, 100% traffic, ${sha}`);
 	}
 	for (const route of target === "website"
 		? ["/health", "/api/health", "/", "/docs", "/create"]

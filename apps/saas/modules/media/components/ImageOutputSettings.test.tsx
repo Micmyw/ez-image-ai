@@ -254,7 +254,7 @@ describe("ImageOutputSettings", () => {
 								skuKey: "gpt-image-2-1k",
 								label: "1K",
 								parameterValues: { resolution: "1k" },
-								credits: 7,
+								credits: 5,
 								aspectRatios: ["1:1"],
 								controls: [
 									{
@@ -310,7 +310,7 @@ describe("ImageOutputSettings", () => {
 
 			expect(visibleText).toContain("Localized background");
 			expect(visibleText).toContain("Localized transparent");
-			expect(visibleText).toContain("1K · 7 EzImageAI Credits");
+			expect(visibleText).toContain("1K · 5 EzImageAI Credits");
 			expect(visibleText).not.toContain("Localized output format");
 			expect(visibleText).not.toContain("Catalog background");
 			expect(markup).toMatch(

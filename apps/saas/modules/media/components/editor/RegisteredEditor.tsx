@@ -14,7 +14,7 @@ import { publicAccountInputCopyStatus } from "@repo/api/modules/media/lib/accoun
 import { getCurrentExecutableRouteGraphOptions } from "@repo/api/modules/media/lib/executable-route-graph";
 import { materializeImageResultForEdit } from "@repo/api/modules/media/lib/image-result";
 import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS } from "@repo/config/client";
-import { DEFAULT_IMAGE_MODEL } from "@repo/config/guest-trial";
+import { DEFAULT_IMAGE_MODEL, NANO_BANANA_2_LITE_1K } from "@repo/config/guest-trial";
 import {
 	findEffectivePaidSubscription,
 	findEligibleImageEditParentForOwner,
@@ -118,6 +118,7 @@ export async function RegisteredEditor({
 								select: { productKey: true, inputSnapshot: true },
 							})
 						: null;
+				const sourceModel = sourceOnlyPrompt ? NANO_BANANA_2_LITE_1K : DEFAULT_IMAGE_MODEL;
 				candidate = parent
 					? buildEditAgainRecoveryCandidate(parent, filters.asset)
 					: filters.reuseJob
@@ -125,12 +126,12 @@ export async function RegisteredEditor({
 							? buildEditAgainRecoveryCandidate(textResult, filters.asset)
 							: null
 						: {
-								productKey: DEFAULT_IMAGE_MODEL.productKey,
+								productKey: sourceModel.productKey,
 								input: {
 									kind: "image-to-image",
 									prompt: sourceOnlyPrompt,
 									sourceAssetId: filters.asset,
-									skuKey: DEFAULT_IMAGE_MODEL.skuKey,
+									skuKey: sourceModel.skuKey,
 									aspectRatio: "auto",
 								},
 							};

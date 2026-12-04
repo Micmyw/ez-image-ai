@@ -32,13 +32,13 @@ describe("EzImageAI llms.txt", () => {
 		expect(guest.maximumBytes).toBe(10 * 1024 * 1024);
 		expect(guest.mimeTypes).toEqual(["image/jpeg", "image/png", "image/webp"]);
 		expect(guest.retentionMs).toBe(24 * 60 * 60 * 1000);
-		expect(guest.productKey).toBe("image-nano-banana-2-lite");
-		expect(guest.skuKey).toBe("nano-banana-2-lite-1k");
+		expect(guest.productKey).toBe("image-gpt-image-2");
+		expect(guest.skuKey).toBe("gpt-image-2-1k");
 		expect(body).toContain("JPEG, PNG, or WebP");
 		expect(body).toContain("10 MB");
 		expect(body).toContain("24 hours");
 		expect(body).toContain("30-day");
-		expect(body).toContain("Nano Banana 2 Lite 1K");
+		expect(body).toContain("GPT Image 2 1K");
 		expect(body).toContain(`${FREE_ACCOUNT_SIGN_IN_CREDITS} sign-in credits`);
 		expect(body).toContain("Pro is $19 per month or $114 per year for 700 monthly credits");
 		expect(body).toContain("Ultimate is $49 per month or $294 per year for 1,800 monthly credits");

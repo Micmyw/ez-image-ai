@@ -1,6 +1,11 @@
 import { imageAspectRatioSchema, promptSchema } from "@repo/ai";
+import { imageBackgroundSchema } from "@repo/config";
 import { optionalGenerationJourneyRefsSchema } from "@repo/config/generation-journey";
-import { isGuestTrialModel } from "@repo/config/guest-trial";
+import {
+	GUEST_TRIAL_PRODUCT_KEYS,
+	GUEST_TRIAL_SKU_KEYS,
+	isGuestTrialModel,
+} from "@repo/config/guest-trial";
 import { recordGrowthEvent } from "@repo/database";
 import { persistGenerationJourneyConfirmation } from "@repo/utils/lib/generation-journey-server";
 import { z } from "zod";
@@ -40,11 +45,12 @@ export const submitGuestGeneration = guestMediaProcedure
 			.object({
 				journey: optionalGenerationJourneyRefsSchema,
 				capabilityVersion: z.string().min(1).max(128),
-				productKey: z.enum(["image-minimax-h3", "image-nano-banana-2-lite"]),
-				skuKey: z.enum(["minimax-h3-1k", "nano-banana-2-lite-1k"]),
+				productKey: z.enum(GUEST_TRIAL_PRODUCT_KEYS),
+				skuKey: z.enum(GUEST_TRIAL_SKU_KEYS),
 				sourceAssetId: z.string().min(1).max(256),
 				prompt: promptSchema,
 				aspectRatio: imageAspectRatioSchema.default("auto"),
+				background: imageBackgroundSchema.optional(),
 				idempotencyKey: z.string().regex(/^\w[\w.-]{7,127}$/),
 				deviceId: z.string().uuid(),
 				turnstileToken: z.string().min(1).max(2_048),

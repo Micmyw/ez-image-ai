@@ -145,7 +145,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			timeout: 30_000,
 		});
 		await expect(page.locator('[data-test="generation-submit"]')).toHaveAccessibleName(
-			"Generate image 7 credits",
+			"Generate image 5 credits",
 		);
 		// Report a streamed model-page hydration failure before doing paid workflow work.
 		expect(pageErrors).toEqual([]);
@@ -178,7 +178,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		expect(stored.inputSnapshot.kind).toBe("text-to-image");
 		expect(stored.inputSnapshot).not.toHaveProperty("sourceAssetId");
 		expect(stored.editSessionId).toBeNull();
-		expect(stored.credits).toBe("7");
+		expect(stored.credits).toBe("5");
 		await expect(page.getByRole("img", { name: /generated image/i })).toBeVisible();
 		await expect
 			.poll(() =>
@@ -748,7 +748,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 
 		await page.goto(`/edits/${rootVersion.editSessionId}`);
 		const rootCard = page.getByRole("listitem").filter({ hasText: rootPrompt });
-		await expect(rootCard).toContainText(/Nano Banana 2 Lite · 1K · Automatic · 5 credits/i);
+		await expect(rootCard).toContainText(/GPT Image 2 · 1K · Automatic · 5 credits/i);
 		await rootCard.getByRole("link", { name: /edit again/i }).click();
 		await expect(page).toHaveURL(
 			new RegExp(`/create\\?asset=${rootVersion.outputAssetId}&parentJob=${rootJob.id}`),
@@ -1229,7 +1229,7 @@ async function openCreator(page: import("@playwright/test").Page, prompt: string
 }
 
 async function expectDefaultLiteModel(page: import("@playwright/test").Page) {
-	await expect(page.getByRole("button", { name: /^Model: / })).toContainText("Nano Banana 2 Lite", {
+	await expect(page.getByRole("button", { name: /^Model: / })).toContainText("GPT Image 2", {
 		timeout: 30_000,
 	});
 	await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits", {

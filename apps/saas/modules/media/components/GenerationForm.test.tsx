@@ -520,6 +520,7 @@ describe("GenerationForm product copy", () => {
 					onCreated={vi.fn()}
 					initialFundingSource={funding === "credits" ? "CREDITS" : "IMAGE_PASS"}
 					allowedProductKeys={resolveEditorAllowedProductKeys(undefined, undefined)}
+					allowedImageSkuKeys={resolveEditorAllowedImageSkuKeys(undefined, undefined)}
 					initialDraft={{
 						productKey: "image-gpt-image-2",
 						input: {
@@ -634,7 +635,7 @@ describe("GenerationForm product copy", () => {
 		mocks.useGeneration.mockReturnValue(generationState());
 	});
 
-	it("starts a fresh free workspace on Nano Banana 2 Lite 1K at five credits", () => {
+	it("starts a fresh free workspace on GPT Image 2 1K at five credits", () => {
 		const html = renderToStaticMarkup(
 			<GenerationForm
 				onCreated={vi.fn()}
@@ -642,12 +643,12 @@ describe("GenerationForm product copy", () => {
 				allowedImageSkuKeys={resolveEditorAllowedImageSkuKeys(undefined, undefined)}
 			/>,
 		);
-		expect(html).toContain("Localized Nano Banana 2 Lite");
+		expect(html).toContain("Localized GPT Image 2");
 		expect(
 			mocks.modelOptions.mock.lastCall?.[0].products.map((product: { key: string }) => product.key),
 		).toContain("image-minimax-h3");
-		expect(mocks.modelOptions.mock.lastCall?.[0].skuKey).toBe("nano-banana-2-lite-1k");
-		expect(mocks.modelOptions.mock.lastCall?.[0].value).toBe("image-nano-banana-2-lite");
+		expect(mocks.modelOptions.mock.lastCall?.[0].skuKey).toBe("gpt-image-2-1k");
+		expect(mocks.modelOptions.mock.lastCall?.[0].value).toBe("image-gpt-image-2");
 		expect(html).toContain("5 credits");
 	});
 
@@ -1152,6 +1153,6 @@ describe("GenerationForm product copy", () => {
 
 		expect(markup).toContain("Localized background");
 		expect(markup).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Localized transparent<\/button>/);
-		expect(markup).toContain('class="composer-submit-cost">7 credits');
+		expect(markup).toContain('class="composer-submit-cost">5 credits');
 	});
 });
