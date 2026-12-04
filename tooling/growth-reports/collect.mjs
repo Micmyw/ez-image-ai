@@ -88,7 +88,7 @@ export async function pvuvEventInventory(read, today) {
 		check(candidates.length <= 1);
 		const row = candidates[0];
 		if (!row) return [];
-		const { count, visitors, server = null } = row;
+		const { events: count, visitors, server = null } = row;
 		check(Number.isSafeInteger(count) && count >= 0);
 		check(Number.isSafeInteger(visitors) && visitors >= 0 && visitors <= count);
 		check(server === null || (Number.isSafeInteger(server) && server >= 0 && server <= count));

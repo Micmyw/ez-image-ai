@@ -14,15 +14,19 @@ await test("Inventory exports only safe aggregates for the two selected events",
 		return {
 			period: { start: day, end: day },
 			events: [
-				{ name: "signup", count: 3, visitors: 2, server: 3, properties: { raw: "private" } },
-				{ name: "test-only-event", count: 9, visitors: 8, actor: "private" },
+				{ name: "signup", events: 3, visitors: 2, server: 3, properties: { raw: "private" } },
+				{ name: "purchase", events: 2, visitors: 1, ignoredMetadata: "private" },
+				{ name: "test-only-event", events: 9, visitors: 8, actor: "private" },
 			],
 		};
 	}, day);
 	assert.deepEqual(observed, {
 		date: day,
 		coverage: "partial_utc_day",
-		events: [{ event: "signup", count: 3, visitors: 2, server: 3 }],
+		events: [
+			{ event: "signup", count: 3, visitors: 2, server: 3 },
+			{ event: "purchase", count: 2, visitors: 1, server: null },
+		],
 	});
 });
 
@@ -37,7 +41,7 @@ await test("An absent event row, wrong period, and invalid evidence remain disti
 	await assert.rejects(pvuvEventInventory(async () => ({ events: [{ kind: "signup" }] }), day));
 	await assert.rejects(
 		pvuvEventInventory(
-			async () => ({ events: [{ name: "signup", count: 2, visitors: 1, server: 3 }] }),
+			async () => ({ events: [{ name: "signup", events: 2, visitors: 1, server: 3 }] }),
 			day,
 		),
 	);
@@ -67,7 +71,10 @@ await test("An unavailable inventory keeps its last success without marking the 
 	try {
 		const first = "2026-01-02T01:00:00Z";
 		const second = "2026-01-02T04:00:00Z";
-		const inventory = await pvuvEventInventory(async () => ({ events: [] }), day);
+		const inventory = await pvuvEventInventory(
+			async () => ({ rows: [{ name: "signup", events: 2, visitors: 1, server: 2 }] }),
+			day,
+		);
 		await refresh(
 			dir,
 			{ pvuv: () => ({ today: { clean_count: 7 }, eventInventory: inventory }) },
