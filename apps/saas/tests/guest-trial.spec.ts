@@ -12,7 +12,7 @@ const png = Buffer.from(
 	"base64",
 );
 
-test("anonymous MiniMax H3 lifetime trial is private, accessible, responsive, and temporary", async ({
+test("anonymous Nano Banana 2 Lite lifetime trial is private, accessible, responsive, and temporary", async ({
 	page,
 }, testInfo) => {
 	test.setTimeout(180_000);

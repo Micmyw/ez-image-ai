@@ -769,12 +769,20 @@ export function createDatabaseDispatchStore(
 							const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
 							const expired =
 								temporary && (!asset.deleteAfter || asset.deleteAfter.getTime() <= Date.now());
+							const evidence = asset.moderationResults[0];
+							const historicalFailure =
+								evidence?.status === "BYPASSED" &&
+								evidence.verificationGeneration === asset.verificationGeneration &&
+								evidence.attemptNumber === asset.verificationAttemptCount &&
+								evidence.assetChecksum === asset.checksum &&
+								evidence.providerTaskId === asset.verificationProviderTaskId;
 							if (
-								expired ||
-								asset.deletedAt ||
-								["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
-								(asset.status === "READY" &&
-									!isPermittedModerationEvidence(asset.moderationResults[0]))
+								historicalFailure ||
+								(temporary &&
+									(expired ||
+										asset.deletedAt ||
+										["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
+										(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
 							) {
 								await resolveJobsWaitingForMediaVerification(tx, {
 									assetId: asset.id,
