@@ -112,3 +112,72 @@ describe("server registration observation", () => {
 		expect(save).not.toHaveBeenCalled();
 	});
 });
+
+describe("PVUV delivery diagnostics", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+	const receipt = (value: unknown) => new Response(JSON.stringify(value));
+	const submit = async (replies: Array<() => Response | Error>) => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://ezimageai.com");
+		vi.stubEnv("PVUV_INGEST_TOKEN", "fixture-token");
+		const send = vi.fn<typeof fetch>();
+		for (const reply of replies) {
+			const value = reply();
+			if (value instanceof Error) send.mockRejectedValueOnce(value);
+			else send.mockResolvedValueOnce(value);
+		}
+		vi.stubGlobal("fetch", send);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const info = vi.spyOn(console, "info").mockImplementation(() => {});
+		await reportPvuvEvent({
+			name: "signup",
+			userId: "fixture-user",
+			key: "fixture-key",
+			timestamp: Date.now(),
+			visitorId: "fixture-visitor",
+		});
+		expect(send).toHaveBeenCalledTimes(replies.length);
+		expect(new Set(send.mock.calls.map((call) => call[1]?.body)).size).toBe(1);
+		return { warn, info };
+	};
+
+	it.each([
+		["authorization", () => new Response(null, { status: 401 }), 1],
+		["authorization", () => new Response(null, { status: 403 }), 1],
+		["http_rejected", () => new Response(null, { status: 400 }), 1],
+		["temporary_http", () => new Response(null, { status: 503 }), 2],
+		["temporary_http", () => new Response(null, { status: 408 }), 2],
+		["timeout", () => new DOMException("fixture-timeout", "TimeoutError"), 2],
+		["transport", () => new Error("fixture-network"), 2],
+		["invalid_receipt", () => new Response("fixture-unparseable"), 2],
+		["not_accepted", () => receipt({ accepted: 0, duplicate: 0, rejected: 1 }), 1],
+	] as const)("reports only the bounded final reason %s", async (reason, reply, attempts) => {
+		const { warn, info } = await submit(Array.from({ length: attempts }, () => reply));
+		expect(warn.mock.calls).toEqual([
+			["PVUV event delivery unconfirmed", { event: "signup", reason }],
+		]);
+		expect(info).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes accepted but unlinked from a delivery warning", async () => {
+		const { warn, info } = await submit([() => receipt({ accepted: 1, unlinked: 1 })]);
+		expect(warn).not.toHaveBeenCalled();
+		expect(info.mock.calls).toEqual([
+			["PVUV event accepted without visitor linkage", { event: "signup" }],
+		]);
+	});
+
+	it.each([
+		[() => receipt({ accepted: 1, linked: 1 })],
+		[() => receipt({ duplicate: 1, unlinked: 1 })],
+		[() => new Response(null, { status: 503 }), () => receipt({ accepted: 1, linked: 1 })],
+	])("does not log successful linked or duplicate deliveries", async (...replies) => {
+		const { warn, info } = await submit(replies);
+		expect(warn).not.toHaveBeenCalled();
+		expect(info).not.toHaveBeenCalled();
+	});
+});
