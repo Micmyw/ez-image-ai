@@ -5,8 +5,8 @@ export const DEFAULT_IMAGE_MODEL = {
 } as const;
 
 export const GUEST_TRIAL_MODELS = [
-	DEFAULT_IMAGE_MODEL,
 	{ productKey: "image-minimax-h3", skuKey: "minimax-h3-1k" },
+	DEFAULT_IMAGE_MODEL,
 ] as const;
 
 export const GUEST_CAPABILITY_PRESENTATION_HEADER = "x-ezpic-guest-capability";
