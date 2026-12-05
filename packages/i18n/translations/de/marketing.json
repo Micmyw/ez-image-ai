@@ -164,7 +164,7 @@
 			},
 			"free": {
 				"question": "Kann ich die Bild-zu-Bild-KI kostenlos nutzen?",
-				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
+				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
 			},
 			"control": {
 				"question": "Bleibt jedes Detail meines Originalbilds erhalten?",
@@ -222,7 +222,7 @@
 			},
 			"guestVsFree": {
 				"question": "Worin unterscheiden sich Gastzugang und Free?",
-				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Mit Kontocredits erzeugte Bilder haben kein Gastwasserzeichen und eine angestrebte Aufbewahrung von 30 Tagen. Lade Ergebnisse herunter, die du behalten möchtest."
+				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Mit Kontocredits erzeugte Bilder haben kein Gastwasserzeichen und eine angestrebte Aufbewahrung von 30 Tagen. Lade Ergebnisse herunter, die du behalten möchtest."
 			},
 			"editTiers": {
 				"question": "Welche Bildmodelle und Ausgabeeinstellungen sind verfügbar?",
@@ -809,7 +809,7 @@
 		},
 		"pricing": {
 			"title": "Kostenlose KI-Bildbearbeitung und kostenpflichtige Tarife",
-			"description": "Berechtigte Konten erhalten einmalig 8 EzImageAI Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast. Das Bildpaket für 2,99 USD bietet außerdem 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
+			"description": "Berechtigte Konten erhalten einmalig 8 EzImageAI Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen. Das Bildpaket für 2,99 USD bietet außerdem 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
 		},
 		"guides": {
 			"quickStart": "Erste Bearbeitung starten",
@@ -826,7 +826,7 @@
 				},
 				"guestVsFree": {
 					"question": "Kann ich EzImageAI als kostenlosen KI-Bildeditor nutzen?",
-					"answer": "Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Inhalts-, Rechts-, Modell- und Nutzungslimits gelten."
+					"answer": "Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Inhalts-, Rechts-, Modell- und Nutzungslimits gelten."
 				}
 			}
 		},
