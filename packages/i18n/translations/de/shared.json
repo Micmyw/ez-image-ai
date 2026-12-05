@@ -77,9 +77,9 @@
 				"title": "Enterprise"
 			},
 			"free": {
-				"description": "Einmalig 8 Credits für zwei Generierungen mit MiniMax H3 Image 1K. Keine monatliche Auffüllung.",
+				"description": "Einmalig 8 Credits für berechtigte Konten, ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild.",
 				"features": {
-					"standardEdit": "MiniMax H3 Image + Nano Banana 2 Lite · 1K",
+					"standardEdit": "GPT Image 2 + MiniMax H3 Image + Nano Banana 2 Lite · 1K",
 					"privateAssets": "Private Quellbilder und bearbeitete Assets",
 					"editHistory": "Private Bearbeitungssitzungen und Verlauf"
 				},
@@ -117,13 +117,13 @@
 		"purchase": "Kaufen",
 		"recommended": "Empfohlen",
 		"allImageModels": "Alle verfügbaren Bildmodelle",
-		"nanoModel": "MiniMax H3 Image 1K",
+		"nanoModel": "GPT Image 2 1K",
 		"subscribe": "Abonnieren",
 		"subscriberBonus": "Abonnenten erhalten +{percent}% Credits zum gleichen Preis",
 		"subscriberBonusAmount": "Abo-Bonus: {credits}",
 		"subscriberReceives": "Abonnenten erhalten {credits} Credits",
 		"title": "Preise",
-		"tierAccessStandard": "MiniMax H3 Image + Nano Banana 2 Lite · 1K",
+		"tierAccessStandard": "GPT Image 2 + MiniMax H3 Image + Nano Banana 2 Lite · 1K",
 		"tierAccessAll": "Alle verfügbaren Bildmodelle und modellspezifischen SKU-Optionen",
 		"trialPeriod": "{days} {days, plural, one {Tag} other {Tage}} kostenlose Testphase",
 		"year": "Jahr",

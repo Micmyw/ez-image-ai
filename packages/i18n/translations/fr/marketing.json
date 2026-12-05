@@ -164,7 +164,7 @@
 			},
 			"free": {
 				"question": "Puis-je utiliser l’IA image à image gratuitement ?",
-				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois pour deux générations MiniMax H3 Image 1K, sans renouvellement mensuel. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
+				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
 			},
 			"control": {
 				"question": "Tous les détails de mon image originale seront-ils conservés ?",
@@ -218,11 +218,11 @@
 			},
 			"guestAvailability": {
 				"question": "Quand la retouche invitée est-elle disponible ?",
-				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Importez une image de référence et décrivez la modification. Cet essai unique dans ce navigateur dépend de votre éligibilité régionale. La génération à partir de texte nécessite une connexion."
+				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Importez une image de référence et décrivez la modification. Cet essai unique dans ce navigateur dépend de votre éligibilité régionale. La génération à partir de texte nécessite une connexion."
 			},
 			"guestVsFree": {
 				"question": "Quelle est la différence entre l’accès invité et Free ?",
-				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois pour deux générations MiniMax H3 Image 1K, sans renouvellement mensuel. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les images générées avec les crédits du compte n’ont pas de filigrane invité et ont un objectif de conservation de 30 jours. Téléchargez les résultats à conserver."
+				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les images générées avec les crédits du compte n’ont pas de filigrane invité et ont un objectif de conservation de 30 jours. Téléchargez les résultats à conserver."
 			},
 			"editTiers": {
 				"question": "Quels modèles d’image et réglages de sortie sont disponibles ?",
@@ -405,7 +405,7 @@
 				"quality": "Continuer",
 				"retry": "Réessayer",
 				"retryAvailability": "Vérifier la disponibilité",
-				"signInBonus": "Connexion · 8 crédits une seule fois par compte · 2 images de base"
+				"signInBonus": "Connexion · 8 crédits une seule fois par compte"
 			},
 			"errors": {
 				"rateLimit": "La limite d’envoi pour les invités est atteinte. Réessayez plus tard. Votre image et votre instruction sont conservées.",
@@ -459,7 +459,7 @@
 					"access": "Pro, Ultimate ou Max requis"
 				}
 			},
-			"loginNotice": "Connectez-vous pour générer des images à partir de texte. Le bouton affiche le coût en crédits avant le démarrage. Avec une image de référence, les invités éligibles peuvent essayer MiniMax H3 1K ou Nano Banana 2 Lite 1K une fois lorsque la file est ouverte.",
+			"loginNotice": "Connectez-vous pour générer des images à partir de texte. Le bouton affiche le coût en crédits avant le démarrage. Avec une image de référence, les invités éligibles peuvent essayer GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K une fois lorsque la file est ouverte.",
 			"previewCaption": "Aperçu de la source",
 			"previewPlaceholderAlt": "Illustration vectorielle EzImageAI originale d’un salon de lecture neutre",
 			"previewAlt": "Aperçu de {fileName}",
@@ -736,7 +736,7 @@
 		"trust": {
 			"eyebrow": "Limites claires",
 			"title": "Privé par défaut, mesuré clairement",
-			"description": "Les invités éligibles peuvent essayer une retouche 1K avec MiniMax H3 ou Nano Banana 2 Lite. Pour les comptes, le bouton indique le coût et la sécurité ainsi que le prix sont vérifiés avant de réserver les EzImageAI Credits.",
+			"description": "Lorsque l’essai est disponible, les invités éligibles peuvent importer une image de référence et essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K. Pour les comptes, le bouton indique le coût et la sécurité ainsi que le prix sont vérifiés avant de réserver les EzImageAI Credits.",
 			"items": {
 				"privacy": {
 					"title": "Médias privés",
@@ -809,7 +809,7 @@
 		},
 		"pricing": {
 			"title": "Retouche d’images IA gratuite et forfaits payants",
-			"description": "Les comptes éligibles reçoivent 8 EzImageAI Credits une seule fois pour deux générations MiniMax H3 Image 1K à 5 crédits chacune. Aucun renouvellement mensuel. Les abonnements payants actifs donnent accès aux autres modèles et aux options HD. Le pack à 2,99 USD propose aussi 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
+			"description": "Les comptes éligibles reçoivent 8 EzImageAI Credits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les abonnements payants actifs donnent accès aux autres modèles et aux options HD. Le pack à 2,99 USD propose aussi 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
 		},
 		"guides": {
 			"quickStart": "Commencer votre première retouche",
@@ -822,11 +822,11 @@
 			"items": {
 				"guestAvailability": {
 					"question": "Puis-je essayer l’éditeur d’images IA sans m’inscrire ?",
-					"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Importez une image de référence et décrivez la modification. Cet essai unique dans ce navigateur dépend de votre éligibilité régionale. La génération à partir de texte nécessite une connexion."
+					"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Importez une image de référence et décrivez la modification. Cet essai unique dans ce navigateur dépend de votre éligibilité régionale. La génération à partir de texte nécessite une connexion."
 				},
 				"guestVsFree": {
 					"question": "Puis-je utiliser EzImageAI comme éditeur d’images IA gratuit ?",
-					"answer": "Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois pour deux générations MiniMax H3 Image 1K, sans renouvellement mensuel. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les invités éligibles peuvent essayer une retouche gratuite avec MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les limites de sécurité, légales, du modèle et d’usage s’appliquent."
+					"answer": "Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les limites de sécurité, légales, du modèle et d’usage s’appliquent."
 				}
 			}
 		},

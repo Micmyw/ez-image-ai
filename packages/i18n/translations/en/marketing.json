@@ -164,7 +164,7 @@
 			},
 			"free": {
 				"question": "Can I use image to image AI for free?",
-				"answer": "Eligible guests can try one free image edit with MiniMax H3 1K or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Eligible registered accounts receive 8 credits once for two MiniMax H3 Image 1K generations, with no monthly refill. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription."
+				"answer": "Eligible guests can try one free image edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Eligible registered accounts receive 8 credits once with no monthly refill. GPT Image 2 1K costs 5 credits per image. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription."
 			},
 			"control": {
 				"question": "Will the result keep every detail of my original image?",
@@ -218,11 +218,11 @@
 			},
 			"guestAvailability": {
 				"question": "When is the guest edit available?",
-				"answer": "Eligible guests can try one free image edit with MiniMax H3 1K or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Upload a reference image and describe your change. This is a one-time trial in this browser, subject to regional eligibility. Text-to-image generation requires sign-in."
+				"answer": "Eligible guests can try one free image edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Upload a reference image and describe your change. This is a one-time trial in this browser, subject to regional eligibility. Text-to-image generation requires sign-in."
 			},
 			"guestVsFree": {
 				"question": "What is the difference between Guest and Free?",
-				"answer": "Eligible guests can try one free image edit with MiniMax H3 1K or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Eligible registered accounts receive 8 credits once for two MiniMax H3 Image 1K generations, with no monthly refill. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription. Images generated with account credits have no guest watermark and a 30-day retention target. Download results you want to keep."
+				"answer": "Eligible guests can try one free image edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Eligible registered accounts receive 8 credits once with no monthly refill. GPT Image 2 1K costs 5 credits per image. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription. Images generated with account credits have no guest watermark and a 30-day retention target. Download results you want to keep."
 			},
 			"editTiers": {
 				"question": "Which image models and output settings are available?",
@@ -405,7 +405,7 @@
 				"quality": "Continue",
 				"retry": "Retry",
 				"retryAvailability": "Check availability",
-				"signInBonus": "Sign in · 8 credits once per account · 2 basic images"
+				"signInBonus": "Sign in · 8 credits once per account"
 			},
 			"errors": {
 				"turnstile": "Complete the verification and try again.",
@@ -459,7 +459,7 @@
 					"access": "Pro, Ultimate, or Max plan required"
 				}
 			},
-			"loginNotice": "Sign in to generate from text. The button shows the credit cost before you start. With a reference image, eligible guests can try MiniMax H3 1K or Nano Banana 2 Lite 1K once when the guest queue is open.",
+			"loginNotice": "Sign in to generate from text. The button shows the credit cost before you start. With a reference image, eligible guests can try GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K once when the guest queue is open.",
 			"previewCaption": "Source preview",
 			"previewPlaceholderAlt": "Original EzImageAI vector illustration of a neutral reading studio",
 			"previewAlt": "Preview of {fileName}",
@@ -736,7 +736,7 @@
 		"trust": {
 			"eyebrow": "Clear boundaries",
 			"title": "Private by default, metered by design",
-			"description": "Eligible guests can try one 1K image edit with MiniMax H3 or Nano Banana 2 Lite. Account edits show the credit cost on the button and check safety and price before reserving EzImageAI Credits.",
+			"description": "When the guest trial is available, eligible guests can upload a reference image and try one free edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K. Account edits show the credit cost on the button and check safety and price before reserving EzImageAI Credits.",
 			"items": {
 				"privacy": {
 					"title": "Private media",
@@ -809,7 +809,7 @@
 		},
 		"pricing": {
 			"title": "Free AI image editing and paid plans",
-			"description": "Eligible accounts receive 8 EzImageAI Credits once for two MiniMax H3 Image 1K generations at 5 credits each. There is no monthly refill. Active paid subscriptions unlock other image models and HD options. The USD 2.99 image pack also offers 3 successful images with the covered image models and sizes, without a subscription."
+			"description": "Eligible accounts receive 8 EzImageAI Credits once with no monthly refill. GPT Image 2 1K costs 5 credits per image. Active paid subscriptions unlock other image models and HD options. The USD 2.99 image pack also offers 3 successful images with the covered image models and sizes, without a subscription."
 		},
 		"guides": {
 			"quickStart": "Start your first edit",
@@ -822,11 +822,11 @@
 			"items": {
 				"guestAvailability": {
 					"question": "Can I try the AI image editor without signing up?",
-					"answer": "Eligible guests can try one free image edit with MiniMax H3 1K or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Upload a reference image and describe your change. This is a one-time trial in this browser, subject to regional eligibility. Text-to-image generation requires sign-in."
+					"answer": "Eligible guests can try one free image edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Upload a reference image and describe your change. This is a one-time trial in this browser, subject to regional eligibility. Text-to-image generation requires sign-in."
 				},
 				"guestVsFree": {
 					"question": "Can I use EzImageAI as a free AI image editor?",
-					"answer": "Eligible registered accounts receive 8 credits once for two MiniMax H3 Image 1K generations, with no monthly refill. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription. Eligible guests can try one free image edit with MiniMax H3 1K or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Content safety, legal, model, and usage limits apply."
+					"answer": "Eligible registered accounts receive 8 credits once with no monthly refill. GPT Image 2 1K costs 5 credits per image. Premium image models and higher resolutions require an active paid subscription when using credits. The USD 2.99 image pack includes 3 successful images with the covered image models and sizes, without a subscription. Eligible guests can try one free image edit with GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K when the sponsored queue is available. The result is private, watermarked, and available for up to 24 hours. Content safety, legal, model, and usage limits apply."
 				}
 			}
 		},
