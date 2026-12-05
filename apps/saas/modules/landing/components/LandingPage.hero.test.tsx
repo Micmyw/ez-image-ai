@@ -264,7 +264,7 @@ describe("LandingPage hero hierarchy", () => {
 	);
 	const purchasedCreditsCopy = {
 		en: "You can use valid purchased credits for premium image models and higher resolutions without a subscription, as long as you have enough credits for the selected option.",
-		de: "Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast.",
+		de: "Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen.",
 		es: "Puedes usar créditos comprados que sigan vigentes para modelos de imagen prémium y resoluciones más altas, sin suscripción, si tienes saldo suficiente para la opción elegida.",
 		fr: "Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie.",
 	};

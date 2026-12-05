@@ -14,7 +14,10 @@ const png = Buffer.from(
 
 for (const [locale, phrase] of [
 	["en", "you have enough credits for the selected option"],
-	["de", "genug gültige, gekaufte Credits für die gewählte Option"],
+	[
+		"de",
+		"Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen.",
+	],
 	["es", "sin suscripción, si tienes saldo suficiente para la opción elegida"],
 	["fr", "sans abonnement, si ton solde couvre l’option choisie"],
 ] as const) {
