@@ -41,7 +41,8 @@ vi.mock("@shared/components/studio/StudioShell", () => ({
 	StudioShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
-vi.mock("@repo/config/client", () => ({
+vi.mock("@repo/config/client", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@repo/config/client")>()),
 	getPlanUsageEstimate: () => ({
 		minimumImageEdits: 4,
 		maximumImageEdits: 10,
@@ -83,7 +84,27 @@ vi.mock("@repo/config/client", () => ({
 vi.mock("next-intl/server", () => ({
 	getLocale: async () => navigation.locale,
 	getMessages: async () => ({ videoV1: {} }),
-	getTranslations: async () => createTranslator(),
+	getTranslations: async (namespace?: string) => createTranslator(namespace),
+}));
+
+vi.mock("@auth/lib/server", () => ({ getSession: async () => null }));
+vi.mock("@shared/components/RegisteredWorkspaceBoundary", () => ({
+	RegisteredWorkspaceBoundary: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@shared/components/MainAccountBoundary", () => ({
+	MainAccountBoundary: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@media/components/editor/RegisteredEditor", () => ({
+	RegisteredEditor: () => null,
+}));
+vi.mock("@shared/lib/base-url", () => ({ getBaseUrl: () => "https://ezimageai.test" }));
+vi.mock("@shared/components/IntentPrefetchLink", () => ({
+	IntentPrefetchLink: ({ children, href }: { children: ReactNode; href: string }) => (
+		<a href={href}>{children}</a>
+	),
+}));
+vi.mock("../../public-content/components/PublicPageShell", () => ({
+	PublicPageShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
 vi.mock("next/link", () => ({
@@ -105,6 +126,7 @@ vi.mock("@payments/components/PublicPricingPlans", () => ({
 }));
 
 vi.mock("./LandingGenerator", () => ({ LandingGenerator: () => <div /> }));
+vi.mock("./ImageToImageExamples", () => ({ ImageToImageExamples: () => null }));
 vi.mock("./ShowcaseSection", () => ({ ShowcaseSection: () => <section id="examples" /> }));
 vi.mock("./BeforeAfterDemo", () => ({ BeforeAfterDemo: () => <section id="before-after" /> }));
 vi.mock("./EditingUseCases", () => ({ EditingUseCases: () => <section id="editing-use-cases" /> }));
@@ -118,10 +140,16 @@ vi.mock("../../public-content/components/PublicFooterLinks", () => ({
 	PublicFooterLinks: () => null,
 }));
 
+import PricingPage from "../../../app/(public)/pricing/page";
+import { ImageToImagePage } from "./ImageToImagePage";
 import { LandingPage } from "./LandingPage";
 
 async function renderLandingPage(options?: Parameters<typeof LandingPage>[0]) {
-	const stream = await renderToReadableStream(await LandingPage(options));
+	return renderPage(await LandingPage(options));
+}
+
+async function renderPage(element: ReactNode) {
+	const stream = await renderToReadableStream(element);
 	await stream.allReady;
 	return new Response(stream).text();
 }
@@ -234,12 +262,46 @@ describe("LandingPage hero hierarchy", () => {
 			expect(markup).not.toContain("christmas-entry-link");
 		},
 	);
+	it.each(["en", "de", "es", "fr"] as const)(
+		"keeps free-trial copy consistent on the homepage, Pricing and Image to Image in %s",
+		async (locale) => {
+			navigation.locale = locale;
+			const copy = marketingMessages[locale];
+			const pages = [
+				[await renderLandingPage(), copy.home.faq.items.guestVsFree.answer],
+				[await renderPage(await PricingPage({})), copy.faq.items.guestVsFree.answer],
+				[await renderPage(await ImageToImagePage({})), copy.imageToImage.faq.free.answer],
+			] as const;
+			for (const [markup, answer] of pages) {
+				const faq = markup.match(
+					/<section [^>]*(?:id="faq"|aria-labelledby="(?:pricing-faq-title|image-to-image-faq)")[\s\S]*?<\/section>/,
+				)?.[0];
+				expect(faq).toContain(renderToStaticMarkup(<>{answer}</>));
+				expect(answer).toMatch(/GPT Image 2 1K.{1,10}5 (?:credits|créditos|crédits)/i);
+				expect(answer).toMatch(/8 (?:credits|créditos|crédits)/i);
+				expect(answer).toContain("MiniMax H3 1K");
+				expect(answer).toContain("Nano Banana 2 Lite 1K");
+				expect(answer).not.toMatch(
+					/(?:two|dos|zwei|deux) (?:MiniMax|generaci|Generierungen|générations)/i,
+				);
+			}
+			const [home, pricing, imageToImage] = pages.map(([markup]) => markup);
+			expect(home).toContain(renderToStaticMarkup(<>{copy.home.pricing.description}</>));
+			expect(pricing).not.toContain('"@type":"FAQPage"');
+			const json = imageToImage.match(
+				/<script type="application\/ld\+json">([\s\S]*?)<\/script>/,
+			)?.[1];
+			expect(JSON.parse(json!)["@graph"].map((node: { "@type": string }) => node["@type"])).toEqual(
+				["WebPage", "BreadcrumbList"],
+			);
+		},
+	);
 	it("keeps the create workspace focused on the editor", async () => {
 		expect(await renderLandingPage({ workspace: true })).not.toContain('id="quick-start"');
 	});
 });
 
-function createTranslator() {
+function createTranslator(namespace?: string) {
 	const messages: Record<string, string> = {};
 	function collect(value: unknown, path = "") {
 		if (typeof value === "string") messages[path] = value;
@@ -250,7 +312,7 @@ function createTranslator() {
 	collect(marketingMessages[navigation.locale]);
 	collect(saasMessages);
 	collect(videoMessages);
-	const translate = (key: string) => messages[key] ?? key;
+	const translate = (key: string) => messages[namespace ? `${namespace}.${key}` : key] ?? key;
 	translate.raw = () => ({ first: "Feature" });
 	translate.rich = (key: string, values: { accent: (children: ReactNode) => ReactNode }) => {
 		const message = messages[key] ?? key;

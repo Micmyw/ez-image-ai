@@ -164,7 +164,7 @@
 			},
 			"free": {
 				"question": "Kann ich die Bild-zu-Bild-KI kostenlos nutzen?",
-				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits für zwei Generierungen mit MiniMax H3 Image 1K, ohne monatliche Auffüllung. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
+				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
 			},
 			"control": {
 				"question": "Bleibt jedes Detail meines Originalbilds erhalten?",
@@ -218,11 +218,11 @@
 			},
 			"guestAvailability": {
 				"question": "Wann ist die Gastbearbeitung verfügbar?",
-				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Lade ein Referenzbild hoch und beschreibe die Änderung. Der einmalige Test gilt für diesen Browser und hängt von der regionalen Verfügbarkeit ab. Text-zu-Bild erfordert eine Anmeldung."
+				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Lade ein Referenzbild hoch und beschreibe die Änderung. Der einmalige Test gilt für diesen Browser und hängt von der regionalen Verfügbarkeit ab. Text-zu-Bild erfordert eine Anmeldung."
 			},
 			"guestVsFree": {
 				"question": "Worin unterscheiden sich Gastzugang und Free?",
-				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits für zwei Generierungen mit MiniMax H3 Image 1K, ohne monatliche Auffüllung. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Mit Kontocredits erzeugte Bilder haben kein Gastwasserzeichen und eine angestrebte Aufbewahrung von 30 Tagen. Lade Ergebnisse herunter, die du behalten möchtest."
+				"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Mit Kontocredits erzeugte Bilder haben kein Gastwasserzeichen und eine angestrebte Aufbewahrung von 30 Tagen. Lade Ergebnisse herunter, die du behalten möchtest."
 			},
 			"editTiers": {
 				"question": "Welche Bildmodelle und Ausgabeeinstellungen sind verfügbar?",
@@ -405,7 +405,7 @@
 				"quality": "Weiter",
 				"retry": "Erneut versuchen",
 				"retryAvailability": "Verfügbarkeit prüfen",
-				"signInBonus": "Anmelden · einmalig 8 Credits pro Konto · 2 Basisbilder"
+				"signInBonus": "Anmelden · einmalig 8 Credits pro Konto"
 			},
 			"errors": {
 				"turnstile": "Schließe die Überprüfung ab und versuche es erneut.",
@@ -459,7 +459,7 @@
 					"access": "Pro, Ultimate oder Max erforderlich"
 				}
 			},
-			"loginNotice": "Melde dich an, um Bilder aus Text zu erstellen. Die Schaltfläche zeigt vor dem Start die Credit-Kosten. Mit Referenzbild können berechtigte Gäste MiniMax H3 1K oder Nano Banana 2 Lite 1K einmal testen, wenn die Gastwarteschlange offen ist.",
+			"loginNotice": "Melde dich an, um Bilder aus Text zu erstellen. Die Schaltfläche zeigt vor dem Start die Credit-Kosten. Mit Referenzbild können berechtigte Gäste GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K einmal testen, wenn die Gastwarteschlange offen ist.",
 			"previewCaption": "Quellvorschau",
 			"previewPlaceholderAlt": "Originale EzImageAI-Vektorillustration eines neutralen Lesezimmers",
 			"previewAlt": "Vorschau von {fileName}",
@@ -736,7 +736,7 @@
 		"trust": {
 			"eyebrow": "Klare Grenzen",
 			"title": "Standardmäßig privat, transparent gemessen",
-			"description": "Berechtigte Gäste können einmal ein 1K-Bild mit MiniMax H3 oder Nano Banana 2 Lite bearbeiten. Bei Kontobearbeitungen zeigt die Schaltfläche die Kosten an; Sicherheit und Preis werden vor der Reservierung der EzImageAI Credits geprüft.",
+			"description": "Wenn der Gasttest verfügbar ist, können berechtigte Gäste ein Referenzbild hochladen und einmal kostenlos mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten. Bei Kontobearbeitungen zeigt die Schaltfläche die Kosten an; Sicherheit und Preis werden vor der Reservierung der EzImageAI Credits geprüft.",
 			"items": {
 				"privacy": {
 					"title": "Private Medien",
@@ -809,7 +809,7 @@
 		},
 		"pricing": {
 			"title": "Kostenlose KI-Bildbearbeitung und kostenpflichtige Tarife",
-			"description": "Berechtigte Konten erhalten einmalig 8 EzImageAI Credits für zwei Generierungen mit MiniMax H3 Image 1K zu je 5 Credits. Keine monatliche Auffüllung. Aktive kostenpflichtige Abos schalten andere Bildmodelle und HD-Optionen frei. Das Bildpaket für 2,99 USD bietet außerdem 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
+			"description": "Berechtigte Konten erhalten einmalig 8 EzImageAI Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Aktive kostenpflichtige Abos schalten andere Bildmodelle und HD-Optionen frei. Das Bildpaket für 2,99 USD bietet außerdem 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
 		},
 		"guides": {
 			"quickStart": "Erste Bearbeitung starten",
@@ -822,11 +822,11 @@
 			"items": {
 				"guestAvailability": {
 					"question": "Kann ich den KI-Bildeditor ohne Registrierung ausprobieren?",
-					"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Lade ein Referenzbild hoch und beschreibe die Änderung. Der einmalige Test gilt für diesen Browser und hängt von der regionalen Verfügbarkeit ab. Text-zu-Bild erfordert eine Anmeldung."
+					"answer": "Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Lade ein Referenzbild hoch und beschreibe die Änderung. Der einmalige Test gilt für diesen Browser und hängt von der regionalen Verfügbarkeit ab. Text-zu-Bild erfordert eine Anmeldung."
 				},
 				"guestVsFree": {
 					"question": "Kann ich EzImageAI als kostenlosen KI-Bildeditor nutzen?",
-					"answer": "Berechtigte registrierte Konten erhalten einmalig 8 Credits für zwei Generierungen mit MiniMax H3 Image 1K, ohne monatliche Auffüllung. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Berechtigte Gäste können einmal kostenlos ein Bild mit MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Inhalts-, Rechts-, Modell- und Nutzungslimits gelten."
+					"answer": "Berechtigte registrierte Konten erhalten einmalig 8 Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Premium-Bildmodelle und höhere Auflösungen erfordern bei Zahlung mit Credits ein aktives kostenpflichtiges Abo. Das Bildpaket für 2,99 USD enthält 3 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo. Berechtigte Gäste können einmal kostenlos ein Bild mit GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K bearbeiten, wenn die gesponserte Warteschlange verfügbar ist. Das Ergebnis ist privat, mit Wasserzeichen versehen und bis zu 24 Stunden verfügbar. Inhalts-, Rechts-, Modell- und Nutzungslimits gelten."
 				}
 			}
 		},
