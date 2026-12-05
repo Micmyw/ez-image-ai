@@ -24,6 +24,7 @@ type DocsPage = {
 };
 
 type DocsSourceModule = {
+	getLLMText: (page: DocsPage) => Promise<string>;
 	getPageImage: (page: DocsPage) => { url: string };
 	isReservedDocsSlug: (slug: string) => boolean;
 	source: {
@@ -64,6 +65,18 @@ describe("same-origin Docs source", () => {
 			expect(sourceModule.getPageImage(page).url).toBe(expectedImageUrl);
 			expect(JSON.stringify(page.data)).not.toMatch(/acme|lorem ipsum|my app/i);
 		}
+	});
+
+	it("documents the default 1K image model as eligible for the sign-in allowance", async () => {
+		const sourceModule = await loadOptionalModule<DocsSourceModule>("./source");
+		const page = sourceModule?.source.getPages().find(({ url }) => url === "/docs/credits");
+		expect(page).toBeDefined();
+		if (!sourceModule || !page) return;
+
+		const content = await sourceModule.getLLMText(page);
+		expect(content.replace(/\s+/g, " ")).toMatch(
+			/sign-in allowance can fund GPT Image 2 1K, MiniMax H3 Image 1K, and Nano Banana 2 Lite 1K/,
+		);
 	});
 
 	it("exports a validator that reserves every endpoint-owned top-level slug", async () => {
