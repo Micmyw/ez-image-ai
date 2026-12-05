@@ -35,6 +35,7 @@ const harness = vi.hoisted(() => {
 			| null,
 		handoff: vi.fn(),
 		prepareInline: vi.fn(async () => undefined),
+		journey: vi.fn(),
 		toolPrompt: null as null | {
 			requireReference?: boolean;
 			suspendReference?: boolean;
@@ -100,6 +101,11 @@ vi.mock("@repo/ui/components/alert", () => ({ Alert: () => null, AlertDescriptio
 vi.mock("@repo/ui/components/button", () => ({ Button: () => null }));
 vi.mock("@repo/ui/components/textarea", () => ({ Textarea: () => null }));
 vi.mock("@repo/utils/lib/growth-analytics-browser", () => ({ trackBrowserGrowthEvent: vi.fn() }));
+vi.mock("@shared/lib/generation-journey", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@shared/lib/generation-journey")>()),
+	createJourneyReference: () => crypto.randomUUID(),
+	trackGenerationJourney: harness.journey,
+}));
 vi.mock("@media/components/editor/ComposerHeader", () => ({ ComposerHeader: () => null }));
 vi.mock("@media/components/editor/PromptIdeas", () => ({ PromptIdeas: () => null }));
 vi.mock("@media/components/guest/GuestTrialWorkspace", () => ({ GuestTrialWorkspace: () => null }));
@@ -408,6 +414,9 @@ describe("LandingGenerator verification feedback", () => {
 		harness.preparationEffect?.();
 		await vi.waitFor(() => expect(harness.prepare).toHaveBeenCalledOnce());
 		expect(harness.prepare.mock.calls[0]?.[0]).not.toHaveProperty("prompt");
+		expect(harness.journey).not.toHaveBeenCalledWith(
+			expect.objectContaining({ stage: "guest_draft_submit_started" }),
+		);
 		expect(harness.upload).not.toHaveBeenCalled();
 		expect(visibleText(renderWorkspace())).not.toContain("states.verifying");
 		callback<(event: { target: { value: string } }) => void>(
@@ -429,6 +438,15 @@ describe("LandingGenerator verification feedback", () => {
 			"onSubmit",
 		)({ preventDefault() {} });
 		await vi.waitFor(() => expect(harness.prepareInline).toHaveBeenCalledOnce());
+		const click = harness.journey.mock.calls.find(
+			([event]) => event.stage === "generate_clicked",
+		)?.[0];
+		expect(click?.actionRef).toEqual(expect.any(String));
+		expect(harness.journey).toHaveBeenCalledWith({
+			stage: "guest_draft_submit_started",
+			actionRef: click?.actionRef,
+			draftRef: click?.draftRef,
+		});
 		expect(harness.handoff).not.toHaveBeenCalled();
 		expect(harness.upload).toHaveBeenCalledWith(
 			expect.objectContaining({
