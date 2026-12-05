@@ -164,7 +164,7 @@
 			},
 			"free": {
 				"question": "Puis-je utiliser l’IA image à image gratuitement ?",
-				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
+				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
 			},
 			"control": {
 				"question": "Tous les détails de mon image originale seront-ils conservés ?",
@@ -222,7 +222,7 @@
 			},
 			"guestVsFree": {
 				"question": "Quelle est la différence entre l’accès invité et Free ?",
-				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les images générées avec les crédits du compte n’ont pas de filigrane invité et ont un objectif de conservation de 30 jours. Téléchargez les résultats à conserver."
+				"answer": "Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les images générées avec les crédits du compte n’ont pas de filigrane invité et ont un objectif de conservation de 30 jours. Téléchargez les résultats à conserver."
 			},
 			"editTiers": {
 				"question": "Quels modèles d’image et réglages de sortie sont disponibles ?",
@@ -809,7 +809,7 @@
 		},
 		"pricing": {
 			"title": "Retouche d’images IA gratuite et forfaits payants",
-			"description": "Les comptes éligibles reçoivent 8 EzImageAI Credits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les abonnements payants actifs donnent accès aux autres modèles et aux options HD. Le pack à 2,99 USD propose aussi 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
+			"description": "Les comptes éligibles reçoivent 8 EzImageAI Credits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie. Le pack à 2,99 USD propose aussi 3 images réussies avec les modèles et formats d’image inclus, sans abonnement."
 		},
 		"guides": {
 			"quickStart": "Commencer votre première retouche",
@@ -826,7 +826,7 @@
 				},
 				"guestVsFree": {
 					"question": "Puis-je utiliser EzImageAI comme éditeur d’images IA gratuit ?",
-					"answer": "Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Les modèles premium et les résolutions supérieures nécessitent un abonnement payant actif pour utiliser des crédits. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les limites de sécurité, légales, du modèle et d’usage s’appliquent."
+					"answer": "Les comptes inscrits et éligibles reçoivent 8 crédits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie. Le pack à 2,99 USD comprend 3 images réussies avec les modèles et formats d’image inclus, sans abonnement. Les invités éligibles peuvent essayer une retouche gratuite avec GPT Image 2 1K, MiniMax H3 1K ou Nano Banana 2 Lite 1K lorsque la file sponsorisée est disponible. Le résultat est privé, filigrané et disponible jusqu’à 24 heures. Les limites de sécurité, légales, du modèle et d’usage s’appliquent."
 				}
 			}
 		},

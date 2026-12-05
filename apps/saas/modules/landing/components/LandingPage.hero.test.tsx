@@ -262,6 +262,12 @@ describe("LandingPage hero hierarchy", () => {
 			expect(markup).not.toContain("christmas-entry-link");
 		},
 	);
+	const purchasedCreditsCopy = {
+		en: "You can use valid purchased credits for premium image models and higher resolutions without a subscription, as long as you have enough credits for the selected option.",
+		de: "Für Premium-Bildmodelle und höhere Auflösungen brauchst du kein Abo, solange du genug gültige, gekaufte Credits für die gewählte Option hast.",
+		es: "Puedes usar créditos comprados que sigan vigentes para modelos de imagen prémium y resoluciones más altas, sin suscripción, si tienes saldo suficiente para la opción elegida.",
+		fr: "Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie.",
+	};
 	it.each(["en", "de", "es", "fr"] as const)(
 		"keeps free-trial copy consistent on the homepage, Pricing and Image to Image in %s",
 		async (locale) => {
@@ -277,6 +283,7 @@ describe("LandingPage hero hierarchy", () => {
 					/<section [^>]*(?:id="faq"|aria-labelledby="(?:pricing-faq-title|image-to-image-faq)")[\s\S]*?<\/section>/,
 				)?.[0];
 				expect(faq).toContain(renderToStaticMarkup(<>{answer}</>));
+				expect(faq).toContain(renderToStaticMarkup(<>{purchasedCreditsCopy[locale]}</>));
 				expect(answer).toMatch(/GPT Image 2 1K.{1,10}5 (?:credits|créditos|crédits)/i);
 				expect(answer).toMatch(/8 (?:credits|créditos|crédits)/i);
 				expect(answer).toContain("MiniMax H3 1K");
@@ -287,6 +294,7 @@ describe("LandingPage hero hierarchy", () => {
 			}
 			const [home, pricing, imageToImage] = pages.map(([markup]) => markup);
 			expect(home).toContain(renderToStaticMarkup(<>{copy.home.pricing.description}</>));
+			expect(copy.home.pricing.description).toContain(purchasedCreditsCopy[locale]);
 			expect(pricing).not.toContain('"@type":"FAQPage"');
 			const json = imageToImage.match(
 				/<script type="application\/ld\+json">([\s\S]*?)<\/script>/,

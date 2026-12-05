@@ -2,6 +2,8 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Clarify on the homepage, Pricing and Image to Image that valid purchased credits can fund premium image models and higher resolutions without a subscription when the available balance covers the quote.
+
 - Use GPT Image 2 at 1K and 5 credits for new images and reference edits. Eligible guests can choose it for their existing one-time photo trial, and eligible signed-in users can use their existing sign-in credits. Saved model choices stay unchanged.
 
 - Show the first homepage photo comparison as its images become ready, while the editor and other previews finish loading. Narrow screens download smaller comparison images.
