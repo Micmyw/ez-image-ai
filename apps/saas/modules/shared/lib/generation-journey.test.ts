@@ -60,6 +60,20 @@ describe("optional journey observations", () => {
 		).toBe("rejected");
 		expect(send).not.toHaveBeenCalled();
 	});
+	it("records guest draft submission only with consent and existing diagnostic references", async () => {
+		const actionRef = "10000000-0000-4000-8000-000000000001";
+		const draftRef = "10000000-0000-4000-8000-000000000002";
+		const event = { stage: "guest_draft_submit_started", actionRef, draftRef } as const;
+		vi.stubGlobal("document", doc("visible", false));
+		expect(await trackGenerationJourney(event)).toBe("blocked");
+		expect(send).not.toHaveBeenCalled();
+		vi.stubGlobal("document", doc());
+		expect(await trackGenerationJourney(event)).toBe("sent");
+		expect(send.mock.lastCall?.[0]).toEqual({
+			name: "generation_journey_observed_v1",
+			properties: { journey: { version: 1, ...event } },
+		});
+	});
 	it("keeps raw job keys out of event properties and contains dispatch failures", async () => {
 		vi.stubGlobal("document", doc());
 		expect(

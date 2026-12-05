@@ -1270,8 +1270,11 @@ function LandingGeneratorWorkspace({
 			if (selectedGuestTrial && !paidTemplate)
 				void loadGuestTrialWorkspace().catch(() => undefined);
 			const checkpoint = await guestPreparation.ensurePrepared();
+			const journey = { draftRef: journeyDraftRef.current, actionRef: journeyAction.current?.id };
+			if (journey.actionRef)
+				void trackGenerationJourney({ stage: "guest_draft_submit_started", ...journey });
 			const handoff = await uploadGuestDraft({
-				journey: { draftRef: journeyDraftRef.current, actionRef: journeyAction.current?.id },
+				journey,
 				maximumBytes,
 				checkpoint,
 				onCheckpoint: (checkpoint) => {

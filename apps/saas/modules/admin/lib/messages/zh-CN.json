@@ -244,6 +244,7 @@
 				"upload_completed": "观察到上传完成",
 				"upload_failed": "上传失败",
 				"generate_clicked": "点击生成",
+				"guest_draft_submit_started": "开始访客草稿提交",
 				"quote_observed": "观察到报价",
 				"job_admitted_observed": "观察到任务受理",
 				"generation_failed_observed": "观察到生成失败",

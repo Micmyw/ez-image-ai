@@ -22,6 +22,7 @@ export const JOURNEY_OBSERVATION_STAGES = [
 	"upload_completed",
 	"upload_failed",
 	"generate_clicked",
+	"guest_draft_submit_started",
 	"quote_observed",
 	"job_admitted_observed",
 	"generation_failed_observed",
