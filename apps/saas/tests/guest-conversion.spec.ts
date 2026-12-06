@@ -128,6 +128,46 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 	}
 });
 
+test("mobile submission retry is explicit and reuses the already uploaded photo", async ({
+	page,
+	baseURL,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const fixture = await installGuestBoundaries(page, baseURL, []);
+	const sessions: unknown[] = [];
+	await page.route("**/api/media/guest-drafts/upload-completions", (route) => {
+		sessions.push(route.request().postDataJSON().sessionId);
+		if (sessions.length === 1)
+			return route.fulfill({ json: { status: "PENDING", retryAfterMs: 100 } });
+		if (sessions.length === 2) return route.fulfill({ status: 503, json: {} });
+		return route.fallback();
+	});
+
+	await openComposer(page, "/");
+	await page.locator("#landing-source-image").setInputFiles(pngFile("retry-reference.png"));
+	const prompt = page.locator("#landing-edit-prompt");
+	await prompt.fill("Keep the photo and add a blue background.");
+	await page.locator('[data-test="landing-generate"]').click();
+
+	const retry = page.getByRole("button", { name: "Retry submission", exact: true });
+	await expect(retry).toBeEnabled();
+	await expect(retry).toHaveAccessibleDescription(/no need to upload the image again/i);
+	await expect(page.getByRole("img", { name: "Preview of retry-reference.png" })).toBeVisible();
+	await expect(prompt).toHaveValue("Keep the photo and add a blue background.");
+	expect(sessions).toEqual(["fixture-session-1", "fixture-session-1"]);
+	expect(fixture.handoffs).toHaveLength(0);
+	expect(fixture.submissions).toHaveLength(0);
+
+	await retry.click();
+	await expectInlineResult(page, fixture, "/");
+	expect(sessions).toEqual(["fixture-session-1", "fixture-session-1", "fixture-session-1"]);
+	expect(fixture.intents).toHaveLength(1);
+	expect(fixture.uploads).toHaveLength(1);
+	expect(fixture.handoffs).toHaveLength(1);
+	expect(fixture.submissions).toHaveLength(1);
+	expect(fixture.unexpectedMutations).toEqual([]);
+});
+
 test("a confirmed image rejection offers an independent portrait pack without submitting a job", async ({
 	page,
 	baseURL,
