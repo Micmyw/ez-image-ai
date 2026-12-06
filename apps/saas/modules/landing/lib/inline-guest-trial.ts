@@ -37,14 +37,20 @@ export async function prepareInlineGuestTrial(
 	} else if (preparation.status !== "SESSION_READY") {
 		throw new Error("GUEST_SESSION_PREPARATION_FAILED");
 	}
-	const claimed = await fetcher("/draft/continue", {
+	const claimOptions = {
 		credentials: "same-origin",
 		redirect: "error",
 		headers: { Accept: "application/json" },
 		signal: AbortSignal.timeout(45_000),
-	});
-	const claim = (await claimed.json()) as { status?: string; code?: string };
-	if (!claimed.ok || claim.status !== "READY") {
+	} as const;
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const claimed = await fetcher("/draft/continue", claimOptions);
+		const claim = (await claimed.json()) as { status?: string; code?: string };
+		if (claimed.ok && claim.status === "READY") return;
+		if (attempt === 0 && claimed.status === 503 && claim.code === "DRAFT_RETRY_REQUIRED") {
+			// The server kept the same HttpOnly owner-bound claim. Retry only this GET.
+			continue;
+		}
 		throw new Error(claim.code ?? "GUEST_DRAFT_CLAIM_FAILED");
 	}
 }

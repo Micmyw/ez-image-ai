@@ -50,6 +50,49 @@ describe("inline guest preparation", () => {
 		expect(fetcher.mock.calls.every(([path]) => path === "/draft/continue")).toBe(true);
 	});
 
+	it("retries one recoverable claim with the same session and without reposting credentials", async () => {
+		const fetcher = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ status: "BOOTSTRAP_REQUIRED" }))
+			.mockResolvedValueOnce(Response.json({ user: { id: "guest" } }))
+			.mockResolvedValueOnce(Response.json({ code: "DRAFT_RETRY_REQUIRED" }, { status: 503 }))
+			.mockResolvedValueOnce(Response.json({ status: "READY" }));
+		await prepareInlineGuestTrial(handoff, fetcher);
+		expect(fetcher.mock.calls.map(([path, options]) => [path, options?.method ?? "GET"])).toEqual([
+			["/draft/continue", "POST"],
+			["/api/auth/sign-in/anonymous", "POST"],
+			["/draft/continue", "GET"],
+			["/draft/continue", "GET"],
+		]);
+		expect(fetcher.mock.calls[3]?.[1]).toBe(fetcher.mock.calls[2]?.[1]);
+		expect(fetcher.mock.calls[3]?.[1]?.body).toBeUndefined();
+	});
+
+	it("surfaces a second recoverable claim failure without another retry", async () => {
+		const fetcher = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ status: "SESSION_READY" }))
+			.mockImplementation(async () =>
+				Response.json({ code: "DRAFT_RETRY_REQUIRED" }, { status: 503 }),
+			);
+		await expect(prepareInlineGuestTrial(handoff, fetcher)).rejects.toThrow("DRAFT_RETRY_REQUIRED");
+		expect(fetcher).toHaveBeenCalledTimes(3);
+	});
+
+	it("does not retry an unavailable or unclassified claim", async () => {
+		for (const [status, code] of [
+			[410, "DRAFT_UNAVAILABLE"],
+			[503, "OTHER_ERROR"],
+		] as const) {
+			const fetcher = vi
+				.fn<typeof fetch>()
+				.mockResolvedValueOnce(Response.json({ status: "SESSION_READY" }))
+				.mockResolvedValueOnce(Response.json({ code }, { status }));
+			await expect(prepareInlineGuestTrial(handoff, fetcher)).rejects.toThrow(code);
+			expect(fetcher).toHaveBeenCalledTimes(2);
+		}
+	});
+
 	it("stops on uncertain bootstrap failure without replay or generation", async () => {
 		const fetcher = vi
 			.fn<typeof fetch>()
