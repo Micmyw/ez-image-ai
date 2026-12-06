@@ -9,13 +9,13 @@ import { adminProcedure } from "../../../orpc/procedures";
 const maximumSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const capacitySchema = z.object({
 	generatedAt: z.string().datetime(),
-	maximumTemporaryPrincipals: maximumSchema,
+	maximumTemporaryPrincipals: maximumSchema.nullable(),
 	version: z.number().int().nonnegative(),
 	source: z.enum(["admin", "environment"]),
 	anonymousPrincipals: z.number().int().nonnegative(),
 	activePrincipalLeases: z.number().int().nonnegative(),
 	used: z.number().int().nonnegative(),
-	remaining: z.number().int().nonnegative(),
+	remaining: z.number().int().nonnegative().nullable(),
 });
 
 export const adminGuestCapacity = adminProcedure

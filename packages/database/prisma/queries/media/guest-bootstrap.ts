@@ -489,7 +489,7 @@ export interface ConsumeGuestBootstrapInput {
 		/** @deprecated Queue depth does not reject guest work. */
 		maximumGlobalQueueDepth?: number;
 		maximumOutstandingBootstraps?: number;
-		maximumTemporaryPrincipals?: number;
+		maximumTemporaryPrincipals?: number | null;
 	};
 	abuseEvidenceTtlMs?: number;
 	now?: Date;
@@ -755,18 +755,20 @@ async function enforceGuestBootstrapCaps(
 			input.limits.maximumTemporaryPrincipals,
 			tx,
 		);
-		const [anonymousPrincipals, activePrincipalLeases] = await Promise.all([
-			tx.user.count({ where: { isAnonymous: true } }),
-			tx.guestSessionBootstrap.count({
-				where: {
-					ownerId: null,
-					principalLeaseToken: { not: null },
-					principalLeaseExpiresAt: { gt: now },
-				},
-			}),
-		]);
-		if (anonymousPrincipals + activePrincipalLeases >= capacity.maximumTemporaryPrincipals) {
-			throw new Error("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
+		if (capacity.maximumTemporaryPrincipals !== null) {
+			const [anonymousPrincipals, activePrincipalLeases] = await Promise.all([
+				tx.user.count({ where: { isAnonymous: true } }),
+				tx.guestSessionBootstrap.count({
+					where: {
+						ownerId: null,
+						principalLeaseToken: { not: null },
+						principalLeaseExpiresAt: { gt: now },
+					},
+				}),
+			]);
+			if (anonymousPrincipals + activePrincipalLeases >= capacity.maximumTemporaryPrincipals) {
+				throw new Error("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
+			}
 		}
 	}
 	if (

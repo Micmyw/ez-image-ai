@@ -96,7 +96,7 @@ export function GuestCapacityPanel() {
 						).map(([label, value]) => (
 							<div key={label}>
 								<dt className="text-muted-foreground">{t(label)}</dt>
-								<dd className="text-2xl font-semibold">{value}</dd>
+								<dd className="text-2xl font-semibold">{value ?? "∞"}</dd>
 							</div>
 						))}
 					</dl>

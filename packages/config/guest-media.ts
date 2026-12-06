@@ -25,7 +25,7 @@ export interface GuestAdmissionLimits {
 	maximumGlobalRequestsPerMinute: number;
 	maximumGlobalRequestsPerHour: number;
 	maximumOutstandingBootstraps: number;
-	maximumTemporaryPrincipals: number;
+	maximumTemporaryPrincipals: number | null;
 	/** Compatibility aliases for the upload boundary while it migrates to the complete envelope. */
 	maximumRequestsPerMinute: number;
 }
@@ -272,7 +272,6 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 		maximumGlobalRequestsPerMinute: positiveInteger(environment.GUEST_GLOBAL_MAX_PER_MINUTE),
 		maximumGlobalRequestsPerHour: positiveInteger(environment.GUEST_GLOBAL_MAX_PER_HOUR),
 		maximumOutstandingBootstraps: positiveInteger(environment.GUEST_BOOTSTRAP_MAX_OUTSTANDING),
-		maximumTemporaryPrincipals: positiveInteger(environment.GUEST_TEMPORARY_PRINCIPAL_MAX_TOTAL),
 	};
 	if (abuseEvidenceTtlDays === null || Object.values(configured).some((value) => value === null)) {
 		return null;
@@ -284,8 +283,7 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 		completeLimits.maximumAcceptedTrialsPerDevicePerDay > 2 ||
 		completeLimits.maximumGlobalRequestsPerMinute > 3 ||
 		completeLimits.maximumGlobalRequestsPerHour > 30 ||
-		completeLimits.maximumOutstandingBootstraps > 25 ||
-		completeLimits.maximumTemporaryPrincipals > 100
+		completeLimits.maximumOutstandingBootstraps > 25
 	) {
 		return null;
 	}
@@ -293,6 +291,8 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 		abuseEvidenceTtlMs: abuseEvidenceTtlDays * 24 * 60 * 60 * 1_000,
 		limits: {
 			...completeLimits,
+			// Production has no guest identity total unless an administrator sets one.
+			maximumTemporaryPrincipals: null,
 			maximumRequestsPerMinute: completeLimits.maximumGlobalRequestsPerMinute,
 		} as GuestAdmissionLimits,
 	};
