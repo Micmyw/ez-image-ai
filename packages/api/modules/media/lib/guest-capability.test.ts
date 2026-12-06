@@ -3,12 +3,14 @@ import { createHash, createHmac } from "node:crypto";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call } from "@orpc/server";
 import * as guestConfig from "@repo/config/server";
+import { logger } from "@repo/logs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const databaseMocks = vi.hoisted(() => ({
 	createUpload: vi.fn(),
 	getUploadReplay: vi.fn(),
 	finalizeDraft: vi.fn(),
+	recoverDraft: vi.fn(),
 	findRuntimeOverrides: vi.fn(),
 	loadCompletion: vi.fn(),
 	recordGrowthEvent: vi.fn(),
@@ -32,6 +34,7 @@ vi.mock("@repo/database", () => ({
 	getGuestUploadIntentReplay: databaseMocks.getUploadReplay,
 	recordGrowthEvent: databaseMocks.recordGrowthEvent,
 	finalizeGuestDraftFromReadyUploadTransaction: databaseMocks.finalizeDraft,
+	canRecoverGuestDraftClaim: databaseMocks.recoverDraft,
 	loadGuestUploadCompletion: databaseMocks.loadCompletion,
 	resolveGuestRuntimeConfigOverride: databaseMocks.resolveOverride,
 }));
@@ -58,6 +61,7 @@ vi.mock("./turnstile", () => ({
 import { completeGuestDraftUpload } from "../procedures/complete-guest-upload";
 import { createGuestDraftUploadIntent } from "../procedures/create-guest-upload-intent";
 import { prepareGuestDraftUpload } from "../procedures/prepare-guest-upload";
+import { guestUploadIdentity } from "./guest-browser";
 import {
 	assertGuestCapabilityVersion,
 	loadGuestCapability,
@@ -1014,6 +1018,90 @@ describe("guest private upload handoff", () => {
 		});
 		if (result.status !== "READY") throw new Error("expected ready completion");
 		expect(result.claimToken).not.toBe("b".repeat(43));
+	});
+
+	it("polls a sealed upload awaiting review without starting the draft transaction", async () => {
+		const sealed = {
+			ownerId: "guest_owner",
+			assetId: "asset_1",
+			status: "COMPLETED",
+			expectedSha256: "a".repeat(64),
+			capabilityVersion,
+		};
+		databaseMocks.loadCompletion
+			.mockResolvedValueOnce({ ...sealed, reviewPending: true })
+			.mockResolvedValueOnce({ ...sealed, reviewPending: false });
+		const context = { context: { headers: new Headers({ origin: "https://saas.test" }) } };
+		await expect(call(completeGuestDraftUpload, uploadCompletionInput(), context)).resolves.toEqual(
+			{ status: "PENDING", retryAfterMs: 500 },
+		);
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+		await expect(
+			call(completeGuestDraftUpload, uploadCompletionInput(), context),
+		).resolves.toMatchObject({ status: "READY" });
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+		expect(databaseMocks.recoverDraft).not.toHaveBeenCalled();
+	});
+
+	it("recovers the committed claim only for the original browser, upload and settings", async () => {
+		const uploadRequestId = crypto.randomUUID();
+		const original = guestUploadIdentity("b".repeat(64), uploadRequestId);
+		const request = {
+			...uploadCompletionInput(),
+			sessionId: original.sessionId,
+			completionToken: original.completionToken,
+		};
+		const headers = new Headers({ origin: "https://saas.test" });
+		const invoke = (value = request) =>
+			call(completeGuestDraftUpload, value, { context: { headers } });
+		const first = await invoke();
+		if (first.status !== "READY") throw new Error("Expected a draft");
+		expect(databaseMocks.recoverDraft).not.toHaveBeenCalled();
+		expect(databaseMocks.loadCompletion).toHaveBeenCalledOnce();
+		const storedHash = databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash;
+		databaseMocks.recoverDraft.mockImplementation(
+			async ({ claimTokenHash, prompt }) =>
+				claimTokenHash === storedHash && prompt === request.prompt,
+		);
+		databaseMocks.loadCompletion.mockRejectedValue(new Error("GUEST_UPLOAD_UNAVAILABLE"));
+		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		headers.set("x-ezpic-upload-request", uploadRequestId);
+		await expect(invoke()).resolves.toEqual(first);
+		expect(databaseMocks.recoverDraft).toHaveBeenCalledWith(
+			expect.objectContaining({
+				sessionId: original.sessionId,
+				ownerId: original.ownerId,
+				assetId: original.assetId,
+				expectedSha256: request.sha256,
+				skuKey: request.skuKey,
+				productKey: request.productKey,
+			}),
+			expect.anything(),
+		);
+		await expect(invoke({ ...request, prompt: "Changed" })).rejects.toThrow(
+			"GUEST_UPLOAD_UNAVAILABLE",
+		);
+		browserMock.readGuestBrowserSubject.mockReturnValue("a".repeat(64));
+		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(databaseMocks.recoverDraft).toHaveBeenCalledTimes(2);
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+	});
+
+	it("ties the selected completion phase to the asset and request without logging the claim or prompt", async () => {
+		using log = vi.spyOn(logger, "info").mockImplementation(() => {});
+		const request = uploadCompletionInput();
+		const handoff = await call(completeGuestDraftUpload, request, {
+			context: { headers: new Headers({ origin: "https://saas.test" }), requestId: "request-123" },
+		});
+		if (handoff.status !== "READY") throw new Error("Expected a completed draft");
+		for (const stage of ["guest.upload.sealed", "guest.upload.draft-created"]) {
+			expect(log).toHaveBeenCalledWith(
+				"media.flow.timing",
+				expect.objectContaining({ assetId: "asset_1", requestId: "request-123", stage }),
+			);
+		}
+		for (const privateValue of [request.completionToken, request.prompt, handoff.claimToken])
+			expect(JSON.stringify(log.mock.calls)).not.toContain(privateValue);
 	});
 
 	it.each([new Error("GUEST_UPLOAD_NOT_READY"), prismaTransactionStartTimeout()])(

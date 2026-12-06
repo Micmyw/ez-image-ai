@@ -23,12 +23,11 @@ export interface GuestUploadPreparationInput {
 	sha256: string;
 }
 
-/** Reuses the upload's immutable identity. SEALED never asserts a review verdict. */
-export async function prepareGuestUpload(
+export function guestUploadCompletionIdentity(
 	input: GuestUploadPreparationInput,
 	headers: Headers,
 	loaded: Awaited<ReturnType<typeof loadGuestCapability>>,
-): Promise<{ status: "SEALED"; assetId: string } | { status: "PENDING"; retryAfterMs: number }> {
+) {
 	const publicOrigin = resolveGuestPublicOrigin(headers.get("origin"), {
 		saasOrigin: process.env.NEXT_PUBLIC_SAAS_URL,
 	});
@@ -36,21 +35,37 @@ export async function prepareGuestUpload(
 		throw new Error("GUEST_CAPABILITY_DISABLED");
 	}
 	const { secretKey, keyVersion } = requireGuestAbuseHmac(loaded.config);
-	assertGuestCapabilityVersion(
-		input.capabilityVersion,
-		loaded.snapshot.version,
-		loaded.previousUploadVersion,
-	);
-	const identity = {
+	// The previous public catalog is reconstructed lazily only for an older client.
+	if (input.capabilityVersion !== loaded.snapshot.version) {
+		assertGuestCapabilityVersion(
+			input.capabilityVersion,
+			loaded.snapshot.version,
+			loaded.previousUploadVersion,
+		);
+	}
+	return {
 		sessionId: input.sessionId,
 		completionTokenHash: hashGuestSecret(input.completionToken),
 		capabilityVersion: input.capabilityVersion,
 		originHash: hashGuestAbuseBinding(secretKey, keyVersion, "guest-origin", publicOrigin),
 		expectedSha256: input.sha256,
 	};
+}
+
+/** Reuses the upload's immutable identity. SEALED never asserts a review verdict. */
+export async function prepareGuestUpload(
+	identity: ReturnType<typeof guestUploadCompletionIdentity>,
+): Promise<
+	| { status: "SEALED"; assetId: string; reviewPending: boolean }
+	| { status: "PENDING"; retryAfterMs: number }
+> {
 	const completion = await loadGuestUploadCompletion(identity, db);
-	const sealed = { status: "SEALED" as const, assetId: completion.assetId };
-	assertGuestCapabilityVersion(completion.capabilityVersion, input.capabilityVersion);
+	const sealed = {
+		status: "SEALED" as const,
+		assetId: completion.assetId,
+		reviewPending: completion.reviewPending,
+	};
+	assertGuestCapabilityVersion(completion.capabilityVersion, identity.capabilityVersion);
 	if (completion.status === "COMPLETED") return sealed;
 
 	if (completion.status === "PENDING") {
@@ -66,13 +81,14 @@ export async function prepareGuestUpload(
 			// Another request can finish and remove staging between the identity read and HEAD.
 			// Only the same authorized completed session proves that sealing already succeeded.
 			const current = await loadGuestUploadCompletion(identity, db);
-			if (current.status === "COMPLETED") return sealed;
+			if (current.status === "COMPLETED")
+				return { ...sealed, reviewPending: current.reviewPending };
 			throw error;
 		}
 	}
 	try {
 		await completeOwnedUploadSession(
-			{ sessionId: input.sessionId, expectedSha256: completion.expectedSha256 },
+			{ sessionId: identity.sessionId, expectedSha256: completion.expectedSha256 },
 			completion.ownerId,
 		);
 	} catch (error) {

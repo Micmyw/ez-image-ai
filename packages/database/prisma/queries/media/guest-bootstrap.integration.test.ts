@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient, type Prisma } from "../../generated/client";
 import {
+	canRecoverGuestDraftClaim,
 	claimGuestGenerationDraftTransaction,
 	finalizeGuestDraftFromReadyUploadTransaction,
 } from "./drafts";
@@ -15,6 +16,7 @@ import {
 	consumeGuestBootstrap,
 	createGuestMediaUploadIntentTransaction,
 	createGuestSessionBootstrapWithClaimFence,
+	loadGuestUploadCompletion,
 } from "./guest-bootstrap";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -68,18 +70,37 @@ describe("guest bootstrap consumption", () => {
 		const otherOwnerId = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
 		for (let upload = 0; upload < 2; upload++) {
 			const fixture = await createReadyGuestUploadFixture(`existing-guest-${randomUUID()}`);
+			await expect(loadGuestUploadCompletion(fixture, client)).resolves.toMatchObject({
+				assetId: fixture.assetId,
+				ownerId: fixture.ownerId,
+				status: "COMPLETED",
+				reviewPending: false,
+			});
+			for (const invalid of [
+				{ completionTokenHash: "invalid" },
+				{ originHash: "invalid" },
+				{ capabilityVersion: "invalid" },
+				{ expectedSha256: "invalid" },
+				{ now: new Date(Date.now() + 24 * 60 * 60_000) },
+			])
+				await expect(loadGuestUploadCompletion({ ...fixture, ...invalid }, client)).rejects.toThrow(
+					"GUEST_UPLOAD_UNAVAILABLE",
+				);
 			const claimTokenHash = randomUUID().replaceAll("-", "").padEnd(64, "0");
+			const settings = {
+				productKey: "image-minimax-h3",
+				skuKey: "minimax-h3-1k",
+				prompt: "Change the background to a forest",
+				aspectRatio: "auto",
+				outputFormat: "png",
+			} as const;
 			const draft = await finalizeGuestDraftFromReadyUploadTransaction(
 				{
 					...fixture,
 					maximumOutstandingBootstraps: TEST_MAXIMUM_OUTSTANDING_BOOTSTRAPS,
 					claimTokenHash,
 					consumedTokenHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
-					productKey: "image-minimax-h3",
-					skuKey: "minimax-h3-1k",
-					prompt: "Change the background to a forest",
-					aspectRatio: "auto",
-					outputFormat: "png",
+					...settings,
 					expiresAt: new Date(Date.now() + 30 * 60_000),
 				},
 				client,
@@ -89,6 +110,48 @@ describe("guest bootstrap consumption", () => {
 				userId: ownerId,
 				allowedProductKeys: ["image-minimax-h3"] as const,
 			};
+			const receipt = { ...fixture, ...settings, claimTokenHash };
+			await expect(loadGuestUploadCompletion(fixture, client)).rejects.toThrow(
+				"GUEST_UPLOAD_UNAVAILABLE",
+			);
+			const before = await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } });
+			expect(
+				await Promise.all([
+					canRecoverGuestDraftClaim(receipt, client),
+					canRecoverGuestDraftClaim(receipt, principalClient),
+				]),
+			).toEqual([true, true]);
+			expect(
+				await canRecoverGuestDraftClaim({ ...receipt, claimTokenHash: "0".repeat(64) }, client),
+			).toBe(false);
+			expect(
+				await canRecoverGuestDraftClaim({ ...receipt, expectedSha256: "f".repeat(64) }, client),
+			).toBe(false);
+			expect(await canRecoverGuestDraftClaim({ ...receipt, ownerId: otherOwnerId }, client)).toBe(
+				false,
+			);
+			expect(
+				await canRecoverGuestDraftClaim({ ...receipt, prompt: "changed prompt" }, client),
+			).toBe(false);
+			expect(await canRecoverGuestDraftClaim({ ...receipt, aspectRatio: "1:1" }, client)).toBe(
+				false,
+			);
+			expect(
+				await canRecoverGuestDraftClaim(
+					{ ...receipt, verification: { ...fixture.verification, ruleVersion: "replaced" } },
+					client,
+				),
+			).toBe(false);
+			expect(await client.generationDraft.findUnique({ where: { id: draft.id } })).toEqual(before);
+			await client.generationDraft.update({
+				where: { id: draft.id },
+				data: { expiresAt: new Date(Date.now() - 1000) },
+			});
+			expect(await canRecoverGuestDraftClaim(receipt, client)).toBe(false);
+			await client.generationDraft.update({
+				where: { id: draft.id },
+				data: { expiresAt: before.expiresAt },
+			});
 			if (upload === 1) {
 				const lostCommitResponse = {
 					$transaction: async (operation: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -108,6 +171,7 @@ describe("guest bootstrap consumption", () => {
 				claimGuestGenerationDraftTransaction({ ...input, userId: otherOwnerId }, client),
 			).rejects.toThrow("DRAFT_UNAVAILABLE");
 			expect(claims.map((claim) => claim.id)).toEqual([draft.id, draft.id]);
+			expect(await canRecoverGuestDraftClaim(receipt, client)).toBe(false);
 			expect(await client.mediaAsset.findUnique({ where: { id: fixture.assetId } })).toMatchObject({
 				ownerId,
 				status: "READY",
@@ -1009,6 +1073,9 @@ async function createReadyGuestUploadFixture(promotionPeriod: string) {
 		assetId: input.assetId,
 		sessionId: input.sessionId,
 		completionTokenHash: input.completionTokenHash,
+		ownerId: input.ownerId,
+		expectedSha256: input.expectedSha256,
+		originHash: input.originHash,
 		capabilityVersion: input.capabilityVersion,
 		promotionPeriod,
 		now,

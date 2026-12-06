@@ -67,6 +67,141 @@ function fixture(
 	};
 }
 describe("guest upload retry keeps the immutable upload intent", () => {
+	it("recovers a lost first READY reply with the original upload identity and no extra wait", async () => {
+		const f = fixture();
+		const requests = vi
+			.fn<typeof fetch>()
+			.mockRejectedValueOnce(new TypeError("response lost"))
+			.mockResolvedValueOnce(Response.json(ready));
+		const wait = vi.fn();
+		const result = await uploadGuestDraft(
+			{ ...input, onCheckpoint: f.onCheckpoint },
+			{
+				...f.options,
+				completion: { fetcher: requests, maximumAttempts: 2, wait },
+			},
+		);
+		expect(result.claimToken).toBe(ready.claimToken);
+		expect(f.uploadFile).toHaveBeenCalledOnce();
+		expect(requests).toHaveBeenCalledTimes(2);
+		expect(wait).not.toHaveBeenCalled();
+		const [first, retry] = requests.mock.calls;
+		expect(new Headers(first![1]?.headers).has("x-ezpic-upload-request")).toBe(false);
+		expect(new Headers(retry![1]?.headers).get("x-ezpic-upload-request")).toBe(
+			f.checkpoint?.requestId,
+		);
+		expect(first![1]?.body).toBe(retry![1]?.body);
+	});
+	it.each([
+		[
+			"disconnected",
+			() => {
+				throw new TypeError("Failed to fetch");
+			},
+		],
+		[
+			"interrupted body",
+			() =>
+				new Response(
+					new ReadableStream({
+						start(c) {
+							c.error(new TypeError("terminated"));
+						},
+					}),
+				),
+		],
+		["gateway failure", () => new Response("Worker unavailable", { status: 502 })],
+		["truncated JSON", () => new Response('{"status":"REA')],
+		[
+			"aborted response body",
+			() =>
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.error(new DOMException("body interrupted", "AbortError"));
+						},
+					}),
+				),
+		],
+	] as const)("recovers one %s while polling the original submission", async (_name, interrupt) => {
+		const f = fixture();
+		const completion = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ status: "PENDING", retryAfterMs: 500 }))
+			.mockImplementationOnce(async () => interrupt())
+			.mockResolvedValueOnce(Response.json(ready));
+		const handoff = await uploadGuestDraft(
+			{ ...input, onCheckpoint: f.onCheckpoint },
+			{
+				...f.options,
+				completion: { fetcher: completion, maximumAttempts: 3, wait: vi.fn() },
+			},
+		);
+		expect(handoff.claimToken).toBe(ready.claimToken);
+		expect(f.uploadFile).toHaveBeenCalledOnce();
+		expect(completion).toHaveBeenCalledTimes(3);
+		expect(new Set(completion.mock.calls.map(([, init]) => init?.body)).size).toBe(1);
+	});
+	it("keeps the original settings after a second interrupted poll", async () => {
+		const f = fixture();
+		const completion = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({ status: "PENDING", retryAfterMs: 500 }))
+			.mockRejectedValue(new TypeError("Failed to fetch"));
+		await expect(
+			uploadGuestDraft(
+				{ ...input, onCheckpoint: f.onCheckpoint },
+				{
+					...f.options,
+					completion: { fetcher: completion, wait: vi.fn() },
+				},
+			),
+		).rejects.toThrow();
+		expect(completion).toHaveBeenCalledTimes(3);
+		expect(f.checkpoint?.requestFingerprint).toBeTruthy();
+		expect(f.checkpoint?.handoff).toBeUndefined();
+	});
+	it("keeps the settings locked if the recovery poll is still pending at the attempt limit", async () => {
+		const f = fixture();
+		const pending = () => Response.json({ status: "PENDING", retryAfterMs: 500 });
+		const completion = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(pending())
+			.mockResolvedValueOnce(new Response("Worker failed", { status: 500 }))
+			.mockResolvedValueOnce(pending());
+		await expect(
+			uploadGuestDraft(
+				{ ...input, onCheckpoint: f.onCheckpoint },
+				{
+					...f.options,
+					completion: { fetcher: completion, maximumAttempts: 3, wait: vi.fn() },
+				},
+			),
+		).rejects.toThrow("GUEST_UPLOAD_COMPLETION_FAILED");
+		expect(f.checkpoint?.requestFingerprint).toBeTruthy();
+		expect(completion).toHaveBeenCalledTimes(3);
+	});
+	it.each([403, 429, 500])(
+		"stops on an application error (%s) after a pending poll",
+		async (status) => {
+			const f = fixture();
+			const completion = vi
+				.fn<typeof fetch>()
+				.mockResolvedValueOnce(Response.json({ status: "PENDING", retryAfterMs: 500 }))
+				.mockResolvedValueOnce(Response.json({ message: "unavailable" }, { status }));
+			await expect(
+				uploadGuestDraft(
+					{ ...input, onCheckpoint: f.onCheckpoint },
+					{
+						...f.options,
+						completion: { fetcher: completion, wait: vi.fn() },
+					},
+				),
+			).rejects.toThrow("GUEST_UPLOAD_COMPLETION_FAILED");
+			expect(completion).toHaveBeenCalledTimes(2);
+			expect(f.checkpoint?.handoff).toBeUndefined();
+		},
+	);
 	it.each(["GUEST_UPLOAD_PREVIOUS_PENDING", "GUEST_BROWSER_COOKIE_REQUIRED"])(
 		"preserves the actionable server boundary %s",
 		async (code) => {
@@ -131,12 +266,18 @@ describe("guest upload retry keeps the immutable upload intent", () => {
 		await expect(
 			uploadGuestDraft({ ...input, onCheckpoint: f.onCheckpoint }, f.options),
 		).rejects.toThrow("GUEST_UPLOAD_COMPLETION_FAILED");
+		const resume = vi.fn<typeof fetch>().mockResolvedValue(Response.json(ready));
 		await uploadGuestDraft(
 			{ ...input, checkpoint: f.checkpoint, onCheckpoint: f.onCheckpoint },
-			f.options,
+			{ ...f.options, completion: { ...f.options.completion, fetcher: resume } },
 		);
 		expect(f.uploadFile).toHaveBeenCalledTimes(1);
-		expect(f.fetcher).toHaveBeenCalledTimes(4);
+		expect(f.fetcher).toHaveBeenCalledTimes(3);
+		expect(resume).toHaveBeenCalledOnce();
+		expect(new Headers(resume.mock.calls[0]![1]?.headers).get("x-ezpic-upload-request")).toBe(
+			f.checkpoint?.requestId,
+		);
+		expect(f.options.completion.wait).not.toHaveBeenCalled();
 	});
 	it("retries an uncertain PUT against its original staging URL and identical file", async () => {
 		const f = fixture(() => Response.json(ready));

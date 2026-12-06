@@ -62,6 +62,15 @@ describe("guest upload preparation", () => {
 		mocks.complete.mockResolvedValue({ id: session.assetId, status: "VERIFYING" });
 	});
 	afterEach(() => vi.unstubAllEnvs());
+	it("skips rebuilding the previous catalog for a current upload", async () => {
+		const loaded = await mocks.capability();
+		Object.defineProperty(loaded, "previousUploadVersion", {
+			get() {
+				throw new Error("unnecessary catalog rebuild");
+			},
+		});
+		await expect(invoke()).resolves.toEqual({ status: "SEALED" });
+	});
 	it("seals without a prompt or a draft and never calls the result approved", async () => {
 		const responseHeaders = new Headers();
 		expect(

@@ -155,6 +155,7 @@ export async function uploadGuestDraft(
 		throw new Error("GUEST_UPLOAD_RETRY_INPUT_CHANGED");
 	}
 	if (checkpoint.handoff) return checkpoint.handoff;
+	const recoveringSubmission = Boolean(checkpoint.requestFingerprint);
 	checkpoint = { ...checkpoint, requestFingerprint };
 	input.onCheckpoint?.(checkpoint);
 	input.onStage?.("verifying");
@@ -175,6 +176,7 @@ export async function uploadGuestDraft(
 			...(input.frameDurationMs !== undefined ? { frameDurationMs: input.frameDurationMs } : {}),
 		},
 		{ ...options.completion, fetcher: options.completion?.fetcher ?? options.fetcher },
+		{ requestId: checkpoint.requestId, recoveringSubmission },
 	).catch((error: unknown) => {
 		if (
 			error instanceof Error &&
@@ -286,6 +288,7 @@ export async function completeGuestDraftUpload(
 		wait?: (milliseconds: number) => Promise<void>;
 		fetcher?: typeof fetch;
 	} = {},
+	recovery?: { requestId: string; recoveringSubmission: boolean },
 ): Promise<GuestDraftHandoff> {
 	const maximumAttempts = options.maximumAttempts ?? 60;
 	if (!Number.isInteger(maximumAttempts) || maximumAttempts < 1 || maximumAttempts > 60) {
@@ -294,16 +297,10 @@ export async function completeGuestDraftUpload(
 	const wait = options.wait ?? delay;
 	const fetcher = options.fetcher ?? fetch;
 	const body = JSON.stringify({ ...input, aspectRatio: input.aspectRatio ?? "auto" });
+	let retriedInterruption = false;
 	for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
-		const response = await fetcher("/api/media/guest-drafts/upload-completions", {
-			method: "POST",
-			credentials: "same-origin",
-			headers: { "Content-Type": "application/json" },
-			body,
-			signal: AbortSignal.timeout(45_000),
-		});
-		if (!response.ok) throw new Error("GUEST_UPLOAD_COMPLETION_FAILED");
-		const result = (await response.json()) as {
+		let response: Response | undefined;
+		let result: {
 			status?: unknown;
 			retryAfterMs?: unknown;
 			claimToken?: unknown;
@@ -313,6 +310,32 @@ export async function completeGuestDraftUpload(
 			accessHint?: unknown;
 			code?: unknown;
 		};
+		try {
+			const headers: Record<string, string> = { "Content-Type": "application/json" };
+			if (recovery && (retriedInterruption || recovery.recoveringSubmission))
+				headers["x-ezpic-upload-request"] = recovery.requestId;
+			response = await fetcher("/api/media/guest-drafts/upload-completions", {
+				method: "POST",
+				credentials: "same-origin",
+				headers,
+				body,
+				signal: AbortSignal.timeout(45_000),
+			});
+			if (!response.ok) throw new Error("GUEST_UPLOAD_COMPLETION_FAILED");
+			result = await response.json();
+		} catch (error) {
+			// Retry only the original submission. If it committed, the server can
+			// return that same unclaimed draft to the browser that created it.
+			if (
+				(attempt === 1 && !recovery) ||
+				attempt === maximumAttempts ||
+				retriedInterruption ||
+				!isInterruptedCompletion(response, error)
+			)
+				throw error;
+			retriedInterruption = true;
+			continue;
+		}
 		if (result.status === "FAILED") {
 			if (
 				typeof result.code !== "string" ||
@@ -334,7 +357,14 @@ export async function completeGuestDraftUpload(
 			) {
 				throw new Error("GUEST_UPLOAD_COMPLETION_INVALID");
 			}
-			if (attempt === maximumAttempts) throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
+			if (attempt === maximumAttempts) {
+				// A prior interrupted request may still own the one-use claim.
+				throw new Error(
+					retriedInterruption || recovery?.recoveringSubmission
+						? "GUEST_UPLOAD_COMPLETION_FAILED"
+						: "GUEST_UPLOAD_COMPLETION_TIMEOUT",
+				);
+			}
 			await wait(result.retryAfterMs);
 			continue;
 		}
@@ -358,6 +388,21 @@ export async function completeGuestDraftUpload(
 		};
 	}
 	throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
+}
+
+function isInterruptedCompletion(response: Response | undefined, error: unknown): boolean {
+	if (response && !response.ok) {
+		return (
+			[502, 503, 504, 520, 521, 522, 523, 524].includes(response.status) ||
+			(response.status === 500 && !response.headers.get("Content-Type")?.includes("json"))
+		);
+	}
+	return (
+		error instanceof TypeError ||
+		(response?.ok && error instanceof SyntaxError) === true ||
+		(error instanceof DOMException &&
+			(error.name === "TimeoutError" || error.name === "AbortError"))
+	);
 }
 
 function isAllowedSignedUploadUrl(value: string): boolean {

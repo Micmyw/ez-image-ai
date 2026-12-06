@@ -255,8 +255,44 @@ describe("guest upload terminal projection", () => {
 			}),
 		);
 	});
+	it.each([
+		["COMPLETED", "VERIFYING", validUntil, true],
+		["COMPLETED", "VERIFYING", null, true],
+		["COMPLETED", "VERIFYING", now, false],
+		["PENDING", "VERIFYING", validUntil, false],
+		["COMPLETED", "READY", validUntil, false],
+		["COMPLETED", "QUARANTINED", validUntil, false],
+	] as const)(
+		"projects a wait hint only for a sealed, live review (%s, %s, %s)",
+		async (status, assetStatus, deleteAfter, reviewPending) => {
+			const session = {
+				status,
+				assetId: "asset-1",
+				expectedBytes: 4n,
+				stagingObjectKey: "stage",
+				guestCapabilityVersion: "v1",
+				guestExpectedSha256: "a".repeat(64),
+				ownerId: "guest",
+				mimeType: "image/png",
+				assetStatus,
+				deleteAfter,
+			};
+			const result = await loadGuestUploadCompletion(
+				{
+					sessionId: "session-1",
+					completionTokenHash: "token-hash",
+					originHash: "origin-hash",
+					capabilityVersion: "v1",
+					expectedSha256: session.guestExpectedSha256,
+					now,
+				},
+				{ $queryRaw: vi.fn().mockResolvedValue([session]) } as never,
+			);
+			expect(result).toMatchObject({ assetId: "asset-1", reviewPending });
+		},
+	);
 	it("retains the original secret/origin/content and expiry checks on completion retry", async () => {
-		const findFirst = vi.fn().mockResolvedValue(null);
+		const query = vi.fn().mockResolvedValue([]);
 		const input = {
 			sessionId: "session-1",
 			completionTokenHash: "owner-token-hash",
@@ -265,21 +301,26 @@ describe("guest upload terminal projection", () => {
 			expectedSha256: "a".repeat(64),
 			now,
 		};
-		await expect(
-			loadGuestUploadCompletion(input, { mediaUploadSession: { findFirst } } as never),
-		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		expect(findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					id: input.sessionId,
-					tokenHash: input.completionTokenHash,
-					guestOriginHash: input.originHash,
-					guestExpectedSha256: input.expectedSha256,
-					expiresAt: { gt: now },
-					guestCompletionConsumedAt: null,
-					asset: { retentionClass: "GUEST_TRIAL", deletedAt: null },
-				}),
-			}),
+		await expect(loadGuestUploadCompletion(input, { $queryRaw: query } as never)).rejects.toThrow(
+			"GUEST_UPLOAD_UNAVAILABLE",
 		);
+		expect(query).toHaveBeenCalledOnce();
+		const [parts, ...bindings] = query.mock.calls[0]!;
+		expect(bindings).toEqual([
+			input.sessionId,
+			input.completionTokenHash,
+			input.capabilityVersion,
+			input.originHash,
+			input.expectedSha256,
+			now,
+		]);
+		const sql = parts.join("?");
+		for (const predicate of [
+			'"guestCompletionConsumedAt" IS NULL',
+			'"expiresAt" > ?',
+			"\"retentionClass\" = 'GUEST_TRIAL'",
+			'"deletedAt" IS NULL',
+		])
+			expect(sql).toContain(predicate);
 	});
 });

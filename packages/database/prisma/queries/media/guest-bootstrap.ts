@@ -416,26 +416,40 @@ export async function loadGuestUploadCompletion(
 	ownerId: string;
 	assetId: string;
 	status: "PENDING" | "FINALIZING" | "COMPLETED";
+	reviewPending: boolean;
 	stagingObjectKey: string;
 	contentType: string;
 	expectedBytes: number;
 	expectedSha256: string;
 	capabilityVersion: string;
 }> {
-	const session = await client.mediaUploadSession.findFirst({
-		where: {
-			id: input.sessionId,
-			tokenHash: input.completionTokenHash,
-			guestCompletionConsumedAt: null,
-			guestCapabilityVersion: input.capabilityVersion,
-			guestOriginHash: input.originHash,
-			guestExpectedSha256: input.expectedSha256,
-			expiresAt: { gt: input.now ?? new Date() },
-			status: { in: ["PENDING", "FINALIZING", "COMPLETED"] },
-			asset: { retentionClass: "GUEST_TRIAL", deletedAt: null },
-		},
-		include: { asset: true },
-	});
+	const now = input.now ?? new Date();
+	// A poll reads the authorized session and its current asset in one round trip.
+	const [session] = await client.$queryRaw<
+		Array<{
+			assetId: string;
+			status: "PENDING" | "FINALIZING" | "COMPLETED";
+			expectedBytes: bigint;
+			stagingObjectKey: string | null;
+			guestCapabilityVersion: string | null;
+			guestExpectedSha256: string | null;
+			ownerId: string;
+			mimeType: string;
+			assetStatus: string;
+			deleteAfter: Date | null;
+		}>
+	>`
+		SELECT s."assetId", s."status"::text, s."expectedBytes", s."stagingObjectKey",
+			s."guestCapabilityVersion", s."guestExpectedSha256",
+			a."ownerId", a."mimeType", a."status"::text AS "assetStatus", a."deleteAfter"
+		FROM "media_upload_session" s JOIN "media_asset" a ON a."id" = s."assetId"
+		WHERE s."id" = ${input.sessionId} AND s."tokenHash" = ${input.completionTokenHash}
+			AND s."guestCompletionConsumedAt" IS NULL
+			AND s."guestCapabilityVersion" = ${input.capabilityVersion}
+			AND s."guestOriginHash" = ${input.originHash}
+			AND s."guestExpectedSha256" = ${input.expectedSha256}
+			AND s."expiresAt" > ${now} AND s."status" IN ('PENDING', 'FINALIZING', 'COMPLETED')
+			AND a."retentionClass" = 'GUEST_TRIAL' AND a."deletedAt" IS NULL`;
 	if (
 		!session ||
 		!session.stagingObjectKey ||
@@ -446,11 +460,15 @@ export async function loadGuestUploadCompletion(
 		throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 	}
 	return {
-		ownerId: session.asset.ownerId,
+		ownerId: session.ownerId,
 		assetId: session.assetId,
-		status: session.status as "PENDING" | "FINALIZING" | "COMPLETED",
+		status: session.status,
+		reviewPending:
+			session.status === "COMPLETED" &&
+			session.assetStatus === "VERIFYING" &&
+			(session.deleteAfter === null || session.deleteAfter > now),
 		stagingObjectKey: session.stagingObjectKey,
-		contentType: session.asset.mimeType,
+		contentType: session.mimeType,
 		expectedBytes: Number(session.expectedBytes),
 		expectedSha256: session.guestExpectedSha256,
 		capabilityVersion: session.guestCapabilityVersion,

@@ -21,7 +21,10 @@ import {
 } from "./account-input-copy";
 import { accountInputRetentionPatch } from "./account-input-promotion";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
-import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
+import {
+	hasCurrentApprovedMediaAssetEvidence,
+	type MediaAssetVerificationBoundary,
+} from "./assets";
 import {
 	bindGuestBootstrapToExistingOwner,
 	createGuestSessionBootstrapWithClaimFence,
@@ -112,34 +115,19 @@ export async function createGenerationDraftTransaction(
 	});
 }
 
-export async function finalizeGuestDraftFromReadyUploadTransaction(
-	input: {
-		sessionId: string;
-		completionTokenHash: string;
-		consumedTokenHash: string;
-		claimTokenHash: string;
-		capabilityVersion: string;
-		promotionPeriod: string;
-		maximumOutstandingBootstraps: number;
-		productKey: EzPicProductKey;
-		skuKey: ImageSkuKey;
-		prompt: string;
-		aspectRatio?: ImageAspectRatio;
-		outputFormat?: ImageOutputFormat;
-		background?: ImageBackground;
-		frameCount?: number;
-		frameDurationMs?: number;
-		expiresAt: Date;
-		verification: {
-			provider: string;
-			ruleVersion: string;
-			policyVersion: string;
-			now: Date;
-		};
-	},
-	client: MediaTransactionClient,
-): Promise<{ id: string; expiresAt: Date }> {
-	const normalized = normalizeNewGenerationDraft(input.productKey, {
+interface GuestUploadDraftSettings {
+	productKey: EzPicProductKey;
+	skuKey: ImageSkuKey;
+	prompt: string;
+	aspectRatio?: ImageAspectRatio;
+	outputFormat?: ImageOutputFormat;
+	background?: ImageBackground;
+	frameCount?: number;
+	frameDurationMs?: number;
+}
+
+function normalizeGuestUploadDraft(input: GuestUploadDraftSettings) {
+	return normalizeNewGenerationDraft(input.productKey, {
 		kind: "image-to-image",
 		prompt: input.prompt,
 		skuKey: input.skuKey,
@@ -149,6 +137,111 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 		...(input.frameCount === undefined ? {} : { frameCount: input.frameCount }),
 		...(input.frameDurationMs === undefined ? {} : { frameDurationMs: input.frameDurationMs }),
 	});
+}
+
+/** Read an untouched claim after a lost response. The normal issuance path never reads it back. */
+export async function canRecoverGuestDraftClaim(
+	input: GuestUploadDraftSettings & {
+		sessionId: string;
+		assetId: string;
+		ownerId: string;
+		expectedSha256: string;
+		originHash: string;
+		capabilityVersion: string;
+		promotionPeriod: string;
+		claimTokenHash: string;
+		verification: MediaAssetVerificationBoundary;
+	},
+	client: MediaTransactionClient,
+): Promise<boolean> {
+	const draft = normalizeGuestUploadDraft(input);
+	if (!draft) return false;
+	return client.$transaction(
+		async (tx) => {
+			const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+			if (!clock) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
+			const unexpired = { gt: clock.now };
+			const asset = await tx.mediaAsset.findFirst({
+				where: {
+					id: input.assetId,
+					ownerType: "USER",
+					ownerId: input.ownerId,
+					kind: "INPUT",
+					retentionClass: "GUEST_TRIAL",
+					checksum: input.expectedSha256,
+					deletedAt: null,
+					OR: [{ deleteAfter: null }, { deleteAfter: unexpired }],
+					uploadSessions: {
+						some: {
+							id: input.sessionId,
+							status: "COMPLETED",
+							guestCompletionConsumedAt: { not: null },
+							guestExpectedSha256: input.expectedSha256,
+							guestOriginHash: input.originHash,
+							guestCapabilityVersion: input.capabilityVersion,
+							expiresAt: unexpired,
+						},
+					},
+					guestBootstrapSources: {
+						some: {
+							claimHash: input.claimTokenHash,
+							idempotencyKey: `guest-bootstrap:${input.sessionId}`,
+							promotionPeriod: input.promotionPeriod,
+							expiresAt: unexpired,
+							ownerId: null,
+							completedAt: null,
+							principalLeaseToken: null,
+							principalLeaseExpiresAt: null,
+							claimedDraft: {
+								status: "ACTIVE",
+								assetId: input.assetId,
+								claimTokenHash: input.claimTokenHash,
+								ownerType: "USER",
+								ownerId: input.ownerId,
+								submittedByUserId: input.ownerId,
+								expiresAt: unexpired,
+								productKey: draft.productKey,
+								inputSnapshot: { equals: draft.inputSnapshot },
+							},
+						},
+					},
+				},
+				include: {
+					moderationResults: {
+						orderBy: [
+							{ verificationGeneration: "desc" },
+							{ attemptNumber: "desc" },
+							{ createdAt: "desc" },
+							{ id: "desc" },
+						],
+						take: 1,
+					},
+				},
+			});
+			return (
+				!!asset &&
+				hasCurrentApprovedMediaAssetEvidence(asset, { ...input.verification, now: clock.now })
+			);
+		},
+		{ isolationLevel: "RepeatableRead" },
+	);
+}
+
+export async function finalizeGuestDraftFromReadyUploadTransaction(
+	input: GuestUploadDraftSettings & {
+		sessionId: string;
+		completionTokenHash: string;
+		consumedTokenHash: string;
+		claimTokenHash: string;
+		capabilityVersion: string;
+		promotionPeriod: string;
+		maximumOutstandingBootstraps: number;
+		expiresAt: Date;
+		verification: MediaAssetVerificationBoundary;
+	},
+	client: MediaTransactionClient,
+): Promise<{ id: string; expiresAt: Date }> {
+	const normalized = normalizeGuestUploadDraft(input);
 	if (!normalized) {
 		throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 	}

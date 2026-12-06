@@ -3,7 +3,11 @@ import { z } from "zod";
 
 import { publicProcedure } from "../../../orpc/procedures";
 import { loadGuestCapability } from "../lib/guest-capability";
-import { prepareGuestUpload, recordGuestUploadSealed } from "../lib/guest-upload-preparation";
+import {
+	guestUploadCompletionIdentity,
+	prepareGuestUpload,
+	recordGuestUploadSealed,
+} from "../lib/guest-upload-preparation";
 
 export const prepareGuestDraftUpload = publicProcedure
 	.route({
@@ -38,7 +42,12 @@ export const prepareGuestDraftUpload = publicProcedure
 	)
 	.handler(async ({ context, input }) => {
 		context.responseHeaders?.set("Cache-Control", "no-store");
-		const result = await prepareGuestUpload(input, context.headers, await loadGuestCapability());
+		const identity = guestUploadCompletionIdentity(
+			input,
+			context.headers,
+			await loadGuestCapability(),
+		);
+		const result = await prepareGuestUpload(identity);
 		if (result.status === "PENDING") return result;
 		await recordGuestUploadSealed(result.assetId, context, input.journey);
 		return { status: "SEALED" as const };

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { promptSchema } from "@repo/ai";
 import {
@@ -12,20 +12,25 @@ import {
 	parseImageSelection,
 } from "@repo/config";
 import { isGuestTrialModel, PREVIOUS_GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
-import { finalizeGuestDraftFromReadyUploadTransaction } from "@repo/database";
+import {
+	canRecoverGuestDraftClaim,
+	finalizeGuestDraftFromReadyUploadTransaction,
+} from "@repo/database";
 import { db } from "@repo/database/client";
 import { z } from "zod";
 
 import { publicProcedure } from "../../../orpc/procedures";
 import { currentMediaAssetVerificationBoundary } from "../lib/asset-authorization";
-import { createDraftClaimToken, hashDraftClaimToken } from "../lib/draft-security";
+import { hashDraftClaimToken } from "../lib/draft-security";
+import { createFlowTiming } from "../lib/flow-timing";
+import { guestUploadIdentity, readGuestBrowserSubject } from "../lib/guest-browser";
 import {
-	assertGuestCapabilityVersion,
 	assertGuestProductAvailable,
-	hashGuestSecret,
 	loadGuestCapability,
+	requireGuestAbuseHmac,
 } from "../lib/guest-capability";
 import {
+	guestUploadCompletionIdentity,
 	guestUploadPendingAfterStartTimeout,
 	prepareGuestUpload,
 	recordGuestUploadSealed,
@@ -93,11 +98,7 @@ export const completeGuestDraftUpload = publicProcedure
 		if (!loaded.config.enabled || !loaded.config.promotionPeriod) {
 			throw new Error("GUEST_CAPABILITY_DISABLED");
 		}
-		assertGuestCapabilityVersion(
-			input.capabilityVersion,
-			loaded.snapshot.version,
-			loaded.previousUploadVersion,
-		);
+		const identity = guestUploadCompletionIdentity(input, context.headers, loaded);
 		const product = assertGuestProductAvailable(loaded.snapshot, input.productKey);
 		const selection = parseImageSelection(product.key, input);
 		const sku = selection
@@ -112,69 +113,122 @@ export const completeGuestDraftUpload = publicProcedure
 		) {
 			throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 		}
-		const completionTokenHash = hashGuestSecret(input.completionToken);
-		const preparation = await prepareGuestUpload(input, context.headers, loaded);
-		if (preparation.status === "PENDING") return preparation;
-		if (!context.defer) await recordGuestUploadSealed(preparation.assetId, context);
-
-		const claimToken = createDraftClaimToken();
+		const promotionPeriod = loaded.config.promotionPeriod;
+		// Only the server can recreate this opaque claim. The stored draft determines
+		// which settings and owner can recover it after an interrupted response.
+		const deriveClaim = () =>
+			createHmac("sha256", requireGuestAbuseHmac(loaded.config).secretKey)
+				.update(`guest-draft-claim-v1:${identity.sessionId}:${identity.completionTokenHash}`)
+				.digest("base64url");
+		const timing = createFlowTiming({ requestId: context.requestId });
+		const prepareStarted = performance.now();
+		let claimToken: string;
 		try {
-			await finalizeGuestDraftFromReadyUploadTransaction(
+			const preparation = await prepareGuestUpload(identity);
+			if (preparation.status === "PENDING") return preparation;
+			timing.bind({ assetId: preparation.assetId });
+			timing.mark(
+				preparation.reviewPending ? "guest.upload.review-pending" : "guest.upload.sealed",
+				performance.now() - prepareStarted,
+			);
+			// The authorized session read can tell this poll to wait. Only the locked
+			// transaction below can accept current review evidence and issue a claim.
+			if (preparation.reviewPending) {
+				await recordGuestUploadSealed(preparation.assetId, context);
+				return { status: "PENDING" as const, retryAfterMs: 500 };
+			}
+			if (!context.defer) await recordGuestUploadSealed(preparation.assetId, context);
+
+			claimToken = deriveClaim();
+			const claimStarted = performance.now();
+			try {
+				await finalizeGuestDraftFromReadyUploadTransaction(
+					{
+						sessionId: input.sessionId,
+						completionTokenHash: identity.completionTokenHash,
+						consumedTokenHash: randomBytes(32).toString("hex"),
+						claimTokenHash: hashDraftClaimToken(claimToken),
+						capabilityVersion: input.capabilityVersion,
+						promotionPeriod,
+						maximumOutstandingBootstraps: loaded.config.limits.maximumOutstandingBootstraps,
+						productKey: product.key,
+						prompt: input.prompt,
+						...selection,
+						expiresAt: new Date(Date.now() + loaded.config.bootstrapTtlMs),
+						verification: currentMediaAssetVerificationBoundary(),
+					},
+					db,
+				);
+				timing.mark("guest.upload.draft-created", performance.now() - claimStarted);
+			} catch (error) {
+				const pending = guestUploadPendingAfterStartTimeout(error, "claim");
+				if (pending) return pending;
+				if (
+					error instanceof Error &&
+					[
+						"GUEST_UPLOAD_CONTENT_REJECTED",
+						"GUEST_UPLOAD_REVIEW_REQUIRED",
+						"GUEST_UPLOAD_SAFETY_UNAVAILABLE",
+					].includes(error.message)
+				) {
+					return {
+						status: "FAILED" as const,
+						code: error.message as
+							| "GUEST_UPLOAD_CONTENT_REJECTED"
+							| "GUEST_UPLOAD_REVIEW_REQUIRED"
+							| "GUEST_UPLOAD_SAFETY_UNAVAILABLE",
+					};
+				}
+				if (error instanceof Error && error.message === "GUEST_UPLOAD_NOT_READY") {
+					return { status: "PENDING" as const, retryAfterMs: 500 };
+				}
+				if (
+					error instanceof Error &&
+					error.message === "GUEST_OUTSTANDING_BOOTSTRAP_CAP_EXCEEDED"
+				) {
+					throw new Error("GUEST_CAPACITY_UNAVAILABLE");
+				}
+				throw error;
+			} finally {
+				// Start deferred confirmation after the claim attempt settles so
+				// it leaves the request's connection available to the claim.
+				if (context.defer) await recordGuestUploadSealed(preparation.assetId, context);
+			}
+		} catch (error) {
+			if (
+				!(error instanceof Error) ||
+				!["GUEST_UPLOAD_UNAVAILABLE", "GUEST_COMPLETION_REPLAYED"].includes(error.message)
+			)
+				throw error;
+			const requestId = context.headers.get("x-ezpic-upload-request");
+			if (!requestId || !z.uuid().safeParse(requestId).success) throw error;
+			const subject = readGuestBrowserSubject(context.headers);
+			if (!subject) throw error;
+			const upload = guestUploadIdentity(subject, requestId);
+			if (
+				upload.sessionId !== identity.sessionId ||
+				!timingSafeEqual(Buffer.from(upload.completionToken), Buffer.from(input.completionToken))
+			)
+				throw error;
+			claimToken = deriveClaim();
+			const recovered = await canRecoverGuestDraftClaim(
 				{
-					sessionId: input.sessionId,
-					completionTokenHash,
-					consumedTokenHash: hashGuestSecret(
-						`consumed:${input.sessionId}:${randomBytes(32).toString("base64url")}`,
-					),
+					...identity,
+					assetId: upload.assetId,
+					ownerId: upload.ownerId,
+					promotionPeriod,
 					claimTokenHash: hashDraftClaimToken(claimToken),
-					capabilityVersion: input.capabilityVersion,
-					promotionPeriod: loaded.config.promotionPeriod,
-					maximumOutstandingBootstraps: loaded.config.limits.maximumOutstandingBootstraps,
 					productKey: product.key,
-					skuKey: selection.skuKey,
 					prompt: input.prompt,
-					aspectRatio: selection.aspectRatio,
-					...(selection.outputFormat === undefined ? {} : { outputFormat: selection.outputFormat }),
-					...(selection.background === undefined ? {} : { background: selection.background }),
-					...(selection.frameCount === undefined ? {} : { frameCount: selection.frameCount }),
-					...(selection.frameDurationMs === undefined
-						? {}
-						: { frameDurationMs: selection.frameDurationMs }),
-					expiresAt: new Date(Date.now() + loaded.config.bootstrapTtlMs),
+					...selection,
 					verification: currentMediaAssetVerificationBoundary(),
 				},
 				db,
 			);
-		} catch (error) {
-			const pending = guestUploadPendingAfterStartTimeout(error, "claim");
-			if (pending) return pending;
-			if (
-				error instanceof Error &&
-				[
-					"GUEST_UPLOAD_CONTENT_REJECTED",
-					"GUEST_UPLOAD_REVIEW_REQUIRED",
-					"GUEST_UPLOAD_SAFETY_UNAVAILABLE",
-				].includes(error.message)
-			) {
-				return {
-					status: "FAILED" as const,
-					code: error.message as
-						| "GUEST_UPLOAD_CONTENT_REJECTED"
-						| "GUEST_UPLOAD_REVIEW_REQUIRED"
-						| "GUEST_UPLOAD_SAFETY_UNAVAILABLE",
-				};
-			}
-			if (error instanceof Error && error.message === "GUEST_UPLOAD_NOT_READY") {
-				return { status: "PENDING" as const, retryAfterMs: 500 };
-			}
-			if (error instanceof Error && error.message === "GUEST_OUTSTANDING_BOOTSTRAP_CAP_EXCEEDED") {
-				throw new Error("GUEST_CAPACITY_UNAVAILABLE");
-			}
-			throw error;
-		} finally {
-			// Start deferred confirmation after the claim attempt settles so
-			// it leaves the request's connection available to the claim.
-			if (context.defer) await recordGuestUploadSealed(preparation.assetId, context);
+			if (!recovered) throw error;
+			timing.mark("guest.upload.draft-recovered", performance.now() - prepareStarted, {
+				assetId: upload.assetId,
+			});
 		}
 		return {
 			status: "READY" as const,
