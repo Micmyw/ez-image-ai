@@ -404,6 +404,7 @@
 				"standard": "Essayer gratuitement",
 				"quality": "Continuer",
 				"retry": "Réessayer",
+				"retrySubmission": "Réessayer l’envoi",
 				"retryAvailability": "Vérifier la disponibilité",
 				"signInBonus": "Connexion · 8 crédits une seule fois par compte"
 			},
@@ -414,9 +415,9 @@
 				"contentRejected": "Cette image de référence n’a pas passé le contrôle de sécurité. Choisissez une autre image.",
 				"reviewRequired": "Cette image de référence nécessite un examen manuel. Aucune génération n’a commencé.",
 				"safetyUnavailable": "Le contrôle de sécurité est indisponible. Votre image et votre description sont conservées ; vérifiez cette demande plus tard.",
-				"reviewPending": "Votre image est encore en préparation. Réessayez pour poursuivre le même envoi.",
+				"reviewPending": "Votre image est toujours en cours de vérification. Choisissez « Réessayer l’envoi » pour continuer avec la même image.",
 				"referenceExpired": "Ce téléversement ne peut plus être réutilisé. Choisissez à nouveau l’image pour en commencer un autre.",
-				"reviewUnknown": "Nous n’avons pas pu confirmer la dernière demande. Votre envoi est conservé ; réessayez pour continuer.",
+				"reviewUnknown": "Nous n’avons pas pu confirmer l’envoi. Vérifiez votre connexion, puis choisissez « Réessayer l’envoi ». Inutile de téléverser l’image à nouveau.",
 				"previousUploadPending": "Deux envois précédents ne sont pas encore confirmés. Patientez un instant et réessayez ; la photo sélectionnée est conservée.",
 				"browserCookie": "La session d’envoi de ce navigateur n’a pas pu être restaurée. Vérifiez à nouveau la disponibilité, puis continuez avec la même photo."
 			},

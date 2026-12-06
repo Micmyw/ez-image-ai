@@ -1390,6 +1390,8 @@ function LandingGeneratorWorkspace({
 	const selectedProductFallbackLabel = selectedProductKey
 		? tCreate(`products.${selectedProductKey}.label`)
 		: undefined;
+	const retryingPreparedDraft =
+		stage === "failed" && (submitError === "reviewPending" || submitError === "reviewUnknown");
 	const actionLabel = needsReferenceUpload
 		? composer("addReference")
 		: stage === "checking"
@@ -1397,7 +1399,7 @@ function LandingGeneratorWorkspace({
 			: canRetryCapability
 				? t("actions.retryAvailability")
 				: stage === "failed" && selectedProduct
-					? t("actions.retry")
+					? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
 					: ((!file && !requireReference) || regionRequiresAccount) && !paidTemplate
 						? studio("generation.signIn")
 						: paidTemplate
@@ -1760,7 +1762,11 @@ function LandingGeneratorWorkspace({
 							className="h-11 min-h-11 gap-2 px-4 text-sm text-white focus-visible:outline-violet-200 ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
 							disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
 							loading={isBusy}
-							aria-describedby="landing-stage-status"
+							aria-describedby={
+								retryingPreparedDraft
+									? "landing-stage-status landing-submit-error"
+									: "landing-stage-status"
+							}
 							onClick={
 								canRetryCapability
 									? retryCapability
@@ -1817,6 +1823,7 @@ function LandingGeneratorWorkspace({
 					)}
 					{submitError && (
 						<Alert
+							id="landing-submit-error"
 							className="mt-2 px-1 py-1 text-red-200 border-0 bg-transparent"
 							variant="error"
 							role="alert"
@@ -2012,7 +2019,11 @@ function LandingGeneratorWorkspace({
 										className="h-11 min-h-11 gap-2 px-4 text-sm text-white ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
 										disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
 										loading={isBusy}
-										aria-describedby="floating-stage-status"
+										aria-describedby={
+											retryingPreparedDraft
+												? "floating-stage-status floating-submit-error"
+												: "floating-stage-status"
+										}
 										onClick={
 											canRetryCapability
 												? retryCapability
@@ -2074,6 +2085,7 @@ function LandingGeneratorWorkspace({
 								)}
 								{submitError && (
 									<Alert
+										id="floating-submit-error"
 										className="mt-2 px-1 py-1 text-red-200 border-0 bg-transparent"
 										variant="error"
 										role="alert"

@@ -404,6 +404,7 @@
 				"standard": "Probar gratis",
 				"quality": "Continuar",
 				"retry": "Reintentar",
+				"retrySubmission": "Reintentar envío",
 				"retryAvailability": "Ver disponibilidad",
 				"signInBonus": "Iniciar sesión · 8 créditos una vez por cuenta"
 			},
@@ -414,9 +415,9 @@
 				"contentRejected": "Esta imagen de referencia no superó la revisión de seguridad. Elige otra imagen.",
 				"reviewRequired": "Esta imagen de referencia necesita una revisión manual. No se ha iniciado ninguna generación.",
 				"safetyUnavailable": "La revisión de seguridad no está disponible. Conservamos tu imagen y descripción; vuelve a comprobar esta solicitud más tarde.",
-				"reviewPending": "Tu imagen aún se está preparando. Reintenta para continuar con la misma carga.",
+				"reviewPending": "Tu imagen aún se está revisando. Elige «Reintentar envío» para continuar con la misma imagen.",
 				"referenceExpired": "Esta carga ya no se puede reutilizar. Elige la imagen de nuevo para iniciar otra carga.",
-				"reviewUnknown": "No pudimos confirmar la última solicitud. Tu carga se conserva; reintenta para continuar.",
+				"reviewUnknown": "No pudimos confirmar el envío. Comprueba la conexión y elige «Reintentar envío». No hace falta volver a subir la imagen.",
 				"previousUploadPending": "Dos cargas anteriores siguen sin confirmarse. Espera un momento y reintenta; tu foto seleccionada se conserva.",
 				"browserCookie": "No pudimos recuperar la sesión de carga de este navegador. Vuelve a comprobar la disponibilidad y continúa con la misma foto."
 			},

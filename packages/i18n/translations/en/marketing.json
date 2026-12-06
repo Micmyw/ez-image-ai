@@ -404,6 +404,7 @@
 				"standard": "Try free",
 				"quality": "Continue",
 				"retry": "Retry",
+				"retrySubmission": "Retry submission",
 				"retryAvailability": "Check availability",
 				"signInBonus": "Sign in · 8 credits once per account"
 			},
@@ -414,9 +415,9 @@
 				"contentRejected": "This reference image did not pass the safety check. Choose a different image.",
 				"reviewRequired": "This reference image needs manual review. No generation has started.",
 				"safetyUnavailable": "The safety check is unavailable. Your image and prompt are kept; try checking this request again later.",
-				"reviewPending": "Your image is still being prepared. Retry to continue the same upload.",
+				"reviewPending": "Your image is still being checked. Choose Retry submission to continue with the same image.",
 				"referenceExpired": "This upload can no longer be reused. Choose the image again to start a new upload.",
-				"reviewUnknown": "We could not confirm the last request. Your upload is kept; retry to continue it.",
+				"reviewUnknown": "We couldn’t confirm the submission. Check your connection, then choose Retry submission. No need to upload the image again.",
 				"previousUploadPending": "Two earlier uploads are still unconfirmed. Wait a moment and retry; your selected photo is kept.",
 				"browserCookie": "We could not restore this browser’s upload session. Retry availability, then continue with the same photo."
 			},

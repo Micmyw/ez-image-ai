@@ -821,6 +821,9 @@ describe("LandingGenerator verification feedback", () => {
 		)({ preventDefault: vi.fn() });
 		await vi.waitFor(() => expect(visibleText(renderWorkspace())).toContain(`errors.${key}`));
 		expect(visibleText(renderWorkspace())).not.toContain("errors.upload");
+		expect(visibleText(renderWorkspace())).toContain(
+			key === "reviewPending" ? "actions.retrySubmission" : "actions.retry",
+		);
 	});
 	it("retains the acknowledged upload checkpoint for the next explicit retry", async () => {
 		let tree = await readyWorkspace();
@@ -845,6 +848,8 @@ describe("LandingGenerator verification feedback", () => {
 		await vi.waitFor(() =>
 			expect(visibleText(renderWorkspace())).toContain("errors.reviewUnknown"),
 		);
+		expect(visibleText(renderWorkspace())).toContain("actions.retrySubmission");
+		expect(harness.upload).toHaveBeenCalledOnce();
 		callback<(token: string) => void>(renderWorkspace(), Turnstile, "onToken")("token-two");
 		tree = renderWorkspace();
 		harness.upload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT"));

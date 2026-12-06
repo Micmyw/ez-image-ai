@@ -404,6 +404,7 @@
 				"standard": "Gratis testen",
 				"quality": "Weiter",
 				"retry": "Erneut versuchen",
+				"retrySubmission": "Einreichung wiederholen",
 				"retryAvailability": "Verfügbarkeit prüfen",
 				"signInBonus": "Anmelden · einmalig 8 Credits pro Konto"
 			},
@@ -414,9 +415,9 @@
 				"contentRejected": "Dieses Referenzbild hat die Sicherheitsprüfung nicht bestanden. Wähle ein anderes Bild.",
 				"reviewRequired": "Dieses Referenzbild muss manuell geprüft werden. Es wurde noch keine Generierung gestartet.",
 				"safetyUnavailable": "Die Sicherheitsprüfung ist nicht verfügbar. Bild und Prompt bleiben erhalten; prüfe diese Anfrage später erneut.",
-				"reviewPending": "Dein Bild wird noch vorbereitet. Versuche es erneut, um denselben Upload fortzusetzen.",
+				"reviewPending": "Dein Bild wird noch geprüft. Wähle „Einreichung wiederholen“, um mit demselben Bild fortzufahren.",
 				"referenceExpired": "Dieser Upload kann nicht mehr verwendet werden. Wähle das Bild erneut für einen neuen Upload.",
-				"reviewUnknown": "Die letzte Anfrage konnte nicht bestätigt werden. Dein Upload bleibt erhalten; versuche es erneut, um fortzufahren.",
+				"reviewUnknown": "Die Einreichung konnte nicht bestätigt werden. Prüfe deine Verbindung und wähle dann „Einreichung wiederholen“. Du musst das Bild nicht erneut hochladen.",
 				"previousUploadPending": "Zwei frühere Uploads sind noch unbestätigt. Warte kurz und versuche es erneut; dein ausgewähltes Foto bleibt erhalten.",
 				"browserCookie": "Die Upload-Sitzung dieses Browsers konnte nicht wiederhergestellt werden. Prüfe die Verfügbarkeit erneut und fahre mit demselben Foto fort."
 			},
