@@ -1158,7 +1158,8 @@ for (const viewport of [
 			await route.fulfill({ contentType: "application/json", body: JSON.stringify(capability) });
 		});
 
-		await page.goto("/");
+		// A direct editor link leaves the separate auto-preview out of this layout check.
+		await page.goto("/?mode=image");
 		if (viewport.name === "short landscape") {
 			await page.addStyleTag({ content: "html { font-size: 150%; }" });
 		}
