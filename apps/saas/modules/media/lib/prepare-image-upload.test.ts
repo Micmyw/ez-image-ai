@@ -104,7 +104,7 @@ describe("truncated PNG upload preparation", () => {
 		await prepareImageUpload(damagedFile);
 		expect(decode).toHaveBeenCalledTimes(2);
 	});
-	it("hashes and uploads the repaired file before freezing a guest checkpoint", async () => {
+	it("reuses the repaired PNG upload after both completion attempts are interrupted", async () => {
 		let checkpoint: GuestDraftUploadCheckpoint | null = null;
 		let completionCalls = 0;
 		const fetcher = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
@@ -118,7 +118,7 @@ describe("truncated PNG upload preparation", () => {
 				});
 			if (typeof url === "string" && url.endsWith("upload-preparations"))
 				return Response.json({ status: "SEALED" });
-			if (++completionCalls === 1) return new Response("unknown", { status: 503 });
+			if (++completionCalls <= 2) return new Response("unknown", { status: 503 });
 			return Response.json({
 				status: "READY",
 				claimToken: "c".repeat(43),
@@ -144,6 +144,7 @@ describe("truncated PNG upload preparation", () => {
 		await expect(uploadGuestDraft(input, { fetcher, uploadFile })).rejects.toThrow(
 			"GUEST_UPLOAD_COMPLETION_FAILED",
 		);
+		expect(completionCalls).toBe(2);
 		expect(checkpoint).toMatchObject({ uploaded: true, sealed: true });
 		await uploadGuestDraft({ ...input, checkpoint }, { fetcher, uploadFile });
 		const intent = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
@@ -163,7 +164,7 @@ describe("truncated PNG upload preparation", () => {
 				([url]) => typeof url === "string" && url.endsWith("upload-preparations"),
 			),
 		).toHaveLength(1);
-		expect(completionCalls).toBe(2);
+		expect(completionCalls).toBe(3);
 	});
 });
 
