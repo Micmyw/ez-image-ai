@@ -128,7 +128,7 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 	}
 });
 
-test("mobile submission retry is explicit and reuses the already uploaded photo", async ({
+test("mobile submission offers manual retry after automatic recovery also fails", async ({
 	page,
 	baseURL,
 }) => {
@@ -139,7 +139,7 @@ test("mobile submission retry is explicit and reuses the already uploaded photo"
 		sessions.push(route.request().postDataJSON().sessionId);
 		if (sessions.length === 1)
 			return route.fulfill({ json: { status: "PENDING", retryAfterMs: 100 } });
-		if (sessions.length === 2) return route.fulfill({ status: 503, json: {} });
+		if (sessions.length <= 3) return route.fulfill({ status: 503, json: {} });
 		return route.fallback();
 	});
 
@@ -154,13 +154,13 @@ test("mobile submission retry is explicit and reuses the already uploaded photo"
 	await expect(retry).toHaveAccessibleDescription(/no need to upload the image again/i);
 	await expect(page.getByRole("img", { name: "Preview of retry-reference.png" })).toBeVisible();
 	await expect(prompt).toHaveValue("Keep the photo and add a blue background.");
-	expect(sessions).toEqual(["fixture-session-1", "fixture-session-1"]);
+	expect(sessions).toEqual(Array(3).fill("fixture-session-1"));
 	expect(fixture.handoffs).toHaveLength(0);
 	expect(fixture.submissions).toHaveLength(0);
 
 	await retry.click();
 	await expectInlineResult(page, fixture, "/");
-	expect(sessions).toEqual(["fixture-session-1", "fixture-session-1", "fixture-session-1"]);
+	expect(sessions).toEqual(Array(4).fill("fixture-session-1"));
 	expect(fixture.intents).toHaveLength(1);
 	expect(fixture.uploads).toHaveLength(1);
 	expect(fixture.handoffs).toHaveLength(1);
