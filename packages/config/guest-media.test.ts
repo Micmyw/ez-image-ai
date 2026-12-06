@@ -255,7 +255,6 @@ describe("guest media configuration", () => {
 		["GUEST_GLOBAL_MAX_PER_MINUTE", "4"],
 		["GUEST_GLOBAL_MAX_PER_HOUR", "31"],
 		["GUEST_BOOTSTRAP_MAX_OUTSTANDING", "26"],
-		["GUEST_TEMPORARY_PRINCIPAL_MAX_TOTAL", "101"],
 	] as const)("fails production closed when %s is outside the frozen envelope", (key, value) => {
 		expect(
 			getGuestMediaConfig(
@@ -268,6 +267,26 @@ describe("guest media configuration", () => {
 			reason: "GUEST_CONFIGURATION_INVALID",
 		});
 	});
+
+	it.each([undefined, "100"])(
+		"does not require or enforce a production identity total (%s)",
+		(legacyLimit) => {
+			expect(
+				getGuestMediaConfig(
+					{ ...productionEnvironment, GUEST_TEMPORARY_PRINCIPAL_MAX_TOTAL: legacyLimit },
+					productionRuntimeOverride,
+					productionNow,
+				),
+			).toMatchObject({
+				enabled: true,
+				limits: {
+					maximumTemporaryPrincipals: null,
+					maximumGlobalRequestsPerMinute: 3,
+					maximumGlobalRequestsPerHour: 30,
+				},
+			});
+		},
+	);
 
 	it("accepts stricter positive production limits while keeping evidence at exactly 30 days", () => {
 		expect(

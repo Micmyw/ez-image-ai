@@ -121,6 +121,21 @@ describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () =
 describe("guest admission without a global daily request cap", () => {
 	beforeEach(() => vi.stubEnv("VIDEO_V1_PROVIDER_CONCURRENCY", ""));
 	afterEach(() => vi.unstubAllEnvs());
+	it("admits the next guest without counting existing guest identities when uncapped", async () => {
+		const fixture = boundaryFixture("bootstrap", "global:day", null);
+		fixture.tx.user.count.mockResolvedValue(100);
+		await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
+		expect(fixture.tx.user.count).not.toHaveBeenCalled();
+		expect(fixture.scopes).toEqual([
+			"guest-bootstrap:global:minute",
+			"guest-bootstrap:global:hour",
+		]);
+	});
+	it("keeps the minute rate limit with no total capacity cap", async () => {
+		const fixture = boundaryFixture("bootstrap", "global:minute", null);
+		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_USER_CAP_EXCEEDED");
+		expect(fixture.tx.guestSessionBootstrap.updateMany).not.toHaveBeenCalled();
+	});
 	it("uses the saved administrator capacity when the deployment default is full", async () => {
 		const fixture = boundaryFixture("bootstrap");
 		fixture.tx.user.count.mockResolvedValue(100);
@@ -128,7 +143,7 @@ describe("guest admission without a global daily request cap", () => {
 		await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
 	});
 	it("stops creating guest identities at a lowered administrator capacity", async () => {
-		const fixture = boundaryFixture("bootstrap");
+		const fixture = boundaryFixture("bootstrap", "global:day", null);
 		fixture.tx.user.count.mockResolvedValue(20);
 		fixture.tx.runtimeConfigOverride.findFirst.mockResolvedValue({ value: 10, version: 2 });
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
@@ -256,7 +271,11 @@ describe("guest admission without a global daily request cap", () => {
 	});
 });
 
-function boundaryFixture(boundary: (typeof boundaries)[number], blockedScope = "global:day") {
+function boundaryFixture(
+	boundary: (typeof boundaries)[number],
+	blockedScope = "global:day",
+	maximumTemporaryPrincipals: number | null = limits.maximumTemporaryPrincipals,
+) {
 	const prefix = `guest-${boundary}`;
 	const scopes: string[] = [];
 	const counts = new Map([
@@ -399,7 +418,7 @@ function boundaryFixture(boundary: (typeof boundaries)[number], blockedScope = "
 					promotionPeriod: "launch",
 					ipHash: hash,
 					subnetHash: hash,
-					limits,
+					limits: { ...limits, maximumTemporaryPrincipals },
 					now,
 				},
 				client as never,

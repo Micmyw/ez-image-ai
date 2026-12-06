@@ -11,7 +11,7 @@ export function assertGuestPrincipalCapacity(value: unknown): asserts value is n
 }
 
 export async function resolveGuestPrincipalCapacity(
-	defaultMaximum: number,
+	defaultMaximum: number | null,
 	client: Pick<Prisma.TransactionClient, "runtimeConfigOverride">,
 ) {
 	const override = await client.runtimeConfigOverride.findFirst({
@@ -20,7 +20,8 @@ export async function resolveGuestPrincipalCapacity(
 		select: { value: true, version: true },
 	});
 	const maximumTemporaryPrincipals = override ? override.value : defaultMaximum;
-	assertGuestPrincipalCapacity(maximumTemporaryPrincipals);
+	if (override || maximumTemporaryPrincipals !== null)
+		assertGuestPrincipalCapacity(maximumTemporaryPrincipals);
 	return {
 		maximumTemporaryPrincipals,
 		version: override?.version ?? 0,
@@ -29,7 +30,7 @@ export async function resolveGuestPrincipalCapacity(
 }
 
 export async function getAdminGuestPrincipalCapacity(
-	defaultMaximum: number,
+	defaultMaximum: number | null,
 	client: MediaTransactionClient,
 ) {
 	return client.$transaction(
@@ -53,7 +54,10 @@ export async function getAdminGuestPrincipalCapacity(
 				anonymousPrincipals,
 				activePrincipalLeases,
 				used,
-				remaining: Math.max(0, capacity.maximumTemporaryPrincipals - used),
+				remaining:
+					capacity.maximumTemporaryPrincipals === null
+						? null
+						: Math.max(0, capacity.maximumTemporaryPrincipals - used),
 			};
 		},
 		{ isolationLevel: "RepeatableRead", maxWait: 5_000, timeout: 20_000 },

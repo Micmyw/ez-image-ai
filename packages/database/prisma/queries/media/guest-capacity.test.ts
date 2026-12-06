@@ -54,6 +54,14 @@ describe("guest identity capacity", () => {
 			source: "environment",
 		});
 	});
+	it("reports no total or remaining cap while still counting occupied identities", async () => {
+		const { client } = fixture();
+		await expect(getAdminGuestPrincipalCapacity(null, client as never)).resolves.toMatchObject({
+			maximumTemporaryPrincipals: null,
+			remaining: null,
+			used: 22,
+		});
+	});
 	it("returns current occupancy including active leases using database time", async () => {
 		const { client, tx, now } = fixture();
 		await expect(getAdminGuestPrincipalCapacity(100, client as never)).resolves.toEqual({

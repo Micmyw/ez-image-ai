@@ -78,6 +78,18 @@ describe("guest identity capacity panel", () => {
 			}),
 		);
 	});
+	it("shows unlimited capacity and still lets an administrator set a finite cap", () => {
+		const current = mocks.query();
+		mocks.query.mockReturnValue({
+			...current,
+			data: { ...current.data, maximumTemporaryPrincipals: null, remaining: null },
+		});
+		const html = render();
+		expect(html.match(/>∞<\/dd>/g)).toHaveLength(2);
+		expect(html).toContain(">22</dd>");
+		expect(html).toContain('value=""');
+		expect(html).toContain("Save capacity");
+	});
 	it("renders German capacity labels", () => {
 		expect(render("de", german)).toContain("Kapazität für Gastidentitäten");
 	});

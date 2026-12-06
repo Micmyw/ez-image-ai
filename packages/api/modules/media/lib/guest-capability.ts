@@ -158,7 +158,8 @@ function createGuestCapabilityVersion(
 		config.limits.maximumGlobalRequestsPerMinute,
 		config.limits.maximumGlobalRequestsPerHour,
 		config.limits.maximumOutstandingBootstraps,
-		config.limits.maximumTemporaryPrincipals,
+		// Preserve the deployed v3 hash: total occupancy is checked at sign-in, not in uploads.
+		100,
 		config.limits.maximumRequestsPerMinute,
 		config.riskBudgetMicros?.toString() ?? "unlimited",
 		config.productionEvidence.costEvidenceId ?? "",
