@@ -1,6 +1,9 @@
 import type { HOMEPAGE_QUICK_START_IDEAS } from "@repo/config/homepage-ideas";
 
+export const STUDIO_MUG_EXAMPLE = "studio-mug";
+
 export const QUICK_START_PROMPTS = {
+	[STUDIO_MUG_EXAMPLE]: "studioMug",
 	"restore-photo": "restorePhoto",
 	"birthday-card": "birthdayCard",
 	watercolor: "watercolor",

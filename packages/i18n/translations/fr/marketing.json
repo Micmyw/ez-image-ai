@@ -325,6 +325,7 @@
 			}
 		},
 		"quickStartPrompts": {
+			"studioMug": "Remplace le fond par un décor de studio gris clair avec une lumière douce venant de la gauche. Conserve la tasse, son logo, sa couleur et l’angle de prise de vue.",
 			"restorePhoto": "Restaure cette ancienne photographie. Élimine les rayures, la poussière, les plis et la décoloration, retrouve des détails naturels et colorise délicatement les zones en noir et blanc avec des tons de peau réalistes et des couleurs adaptées à l’époque. Préserve l’identité, l’âge, l’expression et les vêtements de chaque personne ainsi que la composition d’origine. Conserve une texture photographique naturelle.",
 			"birthdayCard": "Crée une carte photo d’anniversaire amusante avec la personne ou l’animal de la photo de référence. Préserve son visage reconnaissable et ses traits distinctifs. Ajoute un petit chapeau de fête, un gâteau rose avec trois bougies, des confettis lavande et jaune chaud et un fond pastel doux. Adopte un style photographique éditorial joyeux, avec une lumière naturelle et un sujet bien mis en valeur. Ajoute le texte « Joyeux anniversaire ! » dans une typographie claire et lisible. Laisse de l’espace autour du sujet.",
 			"watercolor": "Réinterprétez cette image en une illustration à l’aquarelle douce. Conservez le sujet principal, la composition et la palette de couleurs, puis ajoutez une légère texture de papier.",

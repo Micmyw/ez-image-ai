@@ -325,6 +325,7 @@
 			}
 		},
 		"quickStartPrompts": {
+			"studioMug": "Replace the background with a pale gray studio backdrop and soft light from the left. Keep the mug, its logo, color, and viewing angle unchanged.",
 			"restorePhoto": "Restore this old photograph. Remove scratches, dust, creases and fading, recover clear natural detail, and gently colorize black-and-white areas with realistic skin tones and period-appropriate colors. Preserve every person's identity, age, expression, clothing and the original composition. Keep a natural photographic texture.",
 			"birthdayCard": "Create a playful birthday photo card starring the person or pet in the reference photo. Preserve their recognizable face and features. Add a small party hat, a pink birthday cake with three candles, lavender and warm yellow confetti, and a soft pastel background. Use a joyful editorial photography style with natural light and a clear focal subject. Add the words \"Happy Birthday!\" in clean, easy-to-read lettering. Leave comfortable space around the subject.",
 			"watercolor": "Reinterpret this image as a soft watercolor illustration. Keep the main subject, composition, and color palette, and add subtle paper texture.",

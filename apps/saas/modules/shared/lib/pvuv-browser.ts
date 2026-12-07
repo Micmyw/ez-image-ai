@@ -4,6 +4,7 @@ import { hasGrowthAnalyticsConsent } from "@repo/utils/lib/growth-analytics-cook
 import { PVUV_ORIGIN, PVUV_SITE } from "@repo/utils/lib/pvuv";
 
 import { publicPageUpdates } from "../../../content/page-updates";
+import { STUDIO_MUG_EXAMPLE } from "../../landing/lib/quick-start-ideas";
 import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
 
 const collector = "https://in.pvuv.ai";
@@ -50,7 +51,10 @@ function publicPage(value: unknown) {
 			(!publicLandings.has(path) && !publicAnalyticsPath(url))
 		)
 			return null;
-		for (const key of url.searchParams.keys()) if (!publicQueryKeys.has(key)) return null;
+		for (const [key, value] of url.searchParams) {
+			if (path === "/image-to-image" && key === "example" && value === STUDIO_MUG_EXAMPLE) continue;
+			if (!publicQueryKeys.has(key)) return null;
+		}
 		// Campaign sanitization also applies to newer landing pages outside the legacy GA4 list.
 		const clean = new URL(analyticsPageLocation(new URL("/" + url.search, PVUV_ORIGIN)));
 		clean.pathname = path;

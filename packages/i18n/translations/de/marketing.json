@@ -325,6 +325,7 @@
 			}
 		},
 		"quickStartPrompts": {
+			"studioMug": "Ersetze den Hintergrund durch einen hellgrauen Studiohintergrund mit weichem Licht von links. Behalte den Becher, sein Logo, seine Farbe und den Blickwinkel bei.",
 			"restorePhoto": "Restauriere dieses alte Foto. Entferne Kratzer, Staub, Knicke und Verblassungen, stelle natürliche Details wieder her und koloriere Schwarz-Weiß-Bereiche behutsam mit realistischen Hauttönen und zeitgemäßen Farben. Bewahre Identität, Alter, Ausdruck und Kleidung jeder Person sowie die ursprüngliche Bildkomposition. Erhalte eine natürliche fotografische Textur.",
 			"birthdayCard": "Gestalte eine fröhliche Geburtstagsfotokarte mit der Person oder dem Haustier aus dem Referenzfoto. Bewahre das erkennbare Gesicht und die charakteristischen Merkmale. Ergänze einen kleinen Partyhut, eine rosa Geburtstagstorte mit drei Kerzen, lavendelfarbenes und warmgelbes Konfetti und einen sanften Pastellhintergrund. Verwende einen lebendigen redaktionellen Fotostil mit natürlichem Licht und einem klaren Hauptmotiv. Füge den Text „Alles Gute zum Geburtstag!“ in gut lesbarer Schrift hinzu. Lass um das Motiv herum ausreichend Platz.",
 			"watercolor": "Interpretiere dieses Bild als weiche Aquarellillustration. Behalte Hauptmotiv, Komposition und Farbpalette bei und ergänze eine dezente Papierstruktur.",

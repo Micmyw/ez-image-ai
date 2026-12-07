@@ -81,11 +81,25 @@ describe("consent-controlled PVUV tracking", () => {
 			"http://localhost:3000",
 			"https://ezimageai.com/auth/login",
 			"https://ezimageai.com/create?job=private",
+			"https://ezimageai.com/create?example=studio-mug",
+			"https://ezimageai.com/image-to-image?example=private",
+			"https://ezimageai.com/image-to-image?example=studio-mug&job=private",
+			"https://ezimageai.com/image-to-image?example=studio-mug&example=private",
 		]) {
 			const f = fixture(url);
 			f.update(true);
 			expect(f.appendChild).not.toHaveBeenCalled();
 		}
+	});
+	it("counts the quick-start editor visit under the public page path", async () => {
+		const f = fixture("https://ezimageai.com/image-to-image?example=studio-mug");
+		f.update(true);
+		expect(f.appendChild).toHaveBeenCalledOnce();
+		const event = { ...base, ts: Date.now(), u: f.browser.location.href };
+		await f.browser.fetch(collector, { method: "POST", body: JSON.stringify(event) });
+		const body = f.fetch.mock.calls[0]?.[1]?.body;
+		if (typeof body !== "string") throw new Error("Expected a JSON body");
+		expect(JSON.parse(body).u).toBe("https://ezimageai.com/image-to-image");
 	});
 	it.each([
 		"/minimax-h3-image",

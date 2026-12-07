@@ -24,6 +24,8 @@ describe("quick-start preset URLs", () => {
 		"resolves localized image presets and existing examples in %s",
 		(locale) => {
 			state.locale = locale;
+			state.example = "studio-mug";
+			expect(useShowcasePrompt()).toBe(translations[locale].home.quickStartPrompts.studioMug);
 			state.example = "restore-photo";
 			expect(useShowcasePrompt()).toBe(translations[locale].home.quickStartPrompts.restorePhoto);
 			state.example = "birthday-card";

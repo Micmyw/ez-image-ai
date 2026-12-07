@@ -325,6 +325,7 @@
 			}
 		},
 		"quickStartPrompts": {
+			"studioMug": "Sustituye el fondo por un fondo de estudio gris claro con luz suave desde la izquierda. Mantén la taza, su logotipo, su color y el ángulo de la toma.",
 			"restorePhoto": "Restaura esta fotografía antigua. Elimina arañazos, polvo, pliegues y decoloración, recupera detalles naturales y colorea suavemente las zonas en blanco y negro con tonos de piel realistas y colores propios de la época. Conserva la identidad, edad, expresión y ropa de cada persona y la composición original. Mantén una textura fotográfica natural.",
 			"birthdayCard": "Crea una divertida tarjeta fotográfica de cumpleaños protagonizada por la persona o mascota de la foto de referencia. Conserva su rostro reconocible y sus rasgos. Añade un pequeño gorro de fiesta, una tarta rosa con tres velas, confeti lavanda y amarillo cálido y un fondo pastel suave. Usa un estilo de fotografía editorial alegre con luz natural y un protagonista bien definido. Añade el texto «¡Feliz cumpleaños!» con letras claras y fáciles de leer. Deja espacio alrededor del protagonista.",
 			"watercolor": "Reinterpreta esta imagen como una ilustración de acuarela suave. Conserva el sujeto principal, la composición y la paleta de colores, y añade una textura sutil de papel.",

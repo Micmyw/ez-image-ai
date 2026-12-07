@@ -34,6 +34,22 @@ test.describe("same-origin documentation", () => {
 		});
 	}
 
+	test("quick-start opens the image editor with the displayed mug prompt", async ({ page }) => {
+		test.slow();
+		await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto("/docs/quick-start");
+		const lines = await page.locator(".docs-prompt-example p").allTextContents();
+		const expectedPrompt = lines.map((line) => line.replace(/^(Change|Keep)\s+/, "")).join(" ");
+		const link = page.getByRole("link", { name: "Try this prompt with your own mug photo" });
+		await expect(link).toHaveAttribute("href", "/image-to-image?example=studio-mug");
+		await link.click();
+		await page.waitForURL(/\/image-to-image\?example=studio-mug$/);
+		const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
+		await expect(prompt).toHaveValue(expectedPrompt);
+		await expect(prompt).toBeEditable();
+	});
+
 	test("Docs keeps readable typography and layout at desktop and mobile widths", async ({
 		page,
 	}, testInfo) => {
