@@ -357,14 +357,17 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 			assertAvailable(await readDatabaseTime());
 			return { id: draft.id, expiresAt: draft.expiresAt };
 		},
-		{ isolationLevel: "ReadCommitted" },
+		// Bound the approved-upload transaction separately from other Prisma work.
+		// It has several locked reads/writes; the default five seconds can expire
+		// just before commit. Keep the original connection wait and one retry.
+		{ isolationLevel: "ReadCommitted", timeout: 8_000 },
 	);
 }
 
 async function withGuestDraftCommitRetry<T>(
 	client: MediaTransactionClient,
 	operation: (tx: Prisma.TransactionClient) => Promise<T>,
-	options: { isolationLevel: "ReadCommitted" },
+	options: { isolationLevel: "ReadCommitted"; timeout: number },
 ): Promise<T> {
 	const complete = () => client.$transaction(operation, options);
 	try {

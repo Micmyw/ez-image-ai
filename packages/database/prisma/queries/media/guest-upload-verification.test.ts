@@ -152,6 +152,29 @@ describe("guest upload terminal projection", () => {
 		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledOnce();
 		expect(tx.generationDraft.create).toHaveBeenCalledOnce();
 	});
+	it("can commit a valid upload when the locked work takes just over six seconds", async () => {
+		const { tx, client } = fixture(asset("READY", "APPROVED", "ALLOW"));
+		const elapsedMs = 6_100;
+		const expired = Object.assign(
+			new Error("Transaction API error: A commit cannot be executed on an expired transaction."),
+			{ code: "P2028" },
+		);
+		const transaction = vi.fn(
+			async (operation: (tx: unknown) => unknown, options?: { timeout?: number }) => {
+				const result = await client.$transaction(operation);
+				if ((options?.timeout ?? 5_000) < elapsedMs) throw expired;
+				return result;
+			},
+		);
+		await expect(
+			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
+		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
+		expect(transaction).toHaveBeenCalledOnce();
+		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledOnce();
+		expect(tx.generationDraft.create).toHaveBeenCalledOnce();
+		expect(tx.guestSessionBootstrap.create).toHaveBeenCalledOnce();
+	});
+
 	it("retries the same guarded draft transaction once after an expired commit", async () => {
 		const rolledBack = fixture(asset("READY", "APPROVED", "ALLOW"));
 		const committed = fixture(asset("READY", "APPROVED", "ALLOW"));
