@@ -126,7 +126,7 @@ describe("consolidated SaaS sitemap", () => {
 			"/docs/credits": "2026-11-29",
 			"/docs/image-editing": "2026-10-23",
 			"/docs/privacy": "2026-11-02",
-			"/docs/quick-start": "2026-09-29",
+			"/docs/quick-start": "2026-12-07",
 		});
 	});
 
