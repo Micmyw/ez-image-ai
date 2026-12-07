@@ -820,167 +820,168 @@ const CURRENT_DRAFT_INPUT_KEYS = new Set([
 	"aspectRatio",
 	"outputFormat",
 	"background",
-	"fr…11737 tokens truncated…n {
-		assetId: `asset-${suffix}`,
-		sessionId: `session-${suffix}`,
-		ownerType: "USER" as const,
-		ownerId: `guest-${suffix}`,
-		kind: "INPUT" as const,
-		objectKey: `users/guest-${suffix}/assets/asset-${suffix}/original.png`,
-		stagingObjectKey: `users/guest-${suffix}/staging/session-${suffix}/upload.png`,
-		mimeType: "image/png",
-		expectedBytes: 8n,
-		completionTokenHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
-		expiresAt: new Date(now.getTime() + 10 * 60_000),
-		multipartUploadId: null,
-		limits: { maximumActiveSessions: 1, maximumReservedBytes: 10n * 1024n * 1024n },
-		capabilityVersion: "guest-v17",
-		promotionPeriod,
-		originHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
-		expectedSha256: randomUUID().replaceAll("-", "").padEnd(64, "0"),
-		deleteAfter: new Date(now.getTime() + 24 * 60 * 60_000),
-		ipHash,
-		subnetHash,
-		abuseLimits,
-		abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
-	};
+	"frameCount",
+	"frameDurationMs",
+]);
+
+function normalizeNewGenerationDraft(
+	productKey: string,
+	input: unknown,
+): { productKey: EzPicProductKey; inputSnapshot: Prisma.InputJsonObject } | null {
+	if (!isEzPicProductKey(productKey)) return null;
+	const inputSnapshot = normalizeImageDraftInput(productKey, input, true);
+	return inputSnapshot ? { productKey, inputSnapshot } : null;
 }
 
-async function createReadyGuestUploadFixture(promotionPeriod: string) {
-	const input = guestUploadIntentInput(
-		`ready-${promotionPeriod}`,
-		promotionPeriod,
-		`ready-ip-${randomUUID()}`,
-		`ready-subnet-${randomUUID()}`,
-	);
-	await createGuestMediaUploadIntentTransaction(input, client);
-	const now = new Date();
-	const validUntil = new Date(now.getTime() + 60 * 60_000);
-	const verification = {
-		provider: "test",
-		ruleVersion: "media-safety-rule-v1",
-		policyVersion: "media-safety-policy-v1",
-		now,
-	};
-	const providerTaskId = `moderation-${randomUUID()}`;
-	await client.mediaAsset.update({
-		where: { id: input.assetId },
-		data: {
-			status: "VERIFYING",
-			checksum: input.expectedSha256,
-			finalizedAt: now,
-			verificationGeneration: 1,
-			verificationAttemptCount: 1,
-			verificationProvider: verification.provider,
-			verificationProviderTaskId: providerTaskId,
-			verificationRuleVersion: verification.ruleVersion,
-			verificationPolicyVersion: verification.policyVersion,
-			verificationValidUntil: validUntil,
-		},
-	});
-	await client.assetModerationResult.create({
-		data: {
-			assetId: input.assetId,
-			assetChecksum: input.expectedSha256,
-			verificationGeneration: 1,
-			attemptNumber: 1,
-			evidenceKind: "INPUT",
-			provider: verification.provider,
-			providerTaskId,
-			ruleVersion: verification.ruleVersion,
-			policyVersion: verification.policyVersion,
-			status: "APPROVED",
-			reasonCode: "ALLOW",
-			categories: {},
-			rawEnvelope: {},
-			validUntil,
-			createdAt: now,
-		},
-	});
-	await client.mediaAsset.update({
-		where: { id: input.assetId },
-		data: { status: "READY" },
-	});
-	await client.mediaUploadSession.update({
-		where: { id: input.sessionId },
-		data: {
-			status: "COMPLETED",
-			completedAt: now,
-			stagedTerminalizationToken: null,
-		},
-	});
+function normalizeStoredGenerationDraft(draft: {
+	productKey: string | null;
+	inputSnapshot: Prisma.JsonValue;
+}): { productKey: EzPicProductKey; inputSnapshot: Prisma.InputJsonObject } | null {
+	if (!isStoredEzPicProductKey(draft.productKey) || !isJsonRecord(draft.inputSnapshot)) return null;
+	const productKey = isLegacyEzPicProductKey(draft.productKey)
+		? LEGACY_IMAGE_DRAFT_TARGETS[draft.productKey]
+		: draft.productKey;
+	if (isLegacyEzPicProductKey(draft.productKey)) {
+		const contract = getImageProductSelectionContract(productKey);
+		if (!contract) return null;
+		const defaultCell = getImageSkuSelectionContract(productKey, contract.defaultSkuKey);
+		if (!defaultCell) return null;
+		const legacyRatio =
+			typeof draft.inputSnapshot.aspectRatio === "string" &&
+			defaultCell.aspectRatios.includes(draft.inputSnapshot.aspectRatio as ImageAspectRatio)
+				? draft.inputSnapshot.aspectRatio
+				: contract.defaultAspectRatio;
+		const inputSnapshot = normalizeImageDraftInput(
+			productKey,
+			{
+				kind: draft.inputSnapshot.kind,
+				prompt: draft.inputSnapshot.prompt,
+				skuKey: contract.defaultSkuKey,
+				aspectRatio: legacyRatio,
+			},
+			false,
+		);
+		return inputSnapshot ? { productKey, inputSnapshot } : null;
+	}
+	const inputSnapshot = normalizeImageDraftInput(productKey, draft.inputSnapshot, false);
+	return inputSnapshot ? { productKey, inputSnapshot } : null;
+}
+
+function normalizeImageDraftInput(
+	productKey: EzPicProductKey,
+	value: unknown,
+	strict: boolean,
+): Prisma.InputJsonObject | null {
+	if (!isJsonRecord(value) || value.kind !== "image-to-image") return null;
+	if (strict && Object.keys(value).some((key) => !CURRENT_DRAFT_INPUT_KEYS.has(key))) return null;
+	if (typeof value.prompt !== "string") return null;
+	const prompt = value.prompt.trim();
+	if (prompt.length === 0 || prompt.length > 10_000) return null;
+	const selection = parseImageSelection(productKey, value);
+	if (!selection) return null;
 	return {
-		assetId: input.assetId,
-		sessionId: input.sessionId,
-		completionTokenHash: input.completionTokenHash,
-		ownerId: input.ownerId,
-		expectedSha256: input.expectedSha256,
-		originHash: input.originHash,
-		capabilityVersion: input.capabilityVersion,
-		promotionPeriod,
-		now,
-		verification,
+		kind: "image-to-image",
+		prompt,
+		skuKey: selection.skuKey,
+		aspectRatio: selection.aspectRatio,
+		...(selection.outputFormat === undefined ? {} : { outputFormat: selection.outputFormat }),
+		...(selection.background === undefined ? {} : { background: selection.background }),
+		...(selection.frameCount === undefined ? {} : { frameCount: selection.frameCount }),
+		...(selection.frameDurationMs === undefined
+			? {}
+			: { frameDurationMs: selection.frameDurationMs }),
 	};
 }
 
-async function countOutstandingBootstraps(now: Date) {
-	return client.guestSessionBootstrap.count({
-		where: { ownerId: null, completedAt: null, expiresAt: { gt: now } },
-	});
+function isStoredEzPicProductKey(value: string | null): value is StoredEzPicProductKey {
+	return (
+		(typeof value === "string" && isEzPicProductKey(value)) ||
+		LEGACY_EZPIC_PRODUCT_KEYS.includes(value as LegacyEzPicProductKey)
+	);
 }
 
-async function concurrentSettledBarrier<T>(operations: Array<() => Promise<T>>) {
-	let release!: () => void;
-	const gate = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	const contenders = operations.map(async (operation) => {
-		await gate;
-		return operation();
-	});
-	release();
-	return Promise.allSettled(contenders);
+function isLegacyEzPicProductKey(value: string): value is LegacyEzPicProductKey {
+	return LEGACY_EZPIC_PRODUCT_KEYS.includes(value as LegacyEzPicProductKey);
 }
 
-async function createPrincipalFixture(email: string): Promise<string> {
-	const userId = `guest_${randomUUID().replaceAll("-", "")}`;
-	createdUserIds.push(userId);
-	await principalClient.user.create({
-		data: {
-			id: userId,
-			name: "Anonymous",
-			email,
-			emailVerified: false,
-			isAnonymous: true,
-			createdAt: new Date(),
-			updatedAt: new Date(),
-		},
-	});
-	await principalClient.session.create({
-		data: {
-			id: randomUUID(),
-			token: randomUUID(),
-			userId,
-			expiresAt: new Date(Date.now() + 60_000),
-			createdAt: new Date(),
-			updatedAt: new Date(),
-		},
-	});
-	return userId;
+function isJsonRecord(value: unknown): value is Prisma.JsonObject {
+	return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
-function safeTestDatabaseUrl(): string {
-	if (!TEST_DATABASE_URL) throw new Error("BLOCKED_BY_ENVIRONMENT: TEST_DATABASE_URL is required");
-	if (DATABASE_URL && TEST_DATABASE_URL === DATABASE_URL) {
-		throw new Error("UNSAFE_TEST_DATABASE: TEST_DATABASE_URL must not equal DATABASE_URL");
-	}
-	const parsed = new URL(TEST_DATABASE_URL);
-	const databaseName = parsed.pathname.slice(1).toLowerCase();
-	if (
-		!["localhost", "127.0.0.1", "::1"].includes(parsed.hostname) ||
-		!/(^|[_-])(test|testing)([_-]|$)/.test(databaseName)
-	) {
-		throw new Error("UNSAFE_TEST_DATABASE: expected a disposable loopback test database");
-	}
-	return TEST_DATABASE_URL;
+export async function getClaimedGenerationDraft(
+	input: { draftId: string; userId: string },
+	client: MediaTransactionClient,
+): Promise<ClaimedGenerationDraft | null> {
+	const draft = await client.generationDraft.findFirst({
+		where: { id: input.draftId, ownerType: "USER", ownerId: input.userId, status: "SUBMITTED" },
+	});
+	if (!draft) return null;
+	return claimedDraftWithPreparation(draft, input.userId, client);
+}
+
+export interface ClaimedGenerationDraft {
+	id: string;
+	productKey: string | null;
+	input: Record<string, unknown>;
+	preparation?: AccountInputCopyStatus;
+}
+async function claimedDraftWithPreparation(
+	draft: Parameters<typeof toClaimedGenerationDraft>[0],
+	ownerId: string,
+	client: Prisma.TransactionClient | MediaTransactionClient,
+): Promise<ClaimedGenerationDraft> {
+	const result = toClaimedGenerationDraft(draft);
+	const preparation = await getAccountInputCopyStatus({ ownerId, draftId: draft.id }, client);
+	if (!preparation || preparation.status === "READY") return result;
+	const { sourceAssetId: _sourceAssetId, ...input } = result.input;
+	return { ...result, input, preparation };
+}
+
+export async function expireGenerationDrafts(
+	now: Date,
+	client: MediaTransactionClient,
+	candidateDraftIds?: string[],
+): Promise<number> {
+	return client.$transaction(async (tx) => {
+		const expired = await tx.generationDraft.findMany({
+			where: {
+				...(candidateDraftIds ? { id: { in: candidateDraftIds } } : {}),
+				status: "ACTIVE",
+				expiresAt: { lte: now },
+			},
+			select: { id: true, assetId: true, ownerId: true },
+		});
+		let expiredCount = 0;
+		for (const draft of expired) {
+			const changed = await tx.generationDraft.updateMany({
+				where: { id: draft.id, status: "ACTIVE" },
+				data: { status: "EXPIRED" },
+			});
+			// A concurrent claim transfers the draft asset after changing the draft
+			// state. Do not emit a physical-object deletion from this stale snapshot.
+			if (changed.count !== 1) continue;
+			expiredCount += 1;
+			if (draft.assetId) {
+				const asset = await tx.mediaAsset.findUnique({
+					where: { id: draft.assetId },
+					select: { objectKey: true, mimeType: true, verificationEngine: true },
+				});
+				if (!asset || !isImageAutomaticDeletionPaused(asset))
+					await tx.mediaAsset.updateMany({
+						where: { id: draft.assetId, ownerId: draft.ownerId, deletedAt: null },
+						data: { status: "DELETED", deletedAt: now },
+					});
+				await tx.outboxEvent.create({
+					data: {
+						eventType: "MEDIA_OBJECT_DELETE",
+						aggregateType: "MEDIA_ASSET",
+						aggregateId: draft.assetId,
+						dedupeKey: `media-draft-expire-cleanup:${draft.id}`,
+						payload: { assetId: draft.assetId, objectKey: asset?.objectKey },
+					},
+				});
+			}
+		}
+		return expiredCount;
+	});
 }
