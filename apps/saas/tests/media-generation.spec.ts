@@ -471,15 +471,20 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 					await expect(review).toBeEnabled();
 					await expect(preview).toHaveAttribute("src", localUrl!);
 				} else {
-					const invitation = page.getByRole("dialog", { name: "Want to open a portrait pack?" });
 					const notice = page.locator('[data-test="content-safety-notice"]');
-					await expect(
-						notice.getByRole("button", { name: "Portrait Packs", exact: true }),
-					).toBeVisible();
-					await expect(invitation).toBeHidden();
 					await expect(
 						notice.getByRole("heading", { name: "Please choose another image", exact: true }),
 					).toBeVisible();
+					await expect(
+						notice.getByRole("button", { name: "Choose another image", exact: true }),
+					).toBeEnabled();
+					await expect(notice.getByRole("button", { name: "Portrait Packs" })).toHaveCount(0);
+					await expect(notice.getByRole("button", { name: "Try an outfit portrait" })).toHaveCount(
+						0,
+					);
+					await expect(
+						page.getByRole("dialog", { name: "Want to open a portrait pack?" }),
+					).toBeHidden();
 					await expect(notice).toContainText(
 						"The safety check flagged content restricted by our policy.",
 					);
