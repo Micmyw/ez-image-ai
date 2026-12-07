@@ -152,6 +152,74 @@ describe("guest upload terminal projection", () => {
 		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledOnce();
 		expect(tx.generationDraft.create).toHaveBeenCalledOnce();
 	});
+	it("retries the same guarded draft transaction once after an expired commit", async () => {
+		const rolledBack = fixture(asset("READY", "APPROVED", "ALLOW"));
+		const committed = fixture(asset("READY", "APPROVED", "ALLOW"));
+		const expired = Object.assign(
+			new Error(
+				"Transaction API error: A commit cannot be executed on an expired transaction. More detail.",
+			),
+			{ code: "P2028" },
+		);
+		const transaction = vi
+			.fn(committed.client.$transaction)
+			.mockImplementationOnce(async (operation) => {
+				await rolledBack.client.$transaction(operation);
+				throw expired;
+			});
+		await expect(
+			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
+		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
+		expect(transaction).toHaveBeenCalledTimes(2);
+		expect(committed.tx.mediaUploadSession.updateMany).toHaveBeenCalledExactlyOnceWith(
+			rolledBack.tx.mediaUploadSession.updateMany.mock.calls[0]?.[0],
+		);
+		expect(committed.tx.generationDraft.create).toHaveBeenCalledExactlyOnceWith(
+			rolledBack.tx.generationDraft.create.mock.calls[0]?.[0],
+		);
+	});
+
+	it("never retries a third time and does not convert other transaction codes into retries", async () => {
+		const expired = Object.assign(
+			new Error("Transaction API error: A commit cannot be executed on an expired transaction."),
+			{ code: "P2028" },
+		);
+		const closedRead = Object.assign(
+			new Error("Transaction API error: A query cannot be executed on an expired transaction."),
+			{ code: "P2028" },
+		);
+		for (const [error, attempts] of [
+			[expired, 2],
+			[closedRead, 1],
+		] as const) {
+			const transaction = vi.fn().mockRejectedValue(error);
+			await expect(
+				finalizeGuestDraftFromReadyUploadTransaction(request, {
+					$transaction: transaction,
+				} as never),
+			).rejects.toBe(error);
+			expect(transaction).toHaveBeenCalledTimes(attempts);
+		}
+	});
+
+	it("does not bypass the one-use lock if another request has consumed the upload", async () => {
+		const consumed = fixture(null);
+		const transaction = vi
+			.fn(consumed.client.$transaction)
+			.mockRejectedValueOnce(
+				Object.assign(
+					new Error(
+						"Transaction API error: A commit cannot be executed on an expired transaction.",
+					),
+					{ code: "P2028" },
+				),
+			);
+		await expect(
+			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(consumed.tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
+		expect(consumed.tx.generationDraft.create).not.toHaveBeenCalled();
+	});
 	it.each([{ deletedAt: now }, { deleteAfter: now }])(
 		"rejects a no-longer-available asset even with an otherwise valid approval %s",
 		async (patch) => {
