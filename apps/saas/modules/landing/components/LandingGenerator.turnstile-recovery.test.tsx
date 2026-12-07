@@ -412,7 +412,7 @@ describe("LandingGenerator verification feedback", () => {
 		let rejectClaim: (error: Error) => void = () => {};
 		harness.prepareInline.mockImplementationOnce(
 			() =>
-				new Promise<void>((_resolve, reject) => {
+				new Promise<undefined>((_resolve, reject) => {
 					rejectClaim = reject;
 				}),
 		);
