@@ -452,6 +452,18 @@ export async function claimGenerationDraftTransaction(
 	return claimGenerationDraftWithPolicy(input, client, false);
 }
 
+export type GuestDraftClaimPhase =
+	| "acquire"
+	| "bootstrap_lock"
+	| "bootstrap_owner"
+	| "draft_read"
+	| "draft_write"
+	| "asset_transfer"
+	| "preparation"
+	| "commit";
+
+type MarkGuestDraftClaimPhase = (phase: GuestDraftClaimPhase) => void;
+
 export async function claimGuestGenerationDraftTransaction(
 	input: {
 		claimTokenHash: string;
@@ -460,8 +472,9 @@ export async function claimGuestGenerationDraftTransaction(
 		now?: Date;
 	},
 	client: MediaTransactionClient,
+	markPhase?: MarkGuestDraftClaimPhase,
 ): Promise<ClaimedGenerationDraft> {
-	return claimGenerationDraftWithPolicy(input, client, true);
+	return claimGenerationDraftWithPolicy(input, client, true, markPhase);
 }
 
 async function claimGenerationDraftWithPolicy(
@@ -473,18 +486,29 @@ async function claimGenerationDraftWithPolicy(
 	},
 	client: MediaTransactionClient,
 	requireGuestBootstrap: boolean,
+	markPhase?: MarkGuestDraftClaimPhase,
 ): Promise<ClaimedGenerationDraft> {
 	const allowedProductKeys = [...new Set(input.allowedProductKeys)];
 	if (allowedProductKeys.length === 0) throw new Error("DRAFT_UNAVAILABLE");
 	const storedProductKeys = expandStoredDraftProductKeys(allowedProductKeys);
+	markPhase?.("acquire");
 	return client.$transaction(async (tx) => {
 		const now = input.now ?? new Date();
 		if (requireGuestBootstrap) {
+			markPhase?.("bootstrap_lock");
 			await bindGuestBootstrapToExistingOwner(
 				{ claimHash: input.claimTokenHash, ownerId: input.userId, now },
 				tx,
+				markPhase && (() => markPhase("bootstrap_owner")),
 			);
 		}
+		const prepare = async (draft: Parameters<typeof claimedDraftWithPreparation>[0]) => {
+			markPhase?.("preparation");
+			const result = await claimedDraftWithPreparation(draft, input.userId, tx);
+			markPhase?.("commit");
+			return result;
+		};
+		markPhase?.("draft_read");
 		const draft = await tx.generationDraft.findFirst({
 			where: {
 				claimTokenHash: input.claimTokenHash,
@@ -509,10 +533,11 @@ async function claimGenerationDraftWithPolicy(
 			},
 		});
 		if (!draft) throw new Error("DRAFT_UNAVAILABLE");
-		if (draft.status === "SUBMITTED") return claimedDraftWithPreparation(draft, input.userId, tx);
+		if (draft.status === "SUBMITTED") return prepare(draft);
 		if (draft.status !== "ACTIVE") throw new Error("DRAFT_UNAVAILABLE");
 		const normalized = normalizeStoredGenerationDraft(draft);
 		if (!normalized) throw new Error("DRAFT_UNAVAILABLE");
+		markPhase?.("draft_write");
 		const changed = await tx.generationDraft.updateMany({
 			where: {
 				id: draft.id,
@@ -530,6 +555,7 @@ async function claimGenerationDraftWithPolicy(
 			},
 		});
 		if (changed.count !== 1) {
+			markPhase?.("draft_read");
 			const claimed = await tx.generationDraft.findFirst({
 				where: {
 					id: draft.id,
@@ -543,8 +569,9 @@ async function claimGenerationDraftWithPolicy(
 				},
 			});
 			if (!claimed) throw new Error("DRAFT_UNAVAILABLE");
-			return claimedDraftWithPreparation(claimed, input.userId, tx);
+			return prepare(claimed);
 		}
+		markPhase?.("asset_transfer");
 		await transferGenerationDraftAssetOwnership(
 			{
 				assetId: draft.assetId,
@@ -554,7 +581,7 @@ async function claimGenerationDraftWithPolicy(
 			},
 			tx,
 		);
-		return claimedDraftWithPreparation(draft, input.userId, tx);
+		return prepare(draft);
 	});
 }
 

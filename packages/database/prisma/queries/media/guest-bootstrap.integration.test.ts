@@ -163,10 +163,55 @@ describe("guest bootstrap consumption", () => {
 					claimGuestGenerationDraftTransaction(input, lostCommitResponse as never),
 				).rejects.toThrow("SIMULATED_LOST_COMMIT_RESPONSE");
 			}
-			const claims = await Promise.all([
-				claimGuestGenerationDraftTransaction(input, client),
-				claimGuestGenerationDraftTransaction(input, client),
-			]);
+			// Keep the parallel claims and, for an unclaimed draft, verify where
+			// both are waiting while the real PostgreSQL lock remains held.
+			const mark = [vi.fn(), vi.fn()];
+			const claimTwice = () =>
+				Promise.all(
+					mark.map((observer) => claimGuestGenerationDraftTransaction(input, client, observer)),
+				);
+			const claims = await (async () => {
+				if (upload !== 0) return claimTwice();
+				let signalLocked!: () => void;
+				let releaseLock!: () => void;
+				const locked = new Promise<void>((resolve) => {
+					signalLocked = resolve;
+				});
+				const release = new Promise<void>((resolve) => {
+					releaseLock = resolve;
+				});
+				const holder = principalClient.$transaction(
+					async (tx) => {
+						await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${claimTokenHash}, 0))`;
+						signalLocked();
+						await release;
+					},
+					{ timeout: 15_000 },
+				);
+				await Promise.race([locked, holder]);
+				const attempts = claimTwice();
+				try {
+					await waitForDatabaseLockWaiters(2);
+					for (const observer of mark)
+						expect(observer.mock.calls).toEqual([["acquire"], ["bootstrap_lock"]]);
+				} finally {
+					releaseLock();
+					await holder;
+					await attempts;
+				}
+				return attempts;
+			})();
+			const phases = mark.map((observer) => observer.mock.calls.map(([phase]) => phase));
+			const beforeWrite = ["acquire", "bootstrap_lock", "bootstrap_owner", "draft_read"];
+			const afterWrite = ["preparation", "commit"];
+			const freshClaim = [...beforeWrite, "draft_write", "asset_transfer", ...afterWrite];
+			const replay = [...beforeWrite, ...afterWrite];
+			expect(phases).toEqual(
+				expect.arrayContaining(upload === 0 ? [freshClaim, replay] : [replay]),
+			);
+			expect(phases.filter((trace) => trace.includes("draft_write"))).toHaveLength(
+				upload === 0 ? 1 : 0,
+			);
 			await expect(
 				claimGuestGenerationDraftTransaction({ ...input, userId: otherOwnerId }, client),
 			).rejects.toThrow("DRAFT_UNAVAILABLE");
