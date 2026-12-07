@@ -245,7 +245,8 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 	if (!normalized) {
 		throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 	}
-	return client.$transaction(
+	return withGuestDraftCommitRetry(
+		client,
 		async (tx) => {
 			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.completionTokenHash}, 0))`;
 			// This first read locates locks only; it cannot authorize a claim.
@@ -358,6 +359,30 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 		},
 		{ isolationLevel: "ReadCommitted" },
 	);
+}
+
+async function withGuestDraftCommitRetry<T>(
+	client: MediaTransactionClient,
+	operation: (tx: Prisma.TransactionClient) => Promise<T>,
+	options: { isolationLevel: "ReadCommitted" },
+): Promise<T> {
+	const complete = () => client.$transaction(operation, options);
+	try {
+		return await complete();
+	} catch (error) {
+		// This exact Prisma error means commit was refused after the transaction expired.
+		// Start one fresh, identically guarded transaction; never replay unknown commit outcomes.
+		if (
+			!(error instanceof Error) ||
+			!("code" in error) ||
+			error.code !== "P2028" ||
+			!error.message.startsWith(
+				"Transaction API error: A commit cannot be executed on an expired transaction.",
+			)
+		)
+			throw error;
+		return complete();
+	}
 }
 
 /** Presentation only: no failure path can create a draft or authorize an asset. */
