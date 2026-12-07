@@ -210,7 +210,7 @@ describe("landing generator workflow", () => {
 		expect(landingDisabledReason({ ...ready, prompt: "   " })).toBe("prompt");
 		expect(landingDisabledReason({ ...ready, turnstileReady: false })).toBe("verification");
 		expect(landingDisabledReason(ready)).toBeNull();
-		for (const stage of ["preparing", "uploading", "verifying", "handoff"] as const) {
+		for (const stage of ["preparing", "uploading", "verifying", "claiming", "handoff"] as const) {
 			expect(landingDisabledReason({ ...ready, stage })).toBe("busy");
 		}
 	});

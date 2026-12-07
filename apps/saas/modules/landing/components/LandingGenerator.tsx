@@ -314,6 +314,7 @@ function LandingGeneratorWorkspace({
 		| "safetyUnavailable"
 		| "reviewPending"
 		| "reviewUnknown"
+		| "claimPending"
 		| "referenceExpired"
 		| "previousUploadPending"
 		| "browserCookie"
@@ -1329,6 +1330,7 @@ function LandingGeneratorWorkspace({
 				{ dedupeKey: `marketing-draft-created:${attemptKey}` },
 			);
 			if (handoff.accessHint === "guest-trial" && !paidTemplate) {
+				setStage("claiming");
 				await prepareInlineGuestTrial(
 					handoff,
 					fetch,
@@ -1375,6 +1377,8 @@ function LandingGeneratorWorkspace({
 				setSubmitError("safetyUnavailable");
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_COMPLETION_TIMEOUT") {
 				setSubmitError("reviewPending");
+			} else if (error instanceof Error && error.message === "DRAFT_RETRY_REQUIRED") {
+				setSubmitError("claimPending");
 			} else if (error instanceof Error && error.message === "PAID_TEMPLATE_HANDOFF_REQUIRED") {
 				setSubmitError("upload");
 			} else if (
@@ -1402,7 +1406,10 @@ function LandingGeneratorWorkspace({
 		? tCreate(`products.${selectedProductKey}.label`)
 		: undefined;
 	const retryingPreparedDraft =
-		stage === "failed" && (submitError === "reviewPending" || submitError === "reviewUnknown");
+		stage === "failed" &&
+		(submitError === "reviewPending" ||
+			submitError === "reviewUnknown" ||
+			submitError === "claimPending");
 	const actionLabel = mustReplaceReference
 		? t("replaceImage")
 		: needsReferenceUpload

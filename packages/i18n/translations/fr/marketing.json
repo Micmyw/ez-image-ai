@@ -390,6 +390,7 @@
 				"unavailable": "La file invitée n’accepte pas de nouvelles retouches pour le moment.",
 				"uploading": "Import de l’image source privée : {percentage, number}%",
 				"verifying": "Vérification de votre image source privée…",
+				"claiming": "Photo prête. Ouverture de votre espace privé…",
 				"handoff": "Ouverture de votre brouillon privé…",
 				"failed": "Cette tentative s’est arrêtée avant le transfert. Votre image, votre prompt et votre sélection de modèle sont conservés."
 			},
@@ -419,6 +420,7 @@
 				"reviewPending": "Votre image est toujours en cours de vérification. Choisissez « Réessayer l’envoi » pour continuer avec la même image.",
 				"referenceExpired": "Ce téléversement ne peut plus être réutilisé. Choisissez à nouveau l’image pour en commencer un autre.",
 				"reviewUnknown": "Nous n’avons pas pu confirmer l’envoi. Vérifiez votre connexion, puis choisissez « Réessayer l’envoi ». Inutile de téléverser l’image à nouveau.",
+				"claimPending": "Votre photo et votre brouillon sont enregistrés. La génération n’a pas commencé. Choisissez « Réessayer l’envoi » pour continuer sans téléverser de nouveau la photo.",
 				"previousUploadPending": "Deux envois précédents ne sont pas encore confirmés. Patientez un instant et réessayez ; la photo sélectionnée est conservée.",
 				"browserCookie": "La session d’envoi de ce navigateur n’a pas pu être restaurée. Vérifiez à nouveau la disponibilité, puis continuez avec la même photo."
 			},
