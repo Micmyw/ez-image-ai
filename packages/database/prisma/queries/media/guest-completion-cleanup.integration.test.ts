@@ -201,6 +201,40 @@ function execute(plan: Awaited<ReturnType<typeof preview>>, client: MediaTransac
 }
 
 describe("guest completion and administrator cleanup locking", () => {
+	it("commits exactly one draft and bootstrap after a slow approved upload transaction", async () => {
+		const item = await fixture();
+		await item.createCompletedSession(item.input.expiresAt);
+		let attempts = 0;
+		const delayed = {
+			$transaction: <T>(
+				operation: (tx: Prisma.TransactionClient) => Promise<T>,
+				options?: { isolationLevel?: Prisma.TransactionIsolationLevel; timeout?: number },
+			) =>
+				db.$transaction(async (tx) => {
+					attempts++;
+					// Spend most of the budget inside the real PostgreSQL transaction.
+					await tx.$executeRaw`SELECT pg_sleep(6.1)`;
+					return operation(tx);
+				}, options),
+		} as MediaTransactionClient;
+
+		const completed = await finalizeGuestDraftFromReadyUploadTransaction(item.input, delayed);
+		expect(attempts).toBe(1);
+		expect(await db.generationDraft.count({ where: { assetId: item.id } })).toBe(1);
+		expect(
+			await db.guestSessionBootstrap.count({
+				where: { sourceAssetId: item.id, claimedDraftId: completed.id },
+			}),
+		).toBe(1);
+		expect(
+			await db.mediaUploadSession.findUniqueOrThrow({
+				where: { id: item.input.sessionId },
+			}),
+		).toMatchObject({
+			tokenHash: item.input.consumedTokenHash,
+			guestCompletionConsumedAt: expect.any(Date),
+		});
+	}, 20_000);
 	it("rejects the original completion after cleanup commits a tombstone and consumes no claim", async () => {
 		const item = await fixture();
 		const expiredAt = new Date(Date.now() - 1000);
