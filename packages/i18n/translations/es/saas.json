@@ -1179,9 +1179,14 @@
 				"activityTitle": "Generación y uso de resultados",
 				"activityBasis": "Actividad del período, separada por fecha de registro. El tiempo va de creación a finalización correcta en servidor, no a la imagen visible. Las vistas y descargas requieren analítica opcional; su ausencia no prueba falta de uso.",
 				"basis": "Cada experimento asigna navegadores con consentimiento 50/50. La primera exposición visible del historial conservado inicia 7 días de atribución. Fuente y dispositivo corresponden a la exposición. Solo cuentas vinculadas sin ambigüedad aportan pagos iniciados y pagos reales verificados; se excluyen renovaciones, pruebas y pagos iniciados antes de la exposición.",
-				"interpretation": "Los clics de entrada miden la superficie probada; el control no tiene el nuevo botón del resultado. Compara también clics de pago y pagos verificados. La tasa madura usa ventanas completas de 7 días. Muestras pequeñas, falta de consentimiento, ambigüedad e interacción entre pruebas impiden elegir un ganador solo por CTR.",
+				"interpretation": "Cada grupo cuenta una vez cada cuenta vinculada que solicita una imagen, la obtiene o paga. Compara los pagos tras siete días completos. Las muestras pequeñas, el consentimiento y los experimentos simultáneos limitan la interpretación.",
 				"pricing-default-v1": "Precio por defecto: anual frente a mensual (v1)",
-				"result-purchase-v1": "Tras ver un resultado de cuenta: acciones actuales frente a guía de compra (v1)"
+				"result-purchase-v1": "Tras ver un resultado de cuenta: acciones actuales frente a guía de compra (v1)",
+				"edit": "Editar la instrucción",
+				"outfit": "Ofrecer un retrato de moda",
+				"imageSubmitters": "Cuentas que solicitaron una imagen",
+				"imageCreators": "Cuentas con una imagen generada",
+				"editor-outfit-v1": "Retrato de moda tras una instrucción rechazada (v1)"
 			},
 			"checkoutDiagnostics": {
 				"title": "Diagnóstico del pago",
@@ -2579,6 +2584,7 @@
 			"titles": {
 				"prompt": "Revisa esta instrucción",
 				"providerBlocked": "Generación bloqueada por seguridad de contenido",
+				"differentRequest": "Esta solicitud no se puede completar",
 				"input": "Elige otra imagen",
 				"output": "Este resultado no se puede mostrar",
 				"unavailable": "No pudimos completar la comprobación de seguridad",
@@ -2606,7 +2612,7 @@
 			"creditsLabel": "Créditos",
 			"nextLabel": "Qué puedes hacer",
 			"reasons": {
-				"sexualContent": "La revisión de seguridad detectó contenido sexualmente explícito.",
+				"sexualContent": "La revisión de seguridad señaló contenido sexualmente explícito o sugerente.",
 				"minorSafety": "La revisión de seguridad detectó posible contenido sexual que involucra a menores.",
 				"sexualExploitation": "La revisión de seguridad detectó explotación sexual o contenido sexual no consentido.",
 				"identityMisuse": "La revisión de seguridad detectó manipulación de identidad, como el intercambio de rostros.",
@@ -2632,6 +2638,7 @@
 				"output": "Edita la instrucción o elige otra imagen de referencia antes de iniciar una nueva generación. El nuevo presupuesto mostrará su coste en créditos.",
 				"unavailable": "Vuelve a intentarlo más tarde. Si el problema persiste, contacta con soporte.",
 				"guestOutput": "Contacta con soporte si necesitas ayuda con este resultado. El estado de tu prueba se muestra a continuación.",
+				"differentRequest": "Empieza con otra idea de imagen. Si crees que se trata de un error, contacta con soporte.",
 				"review": "Modifica la instrucción y vuelve a enviarla. Esta solicitud no continuará automáticamente. Contacta con soporte si crees que se trata de un error.",
 				"unsupportedLanguage": "Usa un idioma compatible para una instrucción que cumpla la política o contacta con soporte."
 			},
@@ -2641,6 +2648,9 @@
 			"reference": "Incluye esta referencia de tarea al contactar con soporte:",
 			"replaceImage": "Elegir otra imagen",
 			"editInstruction": "Editar instrucción",
+			"newInstruction": "Empezar otra instrucción",
+			"tryOutfit": "Probar un retrato de moda",
+			"outfitPrompt": "Crea un retrato de moda de una persona adulta con chaqueta azul marino, camiseta blanca, vaqueros oscuros y zapatillas. Usa un fondo neutro y una iluminación de estudio suave.",
 			"reviewRequired": "La comprobación de seguridad detectó un posible problema con la política de contenido. No se trata de una infracción confirmada.",
 			"unsupportedLanguage": "La revisión de seguridad actual no admite el idioma de este prompt."
 		},

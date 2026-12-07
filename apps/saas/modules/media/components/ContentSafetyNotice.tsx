@@ -3,6 +3,8 @@
 import { isPublicModerationReason } from "@repo/config/client";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
+import { useCookieConsent } from "@shared/hooks/cookie-consent";
+import { useGrowthExperiment } from "@shared/hooks/use-growth-experiment";
 import { InfoIcon, ShieldAlertIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
@@ -18,6 +20,41 @@ export type SafetyBillingOutcome =
 	| "sponsored"
 	| "summary";
 
+function OutfitPromptActions({
+	onRevise,
+	onNewPrompt,
+}: {
+	onRevise: () => void;
+	onNewPrompt: (prompt: string) => void;
+}) {
+	const t = useTranslations("media.safety");
+	const { policyReady, userHasConsented } = useCookieConsent();
+	const experiment = useGrowthExperiment("editor-outfit-v1", userHasConsented);
+	const offerOutfit = userHasConsented ? experiment.variant === "outfit" : policyReady;
+	return (
+		<div ref={experiment.exposureRef} className="gap-2 flex flex-wrap">
+			<Button type="button" size="sm" variant="secondary" className="min-h-11" onClick={onRevise}>
+				{t("editInstruction")}
+			</Button>
+			{offerOutfit && (
+				<Button
+					type="button"
+					size="sm"
+					variant="secondary"
+					className="min-h-11"
+					onClick={() => {
+						if (userHasConsented) experiment.trackClick();
+						onNewPrompt(t("outfitPrompt"));
+						onRevise();
+					}}
+				>
+					{t("tryOutfit")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
 export function ContentSafetyNotice({
 	stage,
 	outcome,
@@ -27,6 +64,7 @@ export function ContentSafetyNotice({
 	fundingSource = "CREDITS",
 	jobId,
 	onRevise,
+	onNewPrompt,
 	providerRejection = false,
 	offerPortraitPack = false,
 	className,
@@ -39,6 +77,7 @@ export function ContentSafetyNotice({
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	jobId?: string;
 	onRevise?: () => void;
+	onNewPrompt?: (prompt: string) => void;
 	providerRejection?: boolean;
 	offerPortraitPack?: boolean;
 	className?: string;
@@ -47,6 +86,8 @@ export function ContentSafetyNotice({
 	const pass = useTranslations("imagePass");
 	const blocked = outcome === "blocked";
 	const safeReason = isPublicModerationReason(reason) ? reason : "restrictedContent";
+	const blockedPrompt = blocked && stage === "prompt" && billing === "beforeGeneration";
+	const startDifferentPrompt = blockedPrompt && safeReason !== "sexualContent" && !!onNewPrompt;
 	const Icon = blocked ? ShieldAlertIcon : InfoIcon;
 	const linkClass =
 		"inline-flex min-h-8 items-center rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4";
@@ -61,9 +102,11 @@ export function ContentSafetyNotice({
 				{t(
 					providerRejection
 						? "titles.providerBlocked"
-						: blocked
-							? `titles.${stage}`
-							: `titles.${outcome}`,
+						: startDifferentPrompt
+							? "titles.differentRequest"
+							: blocked
+								? `titles.${stage}`
+								: `titles.${outcome}`,
 				)}
 			</h3>
 			<AlertDescription className="space-y-3">
@@ -107,23 +150,39 @@ export function ContentSafetyNotice({
 							{t(
 								billing === "sponsored"
 									? "next.guestOutput"
-									: blocked
-										? `next.${stage}`
-										: `next.${outcome}`,
+									: startDifferentPrompt
+										? "next.differentRequest"
+										: blocked
+											? `next.${stage}`
+											: `next.${outcome}`,
 							)}
 						</dd>
 					</div>
 				</dl>
-				{onRevise && (blocked || outcome === "review" || outcome === "unsupportedLanguage") && (
-					<Button
-						type="button"
-						size="sm"
-						variant="secondary"
-						className="min-h-11"
-						onClick={onRevise}
-					>
-						{t(stage === "input" ? "replaceImage" : "editInstruction")}
-					</Button>
+				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
+					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
+				) : (
+					onRevise &&
+					(blocked || outcome === "review" || outcome === "unsupportedLanguage") && (
+						<Button
+							type="button"
+							size="sm"
+							variant="secondary"
+							className="min-h-11"
+							onClick={() => {
+								if (startDifferentPrompt) onNewPrompt("");
+								onRevise();
+							}}
+						>
+							{t(
+								startDifferentPrompt
+									? "newInstruction"
+									: stage === "input"
+										? "replaceImage"
+										: "editInstruction",
+							)}
+						</Button>
+					)
 				)}
 				<div className="gap-x-4 gap-y-2 text-sm flex flex-wrap">
 					<a href="/terms" target="_blank" rel="noopener noreferrer" className={linkClass}>
@@ -138,13 +197,9 @@ export function ContentSafetyNotice({
 						{t(blocked ? "appeal" : "support")}
 					</a>
 				</div>
-				{blocked &&
-					offerPortraitPack && (
-						// Keep the next editing action available after a rejected reference upload.
-						<LazyPortraitPackInvitation
-							autoOpen={stage !== "input" || billing !== "beforeGeneration"}
-						/>
-					)}
+				{blocked && offerPortraitPack && safeReason === "sexualContent" && (
+					<LazyPortraitPackInvitation autoOpen={false} />
+				)}
 				{jobId && (
 					<p className="text-xs text-muted-foreground">
 						{t("reference")} <code className="mt-1 block break-all select-all">{jobId}</code>

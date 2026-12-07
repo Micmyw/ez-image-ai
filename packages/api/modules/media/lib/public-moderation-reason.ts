@@ -55,12 +55,16 @@ function publicTextModerationReason(result: TextDecision): PublicModerationReaso
 		result.evidence?.seeapiText?.flagged
 	) {
 		const categories = result.evidence.seeapiText.categories;
-		if (categories.sexual_explicit?.flagged || categories.sexual_suggestive?.flagged)
-			return "sexualContent";
 		if (categories.sexual_minors?.flagged) return "minorSafety";
 		if (categories.violence?.flagged) return "violence";
 		if (categories.self_harm?.flagged) return "selfHarm";
 		if (categories.hate?.flagged) return "hate";
+		const flagged = Object.entries(categories).filter(([, value]) => value.flagged);
+		if (
+			flagged.length > 0 &&
+			flagged.every(([key]) => key === "sexual_explicit" || key === "sexual_suggestive")
+		)
+			return "sexualContent";
 	}
 	const waffo = result.evidence?.waffo;
 	if (result.reasonCode === "WAFFO_RESTRICTED_CONTENT" && waffo?.action === "block") {
@@ -73,7 +77,7 @@ function publicTextModerationReason(result: TextDecision): PublicModerationReaso
 		)
 			return "sexualExploitation";
 		if (categories.has("face_swap_identity")) return "identityMisuse";
-		if (categories.has("adult_nsfw")) return "sexualContent";
+		if (categories.size === 1 && categories.has("adult_nsfw")) return "sexualContent";
 	}
 	return categoryForReasonCode(result.reasonCode);
 }

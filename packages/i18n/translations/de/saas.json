@@ -1179,9 +1179,14 @@
 				"activityTitle": "Generierung und Ergebnisnutzung",
 				"activityBasis": "Aktivität im Zeitraum, getrennt nach Registrierungsdatum. Dauer: Erstellung bis erfolgreicher Serverabschluss, nicht bis zur Bildanzeige. Ansichten und Download-Starts benötigen optionale Analyse; fehlende Daten beweisen keine fehlende Nutzung.",
 				"basis": "Zwei unabhängige 50/50-Browserzuweisungen mit Analyse-Einwilligung. Die erste sichtbare Anzeige im gespeicherten Verlauf startet ein 7-Tage-Fenster. Quelle und Gerät beziehen sich auf diese Anzeige. Nur eindeutig serverseitig verknüpfte Konten zählen für Checkout und bestätigte Produktivzahlungen; Verlängerungen, Tests und frühere Checkouts zählen nicht.",
-				"interpretation": "Einstiegsklicks betreffen die getestete Fläche; die Kontrollgruppe hat keinen zusätzlichen Ergebniskauf-Button. Vergleichen Sie auch Checkout-Klicks und bestätigte Zahlungen. Die abgeschlossene Rate nutzt nur volle 7-Tage-Fenster. Kleine Stichproben, Einwilligungslücken, Mehrdeutigkeit und Wechselwirkungen erlauben keinen Sieger allein nach CTR.",
+				"interpretation": "Bildaufträge und bestätigte Zahlungen zählen pro Gruppe einmal je zugeordnetem Konto. Vergleiche Zahlungen nach sieben vollen Tagen. Kleine Stichproben, die Einwilligungsquote und überlappende Experimente begrenzen die Aussagekraft.",
 				"pricing-default-v1": "Preisvorauswahl: jährlich oder monatlich (v1)",
-				"result-purchase-v1": "Nach einem angesehenen Kontoergebnis: Aktionen oder Kaufhinweis (v1)"
+				"result-purchase-v1": "Nach einem angesehenen Kontoergebnis: Aktionen oder Kaufhinweis (v1)",
+				"edit": "Anweisung bearbeiten",
+				"outfit": "Outfit-Porträt anbieten",
+				"imageSubmitters": "Konten mit Bildauftrag",
+				"imageCreators": "Konten mit erfolgreichem Bild",
+				"editor-outfit-v1": "Outfit-Porträt nach abgelehnter Anweisung (v1)"
 			},
 			"checkoutDiagnostics": {
 				"title": "Checkout-Diagnose",
@@ -2579,6 +2584,7 @@
 			"titles": {
 				"prompt": "Bitte überarbeite diese Anweisung",
 				"providerBlocked": "Generierung durch die Inhaltssicherheit gesperrt",
+				"differentRequest": "Diese Anfrage kann nicht ausgeführt werden",
 				"input": "Bitte wähle ein anderes Bild",
 				"output": "Dieses Ergebnis kann nicht angezeigt werden",
 				"unavailable": "Die Sicherheitsprüfung konnte nicht abgeschlossen werden",
@@ -2606,7 +2612,7 @@
 			"creditsLabel": "Credits",
 			"nextLabel": "Was du tun kannst",
 			"reasons": {
-				"sexualContent": "Die Sicherheitsprüfung hat sexuell explizite Inhalte erkannt.",
+				"sexualContent": "Die Sicherheitsprüfung hat sexuell explizite oder anzügliche Inhalte gemeldet.",
 				"minorSafety": "Die Sicherheitsprüfung hat mögliche sexuelle Inhalte mit Minderjährigen erkannt.",
 				"sexualExploitation": "Die Sicherheitsprüfung hat sexuelle Ausbeutung oder nicht einvernehmliche sexuelle Inhalte erkannt.",
 				"identityMisuse": "Die Sicherheitsprüfung hat Identitätsmanipulation erkannt, etwa den Austausch von Gesichtern.",
@@ -2632,6 +2638,7 @@
 				"output": "Ändere die Anweisung oder wähle ein anderes Referenzbild, bevor du eine neue Generierung startest. Die neuen Credit-Kosten werden vorher angezeigt.",
 				"unavailable": "Versuche es später erneut. Wenn das Problem bestehen bleibt, kontaktiere den Support.",
 				"guestOutput": "Kontaktiere den Support, wenn du Hilfe mit diesem Ergebnis benötigst. Dein Teststatus wird unten angezeigt.",
+				"differentRequest": "Beginne mit einer anderen Bildidee. Wenn du die Entscheidung für einen Fehler hältst, wende dich an den Support.",
 				"review": "Bearbeiten Sie die Anweisung und senden Sie sie erneut. Diese Anfrage wird nicht automatisch fortgesetzt. Wenden Sie sich an den Support, wenn Sie einen Fehler vermuten.",
 				"unsupportedLanguage": "Verwende eine unterstützte Sprache für eine richtlinienkonforme Anweisung oder kontaktiere den Support."
 			},
@@ -2641,6 +2648,9 @@
 			"reference": "Gib beim Kontakt mit dem Support diese Auftragsnummer an:",
 			"replaceImage": "Anderes Bild wählen",
 			"editInstruction": "Anweisung bearbeiten",
+			"newInstruction": "Neue Anweisung beginnen",
+			"tryOutfit": "Outfit-Porträt ausprobieren",
+			"outfitPrompt": "Erstelle ein Modeporträt einer erwachsenen Person in einer marineblauen Jacke über einem weißen T-Shirt, dunklen Jeans und Sneakern. Verwende einen neutralen Hintergrund und weiches Studiolicht.",
 			"reviewRequired": "Die Sicherheitsprüfung hat ein mögliches Problem mit den Inhaltsrichtlinien erkannt. Dies ist kein bestätigter Verstoß.",
 			"unsupportedLanguage": "Die aktuelle Sicherheitsprüfung unterstützt diese Prompt-Sprache nicht."
 		},

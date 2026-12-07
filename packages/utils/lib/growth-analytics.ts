@@ -3,7 +3,7 @@ import {
 	GENERATION_JOURNEY_OBSERVED,
 	generationJourneyObservationSchema,
 } from "@repo/config/generation-journey";
-import { GROWTH_EXPERIMENTS } from "@repo/config/growth-experiments";
+import { GROWTH_EXPERIMENT_IDS, GROWTH_EXPERIMENTS } from "@repo/config/growth-experiments";
 import {
 	HOMEPAGE_BIRTHDAY_VARIANTS,
 	HOMEPAGE_IDEA_KEYS,
@@ -175,8 +175,8 @@ export const growthAnalyticsPropertiesSchema = z
 		homepageVariant: z.enum(HOMEPAGE_BIRTHDAY_VARIANTS).optional(),
 		experiment: z
 			.object({
-				experimentId: z.enum(["pricing-default-v1", "result-purchase-v1"]),
-				variant: z.enum(["annual", "monthly", "control", "guide"]),
+				experimentId: z.enum(GROWTH_EXPERIMENT_IDS),
+				variant: z.enum(["annual", "monthly", "control", "guide", "edit", "outfit"]),
 			})
 			.strict()
 			.refine((value) =>

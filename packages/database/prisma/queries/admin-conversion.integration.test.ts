@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			INSERT INTO "user" VALUES ('customer');
 			CREATE TABLE rate_limit_bucket (id text PRIMARY KEY, action text, "subjectHash" text, "windowStart" timestamptz, "windowEnd" timestamptz, count bigint, "updatedAt" timestamptz, UNIQUE(action,"subjectHash","windowStart"));
 			CREATE INDEX ON rate_limit_bucket ("windowEnd");
-			CREATE TABLE generation_job (id text, "submittedByUserId" text, "createdAt" timestamptz, "terminalAt" timestamptz, status text, "failureCode" text);
+			CREATE TABLE generation_job (id text, "submittedByUserId" text, "createdAt" timestamptz, "terminalAt" timestamptz, status text, "failureCode" text, "productKey" text);
 			CREATE TABLE generation_job_asset ("jobId" text, "assetId" text, "assetChecksum" text, role text);
 			CREATE TABLE asset_moderation_result (id text, "assetId" text, "assetChecksum" text, status text, "createdAt" timestamptz);`);
 		await client.query(
@@ -164,7 +164,7 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			});
 			expect(observations.events).toHaveLength(2);
 			expect(observations.events[0]).toMatchObject({ source: "chatgpt.com", device: "mobile" });
-			await client.query(`INSERT INTO generation_job VALUES ('j','customer',now()-interval '1 hour',now(),'FAILED','NO_USABLE_OUTPUT');
+			await client.query(`INSERT INTO generation_job VALUES ('j','customer',now()-interval '1 hour',now(),'FAILED','NO_USABLE_OUTPUT','image-gpt-image-2');
 				INSERT INTO generation_job_asset VALUES ('j','asset','checksum','INPUT');
 				INSERT INTO asset_moderation_result VALUES ('reject','asset','checksum','REJECTED',now()-interval '30 minutes'), ('approve','asset','checksum','APPROVED',now()-interval '20 minutes');`);
 			const reviewed = await readConversionObservations(query, {

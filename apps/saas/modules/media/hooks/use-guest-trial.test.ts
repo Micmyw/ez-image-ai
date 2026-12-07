@@ -548,6 +548,16 @@ describe("useGuestTrial", () => {
 		});
 		expect(trial.canSubmit).toBe(true);
 		expect(trial.prompt).toBe("Keep the subject");
+		trial.setPrompt("A blue jacket and dark jeans");
+		trial = renderHook();
+		expect(trial.moderationError).toBeNull();
+		expect(trial.prompt).toBe("A blue jacket and dark jeans");
+		expect(api.submitGuestGeneration).toHaveBeenCalledTimes(1);
+		await trial.actions.submit("token-two");
+		const [first, second] = api.submitGuestGeneration.mock.calls;
+		expect(second![0].idempotencyKey).not.toBe(first![0].idempotencyKey);
+		expect(second![0].sourceAssetId).toBe(first![0].sourceAssetId);
+		expect(second![0].prompt).toBe("A blue jacket and dark jeans");
 	});
 });
 

@@ -38,6 +38,25 @@ beforeEach(() => {
 	mocks.record.mockReset().mockResolvedValue({ accepted: true });
 });
 describe("consented first-party ingestion", () => {
+	it("requires explicit consent for outfit experiment measurements and only stores the assigned arm", async () => {
+		const experiment = {
+			experimentId: "editor-outfit-v1",
+			variant: growthExperimentVariant("editor-outfit-v1", hash),
+		};
+		const body = {
+			...input,
+			path: "/create",
+			event: { name: "experiment_exposed", properties: { anonymousSessionHash: hash, experiment } },
+		};
+		expect(
+			await invoke(body, { cookie: `ezpic_analytics_session=${hash}`, "cf-ipcountry": "US" }),
+		).toEqual({ accepted: false });
+		expect(mocks.record).not.toHaveBeenCalled();
+		expect(await invoke(body)).toEqual({ accepted: true });
+		expect(mocks.record).toHaveBeenLastCalledWith(
+			expect.objectContaining({ diagnostics: experiment }),
+		);
+	});
 	it("stores only portrait-CTA dimensions and denies observations without analytics consent", async () => {
 		const portraitPack = { placement: "public-page", cta: "draw", stage: "clicked" };
 		const body = {

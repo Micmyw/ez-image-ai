@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { expect, type Page, test } from "@playwright/test";
+import { growthExperimentVariant } from "@repo/config/growth-experiments";
 
 const ONE_PIXEL_PNG =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -168,57 +169,123 @@ test("mobile submission offers manual retry after automatic recovery also fails"
 	expect(fixture.unexpectedMutations).toEqual([]);
 });
 
-test("a confirmed image rejection offers an independent portrait pack without submitting a job", async ({
+test("a confirmed reference rejection keeps the draft ready for a different photo", async ({
 	page,
 	baseURL,
-	context,
 }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
 	const fixture = await installGuestBoundaries(page, baseURL, []);
-	await context.addCookies([
-		{ name: "consent", value: "true", url: baseURL! },
-		{ name: "consent_version", value: "2", url: baseURL! },
-	]);
-	const observations: unknown[] = [];
-	await page.route("**/api/analytics/policy", (route) =>
-		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
-	);
-	await page.route("**/api/analytics/events", (route) => {
-		const body = route.request().postDataJSON();
-		if (body.event.name === "portrait_pack_observed")
-			observations.push(body.event.properties.portraitPack);
-		return route.fulfill({ json: { accepted: true } });
+	let declined = 0;
+	await page.route("**/api/media/guest-drafts/upload-completions", (route) => {
+		if (route.request().postDataJSON().sessionId === "fixture-session-1") {
+			declined++;
+			return route.fulfill({ json: { status: "FAILED", code: "GUEST_UPLOAD_CONTENT_REJECTED" } });
+		}
+		return route.fallback();
 	});
-	await page.route("**/api/media/guest-drafts/upload-completions", (route) =>
-		route.fulfill({ json: { status: "FAILED", code: "GUEST_UPLOAD_CONTENT_REJECTED" } }),
-	);
-	let accessReads = 0;
-	await page.route("**/api/rpc/portraitPacks/status", (route) => {
-		accessReads++;
-		return route.fulfill({ json: { json: { state: "guestTrial", remaining: 2, cards: null } } });
-	});
-	await openComposer(page);
+	await openComposer(page, "/");
 	await page.locator("#landing-source-image").setInputFiles(pngFile("reference.png"));
-	await page.locator("#landing-edit-prompt").fill("Edit this reference for the test.");
-	await page.locator('[data-test="landing-generate"]').click();
-	const invitation = page.getByRole("dialog", { name: "Want to open a portrait pack?" });
-	await expect(invitation).toBeVisible();
-	await expect
-		.poll(() => observations)
-		.toEqual([{ placement: "homepage", cta: "invitation", stage: "impression" }]);
-	expect(accessReads).toBe(0);
-	await invitation.getByRole("button", { name: "Try a pack" }).click();
-	await expect(page.locator('[data-test="portrait-pack-open"]')).toBeEnabled();
-	await expect
-		.poll(() => observations)
-		.toEqual(
-			expect.arrayContaining([
-				{ placement: "homepage", cta: "invitation", stage: "clicked" },
-				{ placement: "homepage", cta: "draw", stage: "impression" },
-			]),
-		);
-	expect(accessReads).toBe(1);
+	const prompt = page.locator("#landing-edit-prompt");
+	const generate = page.locator('[data-test="landing-generate"]');
+	await prompt.fill("Use soft window light.");
+	await generate.click();
+	await expect(generate).toHaveAttribute("type", "button");
+	await expect(generate).toHaveAccessibleName(/replace/i);
+	await expect(page.getByRole("dialog", { name: /portrait pack/i })).toHaveCount(0);
+	await prompt.fill("Use warm window light instead.");
+	await generate.evaluate((button) => (button as HTMLButtonElement).form!.requestSubmit());
+	expect(declined).toBe(1);
 	expect(fixture.submissions).toHaveLength(0);
+	const choosing = page.waitForEvent("filechooser");
+	await generate.click();
+	await (await choosing).setFiles(await coloredPng(page, "replacement.png"));
+	await expect(page.getByRole("img", { name: "Preview of replacement.png" })).toBeVisible();
+	await expect(prompt).toHaveValue("Use warm window light instead.");
+	await generate.click();
+	await expectInlineResult(page, fixture, "/");
+	expect(declined).toBe(1);
+	expect(fixture.intents).toHaveLength(2);
+	expect(fixture.unexpectedMutations).toEqual([]);
 });
+
+for (const reason of ["sexualContent", "minorSafety"] as const) {
+	test(`a confirmed ${reason} prompt rejection leads to an editable new request`, async ({
+		page,
+		context,
+		baseURL,
+	}) => {
+		const fixture = await installGuestBoundaries(page, baseURL, []);
+		const hash = Array.from(
+			{ length: 64 },
+			(_, i) => "sha256:" + i.toString(16).padStart(64, "0"),
+		).find((candidate) => growthExperimentVariant("editor-outfit-v1", candidate) === "outfit")!;
+		await context.addCookies([
+			{ name: "consent", value: "true", url: baseURL! },
+			{ name: "consent_version", value: "2", url: baseURL! },
+			{ name: "ezpic_analytics_session", value: hash, url: baseURL! },
+		]);
+		await page.route("**/api/analytics/policy", (route) =>
+			route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
+		);
+		const observations: string[] = [];
+		await page.route("**/api/analytics/events", (route) => {
+			const { event } = route.request().postDataJSON();
+			if (event.properties.experiment?.experimentId === "editor-outfit-v1")
+				observations.push(event.name);
+			return route.fulfill({ json: { accepted: true } });
+		});
+		let firstRequest: RequestBody | undefined;
+		await page.route("**/api/rpc/media/submitGuestGeneration", (route) => {
+			if (firstRequest) return route.fallback();
+			firstRequest = route.request().postDataJSON().json;
+			return route.fulfill({
+				status: 400,
+				json: {
+					json: {
+						defined: false,
+						code: "BAD_REQUEST",
+						status: 400,
+						message: "CONTENT_NOT_ALLOWED",
+						data: { code: "CONTENT_NOT_ALLOWED", moderationReason: reason },
+					},
+				},
+			});
+		});
+		await openComposer(page);
+		await page.locator("#landing-source-image").setInputFiles(pngFile("approved-reference.png"));
+		await page.locator("#landing-edit-prompt").fill("First studio edit.");
+		await page.locator('[data-test="landing-generate"]').click();
+		const notice = page.locator('[data-test="content-safety-notice"]');
+		const prompt = page.locator("#guest-edit-prompt");
+		await expect(notice).toBeVisible();
+		await expect(page.getByRole("dialog", { name: /portrait pack/i })).toHaveCount(0);
+		if (reason === "sexualContent") {
+			await notice.getByRole("button", { name: "Try an outfit portrait" }).click();
+			await expect(prompt).toHaveValue(/navy jacket/);
+			await expect.poll(() => observations).toContain("experiment_clicked");
+		} else {
+			await expect(notice.getByRole("button", { name: "Try an outfit portrait" })).toHaveCount(0);
+			await expect(notice.getByText("Portrait Packs")).toHaveCount(0);
+			await notice.getByRole("button", { name: "Start a new prompt" }).click();
+			await expect(prompt).toHaveValue("");
+			expect(observations).toEqual([]);
+		}
+		await expect(prompt).toBeFocused();
+		await expect(notice).toHaveCount(0);
+		expect(fixture.submissions).toHaveLength(0);
+		await prompt.fill("Create a portrait with a green jacket.");
+		await page.getByRole("button", { name: "Start my image edit" }).click();
+		await expect(page.locator("#guest-result-region img")).toBeVisible();
+		expect(fixture.submissions).toHaveLength(1);
+		expect(fixture.submissions[0]).toMatchObject({
+			sourceAssetId: firstRequest!.sourceAssetId,
+			productKey: firstRequest!.productKey,
+			prompt: "Create a portrait with a green jacket.",
+		});
+		expect(fixture.submissions[0]?.idempotencyKey).not.toBe(firstRequest!.idempotencyKey);
+		expect(fixture.unexpectedMutations).toEqual([]);
+	});
+}
 
 test("replacing a preparing guest photo switches preview immediately and serializes upload identities", async ({
 	page,

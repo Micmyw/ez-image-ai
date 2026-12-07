@@ -1179,9 +1179,14 @@
 				"activityTitle": "Generation and result activity",
 				"activityBasis": "Activity in this date range, split by registration before or during the range. Completion time is server creation to successful terminal state, not time to visible image. Views and download starts need optional analytics; missing observations are not proof of no use.",
 				"basis": "Each experiment assigns consented browsers 50/50. First visible exposure within retained history starts a 7-day attribution window. Source/device filters apply to exposure. Only server-linked, unambiguous accounts can contribute checkout and verified production payment outcomes; renewals, tests and pre-exposure checkouts are excluded.",
-				"interpretation": "Entry clicks measure the tested surface; control has no added result-guide button. Compare downstream checkout clicks and verified payments in both arms. Mature rates use only browsers with a full 7-day window. Small samples, consent gaps, ambiguous links and interaction between the two tests prevent declaring a winner from CTR alone.",
+				"interpretation": "Image jobs and verified purchases count once per linked account in each group. Compare payments after the full seven days. Small samples, consent coverage and overlapping experiments limit interpretation.",
 				"pricing-default-v1": "Pricing default: annual vs monthly (v1)",
-				"result-purchase-v1": "After a viewed account result: existing actions vs purchase guide (v1)"
+				"result-purchase-v1": "After a viewed account result: existing actions vs purchase guide (v1)",
+				"edit": "Edit the prompt",
+				"outfit": "Offer an outfit portrait",
+				"imageSubmitters": "Accounts submitting an image job",
+				"imageCreators": "Accounts with a successful image",
+				"editor-outfit-v1": "Outfit portrait after a declined prompt (v1)"
 			},
 			"checkoutDiagnostics": {
 				"title": "Checkout diagnostics",
@@ -2579,6 +2584,7 @@
 			"titles": {
 				"prompt": "Please revise this instruction",
 				"providerBlocked": "Generation blocked by content safety",
+				"differentRequest": "This request can’t be generated",
 				"input": "Please choose another image",
 				"output": "This result cannot be shown",
 				"unavailable": "We couldn't complete the safety check",
@@ -2606,7 +2612,7 @@
 			"creditsLabel": "Credits",
 			"nextLabel": "What you can do",
 			"reasons": {
-				"sexualContent": "The safety check flagged sexually explicit content.",
+				"sexualContent": "The safety check flagged sexually explicit content or suggestive material.",
 				"minorSafety": "The safety check flagged possible sexual content involving minors.",
 				"sexualExploitation": "The safety check flagged sexual exploitation or non-consensual sexual content.",
 				"identityMisuse": "The safety check flagged identity manipulation, such as face swapping.",
@@ -2632,6 +2638,7 @@
 				"output": "Edit the instruction or choose a different reference image before starting a new generation. The new quote will show its credit cost.",
 				"unavailable": "Try again later. If this keeps happening, contact support.",
 				"guestOutput": "Contact support if you need help with this result. Your trial status is shown below.",
+				"differentRequest": "Start a different image request, or contact support if you think the decision was a mistake.",
 				"review": "Edit the instruction and submit it again. This request will not continue automatically. Contact support if you believe this was a mistake.",
 				"unsupportedLanguage": "Use a supported language for a policy-compliant instruction, or contact support for help."
 			},
@@ -2641,6 +2648,9 @@
 			"reference": "Include this task reference when contacting support:",
 			"replaceImage": "Choose another image",
 			"editInstruction": "Edit instruction",
+			"newInstruction": "Start a new prompt",
+			"tryOutfit": "Try an outfit portrait",
+			"outfitPrompt": "Create a fashion portrait of an adult wearing a navy jacket over a white T-shirt, dark jeans and sneakers. Use a neutral background and soft studio lighting.",
 			"reviewRequired": "The safety check flagged a possible content-policy issue. This is not a confirmed content violation.",
 			"unsupportedLanguage": "The current safety check does not support this prompt language."
 		},

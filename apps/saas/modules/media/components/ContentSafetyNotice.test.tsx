@@ -1,12 +1,109 @@
 import { NextIntlClientProvider } from "next-intl";
+import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import german from "../../../../../packages/i18n/translations/de/saas.json";
 import english from "../../../../../packages/i18n/translations/en/saas.json";
 import { ContentSafetyNotice } from "./ContentSafetyNotice";
 
+const choices = vi.hoisted(() => ({
+	arm: "outfit",
+	consent: true,
+	click: vi.fn(),
+	buttons: new Map<string, () => void>(),
+}));
+vi.mock("@shared/hooks/use-growth-experiment", () => ({
+	useGrowthExperiment: () => ({
+		variant: choices.arm,
+		trackClick: choices.click,
+		exposureRef: () => {},
+	}),
+}));
+vi.mock("@shared/hooks/cookie-consent", () => ({
+	useCookieConsent: () => ({ userHasConsented: choices.consent, policyReady: true }),
+}));
+vi.mock("@repo/ui/components/button", () => ({
+	Button: ({
+		children,
+		type,
+		onClick,
+	}: {
+		children: string;
+		type: "button";
+		onClick: () => void;
+	}) => {
+		choices.buttons.set(children, onClick);
+		return <button type={type}>{children}</button>;
+	},
+}));
+vi.mock("../../portrait-packs/components/LazyPortraitPackInvitation", () => ({
+	LazyPortraitPackInvitation: ({ autoOpen }: { autoOpen: boolean }) => (
+		<span>{autoOpen ? "automatic pack" : "optional pack"}</span>
+	),
+}));
+beforeEach(() => {
+	choices.arm = "outfit";
+	choices.consent = true;
+	choices.buttons.clear();
+	choices.click.mockClear();
+});
+
 describe("prompt safety feedback", () => {
+	function notice(overrides: Partial<ComponentProps<typeof ContentSafetyNotice>> = {}) {
+		const onNewPrompt = vi.fn();
+		const onRevise = vi.fn();
+		const html = renderToStaticMarkup(
+			<NextIntlClientProvider locale="en" timeZone="UTC" messages={english}>
+				<ContentSafetyNotice
+					stage="prompt"
+					outcome="blocked"
+					reason="sexualContent"
+					billing="beforeGeneration"
+					onNewPrompt={onNewPrompt}
+					onRevise={onRevise}
+					offerPortraitPack
+					{...overrides}
+				/>
+			</NextIntlClientProvider>,
+		);
+		return { html, onNewPrompt, onRevise };
+	}
+	it("offers an editable independent outfit prompt only on explicit selection", () => {
+		const { html, onNewPrompt, onRevise } = notice();
+		expect(html).toContain("optional pack");
+		expect(html).not.toContain("automatic pack");
+		expect(onNewPrompt).not.toHaveBeenCalled();
+		choices.buttons.get("Try an outfit portrait")!();
+		expect(onNewPrompt).toHaveBeenCalledWith(english.media.safety.outfitPrompt);
+		expect(onRevise).toHaveBeenCalledOnce();
+		expect(choices.click).toHaveBeenCalledOnce();
+	});
+	it.each(["minorSafety", "sexualExploitation", "identityMisuse", "violence", "restrictedContent"])(
+		"offers a fresh blank instruction for %s",
+		(reason) => {
+			const { html, onNewPrompt } = notice({ reason });
+			expect(html).not.toMatch(/outfit portrait|optional pack|automatic pack/i);
+			expect(onNewPrompt).not.toHaveBeenCalled();
+			choices.buttons.get("Start a new prompt")!();
+			expect(onNewPrompt).toHaveBeenCalledWith("");
+			expect(choices.click).not.toHaveBeenCalled();
+		},
+	);
+	it("keeps the unmeasured choice usable and the experiment out of control, image refusals and technical errors", () => {
+		choices.arm = "edit";
+		expect(notice().html).not.toContain("Try an outfit portrait");
+		choices.arm = "outfit";
+		choices.consent = false;
+		const unmeasured = notice();
+		choices.buttons.get("Try an outfit portrait")!();
+		expect(unmeasured.onNewPrompt).toHaveBeenCalledWith(english.media.safety.outfitPrompt);
+		expect(choices.click).not.toHaveBeenCalled();
+		choices.consent = true;
+		expect(notice({ stage: "input" }).html).toContain("Choose another image");
+		expect(notice({ stage: "input" }).html).not.toContain("Try an outfit portrait");
+		expect(notice({ outcome: "unavailable" }).html).not.toMatch(/outfit portrait|optional pack/i);
+	});
 	it("explains pass-funded review without presenting zero credits as the purchase", () => {
 		const html = renderToStaticMarkup(
 			<NextIntlClientProvider locale="en" timeZone="UTC" messages={english}>

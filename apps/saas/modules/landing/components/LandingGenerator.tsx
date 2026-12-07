@@ -96,7 +96,6 @@ import {
 	useGenerationMode,
 	useGeneratorSignInDraft,
 } from "../../media/lib/generation-mode-context";
-import { LazyPortraitPackInvitation } from "../../portrait-packs/components/LazyPortraitPackInvitation";
 import {
 	fullGuestCapabilityQueryOptions,
 	guestCapabilityQueryOptions,
@@ -281,6 +280,8 @@ function LandingGeneratorWorkspace({
 	);
 	const [retainedFile, setFile] = useState<File | null>(null);
 	const file = referenceSuspended ? null : retainedFile;
+	const [rejectedReference, setRejectedReference] = useState<File | null>(null);
+	const mustReplaceReference = file !== null && file === rejectedReference;
 	const sourceFileRef = useRef<File | null>(startEmpty ? null : (initialFile ?? null));
 	const draftInteractionRevision = useRef(0);
 	const authDraftRestored = useRef(false);
@@ -305,11 +306,10 @@ function LandingGeneratorWorkspace({
 	const [effectDraftReady, setEffectDraftReady] = useState(false);
 	const [reselectReference, setReselectReference] = useState(false);
 	const effectDraftInitialized = useRef(false);
-	const [submitError, setSubmitError] = useState<
+	const [submissionIssue, setSubmitError] = useState<
 		| "turnstile"
 		| "upload"
 		| "rateLimit"
-		| "contentRejected"
 		| "reviewRequired"
 		| "safetyUnavailable"
 		| "reviewPending"
@@ -318,6 +318,7 @@ function LandingGeneratorWorkspace({
 		| "previousUploadPending"
 		| "browserCookie"
 	>();
+	const submitError = mustReplaceReference ? "contentRejected" : submissionIssue;
 	const [uploadPercentage, setUploadPercentage] = useState<number>();
 	const [operationStage, setStage] = useState<LandingGeneratorStage>("ready");
 	const [guestStatus, setGuestStatus] = useState<"checking" | "ready" | "failed">("checking");
@@ -780,6 +781,7 @@ function LandingGeneratorWorkspace({
 		file: retainedFile,
 		enabled: Boolean(
 			!referenceSuspended &&
+			!mustReplaceReference &&
 			capabilityUsable &&
 			capability?.enabled &&
 			(!regionRequiresAccount || paidTemplate),
@@ -900,7 +902,8 @@ function LandingGeneratorWorkspace({
 		requiresSource: requireReference,
 	});
 	const isBusy = disabledReason === "busy";
-	const needsReferenceUpload = disabledReason === "source" && requireReference;
+	const needsReferenceUpload =
+		mustReplaceReference || (disabledReason === "source" && requireReference);
 	const screenRatioUnavailable =
 		lockAspectRatio && Boolean(selectedSku) && !selectedSku?.aspectRatios.includes(aspectRatio);
 	const canSubmit =
@@ -1005,6 +1008,8 @@ function LandingGeneratorWorkspace({
 			uploadAttemptKey.current = createAttemptKey();
 			sourceFileRef.current = nextFile;
 			setFile(preparedFile);
+			setRejectedReference(null);
+			setStage((current) => (current === "failed" ? "ready" : current));
 			setReselectReference(false);
 			setFileError(undefined);
 			setSubmitError(undefined);
@@ -1053,6 +1058,8 @@ function LandingGeneratorWorkspace({
 		journeyAction.current = null;
 		uploadStartedAt.current = null;
 		setFile(null);
+		setRejectedReference(null);
+		setStage((current) => (current === "failed" ? "ready" : current));
 		setReselectReference(false);
 		setFileError(undefined);
 		setPreviewUrl((current) => {
@@ -1147,6 +1154,10 @@ function LandingGeneratorWorkspace({
 	) {
 		event.preventDefault();
 		if (effectSelectionUnavailable || submissionInFlight.current) return;
+		if (mustReplaceReference) {
+			inputRef.current?.click();
+			return;
+		}
 		const fingerprint = JSON.stringify([
 			selectedProductKey,
 			selectedSkuKey,
@@ -1357,7 +1368,7 @@ function LandingGeneratorWorkspace({
 			} else if (error instanceof Error && error.message === "GUEST_BROWSER_COOKIE_REQUIRED") {
 				setSubmitError("browserCookie");
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_CONTENT_REJECTED") {
-				setSubmitError("contentRejected");
+				setRejectedReference(file);
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_REVIEW_REQUIRED") {
 				setSubmitError("reviewRequired");
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_SAFETY_UNAVAILABLE") {
@@ -1392,21 +1403,23 @@ function LandingGeneratorWorkspace({
 		: undefined;
 	const retryingPreparedDraft =
 		stage === "failed" && (submitError === "reviewPending" || submitError === "reviewUnknown");
-	const actionLabel = needsReferenceUpload
-		? composer("addReference")
-		: stage === "checking"
-			? t("states.checking")
-			: canRetryCapability
-				? t("actions.retryAvailability")
-				: stage === "failed" && selectedProduct
-					? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
-					: ((!file && !requireReference) || regionRequiresAccount) && !paidTemplate
-						? studio("generation.signIn")
-						: paidTemplate
-							? composer("generate")
-							: !selectedGuestTrial
-								? t("actions.quality")
-								: t("actions.standard");
+	const actionLabel = mustReplaceReference
+		? t("replaceImage")
+		: needsReferenceUpload
+			? composer("addReference")
+			: stage === "checking"
+				? t("states.checking")
+				: canRetryCapability
+					? t("actions.retryAvailability")
+					: stage === "failed" && selectedProduct
+						? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
+						: ((!file && !requireReference) || regionRequiresAccount) && !paidTemplate
+							? studio("generation.signIn")
+							: paidTemplate
+								? composer("generate")
+								: !selectedGuestTrial
+									? t("actions.quality")
+									: t("actions.standard");
 	const stageLabel =
 		stage === "uploading"
 			? t("states.uploading", { percentage: uploadPercentage ?? 0 })
@@ -1763,20 +1776,21 @@ function LandingGeneratorWorkspace({
 							disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
 							loading={isBusy}
 							aria-describedby={
-								retryingPreparedDraft
+								retryingPreparedDraft || mustReplaceReference
 									? "landing-stage-status landing-submit-error"
 									: "landing-stage-status"
 							}
 							onClick={
-								canRetryCapability
-									? retryCapability
-									: needsReferenceUpload
-										? () => inputRef.current?.click()
+								needsReferenceUpload
+									? () => inputRef.current?.click()
+									: canRetryCapability
+										? retryCapability
 										: undefined
 							}
 						>
 							{actionLabel}
 							{selectedSku &&
+								!needsReferenceUpload &&
 								((!file && !requireReference) || !selectedGuestTrial) &&
 								!canRetryCapability && (
 									<span
@@ -1842,9 +1856,6 @@ function LandingGeneratorWorkspace({
 								)}
 							</AlertDescription>
 							<FeedbackButton supportEmail={config.supportEmail} variant="report" kind="bug" />
-							{submitError === "contentRejected" && workspace?.mode !== "video" && (
-								<LazyPortraitPackInvitation placement="homepage" />
-							)}
 						</Alert>
 					)}
 				</form>
@@ -2020,20 +2031,21 @@ function LandingGeneratorWorkspace({
 										disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
 										loading={isBusy}
 										aria-describedby={
-											retryingPreparedDraft
+											retryingPreparedDraft || mustReplaceReference
 												? "floating-stage-status floating-submit-error"
 												: "floating-stage-status"
 										}
 										onClick={
-											canRetryCapability
-												? retryCapability
-												: needsReferenceUpload
-													? () => inputRef.current?.click()
+											needsReferenceUpload
+												? () => inputRef.current?.click()
+												: canRetryCapability
+													? retryCapability
 													: undefined
 										}
 									>
 										{actionLabel}
 										{selectedSku &&
+											!needsReferenceUpload &&
 											((!file && !requireReference) || !selectedGuestTrial) &&
 											!canRetryCapability && (
 												<span
@@ -2055,7 +2067,11 @@ function LandingGeneratorWorkspace({
 										{statusLabel}
 									</span>
 									<span className="sm:ml-auto">
-										{file ? t("floating.imageReady") : t("floating.upload")}
+										{mustReplaceReference
+											? t("replaceImage")
+											: file
+												? t("floating.imageReady")
+												: t("floating.upload")}
 									</span>
 								</div>
 								{unavailableHelp}

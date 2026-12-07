@@ -75,6 +75,47 @@ function row(data = facts(), events = [event()], start = from) {
 	)!;
 }
 describe("experiment conversion evidence", () => {
+	it("counts linked outfit participants with a new image job, completed image and verified payment once each", () => {
+		const see = {
+			...event(),
+			diagnostics: {
+				experimentId: "editor-outfit-v1",
+				variant: growthExperimentVariant("editor-outfit-v1", hash),
+			},
+		};
+		const newJob = {
+			id: "first",
+			userId: "u",
+			productKey: "image-gpt-image-2",
+			status: "SUCCEEDED",
+			createdAt: date(3),
+			terminalAt: date(4),
+			failureCode: null,
+			inputRejected: false,
+		};
+		const read = (jobs: (typeof newJob)[]) =>
+			buildConversionExperiments(facts(), [see], from, to, {}, jobs)
+				.find((e) => e.experimentId === "editor-outfit-v1")!
+				.variants.find((r) => r.variant === see.diagnostics.variant);
+		expect(read([newJob, { ...newJob, id: "second" }])).toMatchObject({
+			exposed: 1,
+			imageSubmitters: 1,
+			imageCreators: 1,
+			checkouts: 1,
+			paid: 1,
+		});
+		expect(read([{ ...newJob, terminalAt: date(10) }])).toMatchObject({
+			imageSubmitters: 1,
+			imageCreators: 0,
+		});
+		expect(
+			read([
+				{ ...newJob, userId: "v" },
+				{ ...newJob, createdAt: date(1) },
+				{ ...newJob, productKey: "video-model" },
+			]),
+		).toMatchObject({ imageSubmitters: 0, imageCreators: 0 });
+	});
 	it("deduplicates repeated exposures/clicks and counts a verified exact checkout only once", () => {
 		expect(
 			row(facts(), [

@@ -1,6 +1,6 @@
 # Portrait Packs
 
-The editor offers the pack after a confirmed image prompt, input or result rejection. The offer opens a separate experience after the user accepts. The public `/portrait-packs` page is also available from AI Tools. Both enter the same server-authorized opening flow. The request carries only a UUID.
+After a confirmed rejection with the public reason `sexualContent`, the editor shows an optional Portrait Packs link. The invitation opens when the customer selects the link. A rejected guest upload on the homepage leads directly to choosing another reference. The public `/portrait-packs` page is also available from AI Tools. Both pack entry points use the same server-authorized opening flow. The request carries only a UUID.
 
 ## Access
 

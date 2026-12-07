@@ -61,6 +61,7 @@ function event(
 function job(id: string, status: string): ConversionJob {
 	return {
 		id,
+		productKey: "image-gpt-image-2",
 		userId: "customer",
 		createdAt: new Date(createdAt.getTime() + Number(id) * 1000),
 		terminalAt: new Date(createdAt.getTime() + Number(id) * 1000 + 500),

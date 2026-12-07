@@ -804,7 +804,6 @@ describe("LandingGenerator verification feedback", () => {
 	});
 
 	it.each([
-		["GUEST_UPLOAD_CONTENT_REJECTED", "contentRejected"],
 		["GUEST_UPLOAD_REVIEW_REQUIRED", "reviewRequired"],
 		["GUEST_UPLOAD_SAFETY_UNAVAILABLE", "safetyUnavailable"],
 		["GUEST_UPLOAD_COMPLETION_TIMEOUT", "reviewPending"],
@@ -824,6 +823,48 @@ describe("LandingGenerator verification feedback", () => {
 		expect(visibleText(renderWorkspace())).toContain(
 			key === "reviewPending" ? "actions.retrySubmission" : "actions.retry",
 		);
+	});
+	it("requires a different reference after a confirmed rejection, including form submits after editing the prompt", async () => {
+		let tree = await readyWorkspace();
+		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
+		const submit = () =>
+			callback<(event: { preventDefault: () => void }) => void>(
+				renderWorkspace(),
+				"form",
+				"onSubmit",
+			)({ preventDefault: vi.fn() });
+		harness.upload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_CONTENT_REJECTED"));
+		submit();
+		await vi.waitFor(() =>
+			expect(visibleText(renderWorkspace())).toContain("errors.contentRejected"),
+		);
+		callback<(e: { target: { value: string } }) => void>(
+			renderWorkspace(),
+			Textarea,
+			"onChange",
+		)({ target: { value: "Keep the new studio background" } });
+		tree = renderWorkspace();
+		expect(visibleText(tree)).toContain("replaceImage");
+		expect(visibleText(tree)).not.toContain("actions.retry");
+		submit();
+		expect(harness.upload).toHaveBeenCalledTimes(1);
+		expect(harness.prepareInline).not.toHaveBeenCalled();
+		const replacement = new File(["different image"], "replacement.png", { type: "image/png" });
+		callback<(e: { target: { files: File[]; value: string } }) => void>(
+			tree,
+			"input",
+			"onChange",
+		)({ target: { files: [replacement], value: "" } });
+		await vi.waitFor(() => expect(findElement(renderWorkspace(), Turnstile)).toBeDefined());
+		expect(visibleText(renderWorkspace())).not.toContain("errors.contentRejected");
+		callback<(token: string) => void>(renderWorkspace(), Turnstile, "onToken")("token-two");
+		harness.upload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT"));
+		submit();
+		await vi.waitFor(() => expect(harness.upload).toHaveBeenCalledTimes(2));
+		expect(harness.upload.mock.calls[1]![0]).toMatchObject({
+			file: replacement,
+			prompt: "Keep the new studio background",
+		});
 	});
 	it("retains the acknowledged upload checkpoint for the next explicit retry", async () => {
 		let tree = await readyWorkspace();

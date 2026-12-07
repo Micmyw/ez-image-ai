@@ -1,3 +1,4 @@
+import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
 import {
 	EXPERIMENT_CONVERSION_WINDOW_MS,
 	GROWTH_EXPERIMENTS,
@@ -6,7 +7,7 @@ import {
 } from "@repo/config/growth-experiments";
 
 import type { AdminAnalyticsFacts } from "./admin-analytics";
-import type { ConversionEvent } from "./conversion-funnel";
+import type { ConversionEvent, ConversionJob } from "./conversion-funnel";
 
 function groupBy<T, K>(items: readonly T[], key: (item: T) => K) {
 	const groups = new Map<K, T[]>();
@@ -26,6 +27,7 @@ export function buildConversionExperiments(
 	from: Date,
 	to: Date,
 	filter: { source?: string; device?: string },
+	jobs: readonly ConversionJob[] = [],
 ) {
 	const customers = new Set(
 		facts.users
@@ -41,6 +43,10 @@ export function buildConversionExperiments(
 	const eventsByBrowser = groupBy(events, (e) => e.sessionHash);
 	const checkoutsByUser = groupBy(facts.checkouts, (c) => c.userId);
 	const paymentsByCheckout = groupBy(facts.payments, (p) => p.checkoutIntentId);
+	const imageJobsByUser = groupBy(
+		jobs.filter((job) => Object.hasOwn(IMAGE_SKU_KEYS_BY_PRODUCT, job.productKey)),
+		(job) => job.userId,
+	);
 	const accounts = new Map<string, Set<string>>();
 	for (const e of events)
 		if (e.userId) {
@@ -77,6 +83,8 @@ export function buildConversionExperiments(
 					exposed: 0,
 					clicked: 0,
 					purchaseClicked: 0,
+					imageSubmitters: 0,
+					imageCreators: 0,
 					linked: 0,
 					ambiguous: 0,
 					checkouts: 0,
@@ -118,6 +126,16 @@ export function buildConversionExperiments(
 					// A server-resolved account observation must exist within this conversion window.
 					if (!userId || !browserEvents.some((e) => e.userId === userId)) continue;
 					row.linked++;
+					const imageJobs = (imageJobsByUser.get(userId) ?? []).filter((job) =>
+						after(job.createdAt),
+					);
+					if (imageJobs.length) row.imageSubmitters++;
+					if (
+						imageJobs.some(
+							(job) => job.status === "SUCCEEDED" && job.terminalAt && after(job.terminalAt),
+						)
+					)
+						row.imageCreators++;
 					const checkouts = (checkoutsByUser.get(userId) ?? []).filter((c) => after(c.createdAt));
 					if (checkouts.length) row.checkouts++;
 					const paid = checkouts.some((checkout) =>

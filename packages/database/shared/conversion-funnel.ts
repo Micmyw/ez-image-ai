@@ -27,6 +27,7 @@ export interface ConversionEvent extends GrowthEventInput {
 export interface ConversionJob {
 	id: string;
 	userId: string;
+	productKey: string;
 	createdAt: Date;
 	terminalAt: Date | null;
 	status: string;
@@ -52,7 +53,7 @@ export function registrationSource(value: unknown): string {
 
 export const CONVERSION_SQL = {
 	events: `SELECT * FROM growth_event WHERE "createdAt" >= $1 AND "createdAt" < $2 ORDER BY "createdAt", id LIMIT 20001`,
-	jobs: `SELECT j.id, j."submittedByUserId" AS "userId", j."createdAt", j."terminalAt", j.status::text, j."failureCode",
+	jobs: `SELECT j.id, j."submittedByUserId" AS "userId", j."productKey", j."createdAt", j."terminalAt", j.status::text, j."failureCode",
 		EXISTS (SELECT 1 FROM generation_job_asset b JOIN LATERAL
 			(SELECT m.status FROM asset_moderation_result m WHERE m."assetId" = b."assetId"
 				AND (b."assetChecksum" IS NULL OR m."assetChecksum" = b."assetChecksum")
@@ -320,7 +321,14 @@ export function buildConversionFunnel(
 		homepageIdeas: buildHomepageIdeaReport(productEvents),
 		portraitPacks: buildPortraitPackReport(productEvents),
 		generationJourney: buildGenerationJourney(productEvents, observations.events),
-		experiments: buildConversionExperiments(facts, observations.events, from, to, input),
+		experiments: buildConversionExperiments(
+			facts,
+			observations.events,
+			from,
+			to,
+			input,
+			observations.jobs,
+		),
 		activity: buildConversionActivity(facts, events, observations.jobs, from, to, input),
 		aggregateTraffic: observations.aggregateTraffic ?? {
 			since: aggregateTrafficSince(input).toISOString(),

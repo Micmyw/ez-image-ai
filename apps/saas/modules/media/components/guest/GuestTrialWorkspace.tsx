@@ -112,7 +112,9 @@ export function GuestTrialWorkspace({
 
 	const error = trial.errorKey ? t(`errors.${trial.errorKey}`) : null;
 	const submissionError = trial.errorKey === "submit" || trial.errorKey === "turnstile";
-	const showForm = trial.canSubmit && (!autoSubmit || submissionError);
+	const showForm =
+		trial.canSubmit &&
+		(!autoSubmit || submissionError || (trial.submitErrorNonce > 0 && !trial.isSubmitting));
 	const challenge = GUEST_TURNSTILE_SITE_KEY ? (
 		<Turnstile
 			siteKey={GUEST_TURNSTILE_SITE_KEY}
@@ -284,6 +286,7 @@ export function GuestTrialWorkspace({
 									reason={trial.moderationError.reason}
 									billing="beforeGeneration"
 									offerPortraitPack={active}
+									onNewPrompt={active && !effectReturnPath ? trial.setPrompt : undefined}
 									onRevise={() => document.getElementById("guest-edit-prompt")?.focus()}
 								/>
 							) : terminalFailure && trial.view.safety ? (

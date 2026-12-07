@@ -66,7 +66,8 @@ export const ingestGrowthEvent = publicProcedure
 		if (
 			!resolveAnalyticsPolicy(context.headers).analyticsAllowed ||
 			!hasGrowthAnalyticsConsent(cookie) ||
-			(input.event.name === PORTRAIT_PACK_OBSERVED &&
+			((input.event.name === PORTRAIT_PACK_OBSERVED ||
+				input.event.properties.experiment?.experimentId === "editor-outfit-v1") &&
 				analyticsCookieValue(cookie, "consent") !== "true") ||
 			!sessionHash
 		)

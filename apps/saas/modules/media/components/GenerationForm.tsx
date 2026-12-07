@@ -1488,6 +1488,11 @@ export function GenerationForm({
 					billing="beforeGeneration"
 					offerPortraitPack={active}
 					fundingSource={fundingSource}
+					onNewPrompt={
+						active && !effectEditor && !toolPrompt && error.message === "CONTENT_NOT_ALLOWED"
+							? updatePrompt
+							: undefined
+					}
 					onRevise={() => document.getElementById("generation-prompt")?.focus()}
 				/>
 			) : error ? (

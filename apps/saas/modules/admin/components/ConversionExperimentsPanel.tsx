@@ -6,6 +6,8 @@ import { useTranslations } from "next-intl";
 const experimentColumns = [
 	"exposed",
 	"clicked",
+	"imageSubmitters",
+	"imageCreators",
 	"purchaseClicked",
 	"linked",
 	"ambiguous",

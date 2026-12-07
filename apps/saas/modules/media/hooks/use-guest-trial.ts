@@ -378,7 +378,14 @@ export function useGuestTrial({
 		trialAllowance,
 		draft,
 		prompt,
-		setPrompt,
+		setPrompt: (nextPrompt: string) => {
+			if (submissionLocked || nextPrompt === prompt) return;
+			setPrompt(nextPrompt);
+			if (moderationError) {
+				setModerationError(null);
+				setErrorKey(undefined);
+			}
+		},
 		canSubmit: Boolean(
 			draft &&
 			capabilityVersion &&

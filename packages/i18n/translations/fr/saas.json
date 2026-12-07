@@ -1179,9 +1179,14 @@
 				"activityTitle": "Génération et consultation des résultats",
 				"activityBasis": "Activité sur la période, répartie par date d’inscription. Durée : création jusqu’au succès confirmé côté serveur, pas jusqu’à l’affichage. Les vues et téléchargements nécessitent l’analyse facultative ; une absence de données ne prouve pas une absence d’usage.",
 				"basis": "Chaque test répartit les navigateurs consentants à 50/50. La première exposition visible dans l’historique conservé ouvre une fenêtre de 7 jours. Source et appareil se rapportent à l’exposition. Seuls les comptes liés sans ambiguïté comptent pour les commandes et paiements réels vérifiés ; renouvellements, tests et commandes antérieures sont exclus.",
-				"interpretation": "Les clics d’entrée mesurent la surface testée ; le contrôle n’a pas le nouveau bouton après résultat. Comparez aussi les clics de paiement et paiements vérifiés. Le taux mature utilise des fenêtres complètes de 7 jours. Petits échantillons, lacunes de consentement, ambiguïtés et interactions empêchent de choisir un gagnant sur le seul CTR.",
+				"interpretation": "Chaque groupe compte une seule fois chaque compte associé qui demande une image, en obtient une ou paie. Comparez les paiements après sept jours complets. Les petits échantillons, le consentement et les expériences simultanées limitent l’interprétation.",
 				"pricing-default-v1": "Tarif par défaut : annuel ou mensuel (v1)",
-				"result-purchase-v1": "Après consultation d’un résultat de compte : actions actuelles ou guide d’achat (v1)"
+				"result-purchase-v1": "Après consultation d’un résultat de compte : actions actuelles ou guide d’achat (v1)",
+				"edit": "Modifier la consigne",
+				"outfit": "Proposer un portrait de mode",
+				"imageSubmitters": "Comptes ayant demandé une image",
+				"imageCreators": "Comptes ayant obtenu une image",
+				"editor-outfit-v1": "Portrait de mode après le refus d’une consigne (v1)"
 			},
 			"checkoutDiagnostics": {
 				"title": "Diagnostic du paiement",
@@ -2579,6 +2584,7 @@
 			"titles": {
 				"prompt": "Veuillez modifier cette instruction",
 				"providerBlocked": "Génération bloquée pour sécurité du contenu",
+				"differentRequest": "Cette demande ne peut pas aboutir",
 				"input": "Veuillez choisir une autre image",
 				"output": "Ce résultat ne peut pas être affiché",
 				"unavailable": "La vérification de sécurité n’a pas pu être effectuée",
@@ -2606,7 +2612,7 @@
 			"creditsLabel": "Crédits",
 			"nextLabel": "Que pouvez-vous faire ?",
 			"reasons": {
-				"sexualContent": "La vérification de sécurité a signalé du contenu sexuellement explicite.",
+				"sexualContent": "La vérification de sécurité a signalé du contenu sexuellement explicite ou suggestif.",
 				"minorSafety": "La vérification de sécurité a signalé un possible contenu sexuel impliquant des mineurs.",
 				"sexualExploitation": "La vérification de sécurité a signalé de l’exploitation sexuelle ou du contenu sexuel non consenti.",
 				"identityMisuse": "La vérification de sécurité a signalé une manipulation d’identité, par exemple un échange de visages.",
@@ -2632,6 +2638,7 @@
 				"output": "Modifiez l’instruction ou choisissez une autre image de référence avant de lancer une nouvelle génération. Le nouveau devis indiquera son coût en crédits.",
 				"unavailable": "Réessayez plus tard. Si le problème persiste, contactez l’assistance.",
 				"guestOutput": "Contactez l’assistance si vous avez besoin d’aide concernant ce résultat. Le statut de votre essai est indiqué ci-dessous.",
+				"differentRequest": "Partez d’une autre idée d’image. Si vous pensez qu’il s’agit d’une erreur, contactez l’assistance.",
 				"review": "Modifiez l’instruction et soumettez-la à nouveau. Cette demande ne reprendra pas automatiquement. Contactez l’assistance si vous pensez qu’il s’agit d’une erreur.",
 				"unsupportedLanguage": "Utilisez une langue prise en charge pour une instruction conforme à la politique ou contactez l’assistance."
 			},
@@ -2641,6 +2648,9 @@
 			"reference": "Indiquez cette référence de tâche lorsque vous contactez l’assistance :",
 			"replaceImage": "Choisir une autre image",
 			"editInstruction": "Modifier l’instruction",
+			"newInstruction": "Commencer une nouvelle consigne",
+			"tryOutfit": "Essayer un portrait de mode",
+			"outfitPrompt": "Créez un portrait de mode d’une personne adulte portant une veste bleu marine sur un t-shirt blanc, un jean foncé et des baskets. Utilisez un fond neutre et une lumière de studio douce.",
 			"reviewRequired": "Le contrôle de sécurité a signalé un problème potentiel avec la politique de contenu. Il ne s’agit pas d’une violation confirmée.",
 			"unsupportedLanguage": "La vérification de sécurité actuelle ne prend pas en charge cette langue de prompt."
 		},

@@ -1,4 +1,5 @@
 import { generationJourneyReportSchema } from "@repo/config/generation-journey";
+import { GROWTH_EXPERIMENT_IDS } from "@repo/config/growth-experiments";
 import {
 	HOMEPAGE_BIRTHDAY_VARIANTS,
 	HOMEPAGE_IDEA_KEYS,
@@ -60,7 +61,7 @@ export const conversionOutputSchema = z.object({
 		.default([]),
 	experiments: z.array(
 		z.object({
-			experimentId: z.enum(["pricing-default-v1", "result-purchase-v1"]),
+			experimentId: z.enum(GROWTH_EXPERIMENT_IDS),
 			windowDays: count,
 			variants: z.array(
 				z.object({
@@ -68,6 +69,8 @@ export const conversionOutputSchema = z.object({
 					exposed: count,
 					clicked: count,
 					purchaseClicked: count,
+					imageSubmitters: count,
+					imageCreators: count,
 					linked: count,
 					ambiguous: count,
 					checkouts: count,

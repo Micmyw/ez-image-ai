@@ -29,6 +29,14 @@ are outside the result experiment. Downloads, editing and print actions remain a
 
 ## Measurement
 
+### Outfit portrait trial, December 7
+
+The ordinary image editor and guest trial use `editor-outfit-v1` for a confirmed, pre-generation text rejection classified solely as adult sexual content. Both groups can edit their instruction. The outfit group can also choose a new, editable clothing portrait prompt. This choice replaces the prompt only on click. The customer presses Generate to submit it for the usual checks. Visitors outside analytics consent can choose the portrait without being measured. Consenting browsers enter the existing 50/50 experiment. Each arm records an exposure when its editing actions become visible. Experiment diagnostics contain only the experiment ID and assigned arm.
+
+At the December 7 baseline, seven of 124 identities with a sex-related text rejection in 14 days later submitted a successful image job. Only one of the seven matched the clothing terms checked. Nineteen rejected requests from 11 identities carried only the ordinary sexual labels. These are counts of recorded actions and automated categories. They support a small editor trial. Separate search demand for a dedicated outfit tool still needs evidence.
+
+In Admin Analytics → Conversion, compare exposed browsers, selection, linked accounts submitting image jobs, linked accounts successfully generating an image, checkouts and verified payers. Both job creation and success must fall after exposure and inside the same seven-day window. Accounts can edit the suggested prompt, so a later image measures subsequent use. Check delivery at the next 48-hour review. Evaluate mature groups after seven days. Look for repeat use by independent customers, actual payment and matching search queries before investing in a dedicated tool page.
+
 The existing first-party event endpoint validates the experiment/variant pair against the browser
 cookie. It resolves identity, internal/admin status and timestamps on the server, enforces consent,
 and stores only allowlisted diagnostics in the existing `growth_event` JSON. No schema migration is needed.
