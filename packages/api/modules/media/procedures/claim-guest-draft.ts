@@ -4,6 +4,7 @@ import { db } from "@repo/database/client";
 import { guestMediaProcedure } from "../guest-procedure";
 import { withDraftClaimRecovery } from "../lib/draft-claim-recovery";
 import { getCurrentExecutableEzPicProducts } from "../lib/executable-route-graph";
+import { withGuestDraftClaimTiming } from "../lib/guest-draft-claim-timing";
 
 export const claimGuestDraft = guestMediaProcedure
 	.route({
@@ -21,13 +22,16 @@ export const claimGuestDraft = guestMediaProcedure
 			);
 			if (allowedProductKeys.length === 0) throw new Error("DRAFT_SERVICE_UNAVAILABLE");
 			markStage("ownership");
-			return await claimGuestGenerationDraftTransaction(
-				{
-					claimTokenHash,
-					userId: context.user.id,
-					allowedProductKeys,
-				},
-				db,
+			return withGuestDraftClaimTiming((mark) =>
+				claimGuestGenerationDraftTransaction(
+					{
+						claimTokenHash,
+						userId: context.user.id,
+						allowedProductKeys,
+					},
+					db,
+					mark,
+				),
 			);
 		}),
 	);

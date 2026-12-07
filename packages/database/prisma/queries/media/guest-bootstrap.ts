@@ -380,8 +380,10 @@ export async function hasDurableGuestBootstrapProof(
 export async function bindGuestBootstrapToExistingOwner(
 	input: { claimHash: string; ownerId: string; now: Date },
 	tx: Prisma.TransactionClient,
+	onLockAcquired?: () => void,
 ): Promise<void> {
 	await lockGuestBootstrapClaim(input.claimHash, tx);
+	onLockAcquired?.();
 	const owner = await tx.user.findUnique({
 		where: { id: input.ownerId },
 		select: { isAnonymous: true },
