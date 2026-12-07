@@ -159,6 +159,7 @@ vi.mock("../lib/guest-draft-client", async (importOriginal) => ({
 import { ImageOutputSettings } from "@media/components/ImageOutputSettings";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import { readPaidTemplatePurchase } from "@payments/lib/paid-template-purchase";
+import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
 import { Turnstile } from "@repo/ui/components/turnstile";
 
@@ -399,6 +400,48 @@ describe("LandingGenerator verification feedback", () => {
 			);
 		},
 	);
+
+	it("shows the workspace opening stage and distinguishes a retryable claim from image review", async () => {
+		const tree = await readyWorkspace();
+		callback<(token: string) => void>(tree, Turnstile, "onToken")("guest-token");
+		harness.upload.mockResolvedValueOnce({
+			accessHint: "guest-trial",
+			action: "/draft/continue",
+			claimToken: "c".repeat(43),
+		});
+		let rejectClaim: (error: Error) => void = () => {};
+		harness.prepareInline.mockImplementationOnce(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					rejectClaim = reject;
+				}),
+		);
+		callback<(event: { preventDefault: () => void }) => void>(
+			renderWorkspace(),
+			"form",
+			"onSubmit",
+		)({ preventDefault() {} });
+		await vi.waitFor(() => expect(harness.prepareInline).toHaveBeenCalledOnce());
+		const pending = renderWorkspace();
+		expect(visibleText(pending)).toContain("states.claiming");
+		expect(
+			findElement(pending, Button, (props) => props["data-test"] === "landing-generate")?.props,
+		).toMatchObject({ disabled: true, loading: true });
+
+		rejectClaim(new Error("DRAFT_RETRY_REQUIRED"));
+		await vi.waitFor(() => {
+			const retry = renderWorkspace();
+			const trigger = findElement(
+				retry,
+				Button,
+				(props) => props["data-test"] === "landing-generate",
+			);
+			expect(visibleText(trigger)).toContain("actions.retrySubmission");
+			expect(visibleText(retry)).toContain("errors.claimPending");
+			expect(trigger?.props["aria-describedby"]).toContain("landing-submit-error");
+			expect(trigger?.props.disabled).toBe(false);
+		});
+	});
 
 	it("prepares an empty-prompt reference before Generate and shares it with the changed prompt", async () => {
 		vi.stubGlobal("document", {});
@@ -1096,11 +1139,12 @@ function renderWorkspace(withSource = true): ReactElement {
 function findElement(
 	node: ReactNode,
 	type: unknown,
+	match: (props: Record<string, unknown>) => boolean = () => true,
 ): ReactElement<Record<string, unknown>> | undefined {
 	if (!isValidElement<Record<string, unknown>>(node)) return undefined;
-	if (node.type === type) return node;
+	if (node.type === type && match(node.props)) return node;
 	return React.Children.toArray(node.props.children as ReactNode)
-		.map((child) => findElement(child, type))
+		.map((child) => findElement(child, type, match))
 		.find(Boolean);
 }
 

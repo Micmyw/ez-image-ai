@@ -169,6 +169,78 @@ test("mobile submission offers manual retry after automatic recovery also fails"
 	expect(fixture.unexpectedMutations).toEqual([]);
 });
 
+for (const width of [390, 1280]) {
+	test(`a guest can reopen the same saved draft after a claim interruption at ${width}px`, async ({
+		page,
+		baseURL,
+	}) => {
+		await page.setViewportSize({ width, height: 844 });
+		const fixture = await installGuestBoundaries(page, baseURL, []);
+		const resolveFirstClaim = deferred();
+		let claims = 0;
+		let signIns = 0;
+		const postedClaims: string[] = [];
+		await page.route("**/api/auth/sign-in/anonymous", (route) => {
+			signIns++;
+			return route.fallback();
+		});
+		await page.route("**/draft/continue", async (route) => {
+			if (route.request().method() === "POST") {
+				const claim = new URLSearchParams(route.request().postData() ?? "").get("claimToken");
+				postedClaims.push(claim ?? "");
+				if (postedClaims.length === 2) {
+					return route.fulfill({ json: { status: "SESSION_READY" } });
+				}
+				return route.fallback();
+			}
+			if (route.request().method() !== "GET") return route.fallback();
+			claims++;
+			if (claims === 1) await resolveFirstClaim.promise;
+			if (claims <= 2) {
+				return route.fulfill({ status: 503, json: { code: "DRAFT_RETRY_REQUIRED" } });
+			}
+			return route.fallback();
+		});
+
+		try {
+			await openComposer(page, "/");
+			await page.locator("#landing-source-image").setInputFiles(pngFile("saved-reference.png"));
+			const prompt = page.locator("#landing-edit-prompt");
+			await prompt.fill("Keep the mug and add soft daylight.");
+			const action = page.locator('[data-test="landing-generate"]');
+			await action.click();
+
+			const status = page.locator('[data-test="landing-stage"]');
+			await expect(status).toHaveAttribute("data-stage", "claiming");
+			await expect(status).toContainText(/photo ready.*opening your private workspace/i);
+			await expect(action).toBeDisabled();
+			await expect.poll(() => claims).toBe(1);
+			expect(fixture.completions).toHaveLength(1);
+			expect(fixture.submissions).toHaveLength(0);
+
+			resolveFirstClaim.resolve();
+			const retry = page.getByRole("button", { name: "Retry submission", exact: true });
+			await expect(retry).toBeEnabled();
+			await expect(retry).toHaveAccessibleDescription(/draft are saved.*without uploading again/i);
+			await expect(prompt).toHaveValue("Keep the mug and add soft daylight.");
+			expect(claims).toBe(2);
+			expect(fixture.submissions).toHaveLength(0);
+
+			await retry.click();
+			await expectInlineResult(page, fixture, "/");
+			expect(postedClaims).toEqual([CLAIM_TOKEN, CLAIM_TOKEN]);
+			expect(claims).toBe(3);
+			expect(signIns).toBe(1);
+			expect(fixture.intents).toHaveLength(1);
+			expect(fixture.uploads).toHaveLength(1);
+			expect(fixture.completions).toHaveLength(1);
+			expect(fixture.unexpectedMutations).toEqual([]);
+		} finally {
+			resolveFirstClaim.resolve();
+		}
+	});
+}
+
 test("a confirmed reference rejection keeps the draft ready for a different photo", async ({
 	page,
 	baseURL,

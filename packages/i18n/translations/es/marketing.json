@@ -390,6 +390,7 @@
 				"unavailable": "La cola de invitados no acepta nuevas ediciones en este momento.",
 				"uploading": "Subiendo la imagen de origen privada: {percentage, number}%",
 				"verifying": "Verificando tu imagen de origen privada…",
+				"claiming": "Foto lista. Abriendo tu espacio privado…",
 				"handoff": "Abriendo tu borrador privado…",
 				"failed": "Este intento se detuvo antes de la transferencia. Tu imagen, prompt y selección de modelo siguen aquí."
 			},
@@ -419,6 +420,7 @@
 				"reviewPending": "Tu imagen aún se está revisando. Elige «Reintentar envío» para continuar con la misma imagen.",
 				"referenceExpired": "Esta carga ya no se puede reutilizar. Elige la imagen de nuevo para iniciar otra carga.",
 				"reviewUnknown": "No pudimos confirmar el envío. Comprueba la conexión y elige «Reintentar envío». No hace falta volver a subir la imagen.",
+				"claimPending": "Tu foto y tu borrador están guardados. La generación aún no ha empezado. Elige «Reintentar envío» para continuar sin volver a subir la foto.",
 				"previousUploadPending": "Dos cargas anteriores siguen sin confirmarse. Espera un momento y reintenta; tu foto seleccionada se conserva.",
 				"browserCookie": "No pudimos recuperar la sesión de carga de este navegador. Vuelve a comprobar la disponibilidad y continúa con la misma foto."
 			},

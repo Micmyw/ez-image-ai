@@ -390,6 +390,7 @@
 				"unavailable": "The guest queue is not accepting new edits right now.",
 				"uploading": "Uploading private source image: {percentage, number}%",
 				"verifying": "Verifying your private source image…",
+				"claiming": "Photo ready. Opening your private workspace…",
 				"handoff": "Opening your private workspace…",
 				"failed": "This attempt stopped before handoff. Your image, prompt, and model selection are still here."
 			},
@@ -419,6 +420,7 @@
 				"reviewPending": "Your image is still being checked. Choose Retry submission to continue with the same image.",
 				"referenceExpired": "This upload can no longer be reused. Choose the image again to start a new upload.",
 				"reviewUnknown": "We couldn’t confirm the submission. Check your connection, then choose Retry submission. No need to upload the image again.",
+				"claimPending": "Your photo and draft are saved. Generation hasn’t started. Choose Retry submission to continue without uploading again.",
 				"previousUploadPending": "Two earlier uploads are still unconfirmed. Wait a moment and retry; your selected photo is kept.",
 				"browserCookie": "We could not restore this browser’s upload session. Retry availability, then continue with the same photo."
 			},

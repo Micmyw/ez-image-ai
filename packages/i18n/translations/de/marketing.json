@@ -390,6 +390,7 @@
 				"unavailable": "Die Gastwarteschlange nimmt derzeit keine neuen Bearbeitungen an.",
 				"uploading": "Privates Quellbild wird hochgeladen: {percentage, number}%",
 				"verifying": "Privates Quellbild wird überprüft…",
+				"claiming": "Foto bereit. Dein privater Arbeitsbereich wird geöffnet …",
 				"handoff": "Privater Entwurf wird geöffnet…",
 				"failed": "Dieser Versuch endete vor der Übergabe. Bild, Prompt und Modellauswahl bleiben erhalten."
 			},
@@ -419,6 +420,7 @@
 				"reviewPending": "Dein Bild wird noch geprüft. Wähle „Einreichung wiederholen“, um mit demselben Bild fortzufahren.",
 				"referenceExpired": "Dieser Upload kann nicht mehr verwendet werden. Wähle das Bild erneut für einen neuen Upload.",
 				"reviewUnknown": "Die Einreichung konnte nicht bestätigt werden. Prüfe deine Verbindung und wähle dann „Einreichung wiederholen“. Du musst das Bild nicht erneut hochladen.",
+				"claimPending": "Dein Foto und Entwurf sind gespeichert. Die Generierung hat noch nicht begonnen. Wähle „Einreichung wiederholen“, um ohne erneuten Upload fortzufahren.",
 				"previousUploadPending": "Zwei frühere Uploads sind noch unbestätigt. Warte kurz und versuche es erneut; dein ausgewähltes Foto bleibt erhalten.",
 				"browserCookie": "Die Upload-Sitzung dieses Browsers konnte nicht wiederhergestellt werden. Prüfe die Verfügbarkeit erneut und fahre mit demselben Foto fort."
 			},
