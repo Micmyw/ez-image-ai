@@ -226,7 +226,7 @@
 			},
 			"editTiers": {
 				"question": "Welche Bildmodelle und Ausgabeeinstellungen sind verfügbar?",
-				"answer": "Nano Banana 2 Lite 1K verwendet 5 EzImageAI Credits. GPT Image 2 verwendet 7 bei 1K, 11 bei 2K oder 17 bei 4K. Seedream 5 Pro verwendet 8 für Basic 1K oder 15 für High 2K. Jede bestätigte Bearbeitung erzeugt ein Ergebnis."
+				"answer": "Entdecke die Modelle von GPT Image, Nano Banana und Seedream. Auf den Modellseiten findest du kreative Ideen und Prompts. Im Editor siehst du vor dem Bestätigen die aktuelle Verfügbarkeit, die Ausgabeoptionen und die benötigten Credits. Jede bestätigte Generierung erzeugt ein Bild."
 			},
 			"creditReservation": {
 				"question": "Wann werden Credits verwendet?",
