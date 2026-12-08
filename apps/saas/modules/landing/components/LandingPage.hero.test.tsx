@@ -262,6 +262,33 @@ describe("LandingPage hero hierarchy", () => {
 			expect(markup).not.toContain("christmas-entry-link");
 		},
 	);
+	it.each([
+		[
+			"de",
+			"Im Editor siehst du vor dem Bestätigen die aktuelle Verfügbarkeit, die Ausgabeoptionen und die benötigten Credits.",
+		],
+		[
+			"es",
+			"Antes de confirmar, el editor muestra la disponibilidad, las opciones de salida y los créditos necesarios.",
+		],
+		[
+			"fr",
+			"Avant de confirmer, l’éditeur affiche les modèles disponibles, les options de sortie et les crédits nécessaires.",
+		],
+	] as const)(
+		"directs %s homepage and pricing readers to current model costs in the editor",
+		async (locale, currentCosts) => {
+			navigation.locale = locale;
+			const pages = [await renderLandingPage(), await renderPage(await PricingPage({}))];
+			for (const markup of pages) {
+				const faq = markup.match(
+					/<section [^>]*(?:id="faq"|aria-labelledby="pricing-faq-title")[\s\S]*?<\/section>/,
+				)?.[0];
+				expect(faq).toContain(renderToStaticMarkup(<>{currentCosts}</>));
+				expect(faq).not.toMatch(/GPT Image 2[^<]{0,24}7 (?:bei|en) 1K/i);
+			}
+		},
+	);
 	const purchasedCreditsCopy = {
 		en: "You can use valid purchased credits for premium image models and higher resolutions without a subscription, as long as you have enough credits for the selected option.",
 		de: "Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen.",
