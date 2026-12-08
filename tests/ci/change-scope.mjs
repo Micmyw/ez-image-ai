@@ -3,6 +3,12 @@ import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import {
+	accountAndPublicBrowserSpecs,
+	attributionBrowserSpec,
+	guestBrowserSpecs,
+} from "../../tooling/e2e/src/browser-specs.mjs";
+
 export function readWorkspaces(root) {
 	return ["apps", "packages", "tooling"].flatMap((group) =>
 		readdirSync(resolve(root, group), { withFileTypes: true }).flatMap((entry) => {
@@ -59,6 +65,31 @@ const publicPresentation =
 const browserSurface =
 	/^apps\/saas\/(?:modules\/(?:media|landing|gta|video-v1|auth|payments|billing|shared|saas)\/|tests\/|playwright|proxy\.|app\/(?:api\/|\(saas\)\/))/;
 
+const standardBrowserSpecs = new Set([
+	...accountAndPublicBrowserSpecs,
+	attributionBrowserSpec,
+	...guestBrowserSpecs,
+]);
+const guestFrontend =
+	/^apps\/saas\/modules\/(?:media\/(?:components\/guest\/|hooks\/use-guest-trial\.|lib\/guest-trial-state\.)|landing\/lib\/(?:inline-guest-trial|guest-draft-client|guest-draft-shared|guest-upload-client|use-guest-upload-preparation)\.)/;
+
+function selectBrowserSpecs(files) {
+	const selected = new Set();
+	for (const file of files) {
+		if (documentation.test(file)) continue;
+		const spec = file.replace(/^apps\/saas\//, "");
+		if (file.startsWith("apps/saas/tests/") && standardBrowserSpecs.has(spec) && existsSync(file)) {
+			selected.add(spec);
+		} else if (guestFrontend.test(file)) {
+			for (const guest of guestBrowserSpecs) selected.add(guest);
+		} else {
+			// Shared code, other runners and deleted specs keep the full media checks.
+			return [];
+		}
+	}
+	return [...selected].sort((left, right) => left.localeCompare(right));
+}
+
 export function classifyChanges(files, workspaces, forceFull = false) {
 	const scope = {
 		code: false,
@@ -66,6 +97,7 @@ export function classifyChanges(files, workspaces, forceFull = false) {
 		postgres: false,
 		admin: false,
 		media: false,
+		mediaSpecs: [],
 		runtime: false,
 		full: false,
 		units: [],
@@ -77,6 +109,7 @@ export function classifyChanges(files, workspaces, forceFull = false) {
 		postgres: true,
 		admin: true,
 		media: true,
+		mediaSpecs: [],
 		runtime: true,
 		full: true,
 		units: null,
@@ -137,6 +170,7 @@ export function classifyChanges(files, workspaces, forceFull = false) {
 		if (owner.name === "@repo/e2e-media") scope.media = true;
 	}
 	scope.units = [...units].sort((left, right) => left.localeCompare(right));
+	if (scope.media) scope.mediaSpecs = selectBrowserSpecs(files);
 	return scope;
 }
 

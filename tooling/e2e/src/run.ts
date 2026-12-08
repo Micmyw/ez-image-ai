@@ -1,6 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
+import {
+	accountAndPublicBrowserSpecs,
+	attributionBrowserSpec,
+	guestBrowserSpecs,
+} from "./browser-specs.mjs";
 import { assertLocalMediaE2E } from "./guard";
 
 const workspaceRoot = process.cwd().replace(/[\\/]tooling[\\/]e2e$/, "");
@@ -113,51 +118,34 @@ async function main(): Promise<void> {
 			]);
 			return;
 		}
+		const accountSpecs = [
+			...accountAndPublicBrowserSpecs,
+			...(process.env.CI === "true" ? [attributionBrowserSpec] : []),
+		];
+		const playwright = ["--filter", "saas", "exec", "playwright", "test", "--workers=1"];
+		if (!guestOnly && !avatarOnly && !avatarLanding && !landingRegression && !grep) {
+			// The Playwright projects select their own specs and auth dependencies.
+			// One invocation shares the same production build and keeps a single report.
+			const all = [...accountSpecs, ...guestBrowserSpecs];
+			const selected: unknown = JSON.parse(process.env.CI_MEDIA_SPECS || "[]");
+			if (!Array.isArray(selected) || !selected.every((spec) => all.includes(spec)))
+				throw new Error("Unknown CI media browser spec");
+			await command([...playwright, ...(selected.length ? selected : all)]);
+			return;
+		}
 		if (!guestOnly && !landingRegression)
 			await command([
-				"--filter",
-				"saas",
-				"exec",
-				"playwright",
-				"test",
+				...playwright,
 				...(avatarOnly || avatarLanding
 					? ["tests/avatar-upload.spec.ts", "--project=funded"]
-					: [
-							"tests/media-generation.spec.ts",
-							"tests/avatar-upload.spec.ts",
-							"tests/model-upgrade.spec.ts",
-							"tests/subscription-upgrade.spec.ts",
-							"tests/checkout-review.spec.ts",
-							"tests/image-pass-return.spec.ts",
-							"tests/payment-checkout-returns.spec.ts",
-							"tests/billing-auth.spec.ts",
-							"tests/attribution.public-seo.spec.ts",
-							"tests/portrait-packs.public-routes.spec.ts",
-							// This fixture additionally requires the CI-owned database or a
-							// separately selected attribution test database; keep its guard.
-							...(process.env.CI === "true" ? ["tests/payment-attribution.spec.ts"] : []),
-							"tests/seo.spec.ts",
-						]),
-				"--workers=1",
+					: accountSpecs),
 				...(grep ? ["--grep", grep] : []),
 			]);
 		if (!avatarOnly)
 			await command([
-				"--filter",
-				"saas",
-				"exec",
-				"playwright",
-				"test",
-				...(avatarLanding || landingRegression
-					? ["tests/landing.spec.ts"]
-					: [
-							"tests/guest-trial.spec.ts",
-							"tests/guest-conversion.spec.ts",
-							"tests/landing.spec.ts",
-							"tests/originality.spec.ts",
-						]),
+				...playwright,
+				...(avatarLanding || landingRegression ? ["tests/landing.spec.ts"] : guestBrowserSpecs),
 				"--project=guest",
-				"--workers=1",
 				...(landingRegression ? ["--grep", landingRegressionGrep] : []),
 			]);
 	} finally {

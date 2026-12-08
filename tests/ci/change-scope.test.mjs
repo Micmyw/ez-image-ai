@@ -13,6 +13,7 @@ void test("internal documentation has no build, database, runtime or browser wor
 		postgres: false,
 		admin: false,
 		media: false,
+		mediaSpecs: [],
 		runtime: false,
 		full: false,
 		units: [],
@@ -86,6 +87,39 @@ void test("backend unit-test corrections do not redeploy or rebuild unrelated ar
 	assert.equal(result.postgres, true);
 	assert.equal(result.builds, false);
 	assert.equal(result.runtime, false);
+});
+void test("isolated media spec edits select exactly the affected browser files", () => {
+	assert.deepEqual(
+		scope(
+			"apps/saas/tests/media-generation.spec.ts",
+			"apps/saas/tests/guest-trial.spec.ts",
+			"docs/operations/release.md",
+		).mediaSpecs,
+		["tests/guest-trial.spec.ts", "tests/media-generation.spec.ts"],
+	);
+});
+void test("guest frontend edits run the guest flows while shared or unclassified changes keep full coverage", () => {
+	const guest = "apps/saas/modules/media/hooks/use-guest-trial.ts";
+	assert.deepEqual(scope(guest).mediaSpecs, [
+		"tests/guest-conversion.spec.ts",
+		"tests/guest-trial.spec.ts",
+		"tests/landing.spec.ts",
+		"tests/originality.spec.ts",
+	]);
+	for (const shared of [
+		"apps/saas/modules/shared/lib/orpc-client.ts",
+		"packages/database/prisma/queries/media/drafts.ts",
+		"packages/payments/provider/stripe.ts",
+		"apps/saas/tests/helpers/password-sign-in.ts",
+		"apps/saas/tests/raindance-public-routes.spec.ts",
+		"apps/saas/tests/admin-capabilities.spec.ts",
+		".github/workflows/validate-prs.yml",
+	]) {
+		const result = scope(guest, shared);
+		assert.equal(result.media, true, shared);
+		assert.deepEqual(result.mediaSpecs, [], shared);
+	}
+	assert.deepEqual(classifyChanges([guest], workspaces, true).mediaSpecs, []);
 });
 void test("unknown paths, dependency updates, CI edits and manual runs select full validation", () => {
 	for (const file of [

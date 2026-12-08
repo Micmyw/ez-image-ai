@@ -36,6 +36,7 @@ jobs:
       postgres: ${{ steps.scope.outputs.postgres }}
       admin: ${{ steps.scope.outputs.admin }}
       media: ${{ steps.scope.outputs.media }}
+      mediaSpecs: ${{ steps.scope.outputs.mediaSpecs }}
       runtime: ${{ steps.scope.outputs.runtime }}
       full: ${{ steps.scope.outputs.full }}
       units: ${{ steps.scope.outputs.units }}
@@ -352,6 +353,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      CI_MEDIA_SPECS: ${{ needs.changes.outputs.mediaSpecs || '[]' }}
       NODE_ENV: test
       E2E_USE_PRODUCTION_BUILD: "true"
       S3_ENDPOINT: http://127.0.0.1:9000
@@ -431,8 +433,10 @@ jobs:
           mc mb --ignore-existing local/avatars
           mc anonymous set download local/avatars
       - name: Run immutable upload MinIO regression
+        if: env.CI_MEDIA_SPECS == '[]'
         run: pnpm --filter @repo/storage test:minio
       - name: Run video immutable input MinIO regression
+        if: env.CI_MEDIA_SPECS == '[]'
         env:
           MEDIA_BUCKET_NAME: video-v1-test
           S3_REGION: us-east-1
@@ -442,17 +446,15 @@ jobs:
         run: pnpm --filter saas exec playwright install --with-deps chromium
       - name: Verify generated-image preview recovery
         id: image-preview
+        if: env.CI_MEDIA_SPECS == '[]'
         env:
           GENERATION_PREVIEW_OUTPUT_DIR: .cache/generation-preview-ci
         run: node tooling/e2e/src/generation-preview-benchmark.mjs --mode after --comparison-stability-only
-      - name: Apply test migrations
-        env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
-        run: pnpm db:migrate:deploy
-      - name: Run authenticated mock E2E
+      - name: Run selected media browser tests
         run: pnpm e2e:media:ci
       - name: Run video V1 UI Mock E2E
         id: video-ui
+        if: env.CI_MEDIA_SPECS == '[]'
         env:
           VIDEO_V1_ENABLED: "false"
           VIDEO_TEST_ALLOW_FONT_DOWNLOADS: "true"

@@ -70,7 +70,7 @@ for (const command of ["workflows:build:ci"]) {
 	if (typeof rootPackage.scripts?.[command] !== "string") {
 		throw new Error(`Cloudflare orchestration command is missing: ${command}`);
 	}
-	assertUnconditionalStep(runtime, `pnpm ${command}`);
+	assertRequiredStep(runtime, `pnpm ${command}`);
 }
 // Root Turbo type-check already covers these workspaces. Do not repeat them.
 assertIncludes(quality, "run: pnpm type-check");
@@ -126,11 +126,11 @@ assertStepPrecedes(
 	"name: Apply migrations to the isolated guest database",
 	"run: pnpm test:integration",
 );
-assertUnconditionalStep(
+assertRequiredStep(
 	quality,
 	"pnpm exec tsx --test tests/load/run-integration.test.ts tests/load/unit-scope.test.ts",
 );
-assertUnconditionalStep(quality, "node --test tests/video-v1/local-command.test.mjs");
+assertRequiredStep(quality, "node --test tests/video-v1/local-command.test.mjs");
 assertIncludes(
 	integrationRunner,
 	"isExplicitGuestVerificationTarget(new URL(guestTestDatabaseUrl))",
@@ -185,7 +185,10 @@ assertStepPrecedes(
 assertStepPrecedes(mockE2e, "run: pnpm --filter @repo/database generate", "run: pnpm e2e:media:ci");
 const imagePreviewCommand =
 	"node tooling/e2e/src/generation-preview-benchmark.mjs --mode after --comparison-stability-only";
-assertUnconditionalStep(mockE2e, imagePreviewCommand);
+const fullMediaCondition = "env.CI_MEDIA_SPECS == '[]'";
+assertIncludes(mockE2e, "CI_MEDIA_SPECS: ${{ needs.changes.outputs.mediaSpecs || '[]' }}");
+assertRequiredStep(mockE2e, "pnpm e2e:media:ci");
+assertRequiredStep(mockE2e, imagePreviewCommand, fullMediaCondition);
 assertStepPrecedes(
 	mockE2e,
 	"run: pnpm --filter saas exec playwright install --with-deps chromium",
@@ -194,7 +197,7 @@ assertStepPrecedes(
 assertIncludes(mockE2e, "name: image-preview-regressions");
 assertIncludes(mockE2e, "path: .cache/generation-preview-ci/**");
 const videoUiCommand = "pnpm --filter @repo/e2e-media run e2e --video-ui";
-assertUnconditionalStep(mockE2e, videoUiCommand);
+assertRequiredStep(mockE2e, videoUiCommand, fullMediaCondition);
 assertStepPrecedes(mockE2e, "run: pnpm e2e:media:ci", `run: ${videoUiCommand}`);
 assertStepPrecedes(mockE2e, `run: ${videoUiCommand}`, "name: Stop task-owned MinIO service");
 assertIncludes(mockE2e, 'VIDEO_V1_ENABLED: "false"');
@@ -240,7 +243,8 @@ assertIncludes(
 	storagePackage.scripts?.["test:minio:video"] ?? "",
 	"vitest run provider/s3/video-input.minio.integration.test.ts",
 );
-assertUnconditionalStep(mockE2e, "pnpm --filter @repo/storage test:minio:video");
+assertRequiredStep(mockE2e, "pnpm --filter @repo/storage test:minio", fullMediaCondition);
+assertRequiredStep(mockE2e, "pnpm --filter @repo/storage test:minio:video", fullMediaCondition);
 assertStepPrecedes(
 	mockE2e,
 	"mc anonymous set none local/video-v1-test",
@@ -298,13 +302,15 @@ function assertIncludes(value, expected) {
 	}
 }
 
-function assertUnconditionalStep(job, command) {
-	const commandIndex = job.indexOf(`run: ${command}`);
+function assertRequiredStep(job, command, condition) {
+	const commandIndex = job.indexOf(`run: ${command}\n`);
 	if (commandIndex === -1) throw new Error(`workflow build gate is missing: ${command}`);
 	const start = job.lastIndexOf("\n      - ", commandIndex);
 	const end = job.indexOf("\n      - ", commandIndex);
 	const step = job.slice(start, end === -1 ? undefined : end);
-	assertNotMatch(step, /^\s+(?:if|continue-on-error):/m);
+	assertNotMatch(step, /^\s+continue-on-error:/m);
+	const actual = step.match(/^\s+if: (.+)$/m)?.[1];
+	if (actual !== condition) throw new Error(`Unexpected condition for ${command}: ${actual}`);
 }
 
 function assertJobsDatabaseIntegrationCoverage(testFiles, packageCommand, rootRunner) {
