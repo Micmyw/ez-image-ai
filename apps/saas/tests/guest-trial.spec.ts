@@ -74,6 +74,8 @@ test("anonymous GPT Image 2 1K lifetime trial is private, accessible, responsive
 	expect(submissions[1]?.idempotencyKey).toBe(submissions[0]?.idempotencyKey);
 	expect(submissions[1]).toMatchObject({
 		prompt,
+		claimDraft: expect.any(Object),
+		sourceAssetId: submissions[0]?.sourceAssetId,
 		productKey: "image-gpt-image-2",
 		skuKey: "gpt-image-2-1k",
 		background: "transparent",
@@ -178,11 +180,13 @@ async function enterGuestWorkspace(page: Page, prompt: string, clientIp: string)
 	await expect(trialAction).toHaveAccessibleName(/try free/i, { timeout: 30_000 });
 	const submissions: Array<{
 		idempotencyKey: string;
+		sourceAssetId: string;
 		prompt: string;
 		productKey: string;
 		skuKey: string;
 	}> = [];
-	await page.route("**/api/rpc/media/submitGuestGeneration", async (route) => {
+	const submitUrl = new URL("/draft/continue/rpc/media/submitGuestGeneration", saasUrl).href;
+	await page.route(submitUrl, async (route) => {
 		submissions.push(route.request().postDataJSON().json);
 		if (submissions.length === 1) return route.abort("failed");
 		return route.fallback();
