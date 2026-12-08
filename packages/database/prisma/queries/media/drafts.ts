@@ -1,10 +1,12 @@
 import {
 	getImageProductSelectionContract,
 	getImageSkuSelectionContract,
+	isImageAutomaticDeletionEnabled,
 	isImageAutomaticDeletionPaused,
 	isEzPicProductKey,
 	LEGACY_EZPIC_PRODUCT_KEYS,
 	parseImageSelection,
+	TEMPORARY_REFERENCE_RESERVATION_PREFIX,
 	type EzPicProductKey,
 	type ImageAspectRatio,
 	type ImageBackground,
@@ -28,6 +30,7 @@ import {
 import {
 	bindGuestBootstrapToExistingOwner,
 	createGuestSessionBootstrapWithClaimFence,
+	GuestBootstrapClaimReadExpired,
 } from "./guest-bootstrap";
 import { effectiveMediaStorageLimit } from "./storage-quota";
 import { lockOwnerStorageUsage } from "./storage-usage-locks";
@@ -452,16 +455,103 @@ export async function claimGenerationDraftTransaction(
 	return claimGenerationDraftWithPolicy(input, client, false);
 }
 
+export type GuestDraftClaimPhase =
+	| "database_claim"
+	| "acquire"
+	| "bootstrap_lock"
+	| "bootstrap_owner"
+	| "draft_read"
+	| "draft_write"
+	| "asset_locks"
+	| "asset_transfer"
+	| "preparation"
+	| "commit";
+
+type MarkGuestDraftClaimPhase = (phase: GuestDraftClaimPhase) => void;
+
+export interface GuestClaimDatabaseTiming {
+	claimLockMs?: number;
+	assetLocksMs?: number;
+	assetTransferMs?: number;
+}
+
+/** Internal projection of the READY input returned by the same committed statement. */
+export interface ReviewedGuestClaimSource {
+	bootstrapId: string;
+	promotionPeriod: string;
+	draftId: string;
+	assetId: string;
+	ownerId: string;
+	mimeType: string;
+	byteSize: string;
+	checksum: string | null;
+	claimExpiresAt: string;
+	deleteAfter: string | null;
+	verificationValidUntil: string | null;
+}
+
 export async function claimGuestGenerationDraftTransaction(
 	input: {
 		claimTokenHash: string;
 		userId: string;
 		allowedProductKeys: readonly EzPicProductKey[];
 		now?: Date;
+		expectedAssetId?: string;
+		selection?: { productKey: string; input: Prisma.InputJsonObject };
+		onReviewedSource?: (source: ReviewedGuestClaimSource) => void;
 	},
 	client: MediaTransactionClient,
+	markPhase?: MarkGuestDraftClaimPhase,
+	recordDatabaseTiming?: (timing: GuestClaimDatabaseTiming) => void,
 ): Promise<ClaimedGenerationDraft> {
-	return claimGenerationDraftWithPolicy(input, client, true);
+	if (!input.allowedProductKeys.length) throw new Error("DRAFT_UNAVAILABLE");
+	const allowed = expandStoredDraftProductKeys(input.allowedProductKeys);
+	let expected =
+		input.selection &&
+		normalizeNewGenerationDraft(input.selection.productKey, input.selection.input);
+	type Snapshot = Parameters<typeof toClaimedGenerationDraft>[0];
+	type Reply = GuestClaimDatabaseTiming &
+		(
+			| { state: "claimed" | "inspect"; draft: Snapshot; source?: ReviewedGuestClaimSource }
+			| { state: "legacy" | "unavailable" }
+		);
+	// A fresh inline submit carries the upload selection. Older callers discover
+	// it once. Neither the client hint nor the first read can authorize a write.
+	for (let pass = 0; pass < 2; pass++) {
+		markPhase?.("database_claim");
+		const [row] = await client.$queryRaw<Array<{ reply: Reply }>>`
+			SELECT claim_reviewed_guest_draft_v1(
+				${input.claimTokenHash}, ${input.userId}, ${JSON.stringify(allowed)}::jsonb,
+				${input.expectedAssetId ?? null}::text, ${expected?.productKey ?? null}::text,
+				${expected ? JSON.stringify(expected.inputSnapshot) : null}::jsonb,
+				${maximumMediaStorageBytes()}::bigint, ${isImageAutomaticDeletionEnabled()},
+				${TEMPORARY_REFERENCE_RESERVATION_PREFIX}, ${input.now ?? null}::timestamptz
+			) AS reply`;
+		const reply = row?.reply;
+		if (!reply) throw new Error("DRAFT_SERVICE_UNAVAILABLE");
+		if (reply.state === "unavailable") throw new Error("DRAFT_UNAVAILABLE");
+		const { claimLockMs, assetLocksMs, assetTransferMs } = reply;
+		recordDatabaseTiming?.({ claimLockMs, assetLocksMs, assetTransferMs });
+		if (reply.state === "claimed") {
+			const result = toClaimedGenerationDraft(reply.draft);
+			if (reply.source) input.onReviewedSource?.(reply.source);
+			return result;
+		}
+		if (reply.state === "legacy") break;
+		if (reply.state !== "inspect") throw new Error("DRAFT_SERVICE_UNAVAILABLE");
+		if (pass > 0) break;
+		expected = normalizeStoredGenerationDraft(reply.draft);
+		if (!expected) throw new Error("DRAFT_UNAVAILABLE");
+		if (expected.productKey !== reply.draft.productKey) break;
+	}
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await claimGenerationDraftWithPolicy(input, client, true, markPhase);
+		} catch (error) {
+			if (!(error instanceof GuestBootstrapClaimReadExpired)) throw error;
+			if (attempt > 0) throw error.cause;
+		}
+	}
 }
 
 async function claimGenerationDraftWithPolicy(
@@ -470,24 +560,37 @@ async function claimGenerationDraftWithPolicy(
 		userId: string;
 		allowedProductKeys: readonly EzPicProductKey[];
 		now?: Date;
+		expectedAssetId?: string;
 	},
 	client: MediaTransactionClient,
 	requireGuestBootstrap: boolean,
+	markPhase?: MarkGuestDraftClaimPhase,
 ): Promise<ClaimedGenerationDraft> {
 	const allowedProductKeys = [...new Set(input.allowedProductKeys)];
 	if (allowedProductKeys.length === 0) throw new Error("DRAFT_UNAVAILABLE");
 	const storedProductKeys = expandStoredDraftProductKeys(allowedProductKeys);
-	return client.$transaction(async (tx) => {
-		const now = input.now ?? new Date();
+	markPhase?.("acquire");
+	const result = await client.$transaction(async (tx) => {
 		if (requireGuestBootstrap) {
+			markPhase?.("bootstrap_lock");
 			await bindGuestBootstrapToExistingOwner(
-				{ claimHash: input.claimTokenHash, ownerId: input.userId, now },
+				{ claimHash: input.claimTokenHash, ownerId: input.userId, now: input.now },
 				tx,
+				markPhase && (() => markPhase("bootstrap_owner")),
 			);
 		}
+		const finish = (draft: Parameters<typeof claimedDraftWithPreparation>[0]) => {
+			if (!requireGuestBootstrap) return claimedDraftWithPreparation(draft, input.userId, tx);
+			const claimed = toClaimedGenerationDraft(draft);
+			markPhase?.("commit");
+			return claimed;
+		};
+		const now = input.now ?? new Date();
+		markPhase?.("draft_read");
 		const draft = await tx.generationDraft.findFirst({
 			where: {
 				claimTokenHash: input.claimTokenHash,
+				...(input.expectedAssetId ? { assetId: input.expectedAssetId } : {}),
 				productKey: { in: storedProductKeys },
 				expiresAt: { gt: now },
 				...(requireGuestBootstrap
@@ -509,10 +612,11 @@ async function claimGenerationDraftWithPolicy(
 			},
 		});
 		if (!draft) throw new Error("DRAFT_UNAVAILABLE");
-		if (draft.status === "SUBMITTED") return claimedDraftWithPreparation(draft, input.userId, tx);
+		if (draft.status === "SUBMITTED") return finish(draft);
 		if (draft.status !== "ACTIVE") throw new Error("DRAFT_UNAVAILABLE");
 		const normalized = normalizeStoredGenerationDraft(draft);
 		if (!normalized) throw new Error("DRAFT_UNAVAILABLE");
+		markPhase?.("draft_write");
 		const changed = await tx.generationDraft.updateMany({
 			where: {
 				id: draft.id,
@@ -530,6 +634,7 @@ async function claimGenerationDraftWithPolicy(
 			},
 		});
 		if (changed.count !== 1) {
+			markPhase?.("draft_read");
 			const claimed = await tx.generationDraft.findFirst({
 				where: {
 					id: draft.id,
@@ -543,8 +648,9 @@ async function claimGenerationDraftWithPolicy(
 				},
 			});
 			if (!claimed) throw new Error("DRAFT_UNAVAILABLE");
-			return claimedDraftWithPreparation(claimed, input.userId, tx);
+			return finish(claimed);
 		}
+		markPhase?.("asset_locks");
 		await transferGenerationDraftAssetOwnership(
 			{
 				assetId: draft.assetId,
@@ -553,9 +659,13 @@ async function claimGenerationDraftWithPolicy(
 				...(!requireGuestBootstrap ? { accountPromotionDraftId: draft.id } : {}),
 			},
 			tx,
+			markPhase,
 		);
-		return claimedDraftWithPreparation(draft, input.userId, tx);
+		return finish(draft);
 	});
+	if (!requireGuestBootstrap) return result;
+	markPhase?.("preparation");
+	return withDraftPreparation(result, input.userId, client);
 }
 
 export async function transferGuestGenerationDraftToRegisteredUserInTransaction(
@@ -622,6 +732,7 @@ async function transferGenerationDraftAssetOwnership(
 		accountPromotionDraftId?: string;
 	},
 	tx: Prisma.TransactionClient,
+	markPhase?: MarkGuestDraftClaimPhase,
 ): Promise<void> {
 	if (!input.assetId) return;
 	// Use the same owner locks as upload and generation admission. Keep lock order
@@ -630,25 +741,27 @@ async function transferGenerationDraftAssetOwnership(
 		await lockOwnerStorageUsage({ ownerType: "USER", ownerId }, tx);
 	}
 	await lockMediaAssetGenerationBindings([input.assetId], tx);
-	await tx.$executeRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${input.assetId} FOR UPDATE`;
-	const asset = await tx.mediaAsset.findFirst({
-		where: {
-			id: input.assetId,
-			ownerType: "USER",
-			ownerId: input.previousOwnerId,
-			kind: "INPUT",
-			status: { in: ["VERIFYING", "READY"] },
-			deletedAt: null,
-		},
-		include: { uploadSessions: { select: { id: true }, orderBy: { createdAt: "asc" }, take: 1 } },
-	});
-	if (
-		!asset ||
-		asset.byteSize <= 0n ||
-		asset.deletedAt ||
-		!["VERIFYING", "READY"].includes(asset.status)
-	)
-		throw new Error("DRAFT_UNAVAILABLE");
+	const [asset] = await tx.$queryRaw<
+		Array<{
+			id: string;
+			byteSize: bigint;
+			status: "VERIFYING" | "READY";
+			objectKey: string;
+			retentionClass: string;
+			deleteAfter: Date | null;
+		}>
+	>`
+		WITH locked AS MATERIALIZED (
+			SELECT id, "byteSize", status, "objectKey", "retentionClass", "deleteAfter",
+				"ownerType", "ownerId", kind, "deletedAt"
+			FROM media_asset WHERE id = ${input.assetId} FOR UPDATE
+		)
+		SELECT id, "byteSize", status::text, "objectKey", "retentionClass"::text, "deleteAfter"
+		FROM locked
+		WHERE "ownerType" = 'USER' AND "ownerId" = ${input.previousOwnerId}
+			AND kind = 'INPUT' AND status IN ('VERIFYING','READY') AND "deletedAt" IS NULL`;
+	markPhase?.("asset_transfer");
+	if (!asset || asset.byteSize <= 0n) throw new Error("DRAFT_UNAVAILABLE");
 	if (
 		input.accountPromotionDraftId &&
 		(await createAccountInputCopyInTransaction(
@@ -668,16 +781,29 @@ async function transferGenerationDraftAssetOwnership(
 				tx,
 			)
 		: {};
-	const uploadSession = asset.uploadSessions[0];
-	const referenceKey = uploadSession
-		? `media-upload:${uploadSession.id}`
-		: `media-draft:${asset.id}`;
-	const reservation = await tx.storageUsageReservation.findUnique({ where: { referenceKey } });
+	// Read session and quota identity in a fresh snapshot after all locks.
+	const [reservation] = await tx.$queryRaw<
+		Array<{
+			referenceKey: string;
+			id: string | null;
+			ownerType: string | null;
+			ownerId: string | null;
+			status: string | null;
+			bytes: bigint | null;
+		}>
+	>`
+		SELECT ref.key AS "referenceKey", r.id, r."ownerType"::text, r."ownerId", r.status::text, r.bytes
+		FROM (SELECT COALESCE(
+			(SELECT 'media-upload:' || id FROM media_upload_session WHERE "assetId" = ${asset.id}
+			 ORDER BY "createdAt" LIMIT 1), ${`media-draft:${asset.id}`}::text) AS key) ref
+		LEFT JOIN storage_usage_reservation r ON r."referenceKey" = ref.key`;
+	if (!reservation) throw new Error("DRAFT_UNAVAILABLE");
 	if (
-		reservation &&
+		reservation.id !== null &&
 		(reservation.ownerType !== "USER" ||
 			reservation.ownerId !== input.previousOwnerId ||
-			!["ACTIVE", "COMMITTED"].includes(reservation.status) ||
+			(reservation.status !== "ACTIVE" && reservation.status !== "COMMITTED") ||
+			reservation.bytes === null ||
 			reservation.bytes < asset.byteSize)
 	)
 		throw new Error("DRAFT_UNAVAILABLE");
@@ -691,16 +817,22 @@ async function transferGenerationDraftAssetOwnership(
 		_sum: { bytes: true },
 	});
 	const additionalBytes =
-		reservation?.ownerId === input.nextOwnerId ? 0n : (reservation?.bytes ?? asset.byteSize);
-	const maximumBytes = await effectiveMediaStorageLimit(
-		{ ownerType: "USER", ownerId: input.nextOwnerId },
-		maximumMediaStorageBytes(),
-		tx,
-	);
-	if (maximumBytes !== null && (reserved._sum.bytes ?? 0n) + additionalBytes > maximumBytes) {
+		reservation.ownerId === input.nextOwnerId ? 0n : (reservation.bytes ?? asset.byteSize);
+	const projectedBytes = (reserved._sum.bytes ?? 0n) + additionalBytes;
+	const freeLimit = maximumMediaStorageBytes();
+	// A subscription can only lift this limit. Resolve it only if it can change admission.
+	const maximumBytes =
+		projectedBytes <= freeLimit
+			? freeLimit
+			: await effectiveMediaStorageLimit(
+					{ ownerType: "USER", ownerId: input.nextOwnerId },
+					freeLimit,
+					tx,
+				);
+	if (maximumBytes !== null && projectedBytes > maximumBytes) {
 		throw new Error("STORAGE_QUOTA_EXCEEDED");
 	}
-	if (reservation) {
+	if (reservation.id !== null) {
 		await tx.storageUsageReservation.update({
 			where: { id: reservation.id },
 			data: { ownerId: input.nextOwnerId },
@@ -711,23 +843,24 @@ async function transferGenerationDraftAssetOwnership(
 				ownerType: "USER",
 				ownerId: input.nextOwnerId,
 				bytes: asset.byteSize,
-				referenceKey,
+				referenceKey: reservation.referenceKey,
 				// Draft bytes already exist; only confirmed physical cleanup releases them.
 				status: "COMMITTED",
 				expiresAt: new Date(),
 			},
 		});
 	}
-	const transferredVerifying = await tx.mediaAsset.updateMany({
-		where: {
-			id: input.assetId,
-			ownerId: input.previousOwnerId,
-			status: "VERIFYING",
-			deletedAt: null,
-		},
-		data: { ownerType: "USER", ownerId: input.nextOwnerId, ...retentionPatch },
-	});
-	if (transferredVerifying.count === 1) {
+	if (asset.status === "VERIFYING") {
+		const transferredVerifying = await tx.mediaAsset.updateMany({
+			where: {
+				id: input.assetId,
+				ownerId: input.previousOwnerId,
+				status: "VERIFYING",
+				deletedAt: null,
+			},
+			data: { ownerType: "USER", ownerId: input.nextOwnerId, ...retentionPatch },
+		});
+		if (transferredVerifying.count !== 1) throw new Error("DRAFT_UNAVAILABLE");
 		await tx.outboxEvent.create({
 			data: {
 				eventType: "MEDIA_ASSET_VERIFY",
@@ -903,8 +1036,15 @@ async function claimedDraftWithPreparation(
 	ownerId: string,
 	client: Prisma.TransactionClient | MediaTransactionClient,
 ): Promise<ClaimedGenerationDraft> {
-	const result = toClaimedGenerationDraft(draft);
-	const preparation = await getAccountInputCopyStatus({ ownerId, draftId: draft.id }, client);
+	return withDraftPreparation(toClaimedGenerationDraft(draft), ownerId, client);
+}
+
+async function withDraftPreparation(
+	result: ClaimedGenerationDraft,
+	ownerId: string,
+	client: Prisma.TransactionClient | MediaTransactionClient,
+): Promise<ClaimedGenerationDraft> {
+	const preparation = await getAccountInputCopyStatus({ ownerId, draftId: result.id }, client);
 	if (!preparation || preparation.status === "READY") return result;
 	const { sourceAssetId: _sourceAssetId, ...input } = result.input;
 	return { ...result, input, preparation };

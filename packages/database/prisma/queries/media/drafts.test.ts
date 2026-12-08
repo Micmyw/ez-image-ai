@@ -8,6 +8,7 @@ vi.mock("../../client", () => ({
 
 import {
 	claimGenerationDraftTransaction,
+	claimGuestGenerationDraftTransaction,
 	createGenerationDraftTransaction,
 	expireGenerationDrafts,
 	finalizeGuestDraftFromReadyUploadTransaction,
@@ -401,10 +402,61 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 	});
 });
 
+describe("guest claim transaction expiry", () => {
+	it.each([
+		["lock", 2],
+		["binding read", 2],
+		["binding write", 1],
+	] as const)("propagates P2028 at %s after %i attempt(s)", async (stage, attempts) => {
+		const expired = Object.assign(new Error("expired transaction"), { code: "P2028" });
+		const tx = {
+			$executeRaw: vi.fn().mockResolvedValue(1),
+			$queryRaw: vi
+				.fn()
+				.mockResolvedValue([
+					{ id: "bootstrap", ownerId: null, completedAt: null, principalLeaseToken: null },
+				]),
+			guestSessionBootstrap: { update: vi.fn() },
+		};
+		const failure = {
+			lock: tx.$executeRaw,
+			"binding read": tx.$queryRaw,
+			"binding write": tx.guestSessionBootstrap.update,
+		}[stage];
+		failure.mockRejectedValue(expired);
+		const client = {
+			$queryRaw: vi.fn().mockResolvedValue([{ reply: { state: "legacy" } }]),
+			$transaction: vi.fn((operation) => operation(tx)),
+		};
+		await expect(
+			claimGuestGenerationDraftTransaction(
+				{
+					claimTokenHash: "claim",
+					userId: "guest",
+					allowedProductKeys: ["image-minimax-h3"],
+				},
+				client as never,
+			),
+		).rejects.toBe(expired);
+		expect(client.$transaction).toHaveBeenCalledTimes(attempts);
+		expect(tx.guestSessionBootstrap.update).toHaveBeenCalledTimes(
+			stage === "binding write" ? 1 : 0,
+		);
+	});
+});
+
 describe("claimGenerationDraftTransaction", () => {
 	it("atomically consumes one active token and transfers its temporary asset to the user", async () => {
+		const copyStatus = inactiveAccountInputCopyQuery("draft_1");
 		const tx = {
-			$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
+			$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+				const query = sql.join("?");
+				if (query.includes("FROM media_asset"))
+					return [{ id: "asset_1", byteSize: 128n, status: "VERIFYING" }];
+				if (query.includes("LEFT JOIN storage_usage_reservation"))
+					return [{ referenceKey: "media-draft:asset_1", id: null, bytes: null }];
+				return copyStatus(sql, ...values);
+			}),
 			subscription: { findMany: vi.fn(async () => []) },
 			billingPeriod: { fields: { paidAmount: "paidAmount" } },
 			generationDraft: {
@@ -424,17 +476,9 @@ describe("claimGenerationDraftTransaction", () => {
 			},
 			$executeRaw: vi.fn(),
 			mediaAsset: {
-				findFirst: vi.fn().mockResolvedValue({
-					id: "asset_1",
-					byteSize: 128n,
-					status: "VERIFYING",
-					deletedAt: null,
-					uploadSessions: [],
-				}),
 				updateMany: vi.fn().mockResolvedValue({ count: 1 }),
 			},
 			storageUsageReservation: {
-				findUnique: vi.fn().mockResolvedValue(null),
 				aggregate: vi.fn().mockResolvedValue({ _sum: { bytes: 0n } }),
 				create: vi.fn(),
 			},
@@ -492,7 +536,7 @@ describe("claimGenerationDraftTransaction", () => {
 				}),
 			}),
 		);
-		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		expect(copyStatus).toHaveBeenCalledOnce();
 	});
 
 	it("rejects a replay when the atomic state change loses", async () => {

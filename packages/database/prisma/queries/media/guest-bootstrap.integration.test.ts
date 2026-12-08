@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { PrismaPg } from "@prisma/adapter-pg";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { PrismaClient, type Prisma } from "../../generated/client";
+import { PrismaClient } from "../../generated/client";
 import {
 	canRecoverGuestDraftClaim,
 	claimGuestGenerationDraftTransaction,
@@ -12,6 +13,7 @@ import {
 import {
 	acquireGuestBootstrapPrincipalLease,
 	bindGuestBootstrapPrincipalLease,
+	bindGuestBootstrapToExistingOwner,
 	cleanupGuestBootstrapPrincipalLease,
 	consumeGuestBootstrap,
 	createGuestMediaUploadIntentTransaction,
@@ -111,6 +113,10 @@ describe("guest bootstrap consumption", () => {
 				allowedProductKeys: ["image-minimax-h3"] as const,
 			};
 			const receipt = { ...fixture, ...settings, claimTokenHash };
+			const reservationWhere = { referenceKey: `media-upload:${fixture.sessionId}` };
+			const reservation = await client.storageUsageReservation.findUniqueOrThrow({
+				where: reservationWhere,
+			});
 			await expect(loadGuestUploadCompletion(fixture, client)).rejects.toThrow(
 				"GUEST_UPLOAD_UNAVAILABLE",
 			);
@@ -154,14 +160,34 @@ describe("guest bootstrap consumption", () => {
 			});
 			if (upload === 1) {
 				const lostCommitResponse = {
-					$transaction: async (operation: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
-						await client.$transaction(operation);
-						throw new Error("SIMULATED_LOST_COMMIT_RESPONSE");
-					},
+					$queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+						await client.$queryRaw(strings, ...values);
+						throw Object.assign(new Error("SIMULATED_LOST_COMMIT_RESPONSE"), { code: "P2028" });
+					}),
 				};
 				await expect(
-					claimGuestGenerationDraftTransaction(input, lostCommitResponse as never),
+					claimGuestGenerationDraftTransaction(
+						{
+							...input,
+							expectedAssetId: fixture.assetId,
+							selection: {
+								productKey: settings.productKey,
+								input: {
+									kind: "image-to-image",
+									prompt: settings.prompt,
+									skuKey: settings.skuKey,
+									aspectRatio: settings.aspectRatio,
+									outputFormat: settings.outputFormat,
+								},
+							},
+						},
+						lostCommitResponse as never,
+					),
 				).rejects.toThrow("SIMULATED_LOST_COMMIT_RESPONSE");
+				expect(lostCommitResponse.$queryRaw).toHaveBeenCalledTimes(1);
+				expect(
+					await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } }),
+				).toMatchObject({ status: "SUBMITTED", ownerId });
 			}
 			const claims = await Promise.all([
 				claimGuestGenerationDraftTransaction(input, client),
@@ -171,6 +197,21 @@ describe("guest bootstrap consumption", () => {
 				claimGuestGenerationDraftTransaction({ ...input, userId: otherOwnerId }, client),
 			).rejects.toThrow("DRAFT_UNAVAILABLE");
 			expect(claims.map((claim) => claim.id)).toEqual([draft.id, draft.id]);
+			expect(claims.map((claim) => claim.input.sourceAssetId)).toEqual([
+				fixture.assetId,
+				fixture.assetId,
+			]);
+			expect(
+				await client.storageUsageReservation.findUniqueOrThrow({ where: reservationWhere }),
+			).toEqual({
+				...reservation,
+				ownerId,
+			});
+			expect(
+				await client.storageUsageReservation.count({
+					where: { referenceKey: `media-draft:${fixture.assetId}` },
+				}),
+			).toBe(0);
 			expect(await canRecoverGuestDraftClaim(receipt, client)).toBe(false);
 			expect(await client.mediaAsset.findUnique({ where: { id: fixture.assetId } })).toMatchObject({
 				ownerId,
@@ -182,9 +223,286 @@ describe("guest bootstrap consumption", () => {
 			});
 			expect(
 				await client.guestSessionBootstrap.findUnique({ where: { claimHash: claimTokenHash } }),
-			).toMatchObject({ ownerId, completedAt: expect.any(Date) });
+			).toMatchObject({ ownerId, completedAt: expect.any(Date), version: 1 });
 			expect(await client.generationJob.count({ where: { ownerId } })).toBe(0);
+			expect(await client.creditLedgerEntry.count({ where: { account: { ownerId } } })).toBe(0);
 		}
+	});
+
+	it("uses only a matching asset and the stored draft, and does not advance fences on replay", async () => {
+		const { input, draft, fixture } = await createReviewedClaim();
+		const readFences = () =>
+			client.mediaOwnerStorageFence.findMany({
+				where: { ownerType: "USER", ownerId: { in: [fixture.ownerId, input.userId] } },
+				orderBy: { ownerId: "asc" },
+			});
+		const before = await readFences();
+		await expect(
+			claimGuestGenerationDraftTransaction({ ...input, expectedAssetId: randomUUID() }, client),
+		).rejects.toThrow("DRAFT_UNAVAILABLE");
+		expect(await readFences()).toEqual(before);
+		expect(
+			await client.guestSessionBootstrap.findUniqueOrThrow({
+				where: { claimHash: input.claimTokenHash },
+			}),
+		).toMatchObject({ ownerId: null, version: 0 });
+		expect(
+			await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } }),
+		).toMatchObject({ ownerId: fixture.ownerId, status: "ACTIVE" });
+		const changedHint = {
+			...input.selection,
+			input: { ...input.selection.input, prompt: "Different client hint" },
+		};
+		const claimed = await claimGuestGenerationDraftTransaction(
+			{ ...input, selection: changedHint },
+			client,
+		);
+		expect(claimed.input).toMatchObject({
+			prompt: input.selection.input.prompt,
+			sourceAssetId: fixture.assetId,
+		});
+		const after = await readFences();
+		expect(after).toHaveLength(2);
+		for (const fence of after)
+			expect(fence.revision).toBe(
+				(before.find((row) => row.ownerId === fence.ownerId)?.revision ?? 0n) + 1n,
+			);
+		await expect(claimGuestGenerationDraftTransaction(input, client)).resolves.toEqual(claimed);
+		expect(await readFences()).toEqual(after);
+	});
+
+	it("reuses the binding already committed by anonymous sign-in", async () => {
+		const { input, fixture } = await createReviewedClaim();
+		await client.$transaction((tx) =>
+			bindGuestBootstrapToExistingOwner(
+				{ claimHash: input.claimTokenHash, ownerId: input.userId },
+				tx,
+			),
+		);
+		const binding = () =>
+			client.guestSessionBootstrap.findUniqueOrThrow({
+				where: { claimHash: input.claimTokenHash },
+			});
+		const before = await binding();
+		const onReviewedSource = vi.fn();
+		await claimGuestGenerationDraftTransaction({ ...input, onReviewedSource }, client);
+		expect(await binding()).toEqual(before);
+		expect(onReviewedSource).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				bootstrapId: before.id,
+				ownerId: input.userId,
+				assetId: fixture.assetId,
+			}),
+		);
+	});
+
+	it("serializes two drafts at one owner's last available quota slot", async () => {
+		const first = await createReviewedClaim();
+		const second = await createReviewedClaim();
+		const userId = first.input.userId;
+		const { bytes } = await client.storageUsageReservation.findUniqueOrThrow({
+			where: { referenceKey: `media-upload:${first.fixture.sessionId}` },
+		});
+		vi.stubEnv("MEDIA_MAX_STORAGE_BYTES", bytes.toString());
+		try {
+			const results = await Promise.allSettled([
+				claimGuestGenerationDraftTransaction(first.input, client),
+				claimGuestGenerationDraftTransaction({ ...second.input, userId }, principalClient),
+			]);
+			expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+			expect(results.find((r) => r.status === "rejected")?.reason.message).toBe(
+				"STORAGE_QUOTA_EXCEEDED",
+			);
+			expect(
+				await client.storageUsageReservation.aggregate({
+					where: { ownerId: userId, ownerType: "USER" },
+					_sum: { bytes: true },
+				}),
+			).toMatchObject({ _sum: { bytes } });
+			const loser = results[0]?.status === "rejected" ? first : second;
+			expect(
+				await client.generationDraft.findUniqueOrThrow({ where: { id: loser.draft.id } }),
+			).toMatchObject({ status: "ACTIVE", ownerId: loser.fixture.ownerId });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("rolls back the binding, ownership and quota when the READY trigger rejects superseded evidence", async () => {
+		const { input, draft, fixture } = await createReviewedClaim();
+		const original = await client.assetModerationResult.findFirstOrThrow({
+			where: { assetId: fixture.assetId },
+		});
+		await client.assetModerationResult.create({
+			data: {
+				assetId: fixture.assetId,
+				assetChecksum: original.assetChecksum,
+				verificationGeneration: original.verificationGeneration,
+				attemptNumber: original.attemptNumber + 1,
+				evidenceKind: "INPUT",
+				provider: original.provider,
+				providerTaskId: randomUUID(),
+				ruleVersion: original.ruleVersion,
+				policyVersion: original.policyVersion,
+				status: "REJECTED",
+				reasonCode: "REJECT",
+				categories: {},
+				rawEnvelope: {},
+			},
+		});
+		await expect(claimGuestGenerationDraftTransaction(input, client)).rejects.toThrow(
+			/READY media asset requires latest approved moderation evidence/,
+		);
+		expect(
+			await client.guestSessionBootstrap.findUniqueOrThrow({
+				where: { claimHash: input.claimTokenHash },
+			}),
+		).toMatchObject({ ownerId: null, version: 0 });
+		expect(
+			await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } }),
+		).toMatchObject({ ownerId: fixture.ownerId, status: "ACTIVE" });
+		expect(
+			await client.mediaAsset.findUniqueOrThrow({ where: { id: fixture.assetId } }),
+		).toMatchObject({ ownerId: fixture.ownerId, status: "READY" });
+		expect(
+			await client.storageUsageReservation.findUniqueOrThrow({
+				where: { referenceKey: `media-upload:${fixture.sessionId}` },
+			}),
+		).toMatchObject({ ownerId: fixture.ownerId });
+	});
+
+	it("restricts the database function to the application role and its owner", async () => {
+		const [access] = await client.$queryRaw<
+			Array<{ exposed: boolean; invoker: boolean; app: boolean }>
+		>`
+			SELECT EXISTS (SELECT FROM aclexplode(p.proacl) acl WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE')
+				OR EXISTS (SELECT FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+					AND has_function_privilege(r.oid, p.oid, 'execute')) AS exposed,
+				NOT p.prosecdef AS invoker, NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname = 'ezpic_app'
+					AND NOT has_function_privilege(r.oid, p.oid, 'execute')) AS app
+			FROM pg_proc p WHERE p.oid = 'public.claim_reviewed_guest_draft_v1'::regproc`;
+		expect(access).toEqual({ exposed: false, invoker: true, app: true });
+	});
+
+	it("waits for the claim lock in one statement while another guest claims independently", async () => {
+		const [held, independent] = await Promise.all([createReviewedClaim(), createReviewedClaim()]);
+		const blocker = new Client({ connectionString: safeTestDatabaseUrl() });
+		await blocker.connect();
+		const phases: string[] = [];
+		try {
+			await blocker.query("BEGIN");
+			await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+				held.input.claimTokenHash,
+			]);
+			const claimIndependently = async () => {
+				await waitForDatabaseLockWaiters(1);
+				await expect(
+					claimGuestGenerationDraftTransaction(independent.input, principalClient),
+				).resolves.toMatchObject({
+					id: independent.draft.id,
+					input: { sourceAssetId: independent.fixture.assetId },
+				});
+				expect(
+					await client.generationDraft.findUniqueOrThrow({ where: { id: held.draft.id } }),
+				).toMatchObject({
+					status: "ACTIVE",
+					ownerId: held.fixture.ownerId,
+				});
+			};
+			const [claim, other, release] = await Promise.allSettled([
+				claimGuestGenerationDraftTransaction(held.input, client, (phase) => phases.push(phase)),
+				claimIndependently(),
+				blocker.query("SELECT pg_sleep(6.1)").then(() => blocker.query("COMMIT")),
+			]);
+			if (release.status === "rejected") throw release.reason;
+			if (other.status === "rejected") throw other.reason;
+			expect(claim).toMatchObject({
+				status: "fulfilled",
+				value: { id: held.draft.id, input: { sourceAssetId: held.fixture.assetId } },
+			});
+		} finally {
+			await blocker.end();
+		}
+		expect(phases).toEqual(["database_claim"]);
+		for (const { input, fixture } of [held, independent]) {
+			expect(
+				await client.mediaAsset.findUniqueOrThrow({ where: { id: fixture.assetId } }),
+			).toMatchObject({ ownerId: input.userId, status: "READY", checksum: fixture.expectedSha256 });
+		}
+	});
+
+	it("rolls back a quota refusal and accepts the same reviewed upload after capacity returns", async () => {
+		const { input, fixture, draft } = await createReviewedClaim();
+		const where = { referenceKey: `media-upload:${fixture.sessionId}` };
+		const reservation = await client.storageUsageReservation.findUniqueOrThrow({ where });
+		const evidence = await client.assetModerationResult.findMany({
+			where: { assetId: fixture.assetId },
+		});
+		vi.stubEnv("MEDIA_MAX_STORAGE_BYTES", "1");
+		try {
+			await expect(claimGuestGenerationDraftTransaction(input, client)).rejects.toThrow(
+				"STORAGE_QUOTA_EXCEEDED",
+			);
+			expect(
+				await client.guestSessionBootstrap.findUniqueOrThrow({
+					where: { claimHash: input.claimTokenHash },
+				}),
+			).toMatchObject({ ownerId: null, completedAt: null, version: 0 });
+			expect(
+				await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } }),
+			).toMatchObject({ ownerId: fixture.ownerId, assetId: fixture.assetId, status: "ACTIVE" });
+			expect(await client.storageUsageReservation.findUniqueOrThrow({ where })).toEqual(
+				reservation,
+			);
+			expect(
+				await client.mediaAsset.findUniqueOrThrow({ where: { id: fixture.assetId } }),
+			).toMatchObject({ ownerId: fixture.ownerId, status: "READY" });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+		await expect(claimGuestGenerationDraftTransaction(input, client)).resolves.toMatchObject({
+			id: draft.id,
+			input: { sourceAssetId: fixture.assetId },
+		});
+		expect(
+			await client.assetModerationResult.findMany({ where: { assetId: fixture.assetId } }),
+		).toEqual(evidence);
+		expect(await client.storageUsageReservation.findUniqueOrThrow({ where })).toEqual({
+			...reservation,
+			ownerId: input.userId,
+		});
+	});
+
+	it("gives a contested draft and its original reservation to exactly one guest", async () => {
+		const { input, fixture, draft } = await createReviewedClaim();
+		const other = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
+		const owners = [input.userId, other];
+		const results = await Promise.allSettled(
+			owners.map((userId) => claimGuestGenerationDraftTransaction({ ...input, userId }, client)),
+		);
+		const winner = results.findIndex((result) => result.status === "fulfilled");
+		expect(winner).toBeGreaterThanOrEqual(0);
+		expect(results[winner]).toMatchObject({
+			value: { id: draft.id, input: { sourceAssetId: fixture.assetId } },
+		});
+		expect(results[1 - winner]).toMatchObject({
+			status: "rejected",
+			reason: { message: "DRAFT_UNAVAILABLE" },
+		});
+		const ownerId = owners[winner];
+		expect(
+			await client.guestSessionBootstrap.findUniqueOrThrow({
+				where: { claimHash: input.claimTokenHash },
+			}),
+		).toMatchObject({ ownerId, version: 1 });
+		expect(
+			await client.storageUsageReservation.findUniqueOrThrow({
+				where: { referenceKey: `media-upload:${fixture.sessionId}` },
+			}),
+		).toMatchObject({ ownerId });
+		expect(
+			await client.mediaAsset.findUniqueOrThrow({ where: { id: fixture.assetId } }),
+		).toMatchObject({ ownerId });
 	});
 
 	it("creates one anonymous principal when the same bootstrap is claimed concurrently", async () => {
@@ -1003,6 +1321,44 @@ function guestUploadIntentInput(
 		subnetHash,
 		abuseLimits,
 		abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
+	};
+}
+
+async function createReviewedClaim() {
+	const fixture = await createReadyGuestUploadFixture(`claim-${randomUUID()}`);
+	const claimTokenHash = randomUUID();
+	const draft = await finalizeGuestDraftFromReadyUploadTransaction(
+		{
+			...fixture,
+			claimTokenHash,
+			consumedTokenHash: randomUUID(),
+			maximumOutstandingBootstraps: TEST_MAXIMUM_OUTSTANDING_BOOTSTRAPS,
+			expiresAt: new Date(Date.now() + 30 * 60_000),
+			productKey: "image-minimax-h3",
+			skuKey: "minimax-h3-1k",
+			prompt: "Preserve this photo",
+		},
+		client,
+	);
+	const userId = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
+	return {
+		fixture,
+		draft,
+		input: {
+			claimTokenHash,
+			userId,
+			allowedProductKeys: ["image-minimax-h3"] as const,
+			expectedAssetId: fixture.assetId,
+			selection: {
+				productKey: "image-minimax-h3",
+				input: {
+					kind: "image-to-image",
+					prompt: "Preserve this photo",
+					skuKey: "minimax-h3-1k",
+					aspectRatio: "auto",
+				},
+			},
+		},
 	};
 }
 

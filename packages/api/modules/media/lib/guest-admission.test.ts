@@ -32,7 +32,98 @@ function submitGuestGenerationForGuest(...args: Parameters<typeof submitActual>)
 
 afterEach(() => vi.unstubAllEnvs());
 
+function gate() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((release) => {
+		resolve = release;
+	});
+	return { resolve, promise };
+}
+
 describe("guest admission pre-transaction boundary", () => {
+	it.each(["success", "claim", "challenge", "expired", "expiredChallenge"] as const)(
+		"starts the claim and challenge concurrently, then gates admission (%s)",
+		async (outcome) => {
+			const valid = validDependencies();
+			const claimGate = gate();
+			const challengeGate = gate();
+			const claimSource = vi.fn(async () => {
+				await claimGate.promise;
+				if (outcome === "claim") throw new Error("DRAFT_UNAVAILABLE");
+				return {
+					bootstrapId: "bootstrap-1",
+					promotionPeriod: "launch-2026-08",
+					draftId: "draft-1",
+					assetId: "asset-1",
+					ownerId: "guest-1",
+					mimeType: "image/png",
+					byteSize: "1024",
+					checksum: "a".repeat(64),
+					deleteAfter: "2026-08-29T00:00:00Z",
+					claimExpiresAt: "2026-08-28T00:01:00Z",
+					verificationValidUntil: "2026-08-29T00:00:00Z",
+				};
+			});
+			const verifyTurnstile = vi.fn(async () => {
+				await challengeGate.promise;
+				if (outcome === "challenge") throw new Error("TURNSTILE_INVALID");
+				return valid.verifyTurnstile();
+			});
+			let now = valid.now();
+			const submit = submitGuestGenerationForGuest(
+				validBoundary(),
+				{ ...validInput(), claimDraft: {} },
+				{ ...valid, now: () => now, claimSource, verifyTurnstile },
+			);
+			await vi.waitFor(() => {
+				expect(claimSource).toHaveBeenCalledOnce();
+				expect(verifyTurnstile).toHaveBeenCalledOnce();
+			});
+			challengeGate.resolve();
+			await Promise.resolve();
+			expect(valid.createTransaction).not.toHaveBeenCalled();
+			if (outcome === "expired") now = new Date("2026-08-28T00:02:00Z");
+			if (outcome === "expiredChallenge") now = new Date("2026-08-28T00:06:00Z");
+			claimGate.resolve();
+			if (outcome === "success") {
+				await expect(submit).resolves.toMatchObject({ jobId: "job-1" });
+				expect(valid.createTransaction).toHaveBeenCalledOnce();
+			} else {
+				const error = {
+					claim: "DRAFT_UNAVAILABLE",
+					challenge: "TURNSTILE_INVALID",
+					expired: "GUEST_INPUT_UNAVAILABLE",
+					expiredChallenge: "TURNSTILE_EXPIRED",
+				}[outcome];
+				await expect(submit).rejects.toThrow(error);
+				expect(valid.moderatePrompt).not.toHaveBeenCalled();
+				expect(valid.createTransaction).not.toHaveBeenCalled();
+			}
+			expect(valid.loadSourceAsset).not.toHaveBeenCalled();
+			expect(valid.loadSourceBootstrap).not.toHaveBeenCalled();
+		},
+	);
+	it.each(["CN", undefined])(
+		"checks the inline guest region after replay and before external review (%s)",
+		async (country) => {
+			const dependencies = validDependencies();
+			const input = { ...validInput(), claimDraft: {} };
+			const claimSource = vi.fn();
+			const run = (findReplay?: (typeof guestAdmissionDependencies)["findReplay"]) =>
+				runWithCloudflareFreeEligibility(country, () =>
+					submitActual(validBoundary(), input, { ...dependencies, claimSource, findReplay }),
+				);
+			await expect(run()).rejects.toThrow(
+				country ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
+			);
+			const accepted = await validDependencies().createTransaction({});
+			await expect(run(async () => accepted)).resolves.toBe(accepted);
+			expect(claimSource).not.toHaveBeenCalled();
+			expect(dependencies.verifyTurnstile).not.toHaveBeenCalled();
+			expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+			expect(dependencies.createTransaction).not.toHaveBeenCalled();
+		},
+	);
 	it("denies new GTA trials while preserving accepted request replay", async () => {
 		const dependencies = validDependencies();
 		const input = {

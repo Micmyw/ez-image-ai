@@ -30,7 +30,6 @@ function fixture(
 		deleteAfter: new Date(now.getTime() + 60_000),
 		objectKey: "final-key",
 		byteSize: 10n,
-		uploadSessions: [{ id: "session" }],
 		...assetPatch,
 	};
 	const draft = {
@@ -51,7 +50,23 @@ function fixture(
 	};
 	const tx = {
 		$executeRaw: vi.fn(async () => 1),
-		$queryRaw: vi.fn(async () => [{ now }]),
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
+			const query = sql.join("?");
+			if (query.includes("FROM media_asset")) return asset.deletedAt ? [] : [asset];
+			if (query.includes("LEFT JOIN storage_usage_reservation"))
+				return [
+					{
+						referenceKey: "media-upload:session",
+						id: "reservation",
+						ownerType: "USER",
+						ownerId: "guest",
+						status: "COMMITTED",
+						bytes: 10n,
+					},
+				];
+			if (query.includes("outbox_event")) return [];
+			throw new Error("Unexpected raw query");
+		}),
 		user: { findUnique: vi.fn(async () => ({ isAnonymous: false })) },
 		subscription: { findMany: vi.fn(async () => []) },
 		billingPeriod: { fields: { paidAmount: "paidAmount" } },
@@ -71,7 +86,6 @@ function fixture(
 			}),
 		},
 		mediaAsset: {
-			findFirst: vi.fn(async () => asset),
 			updateMany: vi.fn(async ({ where, data }) => {
 				if (asset.status !== where.status || asset.deletedAt) return { count: 0 };
 				Object.assign(asset, data);
@@ -81,13 +95,6 @@ function fixture(
 		guestMediaTrial: { findFirst: vi.fn(async () => null) },
 		generationJobAsset: { findFirst: vi.fn(async () => null) },
 		storageUsageReservation: {
-			findUnique: vi.fn(async () => ({
-				id: "reservation",
-				ownerType: "USER",
-				ownerId: "guest",
-				status: "COMMITTED",
-				bytes: 10n,
-			})),
 			aggregate: vi.fn(async () => ({ _sum: { bytes: 0n } })),
 			update: vi.fn(async () => undefined),
 		},
@@ -171,7 +178,13 @@ describe("retired same-key guest input retention", () => {
 				now,
 				allowedProductKeys: ["image-nano-banana-2-lite"],
 			},
-			{ $transaction: <T>(fn: (transaction: typeof tx) => Promise<T>) => fn(tx) } as never,
+			{
+				$queryRaw: vi
+					.fn()
+					.mockResolvedValueOnce([{ reply: { state: "legacy" } }])
+					.mockResolvedValue([]),
+				$transaction: <T>(fn: (transaction: typeof tx) => Promise<T>) => fn(tx),
+			} as never,
 		);
 		expect(asset).toMatchObject({
 			retentionClass: "GUEST_TRIAL",

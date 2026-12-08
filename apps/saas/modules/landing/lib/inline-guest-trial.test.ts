@@ -11,6 +11,24 @@ const handoff = {
 };
 
 describe("inline guest preparation", () => {
+	it.each([true, false])(
+		"negotiates claim on submit with an existing session (%s)",
+		async (supported) => {
+			const fetcher = vi
+				.fn<typeof fetch>()
+				.mockResolvedValueOnce(
+					Response.json({ status: "SESSION_READY", ...(supported && { claimOnSubmit: true }) }),
+				)
+				.mockResolvedValueOnce(Response.json({ status: "READY" }));
+			await expect(prepareInlineGuestTrial(handoff, fetcher, undefined, true)).resolves.toBe(
+				supported,
+			);
+			expect((fetcher.mock.calls[0]![1]!.body as URLSearchParams).get("claimOnSubmit")).toBe("1");
+			expect(fetcher.mock.calls.map(([, options]) => options?.method ?? "GET")).toEqual(
+				supported ? ["POST"] : ["POST", "GET"],
+			);
+		},
+	);
 	it.each(["/gta-6-wallpaper", "/gta-loading-screen-generator"])(
 		"retains the original tool %s through the existing HttpOnly handoff",
 		async (path) => {

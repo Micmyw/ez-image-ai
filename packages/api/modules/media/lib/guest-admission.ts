@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/server";
 import {
 	MEDIA_VERIFICATION_POLICY_VERSION,
 	MEDIA_VERIFICATION_RULE_VERSION,
@@ -5,7 +6,12 @@ import {
 	type MediaModelInput,
 	type ModerationDecision,
 } from "@repo/ai";
-import { imageModerationProviderForEnvironment, type ImageBackground } from "@repo/config";
+import {
+	imageModerationProviderForEnvironment,
+	type EzPicProductKey,
+	type ImageBackground,
+	type ImageOutputFormat,
+} from "@repo/config";
 import {
 	isGuestTrialModel,
 	type GuestTrialProductKey,
@@ -13,6 +19,8 @@ import {
 } from "@repo/config/guest-trial";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 import {
+	claimGuestGenerationDraftTransaction,
+	type ReviewedGuestClaimSource,
 	createGuestGenerationTransaction,
 	getGuestSubmissionReplay,
 	fingerprintGenerationQuoteSecurityPayload,
@@ -26,6 +34,7 @@ import {
 import { db } from "@repo/database/client";
 import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 
+import { readDraftClaimHash } from "./draft-claim-recovery";
 import { trustedGuestClientIdentity } from "./draft-client-identity";
 import { readGuestBrowserSubject } from "./guest-browser";
 import {
@@ -34,6 +43,7 @@ import {
 	loadGuestCapability,
 	requireGuestAbuseHmac,
 } from "./guest-capability";
+import { withGuestDraftClaimTiming } from "./guest-draft-claim-timing";
 import { TextModerationError } from "./public-moderation-reason";
 import { publicToolPrompt } from "./public-tool-prompt";
 import { buildMediaQuote } from "./quote";
@@ -62,6 +72,7 @@ export interface GuestAdmissionBoundary {
 }
 
 export interface SubmitGuestGenerationInput {
+	claimDraft?: { outputFormat?: ImageOutputFormat };
 	capabilityVersion: string;
 	productKey: GuestTrialProductKey;
 	skuKey: GuestTrialSkuKey;
@@ -140,7 +151,7 @@ interface GuestAdmissionDependencies {
 	now(): Date;
 	saasOrigin: string;
 	loadCapability(): Promise<{
-		snapshot: { version: string };
+		snapshot: { version: string; products?: readonly { key: EzPicProductKey }[] };
 		config: GuestAdmissionConfig;
 	}>;
 	resolveIdentity(headers: Headers): { ip: string; subnet: string } | null;
@@ -151,6 +162,11 @@ interface GuestAdmissionDependencies {
 		now: Date;
 		config: GuestAdmissionConfig;
 	}): Promise<VerifiedGuestTurnstileToken>;
+	claimSource?(
+		boundary: GuestAdmissionBoundary,
+		input: SubmitGuestGenerationInput,
+		products: readonly EzPicProductKey[],
+	): Promise<ReviewedGuestClaimSource | undefined>;
 	loadSourceAsset(assetId: string, ownerId: string): Promise<GuestSourceAsset | null>;
 	loadSourceBootstrap(input: {
 		ownerId: string;
@@ -189,6 +205,43 @@ interface GuestAdmissionDependencies {
 }
 
 export const guestAdmissionDependencies: GuestAdmissionDependencies = {
+	claimSource: async (boundary, input, allowedProductKeys) => {
+		const claimTokenHash = readDraftClaimHash(boundary.headers);
+		// A previous GET may already have consumed the cookie. Its owner-bound
+		// asset/bootstrap must then pass the ordinary admission reads below.
+		if (!claimTokenHash) return undefined;
+		let source: ReviewedGuestClaimSource | undefined;
+		await withGuestDraftClaimTiming((mark, record) =>
+			claimGuestGenerationDraftTransaction(
+				{
+					claimTokenHash,
+					userId: boundary.ownerId,
+					expectedAssetId: input.sourceAssetId,
+					allowedProductKeys,
+					selection: {
+						productKey: input.productKey,
+						input: {
+							kind: "image-to-image",
+							prompt: input.prompt,
+							skuKey: input.skuKey,
+							aspectRatio: input.aspectRatio ?? "auto",
+							...(input.background && { background: input.background }),
+							...(input.claimDraft?.outputFormat && {
+								outputFormat: input.claimDraft.outputFormat,
+							}),
+						},
+					},
+					onReviewedSource: (value) => {
+						source = value;
+					},
+				},
+				db,
+				mark,
+				record,
+			),
+		);
+		return source;
+	},
 	findReplay: (boundary, input) =>
 		getGuestSubmissionReplay(
 			{
@@ -272,10 +325,15 @@ export async function submitGuestGenerationForGuest(
 ): Promise<CreateGuestGenerationTransactionResult> {
 	const dependencies =
 		dependencySelection === "default" ? guestAdmissionDependencies : dependencySelection;
-	const now = dependencies.now();
+	const startedAt = dependencies.now();
 	assertExactOrigin(boundary.origin, dependencies.saasOrigin);
 	const replay = await dependencies.findReplay?.(boundary, input);
 	if (replay) return replay;
+	const freeEligibility = getRequestGuestTrialEligibility().status;
+	if (input.claimDraft && freeEligibility !== "eligible")
+		throw new Error(
+			freeEligibility === "excluded" ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
+		);
 	// New GTA presets require paid account funding. Accepted historical trials still replay above.
 	if (publicToolPrompt(input.prompt)) throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 	const identity = dependencies.resolveIdentity(boundary.headers);
@@ -292,7 +350,7 @@ export async function submitGuestGenerationForGuest(
 			abuseHmac,
 			loaded.config.promotionPeriod,
 			loaded.config.abuseEvidenceTtlMs,
-			now,
+			startedAt,
 			"CAPABILITY",
 			new Error("GUEST_CAPABILITY_DISABLED"),
 		);
@@ -307,7 +365,7 @@ export async function submitGuestGenerationForGuest(
 			abuseHmac,
 			loaded.config.promotionPeriod,
 			loaded.config.abuseEvidenceTtlMs,
-			now,
+			startedAt,
 			"CAPABILITY",
 			error,
 		);
@@ -317,16 +375,26 @@ export async function submitGuestGenerationForGuest(
 	}
 	const browserSubjectHash = readGuestBrowserSubject(boundary.headers);
 	if (!browserSubjectHash) throw new Error("GUEST_BROWSER_COOKIE_REQUIRED");
-	let verifiedTurnstile: VerifiedGuestTurnstileToken;
-	try {
-		verifiedTurnstile = await dependencies.verifyTurnstile({
+	// The original Generate request starts both operations. Drain them before
+	// releasing this request's DB client; a failed challenge never admits work.
+	const [challenge, claim] = await Promise.allSettled([
+		dependencies.verifyTurnstile({
 			token: input.turnstileToken,
 			hostname: new URL(dependencies.saasOrigin).hostname,
 			clientIp: identity.ip,
-			now,
+			now: startedAt,
 			config: loaded.config,
-		});
-	} catch (error) {
+		}),
+		input.claimDraft
+			? dependencies.claimSource?.(
+					boundary,
+					input,
+					loaded.snapshot.products?.map((p) => p.key) ?? [],
+				)
+			: undefined,
+	]);
+	const now = dependencies.now();
+	if (challenge.status === "rejected" || challenge.value.expiresAt <= now) {
 		return rejectGuestAdmission(
 			dependencies,
 			boundary,
@@ -336,12 +404,36 @@ export async function submitGuestGenerationForGuest(
 			loaded.config.abuseEvidenceTtlMs,
 			now,
 			"TURNSTILE",
-			error,
+			challenge.status === "rejected"
+				? challenge.reason
+				: new ORPCError("FORBIDDEN", { message: "TURNSTILE_EXPIRED" }),
 		);
 	}
-
-	const source = await dependencies.loadSourceAsset(input.sourceAssetId, boundary.ownerId);
-	if (!isEligibleGuestSource(source, boundary.ownerId, loaded.config, now)) {
+	if (claim.status === "rejected") throw claim.reason;
+	const verifiedTurnstile = challenge.value;
+	const reviewed = claim.value;
+	const source: GuestSourceAsset | null = reviewed
+		? {
+				id: reviewed.assetId,
+				ownerType: "USER",
+				ownerId: reviewed.ownerId,
+				kind: "INPUT",
+				status: "READY",
+				retentionClass: "GUEST_TRIAL",
+				byteSize: BigInt(reviewed.byteSize),
+				mimeType: reviewed.mimeType,
+				checksum: reviewed.checksum,
+				deleteAfter: reviewed.deleteAfter ? new Date(reviewed.deleteAfter) : null,
+				verificationValidUntil: reviewed.verificationValidUntil
+					? new Date(reviewed.verificationValidUntil)
+					: null,
+			}
+		: await dependencies.loadSourceAsset(input.sourceAssetId, boundary.ownerId);
+	if (
+		(reviewed && !(new Date(reviewed.claimExpiresAt) > now)) ||
+		source?.id !== input.sourceAssetId ||
+		!isEligibleGuestSource(source, boundary.ownerId, loaded.config, now)
+	) {
 		return rejectGuestAdmission(
 			dependencies,
 			boundary,
@@ -354,12 +446,19 @@ export async function submitGuestGenerationForGuest(
 			new Error("GUEST_INPUT_UNAVAILABLE"),
 		);
 	}
-	const bootstrap = await dependencies.loadSourceBootstrap({
-		ownerId: boundary.ownerId,
-		promotionPeriod: loaded.config.promotionPeriod,
-		sourceAssetId: source.id,
-		now,
-	});
+	const bootstrap =
+		reviewed && reviewed.promotionPeriod === loaded.config.promotionPeriod
+			? {
+					id: reviewed.bootstrapId,
+					claimedDraftId: reviewed.draftId,
+					sourceAssetId: reviewed.assetId,
+				}
+			: await dependencies.loadSourceBootstrap({
+					ownerId: boundary.ownerId,
+					promotionPeriod: loaded.config.promotionPeriod,
+					sourceAssetId: source.id,
+					now,
+				});
 	if (!bootstrap?.claimedDraftId || bootstrap.sourceAssetId !== source.id) {
 		return rejectGuestAdmission(
 			dependencies,
@@ -498,7 +597,7 @@ export async function submitGuestGenerationForGuest(
 	);
 	const transactionInput = {
 		browserSubjectHash,
-		freeEligibility: getRequestGuestTrialEligibility().status,
+		freeEligibility,
 		ownerId: boundary.ownerId,
 		promotionPeriod: loaded.config.promotionPeriod,
 		capabilityVersion: loaded.snapshot.version,
@@ -524,7 +623,7 @@ export async function submitGuestGenerationForGuest(
 		sourceBootstrapId: bootstrap.id,
 		sourceAssetId: source.id,
 		sourceAssetChecksum: source.checksum,
-		now,
+		now: dependencies.now(),
 		retentionMs: loaded.config.retentionMs,
 		serviceTimeMs: GUEST_ESTIMATED_SERVICE_TIME_MS,
 		queueCapacity: GUEST_QUEUE_CAPACITY,

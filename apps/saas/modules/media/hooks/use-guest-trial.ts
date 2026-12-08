@@ -4,6 +4,7 @@ import {
 	getImageProductSelectionContract,
 	type ImageAspectRatio,
 	type ImageBackground,
+	type ImageOutputFormat,
 	type PublicModerationReason,
 } from "@repo/config/client";
 import {
@@ -22,6 +23,11 @@ import { orpcClient } from "@shared/lib/orpc-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
+import {
+	claimInlineGuestDraft,
+	rememberInlineGuestTrial,
+	shouldRestoreInlineGuestTrial,
+} from "../../landing/lib/inline-guest-trial";
 import { getModerationErrorReason, getPromptSafetyOutcome } from "../lib/editor-error";
 import { getGuestDeviceId } from "../lib/guest-device";
 import {
@@ -38,6 +44,10 @@ type GuestDraft = {
 	skuKey: GuestTrialSkuKey;
 	aspectRatio: ImageAspectRatio;
 	background?: ImageBackground;
+};
+export type InlineGuestDraft = GuestDraft & {
+	capabilityVersion: string;
+	outputFormat?: ImageOutputFormat;
 };
 type GuestErrorKey =
 	| "regionExcluded"
@@ -64,7 +74,8 @@ type GuestInitialLoad = { reason?: string; trialAllowance?: TrialAllowance | nul
 export function useGuestTrial({
 	registered = false,
 	effectReturnPath,
-}: { registered?: boolean; effectReturnPath?: string } = {}) {
+	inlineDraft,
+}: { registered?: boolean; effectReturnPath?: string; inlineDraft?: InlineGuestDraft } = {}) {
 	const returnAfterDraftLink =
 		sanitizeToolReturnPath(effectReturnPath) ??
 		sanitizeEffectEditorReturnPath(effectReturnPath) ??
@@ -94,6 +105,7 @@ export function useGuestTrial({
 	const [trialAllowance, setTrialAllowance] = useState<TrialAllowance | null>(null);
 	const initialLoad = useRef<{
 		registered: boolean;
+		inlineDraft?: InlineGuestDraft;
 		request: Promise<GuestInitialLoad>;
 	} | null>(null);
 	const updateSnapshot = useCallback((next: GuestTrialSnapshot) => {
@@ -111,10 +123,15 @@ export function useGuestTrial({
 	);
 
 	useEffect(() => {
-		if (!initialLoad.current || initialLoad.current.registered !== registered) {
+		if (
+			!initialLoad.current ||
+			initialLoad.current.registered !== registered ||
+			initialLoad.current.inlineDraft !== inlineDraft
+		) {
 			initialLoad.current = {
 				registered,
-				request: loadInitialGuestTrial(registered, pollJob),
+				inlineDraft,
+				request: loadInitialGuestTrial(registered, pollJob, inlineDraft),
 			};
 		}
 		let active = true;
@@ -152,11 +169,13 @@ export function useGuestTrial({
 		return () => {
 			active = false;
 		};
-	}, [pollJob, registered, returnAfterDraftLink, updateSnapshot]);
+	}, [pollJob, registered, returnAfterDraftLink, updateSnapshot, inlineDraft]);
 
 	const view = useMemo(() => resolveGuestTrialView(snapshot, clockNow), [clockNow, snapshot]);
+	const allowanceSpent =
+		view.state === "ready" && snapshot?.trialConsumed && trialAllowance?.remaining === 0;
 	useEffect(() => {
-		if (registered || !view.jobId || !isGuestTrialTerminal(view.state)) return;
+		if (registered || allowanceSpent || !view.jobId || !isGuestTrialTerminal(view.state)) return;
 		let active = true;
 		let timer: number | undefined;
 		const refresh = async () => {
@@ -188,7 +207,7 @@ export function useGuestTrial({
 			active = false;
 			if (timer) window.clearTimeout(timer);
 		};
-	}, [registered, view.jobId, view.state]);
+	}, [registered, allowanceSpent, view.jobId, view.state]);
 	const requestAccess = useCallback(
 		async (jobId: string, assetId: string, disposition: "inline" | "attachment") => {
 			return registered
@@ -292,6 +311,9 @@ export function useGuestTrial({
 			const next = await orpcClient.media.submitGuestGeneration({
 				journey: { actionRef: submissionAttempt.current?.actionRef },
 				capabilityVersion,
+				...(inlineDraft?.sourceAssetId === draft.sourceAssetId && {
+					claimDraft: { outputFormat: inlineDraft.outputFormat },
+				}),
 				productKey: draft.productKey,
 				skuKey: draft.skuKey,
 				sourceAssetId: draft.sourceAssetId,
@@ -308,12 +330,37 @@ export function useGuestTrial({
 				startedAt: submissionAttempt.current!.startedAt,
 			});
 			updateSnapshot(next);
+			if (inlineDraft) rememberInlineGuestTrial();
 			setTrialAllowance((current) =>
 				current ? { ...current, remaining: Math.max(0, current.remaining - 1) } : current,
 			);
 			void saasGrowthFunnel.guestGenerationAdmitted(next.jobId, attribution);
 		} catch (error) {
 			const outcome = getPromptSafetyOutcome(error);
+			if (!outcome && inlineDraft) {
+				// Recover an existing job (including a lost response) or the current
+				// eligibility reason without a separate pre-submit discovery request.
+				try {
+					const eligibility = await loadGuestEligibility();
+					setTrialAllowance(eligibility.trialAllowance);
+					if (eligibility.existingJobId && !eligibility.eligible) {
+						updateSnapshot(await pollJob(eligibility.existingJobId));
+						return;
+					}
+					if (!eligibility.eligible) {
+						setErrorKey(
+							eligibility.reason === "REGION_EXCLUDED"
+								? "regionExcluded"
+								: eligibility.reason === "REGION_UNVERIFIED"
+									? "regionUnverified"
+									: "eligibility",
+						);
+						return;
+					}
+				} catch {
+					/* Keep the original retry identity if recovery is unavailable. */
+				}
+			}
 			if (outcome) {
 				submissionAttempt.current = null;
 				setSubmissionLocked(false);
@@ -346,6 +393,16 @@ export function useGuestTrial({
 		if (registered || !capabilityVersion) return;
 		setErrorKey(undefined);
 		try {
+			if (inlineDraft && !view.jobId) {
+				try {
+					await claimInlineGuestDraft(fetch, inlineDraft.sourceAssetId);
+				} catch (error) {
+					// Another tab may already have consumed the cookie. The link
+					// procedure independently checks this exact asset and its owner.
+					if (!(error instanceof Error) || error.message !== "DRAFT_UNAVAILABLE") throw error;
+				}
+				rememberInlineGuestTrial();
+			}
 			await orpcClient.media.beginGuestLinkIntent({
 				capabilityVersion,
 				...(view.jobId
@@ -424,6 +481,7 @@ export function useGuestTrial({
 async function loadInitialGuestTrial(
 	registered: boolean,
 	pollJob: (jobId: string) => Promise<GuestTrialSnapshot>,
+	inlineDraft?: InlineGuestDraft,
 ): Promise<GuestInitialLoad> {
 	if (registered) {
 		const linked = await orpcClient.media.completeGuestLinkIntent({});
@@ -435,13 +493,25 @@ async function loadInitialGuestTrial(
 			? { kind: "redirect" }
 			: { kind: "snapshot", snapshot: await pollJob(linked.jobId) };
 	}
+	if (inlineDraft)
+		return { kind: "draft", capabilityVersion: inlineDraft.capabilityVersion, draft: inlineDraft };
+	if (shouldRestoreInlineGuestTrial(true)) {
+		// Refresh restores the saved handoff only. It never submits generation.
+		try {
+			await claimInlineGuestDraft();
+		} catch (error) {
+			if (!(error instanceof Error) || error.message !== "DRAFT_UNAVAILABLE") throw error;
+		}
+		rememberInlineGuestTrial();
+	}
 	const eligibility = await loadGuestEligibility();
-	if (eligibility.eligible && eligibility.claimedDraft) {
+	const draft = eligibility.claimedDraft;
+	if (eligibility.eligible && draft) {
 		return {
 			kind: "draft",
 			trialAllowance: eligibility.trialAllowance,
 			capabilityVersion: eligibility.capabilityVersion,
-			draft: eligibility.claimedDraft,
+			draft,
 		};
 	}
 	if (eligibility.existingJobId) {
@@ -455,7 +525,7 @@ async function loadInitialGuestTrial(
 	return {
 		kind: "unavailable",
 		reason: eligibility.reason,
-		draft: eligibility.claimedDraft,
+		draft,
 		capabilityVersion: eligibility.capabilityVersion,
 		trialAllowance: eligibility.trialAllowance,
 	};

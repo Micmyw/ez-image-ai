@@ -3,11 +3,17 @@ import { RPCLink } from "@orpc/client/fetch";
 import type { ApiRouterClient } from "@repo/api/orpc/router";
 
 const link = new RPCLink({
-	url: () => {
+	url: (_options, path, input) => {
 		if (typeof window === "undefined") {
 			throw new Error("RPCLink is not allowed on the server side.");
 		}
-		return `${window.location.origin}/api/rpc`;
+		const claiming =
+			path.join("/") === "media/submitGuestGeneration" &&
+			input &&
+			typeof input === "object" &&
+			"claimDraft" in input &&
+			input.claimDraft;
+		return `${window.location.origin}${claiming ? "/draft/continue/rpc" : "/api/rpc"}`;
 	},
 	headers: async () => ({}),
 	interceptors: [

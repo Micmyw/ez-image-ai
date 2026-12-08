@@ -376,21 +376,42 @@ export async function hasDurableGuestBootstrapProof(
 	);
 }
 
+/** Only raised before any bind or ownership write has been attempted. */
+export class GuestBootstrapClaimReadExpired extends Error {}
+
 /** Bind a new upload to an existing guest without creating another anonymous principal. */
 export async function bindGuestBootstrapToExistingOwner(
-	input: { claimHash: string; ownerId: string; now: Date },
+	input: { claimHash: string; ownerId: string; now?: Date },
 	tx: Prisma.TransactionClient,
+	onLockAcquired?: () => void,
 ): Promise<void> {
-	await lockGuestBootstrapClaim(input.claimHash, tx);
-	const owner = await tx.user.findUnique({
-		where: { id: input.ownerId },
-		select: { isAnonymous: true },
-	});
-	if (!owner?.isAnonymous) throw new Error("DRAFT_UNAVAILABLE");
-	const bootstrap = await tx.guestSessionBootstrap.findUnique({
-		where: { claimHash: input.claimHash },
-	});
-	if (!bootstrap || bootstrap.expiresAt <= input.now) throw new Error("DRAFT_UNAVAILABLE");
+	type Binding = {
+		id: string;
+		ownerId: string | null;
+		completedAt: Date | null;
+		principalLeaseToken: string | null;
+	};
+	let bootstrap: Binding | undefined;
+	let now: Date;
+	try {
+		await lockGuestBootstrapClaim(input.claimHash, tx);
+		onLockAcquired?.();
+		now = input.now ?? new Date();
+		// A separate statement sees the previous lock holder's committed binding.
+		[bootstrap] = await tx.$queryRaw<Binding[]>`
+			SELECT b.id, b."ownerId", b."completedAt", b."principalLeaseToken"
+			FROM guest_session_bootstrap b
+			JOIN "user" u ON u.id = ${input.ownerId} AND u."isAnonymous" IS TRUE
+			WHERE b."claimHash" = ${input.claimHash} AND b."expiresAt" > ${now}`;
+	} catch (error) {
+		// A long lock wait can expire the transaction. Prisma can report that on
+		// the following read. The caller may start one fresh claim after rollback.
+		if (error instanceof Error && "code" in error && error.code === "P2028") {
+			throw new GuestBootstrapClaimReadExpired("Guest bootstrap read expired", { cause: error });
+		}
+		throw error;
+	}
+	if (!bootstrap) throw new Error("DRAFT_UNAVAILABLE");
 	if (bootstrap.ownerId === input.ownerId && bootstrap.completedAt) return;
 	// A principal creation lease must finish through its original, fenced path.
 	if (bootstrap.ownerId || bootstrap.completedAt || bootstrap.principalLeaseToken) {
@@ -398,7 +419,7 @@ export async function bindGuestBootstrapToExistingOwner(
 	}
 	await tx.guestSessionBootstrap.update({
 		where: { id: bootstrap.id },
-		data: { ownerId: input.ownerId, completedAt: input.now, version: { increment: 1 } },
+		data: { ownerId: input.ownerId, completedAt: now, version: { increment: 1 } },
 	});
 }
 

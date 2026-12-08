@@ -51,7 +51,7 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 	page,
 	baseURL,
 }) => {
-	const fixture = await installGuestBoundaries(page, baseURL, [1]);
+	const fixture = await installGuestBoundaries(page, baseURL, [1], true);
 	try {
 		await openComposer(page, "/");
 		const prompt = page.locator("#landing-edit-prompt");
@@ -103,7 +103,13 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 		expect(fixture.completions).toHaveLength(0);
 		fixture.releasePreparation(1);
 		await expectInlineResult(page, fixture, "/");
-		await page.reload();
+		expect(fixture.submissions[0]).toMatchObject({
+			sourceAssetId: "fixture-asset-1",
+			claimDraft: {},
+		});
+		expect(fixture.beforeSubmitReads).toEqual([]);
+		expect(fixture.submitCookie).toContain(`media_draft_claim=${CLAIM_TOKEN}`);
+		await page.reload({ waitUntil: "domcontentloaded" });
 		await expectInlineResult(page, fixture, "/");
 
 		expect(fixture.completions).toEqual([
@@ -128,6 +134,62 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 		fixture.releaseAll();
 	}
 });
+
+test("the scoped guest submit route requires an anonymous session", async ({ request }) => {
+	const response = await request.post("/draft/continue/rpc/media/submitGuestGeneration", {
+		data: { json: {} },
+	});
+	expect(response.status()).toBe(401);
+	expect(await response.json()).toMatchObject({ json: { code: "UNAUTHORIZED" } });
+});
+
+for (const reason of ["EXISTING_TRIAL", "REGION_EXCLUDED"] as const) {
+	test(`recovers ${reason} from the inline submit without replaying generation`, async ({
+		page,
+		baseURL,
+	}) => {
+		const fixture = await installGuestBoundaries(page, baseURL, [], true);
+		const events: string[] = [];
+		await page.route("**/draft/continue/rpc/media/submitGuestGeneration", (route) => {
+			events.push("submit");
+			return route.fulfill({
+				status: 503,
+				json: {
+					json: { defined: false, code: "SERVICE_UNAVAILABLE", status: 503, message: "Try again" },
+				},
+			});
+		});
+		await page.route("**/api/rpc/media/getGuestEligibility", (route) => {
+			events.push("eligibility");
+			return route.fulfill({
+				json: {
+					json: {
+						capabilityVersion: capability.version,
+						eligible: false,
+						reason,
+						existingJobId: reason === "EXISTING_TRIAL" ? "fixture-guest-job" : null,
+						trialAllowance: { limit: 1, remaining: 0, resetsAt: null },
+						claimedDraft: null,
+					},
+				},
+			});
+		});
+		await openComposer(page);
+		await page.locator("#landing-source-image").setInputFiles(pngFile("saved-reference.png"));
+		await page.locator("#landing-edit-prompt").fill("Preserve this photo.");
+		await page.locator('[data-test="landing-generate"]').click();
+		if (reason === "EXISTING_TRIAL") {
+			await expect(page.locator("#guest-result-region img")).toBeVisible();
+		} else {
+			await expect(
+				page.getByText(/free trials are not available in your current region/i),
+			).toBeVisible();
+		}
+		expect(events).toEqual(["submit", "eligibility"]);
+		expect(fixture.uploads).toHaveLength(1);
+		expect(fixture.unexpectedMutations).toEqual([]);
+	});
+}
 
 test("mobile submission offers manual retry after automatic recovery also fails", async ({
 	page,
@@ -429,7 +491,12 @@ type RequestBody = Record<string, unknown>;
 
 // Real composer, normalization, SHA-256, XHR, inline submission and result; only service
 // boundaries are mocked. SEALED is a durable-review-intent fixture, not approval.
-async function installGuestBoundaries(page: Page, baseURL: string | undefined, held: number[]) {
+async function installGuestBoundaries(
+	page: Page,
+	baseURL: string | undefined,
+	held: number[],
+	claimOnSubmit = false,
+) {
 	if (!baseURL) throw new Error("GUEST_CONVERSION_LOOPBACK_BASE_URL_REQUIRED");
 	const target = new URL(baseURL);
 	if (target.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(target.hostname))
@@ -446,6 +513,8 @@ async function installGuestBoundaries(page: Page, baseURL: string | undefined, h
 		if (frame === page.mainFrame()) navigations.push(new URL(frame.url()).pathname);
 	});
 	const events: string[] = [];
+	const beforeSubmitReads: string[] = [];
+	let submitCookie = "";
 	const unexpectedMutations: string[] = [];
 	const gates = new Map(held.map((session) => [session, deferred()]));
 
@@ -556,15 +625,22 @@ async function installGuestBoundaries(page: Page, baseURL: string | undefined, h
 		}
 		if (pathname === "/draft/continue" && method === "POST") {
 			handoffs.push(Object.fromEntries(new URLSearchParams(request.postData() ?? "")));
-			return route.fulfill({ json: { status: "BOOTSTRAP_REQUIRED" } });
+			return route.fulfill({
+				json: { status: "BOOTSTRAP_REQUIRED", claimOnSubmit },
+				headers: {
+					"Set-Cookie": `media_draft_claim=${CLAIM_TOKEN}; HttpOnly; SameSite=Lax; Path=/draft/continue`,
+				},
+			});
 		}
 		if (pathname === "/api/auth/sign-in/anonymous" && method === "POST") {
 			return route.fulfill({ json: { user: { id: "fixture-guest", isAnonymous: true } } });
 		}
 		if (pathname === "/draft/continue" && method === "GET") {
+			if (!submissions.length) beforeSubmitReads.push(pathname);
 			return route.fulfill({ json: { status: "READY" } });
 		}
 		if (pathname === "/api/rpc/media/getGuestEligibility") {
+			if (!submissions.length) beforeSubmitReads.push(pathname);
 			return route.fulfill({
 				json: {
 					json: {
@@ -587,10 +663,14 @@ async function installGuestBoundaries(page: Page, baseURL: string | undefined, h
 			});
 		}
 		if (
+			pathname === "/draft/continue/rpc/media/submitGuestGeneration" ||
 			pathname === "/api/rpc/media/submitGuestGeneration" ||
 			pathname === "/api/rpc/media/getGuestJob"
 		) {
-			if (pathname.endsWith("submitGuestGeneration")) submissions.push(request.postDataJSON().json);
+			if (pathname.endsWith("submitGuestGeneration")) {
+				submitCookie = (await request.headerValue("cookie")) ?? "";
+				submissions.push(request.postDataJSON().json);
+			}
 			return route.fulfill({
 				json: {
 					json: {
@@ -634,6 +714,10 @@ async function installGuestBoundaries(page: Page, baseURL: string | undefined, h
 		completions,
 		handoffs,
 		submissions,
+		beforeSubmitReads,
+		get submitCookie() {
+			return submitCookie;
+		},
 		navigations,
 		events,
 		unexpectedMutations,
@@ -645,7 +729,7 @@ async function installGuestBoundaries(page: Page, baseURL: string | undefined, h
 }
 
 async function openComposer(page: Page, pathname = "/create") {
-	await page.goto(`${pathname}?mode=image&model=${PRODUCT_KEY}`);
+	await page.goto(`${pathname}?mode=image&model=${PRODUCT_KEY}`, { waitUntil: "domcontentloaded" });
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
 		"Nano Banana 2 Lite",
 	);

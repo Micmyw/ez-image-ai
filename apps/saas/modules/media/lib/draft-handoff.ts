@@ -60,7 +60,10 @@ export async function createDraftHandoffResponse(
 		);
 	}
 	const response = inline
-		? NextResponse.json({ status: options.hasSession ? "SESSION_READY" : "BOOTSTRAP_REQUIRED" })
+		? NextResponse.json({
+				status: options.hasSession ? "SESSION_READY" : "BOOTSTRAP_REQUIRED",
+				...(form.get("claimOnSubmit") === "1" && { claimOnSubmit: true }),
+			})
 		: NextResponse.redirect(new URL(destination, options.saasOrigin), 303);
 	response.headers.set("Cache-Control", "no-store");
 	response.headers.set("Referrer-Policy", "no-referrer");

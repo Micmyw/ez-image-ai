@@ -10,6 +10,7 @@ import {
 	type ImageOutputSettingsLabels,
 } from "@media/components/ImageOutputSettings";
 import { ImagePurposeShortcuts } from "@media/components/ImagePurposeShortcuts";
+import type { InlineGuestDraft } from "@media/hooks/use-guest-trial";
 import {
 	replaceImageModelInUrl,
 	useModelNavigation,
@@ -24,9 +25,9 @@ import {
 	type ImageSpecControlValues,
 	resolveImageSpecControlValues,
 } from "@media/lib/image-sku-selection";
-import { IMAGE_UPLOAD_ACCEPT } from "@media/lib/image-upload-formats";
 
 import "@media/components/editor/generation-composer.css";
+import { IMAGE_UPLOAD_ACCEPT } from "@media/lib/image-upload-formats";
 import {
 	isPaidTemplateSelection,
 	paidTemplateSpecMatrix,
@@ -50,7 +51,7 @@ import {
 	parseImageSelection,
 } from "@repo/config/client";
 import type { ImageAspectRatio, ImageSkuKey } from "@repo/config/client";
-import { isGuestTrialModel } from "@repo/config/guest-trial";
+import { GUEST_TRIAL_MODELS, isGuestTrialModel } from "@repo/config/guest-trial";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
@@ -184,6 +185,7 @@ function LandingGeneratorWorkspace({
 	const effectEditor = useEffectEditor();
 	const workspace = useGenerationMode();
 	const [inlineGuestTrial, setInlineGuestTrial] = useState<"start" | "resume" | null>(null);
+	const [inlineDraft, setInlineDraft] = useState<InlineGuestDraft>();
 	useEffect(() => {
 		if (!startEmpty && shouldRestoreInlineGuestTrial()) setInlineGuestTrial("resume");
 	}, [startEmpty]);
@@ -1282,6 +1284,7 @@ function LandingGeneratorWorkspace({
 			if (selectedGuestTrial && !paidTemplate)
 				void loadGuestTrialWorkspace().catch(() => undefined);
 			const checkpoint = await guestPreparation.ensurePrepared();
+			let sourceAssetId = checkpoint?.intent?.assetId;
 			const journey = { draftRef: journeyDraftRef.current, actionRef: journeyAction.current?.id };
 			if (journey.actionRef)
 				void trackGenerationJourney({ stage: "guest_draft_submit_started", ...journey });
@@ -1290,6 +1293,7 @@ function LandingGeneratorWorkspace({
 				maximumBytes,
 				checkpoint,
 				onCheckpoint: (checkpoint) => {
+					sourceAssetId = checkpoint.intent?.assetId;
 					guestPreparation.setCheckpoint(checkpoint, file);
 				},
 				capabilityVersion: capability.version,
@@ -1331,12 +1335,25 @@ function LandingGeneratorWorkspace({
 			);
 			if (handoff.accessHint === "guest-trial" && !paidTemplate) {
 				setStage("claiming");
-				await prepareInlineGuestTrial(
+				const model = GUEST_TRIAL_MODELS.find(
+					(model) => model.productKey === handoff.productKey && model.skuKey === handoff.skuKey,
+				);
+				const claimOnSubmit = await prepareInlineGuestTrial(
 					handoff,
 					fetch,
 					effectEditor?.getReturnPath() ?? toolPrompt?.returnPath,
+					Boolean(model && sourceAssetId),
 				);
-				rememberInlineGuestTrial();
+				if (claimOnSubmit && model && sourceAssetId)
+					setInlineDraft({
+						...model,
+						sourceAssetId,
+						capabilityVersion: capability.version,
+						prompt: prompt.trim(),
+						aspectRatio,
+						...controlValues,
+					});
+				rememberInlineGuestTrial(claimOnSubmit);
 				setInlineGuestTrial("start");
 				return;
 			}
@@ -1606,6 +1623,7 @@ function LandingGeneratorWorkspace({
 				<GuestTrialWorkspace
 					embedded
 					autoSubmit={inlineGuestTrial === "start"}
+					inlineDraft={inlineDraft}
 					originalClick={
 						journeyAction.current
 							? {

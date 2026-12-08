@@ -1,5 +1,5 @@
 import { imageAspectRatioSchema, promptSchema } from "@repo/ai";
-import { imageBackgroundSchema } from "@repo/config";
+import { imageBackgroundSchema, imageOutputFormatSchema } from "@repo/config";
 import { optionalGenerationJourneyRefsSchema } from "@repo/config/generation-journey";
 import {
 	GUEST_TRIAL_PRODUCT_KEYS,
@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { dispatchCommittedTask } from "../../../lib/dispatch-committed-task";
 import { guestMediaProcedure } from "../guest-procedure";
+import { getExpiredDraftClaimCookie, getExpiredGuestBootstrapCookie } from "../lib/draft-security";
 import { toMediaOrpcError } from "../lib/errors";
 import { submitGuestGenerationForGuest } from "../lib/guest-admission";
 import { TextModerationError } from "../lib/public-moderation-reason";
@@ -44,6 +45,10 @@ export const submitGuestGeneration = guestMediaProcedure
 		z
 			.object({
 				journey: optionalGenerationJourneyRefsSchema,
+				claimDraft: z
+					.object({ outputFormat: imageOutputFormatSchema.optional() })
+					.strict()
+					.optional(),
 				capabilityVersion: z.string().min(1).max(128),
 				productKey: z.enum(GUEST_TRIAL_PRODUCT_KEYS),
 				skuKey: z.enum(GUEST_TRIAL_SKU_KEYS),
@@ -77,6 +82,16 @@ export const submitGuestGeneration = guestMediaProcedure
 			throw error;
 		});
 		context.responseHeaders?.set("Cache-Control", "no-store");
+		if (input.claimDraft) {
+			context.responseHeaders?.append(
+				"Set-Cookie",
+				getExpiredDraftClaimCookie(process.env.NODE_ENV === "production"),
+			);
+			context.responseHeaders?.append(
+				"Set-Cookie",
+				getExpiredGuestBootstrapCookie(process.env.NODE_ENV === "production"),
+			);
+		}
 		await dispatchCommittedTask(
 			"media-admit-guest-generation",
 			{ jobId: snapshot.jobId, trialId: snapshot.trialId },

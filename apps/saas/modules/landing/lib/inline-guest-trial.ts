@@ -7,7 +7,8 @@ export async function prepareInlineGuestTrial(
 	handoff: GuestDraftHandoff,
 	fetcher: typeof fetch = fetch,
 	returnTo?: string,
-): Promise<void> {
+	claimOnSubmit = false,
+): Promise<boolean> {
 	if (handoff.accessHint !== "guest-trial") throw new Error("ACCOUNT_HANDOFF_REQUIRED");
 	const returnPath = sanitizeToolReturnPath(returnTo) ?? sanitizeEffectEditorReturnPath(returnTo);
 	const prepared = await fetcher("/draft/continue", {
@@ -18,11 +19,16 @@ export async function prepareInlineGuestTrial(
 		body: new URLSearchParams({
 			intent: "continue-marketing-draft",
 			claimToken: handoff.claimToken,
+			...(claimOnSubmit && { claimOnSubmit: "1" }),
 			...(returnPath ? { returnTo: returnPath } : {}),
 		}),
 		signal: AbortSignal.timeout(45_000),
 	});
-	const preparation = (await prepared.json()) as { status?: string; code?: string };
+	const preparation = (await prepared.json()) as {
+		status?: string;
+		code?: string;
+		claimOnSubmit?: boolean;
+	};
 	if (!prepared.ok) throw new Error(preparation.code ?? "GUEST_SESSION_PREPARATION_FAILED");
 	if (preparation.status === "BOOTSTRAP_REQUIRED") {
 		const session = await fetcher("/api/auth/sign-in/anonymous", {
@@ -37,10 +43,22 @@ export async function prepareInlineGuestTrial(
 	} else if (preparation.status !== "SESSION_READY") {
 		throw new Error("GUEST_SESSION_PREPARATION_FAILED");
 	}
+	if (claimOnSubmit && preparation.claimOnSubmit === true) return true;
+	await claimInlineGuestDraft(fetcher);
+	return false;
+}
+
+export async function claimInlineGuestDraft(
+	fetcher: typeof fetch = fetch,
+	expectedAssetId?: string,
+): Promise<void> {
 	const claimOptions = {
 		credentials: "same-origin",
 		redirect: "error",
-		headers: { Accept: "application/json" },
+		headers: {
+			Accept: "application/json",
+			...(expectedAssetId && { "X-Ezpic-Draft-Asset": expectedAssetId }),
+		},
 		signal: AbortSignal.timeout(45_000),
 	} as const;
 	for (let attempt = 0; attempt < 2; attempt++) {
@@ -57,21 +75,29 @@ export async function prepareInlineGuestTrial(
 
 const RECOVERY_KEY = "ezpic:inline-guest-trial:v1";
 
-export function rememberInlineGuestTrial(): void {
+export function rememberInlineGuestTrial(pendingClaim = false): void {
 	try {
 		window.sessionStorage.setItem(
 			RECOVERY_KEY,
-			JSON.stringify({ path: window.location.pathname, expiresAt: Date.now() + 24 * 60 * 60_000 }),
+			JSON.stringify({
+				path: window.location.pathname,
+				pendingClaim,
+				expiresAt: Date.now() + 24 * 60 * 60_000,
+			}),
 		);
 	} catch {
 		// The current mounted trial and its server-side result remain available.
 	}
 }
 
-export function shouldRestoreInlineGuestTrial(): boolean {
+export function shouldRestoreInlineGuestTrial(pendingOnly = false): boolean {
 	try {
 		const saved = JSON.parse(window.sessionStorage.getItem(RECOVERY_KEY) ?? "null");
-		return saved?.path === window.location.pathname && saved.expiresAt > Date.now();
+		return (
+			saved?.path === window.location.pathname &&
+			saved.expiresAt > Date.now() &&
+			(!pendingOnly || saved.pendingClaim === true)
+		);
 	} catch {
 		return false;
 	}

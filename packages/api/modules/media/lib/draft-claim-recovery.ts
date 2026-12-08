@@ -53,6 +53,16 @@ export function getDraftClaimFailure(error: unknown): { recoverable: boolean; co
 
 type ClaimStage = "credential" | "catalog" | "ownership" | "preparation";
 
+export function readDraftClaimHash(headers: Headers): string | null {
+	const value = headers
+		.get("cookie")
+		?.split(";")
+		.map((entry) => entry.trim())
+		.find((entry) => entry.startsWith(`${DRAFT_CLAIM_COOKIE}=`))
+		?.slice(DRAFT_CLAIM_COOKIE.length + 1);
+	return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? hashDraftClaimToken(value) : null;
+}
+
 export async function withDraftClaimRecovery<T>(
 	context: { headers: Headers; responseHeaders?: Headers; user: { id: string } },
 	claim: (claimHash: string, markStage: (stage: ClaimStage) => void) => Promise<T>,
@@ -65,15 +75,9 @@ export async function withDraftClaimRecovery<T>(
 			getExpiredDraftClaimCookie(process.env.NODE_ENV === "production"),
 		);
 	try {
-		const value = context.headers
-			.get("cookie")
-			?.split(";")
-			.map((entry) => entry.trim())
-			.find((entry) => entry.startsWith(`${DRAFT_CLAIM_COOKIE}=`))
-			?.slice(DRAFT_CLAIM_COOKIE.length + 1);
-		// Issued tokens are unescaped base64url. Malformed credentials are terminal.
-		if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value)) throw new Error("DRAFT_UNAVAILABLE");
-		const result = await claim(hashDraftClaimToken(value), (next) => {
+		const hash = readDraftClaimHash(context.headers);
+		if (!hash) throw new Error("DRAFT_UNAVAILABLE");
+		const result = await claim(hash, (next) => {
 			stage = next;
 		});
 		expire();

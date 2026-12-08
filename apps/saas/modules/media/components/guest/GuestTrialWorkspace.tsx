@@ -9,7 +9,7 @@ import { ArrowRightIcon, CheckIcon, ImageIcon, LockKeyholeIcon } from "lucide-re
 import { useTranslations } from "next-intl";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { useGuestTrial } from "../../hooks/use-guest-trial";
+import { useGuestTrial, type InlineGuestDraft } from "../../hooks/use-guest-trial";
 import { useGenerationMode } from "../../lib/generation-mode-context";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
 import { GuestConversionActions } from "./GuestConversionActions";
@@ -26,6 +26,7 @@ export function GuestTrialWorkspace({
 	embedded = false,
 	autoSubmit = false,
 	originalClick,
+	inlineDraft,
 }: {
 	registered?: boolean;
 	effectReturnPath?: string;
@@ -33,10 +34,11 @@ export function GuestTrialWorkspace({
 	/** Set only by the original Generate click, never when restoring a page. */
 	autoSubmit?: boolean;
 	originalClick?: { actionRef?: string; startedAt: number };
+	inlineDraft?: InlineGuestDraft;
 }) {
 	const t = useTranslations("media.guest");
 	const active = useGenerationMode()?.mode !== "video";
-	const trial = useGuestTrial({ registered, effectReturnPath });
+	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft });
 	const [turnstileToken, setTurnstileToken] = useState(
 		GUEST_TURNSTILE_SITE_KEY ? "" : LOCAL_TURNSTILE_EVIDENCE,
 	);
