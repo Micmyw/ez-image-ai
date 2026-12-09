@@ -8,6 +8,7 @@ import {
 } from "@repo/ai/media/moderation/types";
 import {
 	isApprovedImageResult,
+	isGuestImageResultTechnicalFailure,
 	isInvalidImageResultMedia,
 	isTerminalImageResult,
 	type ImageResultContext,
@@ -43,8 +44,9 @@ export function resultMimeType(
 export async function submitImageResult(
 	context: ImageResultContext,
 	completion: ImageResultReceipt["completion"],
-	options: Options = {},
+	options: Options & { technicalRetry?: ImageResultReceipt } = {},
 ): Promise<ImageResultReceipt> {
+	const retry = options.technicalRetry;
 	const environment = options.environment ?? process.env;
 	const now = options.now ?? Date.now;
 	if (
@@ -66,12 +68,26 @@ export async function submitImageResult(
 					allowedHosts: providerCdnAllowlist(environment),
 					...(context.frameCount ? { expectedGifFrameCount: context.frameCount } : {}),
 				});
+	if (
+		retry &&
+		(!prepared ||
+			prepared.checksum !== retry.preparedIdentity?.checksum ||
+			prepared.bytes !== retry.preparedIdentity?.bytes ||
+			context.expiresAt <= now())
+	)
+		return retry;
 	// SeeAPI owns the idempotency fence. Identical callback retries send the same body/key.
 	// This is explicitly a request key, NOT an image checksum.
 	const reviewInput = prepared ? ("thumbnail" as const) : ("provider-url" as const);
 	const key = `output-url-${createHash("sha256")
 		.update(
-			JSON.stringify([assetId, completion.outputUrl, MEDIA_VERIFICATION_RULE_VERSION, reviewInput]),
+			JSON.stringify([
+				assetId,
+				completion.outputUrl,
+				MEDIA_VERIFICATION_RULE_VERSION,
+				reviewInput,
+				...(retry ? ["guest-technical-retry-v1", retry.submission.moderationTaskId] : []),
+			]),
 		)
 		.digest("hex")}`;
 	const submission = await safety.submitImage({
@@ -79,6 +95,8 @@ export async function submitImageResult(
 		ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 		idempotencyKey: key,
 	});
+	if (retry?.submission.moderationTaskId === submission.moderationTaskId)
+		throw new Error("IMAGE_REVIEW_RETRY_IDENTITY_INVALID");
 	if (submission.idempotency.key !== key || !submission.idempotency.providerSupported)
 		throw new Error("IMAGE_REVIEW_IDEMPOTENCY_INVALID");
 	const receipt: ImageResultReceipt = {
@@ -124,12 +142,27 @@ export async function pollImageResult(
 				decision: invalid.decision!,
 			},
 		});
+	const retryTechnicalFailure = (failed: ImageResultReceipt) =>
+		submitImageResult(failed.context, failed.completion, {
+			...options,
+			forceThumbnail: true,
+			technicalRetry: failed,
+			priorReview: {
+				moderationTaskId: failed.submission.moderationTaskId,
+				idempotencyKey: failed.submission.idempotency.key,
+				decision: failed.decision!,
+			},
+		});
+	const recover = (current: ImageResultReceipt) =>
+		current.context.expiresAt <= now()
+			? current
+			: isInvalidImageResultMedia(current)
+				? convert(current)
+				: !current.priorReview && isGuestImageResultTechnicalFailure(current)
+					? retryTechnicalFailure(current)
+					: current;
+	receipt = await recover(receipt);
 	for (let query = 0; query < (options.maximumQueries ?? 15); query++) {
-		if (isInvalidImageResultMedia(receipt)) {
-			// Only an authenticated, terminal invalid-media result permits conversion.
-			// Never retry content rejection or an uncertain/failed network submission.
-			receipt = await convert(receipt);
-		}
 		if (isTerminalImageResult(receipt)) break;
 		if (receipt.context.expiresAt <= now()) break;
 		const delay = Math.max(0, receipt.nextQueryAt - now());
@@ -151,6 +184,7 @@ export async function pollImageResult(
 		if (decision.decision === "ALLOW" && !isApprovedImageResult(receipt, now()))
 			throw new Error("IMAGE_REVIEW_INVALID_APPROVAL");
 		receipt = await (options.write ?? writeImageResult)(receipt);
+		receipt = await recover(receipt);
 	}
-	return isInvalidImageResultMedia(receipt) ? convert(receipt) : receipt;
+	return receipt;
 }

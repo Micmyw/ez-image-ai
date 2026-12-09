@@ -109,16 +109,40 @@ export function isInvalidImageResultMedia(receipt: ImageResultReceipt): boolean 
 	);
 }
 
+/** The bounded sponsored-output retry requires authenticated, task-bound failure.
+ * With a prepared rendition we can recheck the source identity before sending. */
+export function isGuestImageResultTechnicalFailure(receipt: ImageResultReceipt): boolean {
+	const decision = receipt.decision;
+	const failure = decision?.evidence?.seeapiFailure;
+	return (
+		receipt.context.guest &&
+		receipt.reviewInput === "thumbnail" &&
+		receipt.preparedIdentity !== undefined &&
+		receipt.submission.idempotency.providerSupported &&
+		decision?.decision === "ERROR" &&
+		decision.ruleVersion === receipt.submission.ruleVersion &&
+		decision.evidence?.requestId === receipt.submission.moderationTaskId &&
+		decision.evidence.models.length === 1 &&
+		decision.evidence.models[0] === "nsfw-filter-2" &&
+		failure?.taskId === receipt.submission.moderationTaskId &&
+		failure.status === "failed" &&
+		((failure.code === "UNKNOWN" && decision.reasonCode === "MODERATION_UNAVAILABLE") ||
+			(failure.code === "PROVIDER_TIMEOUT" && decision.reasonCode === "MODERATION_TIMEOUT") ||
+			(failure.code === "DETECTION_REPORT_FAILED" &&
+				decision.reasonCode === "MODERATION_DETECTION_REPORT_FAILED"))
+	);
+}
+
 export function imageResultPriorReview(receipt: ImageResultReceipt) {
 	const prior = receipt.priorReview;
-	return receipt.reviewInput === "thumbnail" &&
-		prior &&
-		isInvalidImageResultMedia({
-			...receipt,
-			reviewInput: "provider-url",
-			submission: { ...receipt.submission, moderationTaskId: prior.moderationTaskId },
-			decision: prior.decision,
-		})
+	if (receipt.reviewInput !== "thumbnail" || !prior) return undefined;
+	const priorReceipt = {
+		...receipt,
+		submission: { ...receipt.submission, moderationTaskId: prior.moderationTaskId },
+		decision: prior.decision,
+	};
+	return isInvalidImageResultMedia({ ...priorReceipt, reviewInput: "provider-url" }) ||
+		isGuestImageResultTechnicalFailure(priorReceipt)
 		? prior
 		: undefined;
 }

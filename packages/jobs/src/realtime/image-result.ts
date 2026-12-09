@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
 	imageResultReceiptSchema,
+	isGuestImageResultTechnicalFailure,
 	isInvalidImageResultMedia,
 	isTerminalImageResult,
 	type ImageResultReceipt,
@@ -67,6 +68,22 @@ export function mergeImageResult(
 		next.reviewInput === "thumbnail" &&
 		next.priorReview?.moderationTaskId === previous.submission.moderationTaskId &&
 		next.priorReview.idempotencyKey === previous.submission.idempotency.key;
+	const technicalRetry =
+		!previous.priorReview &&
+		isGuestImageResultTechnicalFailure(previous) &&
+		next.reviewInput === previous.reviewInput &&
+		next.preparedIdentity?.checksum === previous.preparedIdentity?.checksum &&
+		next.preparedIdentity?.bytes === previous.preparedIdentity?.bytes &&
+		next.priorReview?.moderationTaskId === previous.submission.moderationTaskId &&
+		next.priorReview.idempotencyKey === previous.submission.idempotency.key &&
+		next.submission.moderationTaskId !== previous.submission.moderationTaskId &&
+		next.submission.idempotency.key !== previous.submission.idempotency.key &&
+		next.submission.ruleVersion === previous.submission.ruleVersion;
+	const obsoleteTechnicalRetry =
+		previous.reviewInput === "thumbnail" &&
+		next.reviewInput === "thumbnail" &&
+		previous.priorReview?.moderationTaskId === next.submission.moderationTaskId &&
+		previous.priorReview.idempotencyKey === next.submission.idempotency.key;
 	const obsoleteDirectRetry =
 		previous.reviewInput === "thumbnail" && next.reviewInput === "provider-url";
 	if (
@@ -81,13 +98,15 @@ export function mergeImageResult(
 		previous.context.providerModelId !== next.context.providerModelId ||
 		previous.policyVersion !== next.policyVersion ||
 		(!convertedRetry &&
+			!technicalRetry &&
+			!obsoleteTechnicalRetry &&
 			!obsoleteDirectRetry &&
 			(previous.submission.moderationTaskId !== next.submission.moderationTaskId ||
 				previous.submission.idempotency.key !== next.submission.idempotency.key))
 	)
 		throw new Error("IMAGE_RESULT_CONFLICT");
-	if (obsoleteDirectRetry) return previous;
-	return isTerminalImageResult(previous) && !convertedRetry
+	if (obsoleteDirectRetry || obsoleteTechnicalRetry) return previous;
+	return isTerminalImageResult(previous) && !convertedRetry && !technicalRetry
 		? previous
 		: { ...next, context: previous.context, completion: previous.completion };
 }
