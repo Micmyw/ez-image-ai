@@ -2613,6 +2613,7 @@
 			"nextLabel": "What you can do",
 			"reasons": {
 				"sexualContent": "The safety check flagged sexually explicit content or suggestive material.",
+				"outputAdultContent": "The generated result was flagged for adult content (NSFW).",
 				"minorSafety": "The safety check flagged possible sexual content involving minors.",
 				"sexualExploitation": "The safety check flagged sexual exploitation or non-consensual sexual content.",
 				"identityMisuse": "The safety check flagged identity manipulation, such as face swapping.",

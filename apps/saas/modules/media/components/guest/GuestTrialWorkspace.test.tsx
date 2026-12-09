@@ -140,7 +140,7 @@ describe("GuestTrialWorkspace", () => {
 			outcome: "blocked",
 			reason: "sexualContent",
 			title: english.media.safety.titles.output,
-			detail: english.media.safety.reasons.sexualContent,
+			detail: "The generated result was flagged for adult content (NSFW).",
 		},
 		{
 			outcome: "blocked",
@@ -189,7 +189,9 @@ describe("GuestTrialWorkspace", () => {
 				expect(markup).not.toContain("Download watermarked preview");
 				expect(markup).not.toContain("Your watermarked result will appear here.");
 				if (reason !== "sexualContent") {
-					expect(markup).not.toContain(english.media.safety.reasons.sexualContent);
+					expect(markup).not.toContain(
+						"The generated result was flagged for adult content (NSFW).",
+					);
 				}
 			}
 		},

@@ -597,7 +597,7 @@ export async function getGuestJobSnapshot(
 }
 
 // A display hint, not a verdict. Until the current, exact output's provider proof
-// identifies one documented sexual category, the public reason stays generic.
+// identifies only documented adult-content categories, the public reason stays generic.
 // https://www.seeapi.com/docs/nsfw-filter-2/image-moderation/
 const seeapiGuestOutputSexualEvidence = z.object({
 	evidence: z.object({
@@ -606,7 +606,10 @@ const seeapiGuestOutputSexualEvidence = z.object({
 		seeapi: z.object({
 			taskId: z.string().min(1),
 			flagged: z.literal(true),
-			nsfw: z.tuple([z.enum(["sexual_activity", "sexual_suggestive"])]),
+			nsfw: z
+				.array(z.enum(["nudity", "sexual_activity", "sexual_suggestive"]))
+				.min(1)
+				.max(3),
 			specialCare: z.tuple([]),
 		}),
 	}),

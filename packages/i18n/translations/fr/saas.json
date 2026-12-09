@@ -2613,6 +2613,7 @@
 			"nextLabel": "Que pouvez-vous faire ?",
 			"reasons": {
 				"sexualContent": "La vérification de sécurité a signalé du contenu sexuellement explicite ou suggestif.",
+				"outputAdultContent": "Le résultat généré a été signalé pour contenu pour adultes (NSFW).",
 				"minorSafety": "La vérification de sécurité a signalé un possible contenu sexuel impliquant des mineurs.",
 				"sexualExploitation": "La vérification de sécurité a signalé de l’exploitation sexuelle ou du contenu sexuel non consenti.",
 				"identityMisuse": "La vérification de sécurité a signalé une manipulation d’identité, par exemple un échange de visages.",
