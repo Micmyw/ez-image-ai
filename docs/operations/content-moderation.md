@@ -131,6 +131,16 @@ its task ID and proceeds through authenticated retrieval; it does not authorize 
 Conflicting status/result/error fields remain invalid responses, and raw provider messages are
 not exposed because they may contain private URLs.
 
+For future signed V2 guest outputs with a prepared thumbnail and recorded original checksum and
+length (including WebP), a matching authenticated SeeAPI NSFW Filter 2.0 task in failed state with
+an unknown technical error, provider timeout, or detection-report error allows one new check of
+the same source. Reprepare the private input and compare original identity before submission.
+Concurrent recovery uses the same new idempotency key and preserves the first failed task in
+the result receipt. No retry for a confirmed restriction, uncertain acceptance, stale receipt,
+changed bytes, or a receipt that already used a replacement review. Only the new task's complete
+authenticated approval can publish. This does not replay generation, refill the trial, reopen
+historical failed jobs, or change settlement. Deploy Jobs consumers before Website callbacks.
+
 Administrator review shows the stored historical outcome separately from a fresh GET of the same
 persisted SeeAPI task. This read-only diagnostic is available even when the original was deleted;
 it cannot resubmit, overwrite evidence, reopen a job, approve content or change credits. Deleted,

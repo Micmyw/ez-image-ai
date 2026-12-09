@@ -9,7 +9,7 @@ import { submitImageResult, pollImageResult } from "./review-image-result";
 function setup() {
 	const receipt = imageResultFixture();
 	const order: string[] = [];
-	const submitImage = vi.fn(async (input: { idempotencyKey: string }) => {
+	const submitImage = vi.fn(async (input: { idempotencyKey: string; assetUrl: string }) => {
 		order.push("seeapi-post");
 		return {
 			...receipt.submission,
@@ -149,6 +149,111 @@ describe("callback output critical path", () => {
 			await pollImageResult(malformed, { ...f, maximumQueries: 0 });
 		}
 		expect(f.prepare).toHaveBeenCalledOnce();
+	});
+	it.each(["ALLOW", "REJECT", "ERROR"] as const)(
+		"rechecks a verified technical failure on the same guest WebP once (%s)",
+		async (verdict) => {
+			const f = setup();
+			const context = { ...f.receipt.context, guest: true, format: "webp" as const };
+			const completion = {
+				...f.receipt.completion,
+				outputUrl: "https://tempfile.aiquickdraw.com/result.webp",
+			};
+			const initial = await submitImageResult(context, completion, f);
+			const fail = (task: string) => ({
+				decision: "ERROR" as const,
+				reasonCode: "MODERATION_UNAVAILABLE",
+				ruleVersion: initial.submission.ruleVersion,
+				evidence: {
+					requestId: task,
+					models: ["nsfw-filter-2"],
+					operations: 1,
+					scores: {},
+					seeapiFailure: { taskId: task, status: "failed" as const, code: "UNKNOWN" },
+				},
+			});
+			const failed = { ...initial, decision: fail(initial.submission.moderationTaskId) };
+			const retryTask = "rechecked-task";
+			f.submitImage.mockImplementation(async (input) => ({
+				...initial.submission,
+				moderationTaskId: retryTask,
+				idempotency: { ...initial.submission.idempotency, key: input.idempotencyKey },
+			}));
+			const retry = await pollImageResult(failed, { ...f, maximumQueries: 0 });
+			expect(f.submitImage).toHaveBeenCalledTimes(2);
+			expect(retry.submission.moderationTaskId).toBe(retryTask);
+			expect(retry.submission.idempotency.key).not.toBe(initial.submission.idempotency.key);
+			expect(f.submitImage.mock.calls[0]![0]).toMatchObject({
+				assetUrl: f.submitImage.mock.calls[1]![0].assetUrl,
+			});
+			expect(retry.priorReview?.decision).toEqual(failed.decision);
+			expect(mergeImageResult(failed, retry).submission).toEqual(retry.submission);
+			expect(mergeImageResult(retry, failed)).toBe(retry);
+			expect(isApprovedImageResult(retry)).toBe(false);
+			const evidence = f.receipt.decision!.evidence!;
+			f.safety.retrieveImage.mockResolvedValueOnce(
+				verdict === "ERROR"
+					? fail(retryTask)
+					: {
+							...f.receipt.decision!,
+							decision: verdict,
+							evidence: {
+								...evidence,
+								requestId: retryTask,
+								seeapi: {
+									...evidence.seeapi!,
+									taskId: retryTask,
+									flagged: verdict === "REJECT",
+									nsfw: verdict === "REJECT" ? ["nudity"] : [],
+								},
+							},
+						},
+			);
+			const final = await pollImageResult(retry, { ...f, wait: async () => {}, maximumQueries: 1 });
+			expect(final.decision?.decision).toBe(verdict);
+			expect(isApprovedImageResult(final)).toBe(verdict === "ALLOW");
+			expect(f.submitImage).toHaveBeenCalledTimes(2);
+		},
+	);
+	it("does not send a second task for changed bytes, stale expiry, uncertain lookup or confirmed rejection", async () => {
+		const f = setup();
+		const context = { ...f.receipt.context, guest: true, format: "webp" as const };
+		const completion = {
+			...f.receipt.completion,
+			outputUrl: "https://tempfile.aiquickdraw.com/result.webp",
+		};
+		const initial = await submitImageResult(context, completion, f);
+		const task = initial.submission.moderationTaskId;
+		const failure = {
+			decision: "ERROR" as const,
+			reasonCode: "MODERATION_UNAVAILABLE",
+			ruleVersion: initial.submission.ruleVersion,
+			evidence: {
+				requestId: task,
+				models: ["nsfw-filter-2"],
+				operations: 1,
+				scores: {},
+				seeapiFailure: { taskId: task, status: "failed" as const, code: "UNKNOWN" },
+			},
+		};
+		for (const decision of [
+			{ ...failure, decision: "REJECT" as const },
+			{ ...failure, evidence: undefined },
+			{ ...failure, evidence: { ...failure.evidence, requestId: "other" } },
+		]) {
+			const r = { ...initial, decision };
+			expect(await pollImageResult(r, { ...f, maximumQueries: 0 })).toBe(r);
+		}
+		const failed = { ...initial, decision: failure };
+		await pollImageResult(failed, { ...f, maximumQueries: 0, now: () => context.expiresAt });
+		expect(f.prepare).toHaveBeenCalledOnce();
+		f.prepare.mockResolvedValueOnce({
+			assetUrl: "data:image/jpeg;base64,AA==",
+			bytes: 10,
+			checksum: "b".repeat(64),
+		});
+		expect(await pollImageResult(failed, { ...f, maximumQueries: 0 })).toBe(failed);
+		expect(f.submitImage).toHaveBeenCalledOnce();
 	});
 	it("refuses replacement URLs and never downgrades an approved receipt", () => {
 		const f = imageResultFixture();
