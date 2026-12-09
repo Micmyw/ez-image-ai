@@ -2613,6 +2613,7 @@
 			"nextLabel": "Was du tun kannst",
 			"reasons": {
 				"sexualContent": "Die Sicherheitsprüfung hat sexuell explizite oder anzügliche Inhalte gemeldet.",
+				"outputAdultContent": "Das erzeugte Ergebnis wurde wegen Inhalten für Erwachsene (NSFW) gekennzeichnet.",
 				"minorSafety": "Die Sicherheitsprüfung hat mögliche sexuelle Inhalte mit Minderjährigen erkannt.",
 				"sexualExploitation": "Die Sicherheitsprüfung hat sexuelle Ausbeutung oder nicht einvernehmliche sexuelle Inhalte erkannt.",
 				"identityMisuse": "Die Sicherheitsprüfung hat Identitätsmanipulation erkannt, etwa den Austausch von Gesichtern.",

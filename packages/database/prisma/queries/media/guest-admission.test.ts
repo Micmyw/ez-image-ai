@@ -241,6 +241,7 @@ describe("guest safety feedback ownership", () => {
 						asset: {
 							ownerType: "USER",
 							ownerId: assetOwner,
+							kind: "OUTPUT",
 							status: "QUARANTINED",
 							deletedAt: null,
 							moderationResults: [
@@ -277,4 +278,146 @@ describe("guest safety feedback ownership", () => {
 			);
 		},
 	);
+	it.each([
+		{ name: "current suggestive evidence", expected: true },
+		{ name: "current sexual activity evidence", nsfw: ["sexual_activity"], expected: true },
+		{ name: "generic rejection without normalized evidence", omitEnvelope: true },
+		{ name: "malformed flag", flagged: "true" },
+		{ name: "not flagged", flagged: false },
+		{ name: "documented nudity label", nsfw: ["nudity"], expected: true },
+		{ name: "unknown label", nsfw: ["not-an-image-category"] },
+		{
+			name: "multiple documented adult labels",
+			nsfw: ["sexual_suggestive", "sexual_activity", "nudity"],
+			expected: true,
+		},
+		{ name: "no adult labels", nsfw: [] },
+		{ name: "mixed unknown", nsfw: ["sexual_suggestive", "unknown"] },
+		{ name: "special care", specialCare: ["sexual_minors"] },
+		{ name: "unknown model", model: "other-model" },
+		{ name: "missing special care bucket", specialCare: null },
+		{ name: "mismatched task", recordedTask: "other-task" },
+		{ name: "stale evidence checksum", evidenceChanges: { assetChecksum: "b".repeat(64) } },
+		{ name: "stale job binding checksum", bindingChecksum: "b".repeat(64) },
+		{ name: "stale verification generation", evidenceChanges: { verificationGeneration: 1 } },
+		{ name: "stale verification attempt", evidenceChanges: { attemptNumber: 1 } },
+		{ name: "stale policy", evidenceChanges: { policyVersion: "old-policy" } },
+		{ name: "input evidence on an output", evidenceChanges: { evidenceKind: "INPUT" } },
+		{
+			name: "current explicit trusted code",
+			evidenceChanges: { reasonCode: "SEXUAL_CONTENT" },
+			omitEnvelope: true,
+			expected: true,
+		},
+		{
+			name: "stale explicit trusted code",
+			evidenceChanges: { reasonCode: "SEXUAL_CONTENT", attemptNumber: 1 },
+			omitEnvelope: true,
+		},
+		{
+			name: "safety unavailable",
+			evidenceChanges: { status: "ERROR" },
+			assetChanges: { status: "VERIFICATION_FAILED" },
+		},
+		{ name: "unrelated media kind", assetChanges: { kind: "INPUT" }, noSafety: true },
+		{ name: "unrelated binding role", bindingRole: "INPUT", noSafety: true },
+		{
+			name: "deleted output",
+			assetChanges: { deletedAt: new Date("2035-01-02T00:00:00Z") },
+			noSafety: true,
+		},
+	])("uses only current and unambiguous guest output evidence: $name", async (scenario) => {
+		const checksum = "a".repeat(64);
+		const now = new Date("2035-01-01T00:00:00Z");
+		const expiresAt = new Date("2035-01-02T00:00:00Z");
+		const evidence = {
+			assetChecksum: checksum,
+			verificationGeneration: 2,
+			attemptNumber: 2,
+			evidenceKind: "OUTPUT",
+			provider: "seeapi",
+			providerTaskId: "fixture-task",
+			ruleVersion: "fixture-rule",
+			policyVersion: "fixture-policy",
+			status: "REJECTED",
+			reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+			rawEnvelope: scenario.omitEnvelope
+				? {}
+				: {
+						evidence: {
+							requestId: "fixture-task",
+							models: [scenario.model ?? "nsfw-filter-2"],
+							seeapi: {
+								taskId: scenario.recordedTask ?? "fixture-task",
+								flagged: scenario.flagged ?? true,
+								nsfw: scenario.nsfw ?? ["sexual_suggestive"],
+								specialCare:
+									scenario.specialCare === null ? undefined : (scenario.specialCare ?? []),
+							},
+						},
+					},
+			...scenario.evidenceChanges,
+		};
+		const findFirst = vi.fn().mockResolvedValue({
+			id: "job-1",
+			status: "FAILED",
+			guestTrial: {
+				ownerId: "guest-1",
+				currentJobId: "job-1",
+				consumedJobId: "job-1",
+				linkIntents: [],
+				expiresAt,
+				projectedDispatchAt: now,
+				estimateExpiresAt: expiresAt,
+			},
+			assets: [
+				{
+					role: scenario.bindingRole ?? "OUTPUT",
+					assetChecksum: scenario.bindingChecksum ?? checksum,
+					asset: {
+						ownerType: "USER",
+						ownerId: "guest-1",
+						kind: "OUTPUT",
+						status: "QUARANTINED",
+						deletedAt: null,
+						checksum,
+						verificationGeneration: 2,
+						verificationAttemptCount: 2,
+						verificationProvider: "seeapi",
+						verificationProviderTaskId: "fixture-task",
+						verificationRuleVersion: "fixture-rule",
+						verificationPolicyVersion: "fixture-policy",
+						moderationResults: [evidence],
+						...scenario.assetChanges,
+					},
+				},
+			],
+		});
+		const result = await getGuestJobSnapshot(
+			{
+				ownerId: "guest-1",
+				jobId: "job-1",
+				now,
+				verification: {
+					provider: "seeapi",
+					ruleVersion: "fixture-rule",
+					policyVersion: "fixture-policy",
+				},
+			},
+			{ generationJob: { findFirst } } as never,
+		);
+		expect(result?.resultAssetId).toBeNull();
+		expect(result?.outputSafety).toEqual(
+			scenario.noSafety
+				? undefined
+				: {
+						status: evidence.status,
+						reasonCode: evidence.reasonCode,
+						...(scenario.expected ? { sexualContentConfirmed: true } : {}),
+					},
+		);
+		expect(JSON.stringify(result)).not.toMatch(
+			/fixture-task|rawEnvelope|sexual_suggestive|nsfw-filter-2/,
+		);
+	});
 });

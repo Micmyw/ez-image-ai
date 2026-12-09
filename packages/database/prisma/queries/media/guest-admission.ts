@@ -5,6 +5,7 @@ import {
 	type GuestTrialProductKey,
 } from "@repo/config/guest-trial";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
+import { z } from "zod";
 
 import type { Prisma } from "../../generated/client";
 import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
@@ -40,7 +41,7 @@ export interface GuestJobSnapshot {
 	/** Server-only frozen input, filtered to a public preset header by the status API. */
 	inputPrompt?: string;
 	/** Server-only evidence summary; the API maps this to public categories. */
-	outputSafety?: { status: string; reasonCode?: string };
+	outputSafety?: { status: string; reasonCode?: string; sexualContentConfirmed?: true };
 	jobId: string;
 	stage: GuestJobStage;
 	projectedDispatchAt: Date;
@@ -547,6 +548,7 @@ export async function getGuestJobSnapshot(
 	}
 	const outputBinding = job.assets[0];
 	const output = outputBinding?.asset;
+	const outputEvidence = output?.moderationResults[0];
 	const watermarked = Boolean(
 		["FINALIZING", "SUCCEEDED"].includes(job.status) &&
 		isGuestWatermarkedOutput(outputBinding, input.ownerId, trial.expiresAt, input.now) &&
@@ -575,18 +577,77 @@ export async function getGuestJobSnapshot(
 			: {}),
 		...(job.status === "FAILED" &&
 		trial.expiresAt > input.now &&
-		output?.ownerType === "USER" &&
+		outputBinding?.role === "OUTPUT" &&
+		output?.kind === "OUTPUT" &&
+		output.ownerType === "USER" &&
 		output.ownerId === input.ownerId &&
 		!output.deletedAt &&
 		["QUARANTINED", "VERIFICATION_FAILED"].includes(output.status)
 			? {
 					outputSafety: {
-						status: output.moderationResults[0]?.status ?? "ERROR",
-						reasonCode: output.moderationResults[0]?.reasonCode,
+						status: outputEvidence?.status ?? "ERROR",
+						reasonCode: outputEvidence?.reasonCode,
+						...(hasGuestOutputSexualContentReason(output, outputBinding.assetChecksum)
+							? { sexualContentConfirmed: true as const }
+							: {}),
 					},
 				}
 			: {}),
 	};
+}
+
+// A display hint, not a verdict. Until the current, exact output's provider proof
+// identifies only documented adult-content categories, the public reason stays generic.
+// https://www.seeapi.com/docs/nsfw-filter-2/image-moderation/
+const seeapiGuestOutputSexualEvidence = z.object({
+	evidence: z.object({
+		requestId: z.string().min(1),
+		models: z.tuple([z.literal("nsfw-filter-2")]),
+		seeapi: z.object({
+			taskId: z.string().min(1),
+			flagged: z.literal(true),
+			nsfw: z
+				.array(z.enum(["nudity", "sexual_activity", "sexual_suggestive"]))
+				.min(1)
+				.max(3),
+			specialCare: z.tuple([]),
+		}),
+	}),
+});
+
+function hasGuestOutputSexualContentReason(
+	asset: Prisma.MediaAssetGetPayload<{ include: { moderationResults: true } }>,
+	bindingChecksum: string,
+): boolean {
+	const evidence = asset.moderationResults[0];
+	if (
+		asset.status !== "QUARANTINED" ||
+		!asset.checksum ||
+		!/^[0-9a-f]{64}$/i.test(asset.checksum) ||
+		bindingChecksum !== asset.checksum ||
+		!evidence ||
+		evidence.status !== "REJECTED" ||
+		evidence.evidenceKind !== "OUTPUT" ||
+		evidence.assetChecksum !== asset.checksum ||
+		evidence.verificationGeneration !== asset.verificationGeneration ||
+		evidence.attemptNumber < 1 ||
+		evidence.attemptNumber !== asset.verificationAttemptCount ||
+		evidence.provider !== asset.verificationProvider ||
+		evidence.providerTaskId !== asset.verificationProviderTaskId ||
+		evidence.ruleVersion !== asset.verificationRuleVersion ||
+		evidence.policyVersion !== asset.verificationPolicyVersion
+	)
+		return false;
+
+	if (evidence.reasonCode === "SEXUAL_CONTENT") return true;
+	if (evidence.provider !== "seeapi" || evidence.reasonCode !== "SEEAPI_CONTENT_NOT_ALLOWED")
+		return false;
+	const proof = seeapiGuestOutputSexualEvidence.safeParse(evidence.rawEnvelope);
+	return (
+		proof.success &&
+		proof.data.evidence.requestId === evidence.providerTaskId &&
+		proof.data.evidence.seeapi.taskId === evidence.providerTaskId
+	);
 }
 
 export async function getRegisteredGuestJobSnapshot(

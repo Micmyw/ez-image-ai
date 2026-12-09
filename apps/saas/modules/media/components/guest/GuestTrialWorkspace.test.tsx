@@ -1,13 +1,19 @@
 import { readFileSync } from "node:fs";
 
+import { createTranslator } from "next-intl";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ useGuestTrial: vi.fn() }));
 
-vi.mock("next-intl", () => ({
-	useTranslations: () => (key: string, values?: Record<string, unknown>) => {
+vi.mock("next-intl", async (importOriginal) => ({
+	...(await importOriginal<typeof import("next-intl")>()),
+	useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
+		if (namespace === "media.safety") {
+			const t = createTranslator({ locale: "en", messages: english, namespace });
+			return t(key as Parameters<typeof t>[0], values as Parameters<typeof t>[1]);
+		}
 		const date = typeof values?.date === "string" ? values.date : "";
 		const count = typeof values?.count === "number" ? values.count : 0;
 		const maximum = typeof values?.maximum === "number" ? values.maximum : 0;
@@ -60,11 +66,14 @@ vi.mock("@repo/ui/components/button", () => ({
 }));
 vi.mock("@repo/ui/components/alert", () => ({
 	Alert: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-		<div {...props}>{children}</div>
+		<div role="alert" {...props}>
+			{children}
+		</div>
 	),
 	AlertDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
 }));
 
+import english from "../../../../../../packages/i18n/translations/en/saas.json";
 import { GuestTrialWorkspace } from "./GuestTrialWorkspace";
 
 describe("GuestTrialWorkspace", () => {
@@ -126,23 +135,67 @@ describe("GuestTrialWorkspace", () => {
 		});
 		expect(renderToStaticMarkup(<GuestTrialWorkspace />)).not.toContain("One-time 8-credit bonus");
 	});
-	it("explains a blocked sponsored result without advertising a charged waiver", () => {
-		const current = mocks.useGuestTrial();
-		mocks.useGuestTrial.mockReturnValue({
-			...current,
-			view: {
-				state: "failed",
-				jobId: "guest-reference",
-				trialConsumed: true,
-				safety: { outcome: "blocked", reason: "restrictedContent" },
-			},
-		});
-		const markup = renderToStaticMarkup(<GuestTrialWorkspace />);
-		expect(markup).toContain("billing.sponsored");
-		expect(markup).toContain("guest-reference");
-		expect(markup).toContain("This trial was consumed.");
-		expect(markup).not.toMatch(/billing.charged|billing.waived/);
-	});
+	it.each([
+		{
+			outcome: "blocked",
+			reason: "sexualContent",
+			title: english.media.safety.titles.output,
+			detail: "The generated result was flagged for adult content (NSFW).",
+		},
+		{
+			outcome: "blocked",
+			reason: "restrictedContent",
+			title: english.media.safety.titles.output,
+			detail: english.media.safety.reasons.restrictedContent,
+		},
+		{
+			outcome: "unavailable",
+			reason: null,
+			title: english.media.safety.titles.unavailable,
+			detail: english.media.safety.reviewUncertain,
+		},
+	])(
+		"uses one specific output-safety status for $outcome/$reason",
+		({ outcome, reason, title, detail }) => {
+			const current = mocks.useGuestTrial();
+			mocks.useGuestTrial.mockReturnValue({
+				...current,
+				trialAllowance: { remaining: 0, limit: 1 },
+				view: {
+					state: "failed",
+					jobId: "guest-reference",
+					trialConsumed: true,
+					safety: { outcome, reason },
+				},
+			});
+			for (const embedded of [false, true]) {
+				const markup = renderToStaticMarkup(<GuestTrialWorkspace embedded={embedded} />);
+				const status = markup.match(
+					/<section[^>]*id="guest-status-region"[^>]*>[\s\S]*?<\/section>/,
+				)?.[0];
+				expect(status).toBeDefined();
+				expect(status).toContain('role="alert"');
+				expect(status).not.toContain("aria-live=");
+				expect(status).toContain('aria-busy="false"');
+				expect(status).toMatch(/tabindex="-1"/i);
+				expect(status?.replaceAll("&#x27;", "'")).toContain(title);
+				expect(status).toContain(detail);
+				expect(status).toContain(english.media.safety.billing.sponsored);
+				expect(status).toContain("guest-reference");
+				expect(status).toContain("This trial was consumed.");
+				expect(markup.match(/data-test="content-safety-notice"/g)).toHaveLength(1);
+				expect(markup).not.toContain("This edit could not be completed");
+				expect(markup).not.toContain("One-time 8-credit bonus");
+				expect(markup).not.toContain("Download watermarked preview");
+				expect(markup).not.toContain("Your watermarked result will appear here.");
+				if (reason !== "sexualContent") {
+					expect(markup).not.toContain(
+						"The generated result was flagged for adult content (NSFW).",
+					);
+				}
+			}
+		},
+	);
 
 	it("keeps paid models explanatory and sends the focusable action through fenced account transition", () => {
 		const beginLink = vi.fn();
@@ -277,6 +330,8 @@ describe("GuestTrialWorkspace", () => {
 
 		const markup = renderToStaticMarkup(<GuestTrialWorkspace />);
 		expect(markup).toContain('role="alert"');
+		expect(markup).toContain("This edit could not be completed");
+		expect(markup).not.toContain('data-test="content-safety-notice"');
 		expect(markup).toContain("This trial was consumed.");
 	});
 

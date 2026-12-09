@@ -129,6 +129,7 @@ export function GuestTrialWorkspace({
 		/>
 	) : null;
 	const terminalFailure = ["rejected", "failed"].includes(trial.view.state);
+	const outputSafety = terminalFailure ? trial.view.safety : undefined;
 	const ready = trial.view.state === "ready";
 	const showAccountActions =
 		!registered &&
@@ -276,10 +277,29 @@ export function GuestTrialWorkspace({
 							view={trial.view}
 							onViewStatus={trial.actions.viewStatus}
 							onViewResult={trial.actions.viewResult}
+							outputSafetyNotice={
+								outputSafety && (
+									<div className="space-y-2">
+										<ContentSafetyNotice
+											stage="output"
+											outcome={outputSafety.outcome}
+											reason={outputSafety.reason}
+											billing="sponsored"
+											offerPortraitPack={
+												active && (autoSubmissionStarted.current || manualSubmissionStarted.current)
+											}
+											jobId={trial.view.jobId}
+										/>
+										<p className="text-sm text-muted-foreground">
+											{trial.view.trialConsumed ? t("trialConsumed") : t("trialNotConsumed")}
+										</p>
+									</div>
+								)
+							}
 						/>
 					</div>
 
-					{(error || terminalFailure) && (
+					{!outputSafety && (error || terminalFailure) && (
 						<div ref={errorRef} tabIndex={submissionError ? -1 : undefined}>
 							{trial.errorKey === "submit" && trial.moderationError ? (
 								<ContentSafetyNotice
@@ -291,22 +311,6 @@ export function GuestTrialWorkspace({
 									onNewPrompt={active && !effectReturnPath ? trial.setPrompt : undefined}
 									onRevise={() => document.getElementById("guest-edit-prompt")?.focus()}
 								/>
-							) : terminalFailure && trial.view.safety ? (
-								<div className="space-y-2">
-									<ContentSafetyNotice
-										stage="output"
-										outcome={trial.view.safety.outcome}
-										reason={trial.view.safety.reason}
-										billing="sponsored"
-										offerPortraitPack={
-											active && (autoSubmissionStarted.current || manualSubmissionStarted.current)
-										}
-										jobId={trial.view.jobId}
-									/>
-									<p className="text-sm text-muted-foreground">
-										{trial.view.trialConsumed ? t("trialConsumed") : t("trialNotConsumed")}
-									</p>
-								</div>
 							) : (
 								<Alert
 									role={submissionError || terminalFailure ? "alert" : "status"}
@@ -337,13 +341,15 @@ export function GuestTrialWorkspace({
 				</div>
 
 				<div className="min-w-0 space-y-4">
-					<GuestResultCard
-						registered={registered}
-						prompt={trial.resultPrompt}
-						view={trial.view}
-						resultUrl={trial.resultUrl}
-						onDownload={() => void trial.actions.download()}
-					/>
+					{!outputSafety && (
+						<GuestResultCard
+							registered={registered}
+							prompt={trial.resultPrompt}
+							view={trial.view}
+							resultUrl={trial.resultUrl}
+							onDownload={() => void trial.actions.download()}
+						/>
+					)}
 					{showAccountActions && <GuestConversionActions onBeginLink={trial.actions.beginLink} />}
 					{!registered && ["ready", "rejected", "failed", "expired"].includes(trial.view.state) && (
 						<div className="text-sm text-center">

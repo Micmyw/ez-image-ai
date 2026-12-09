@@ -125,7 +125,9 @@ export function ContentSafetyNotice({
 						<dd className="mt-0.5 text-muted-foreground">
 							{t(
 								blocked
-									? `reasons.${safeReason}`
+									? stage === "output" && billing === "sponsored" && safeReason === "sexualContent"
+										? "reasons.outputAdultContent"
+										: `reasons.${safeReason}`
 									: outcome === "review"
 										? "reviewRequired"
 										: outcome === "unsupportedLanguage"

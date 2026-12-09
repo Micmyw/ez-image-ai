@@ -2613,6 +2613,7 @@
 			"nextLabel": "Qué puedes hacer",
 			"reasons": {
 				"sexualContent": "La revisión de seguridad señaló contenido sexualmente explícito o sugerente.",
+				"outputAdultContent": "El resultado generado se marcó por contenido para adultos (NSFW).",
 				"minorSafety": "La revisión de seguridad detectó posible contenido sexual que involucra a menores.",
 				"sexualExploitation": "La revisión de seguridad detectó explotación sexual o contenido sexual no consentido.",
 				"identityMisuse": "La revisión de seguridad detectó manipulación de identidad, como el intercambio de rostros.",

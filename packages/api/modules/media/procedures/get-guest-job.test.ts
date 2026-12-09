@@ -40,22 +40,30 @@ describe("getGuestJob", () => {
 			/Private text|customer name|sourceAssetId|inputPrompt/,
 		);
 	});
-	it.each(["REJECTED", "REVIEW", "ERROR"])(
-		"explains a guest output %s without exposing diagnostics",
-		async (status) => {
+	it.each([
+		["REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED", false, "blocked", "restrictedContent"],
+		["REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED", true, "blocked", "sexualContent"],
+		["REJECTED", "SEXUAL_CONTENT", true, "blocked", "sexualContent"],
+		["REJECTED", "SEXUAL_CONTENT", false, "blocked", "restrictedContent"],
+		["REVIEW", "SEEAPI_CONTENT_NOT_ALLOWED", false, "unavailable", null],
+		["ERROR", "SEEAPI_CONTENT_NOT_ALLOWED", true, "unavailable", null],
+	])(
+		"explains a guest output %s (%s) without exposing diagnostics",
+		async (status, reasonCode, sexualContentConfirmed, outcome, reason) => {
 			databaseMocks.getGuestJobSnapshot.mockResolvedValue({
 				jobId: "job-1",
 				stage: "FAILED",
-				projectedDispatchAt: new Date("2026-09-16T00:00:00Z"),
-				estimateExpiresAt: new Date("2026-09-16T00:01:00Z"),
-				resultExpiresAt: new Date("2026-09-17T00:00:00Z"),
+				projectedDispatchAt: new Date("2035-01-01T00:00:00Z"),
+				estimateExpiresAt: new Date("2035-01-01T00:01:00Z"),
+				resultExpiresAt: new Date("2035-01-02T00:00:00Z"),
 				resultAssetId: null,
 				watermarked: false,
 				trialConsumed: true,
 				linkReady: true,
 				outputSafety: {
 					status,
-					reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+					reasonCode,
+					...(sexualContentConfirmed ? { sexualContentConfirmed } : {}),
 					rawEnvelope: { private: "detail" },
 				},
 			});
@@ -64,11 +72,15 @@ describe("getGuestJob", () => {
 				{ jobId: "job-1" },
 				{ context: { headers: new Headers() } },
 			);
-			expect(result).toHaveProperty("safety", {
-				outcome: status === "REJECTED" ? "blocked" : "unavailable",
-				reason: status === "REJECTED" ? "restrictedContent" : null,
+			expect(result).toMatchObject({
+				stage: "FAILED",
+				resultAssetId: null,
+				trialConsumed: true,
+				safety: { outcome, reason },
 			});
-			expect(JSON.stringify(result)).not.toMatch(/seeapi|rawEnvelope|private|reasonCode/i);
+			expect(JSON.stringify(result)).not.toMatch(
+				/seeapi|SEXUAL_CONTENT|rawEnvelope|private|reasonCode|sexualContentConfirmed/i,
+			);
 		},
 	);
 	beforeEach(() => {

@@ -107,7 +107,16 @@ export const getGrantedGuestJob = protectedProcedure
 
 function serializeGuestJob(snapshot: Awaited<ReturnType<typeof getGuestJobSnapshot>>) {
 	if (!snapshot) throw new ORPCError("NOT_FOUND");
-	const reason = publicImageModerationReason(snapshot.outputSafety);
+	const outputSafety = snapshot.outputSafety;
+	const classifiedReason = publicImageModerationReason(outputSafety);
+	const reason =
+		classifiedReason === "sexualContent" ||
+		(classifiedReason === "restrictedContent" &&
+			outputSafety?.reasonCode === "SEEAPI_CONTENT_NOT_ALLOWED")
+			? outputSafety?.sexualContentConfirmed
+				? ("sexualContent" as const)
+				: ("restrictedContent" as const)
+			: classifiedReason;
 	const toolPrompt = publicToolPrompt(snapshot.inputPrompt);
 	return {
 		jobId: snapshot.jobId,
