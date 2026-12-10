@@ -6,7 +6,10 @@ import { generationFailureCategory, isTechnicalGenerationFailureCode } from "@re
 import { db } from "@repo/database/client";
 import { hasCurrentApprovedMediaAssetEvidence } from "@repo/database/media-assets";
 import { generationQueueWait } from "@repo/database/media-dispatch-eligibility";
-import { getOwnedGenerationJobStatus } from "@repo/database/media-job-status";
+import {
+	getOwnedGenerationJobStatus,
+	getOwnedJobInputSexualContentConfirmation,
+} from "@repo/database/media-job-status";
 import { readImageResult } from "@repo/jobs/realtime/image-result";
 
 import { protectedProcedure } from "../../../orpc/procedures";
@@ -90,6 +93,12 @@ export const getJob = protectedProcedure
 			reference && publicImageModerationReason(reference.moderationResults[0]) !== null
 				? reference
 				: null;
+		const confirmedInputSexualContent =
+			job.status === "FAILED" &&
+			rejectedInput?.moderationResults[0]?.reasonCode === "SEEAPI_CONTENT_NOT_ALLOWED" &&
+			(await getOwnedJobInputSexualContentConfirmation(job.id, user.id, rejectedInput.id, db).catch(
+				() => false,
+			));
 		const moderationRejected =
 			Boolean(moderationBilling) || Boolean(rejectedOutput) || Boolean(rejectedInput);
 		const safetyUnavailable = job.assets.some(
@@ -185,6 +194,7 @@ export const getJob = protectedProcedure
 					job.version,
 					job.status,
 					inputReferenceState,
+					confirmedInputSexualContent,
 					creditsCharged.toString(),
 					creditsReleased.toString(),
 					job.assets.map(({ asset, role }) => [
@@ -233,11 +243,13 @@ export const getJob = protectedProcedure
 				(reference && ["QUARANTINED", "VERIFICATION_FAILED"].includes(reference.status))
 					? ("input" as const)
 					: ("output" as const),
-			moderationReason: moderationRejected
-				? (publicImageModerationReason(
-						rejectedInput?.moderationResults[0] ?? rejectedOutput?.asset.moderationResults[0],
-					) ?? "restrictedContent")
-				: null,
+			moderationReason: confirmedInputSexualContent
+				? ("sexualContent" as const)
+				: moderationRejected
+					? (publicImageModerationReason(
+							rejectedInput?.moderationResults[0] ?? rejectedOutput?.asset.moderationResults[0],
+						) ?? "restrictedContent")
+					: null,
 			failureReason: moderationRejected
 				? ("CONTENT_NOT_ALLOWED" as const)
 				: safetyUnavailable
