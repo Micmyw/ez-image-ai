@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	capability: vi.fn(),
 	head: vi.fn(),
 	complete: vi.fn(),
+	warn: vi.fn(),
 }));
 vi.mock("@repo/database", () => ({
 	loadGuestUploadCompletion: mocks.load,
@@ -13,6 +14,7 @@ vi.mock("@repo/database", () => ({
 }));
 vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
+vi.mock("@repo/logs", () => ({ logger: { warn: mocks.warn } }));
 vi.mock("@repo/storage", () => ({ headObject: mocks.head }));
 vi.mock("./complete-upload-session", () => ({ completeOwnedUploadSession: mocks.complete }));
 vi.mock("../lib/guest-capability", () => ({
@@ -121,6 +123,7 @@ describe("guest upload preparation", () => {
 		mocks.complete.mockRejectedValueOnce(new Error("Upload session finalization is in progress"));
 		await expect(invoke()).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
 		expect(mocks.head).not.toHaveBeenCalled();
+		expect(mocks.warn).not.toHaveBeenCalled();
 	});
 	it("recovers staging disappearance only through the same authorized completed identity", async () => {
 		mocks.head.mockRejectedValue(new Error("NoSuchKey"));
@@ -130,6 +133,7 @@ describe("guest upload preparation", () => {
 		await expect(invoke()).resolves.toEqual({ status: "SEALED" });
 		expect(mocks.load.mock.calls[0]?.[0]).toEqual(mocks.load.mock.calls[1]?.[0]);
 		expect(mocks.complete).not.toHaveBeenCalled();
+		expect(mocks.warn).not.toHaveBeenCalled();
 	});
 	it("rejects wrong origin before storage reads", async () => {
 		await expect(invoke(input, "https://other.test")).rejects.toThrow("FORBIDDEN_ORIGIN");
@@ -143,6 +147,57 @@ describe("guest upload preparation", () => {
 			expect(mocks.complete).not.toHaveBeenCalled();
 		},
 	);
+	it("logs an initial session denial without session details and preserves the rejection", async () => {
+		mocks.load.mockRejectedValue(new Error("GUEST_UPLOAD_UNAVAILABLE"));
+		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(mocks.warn.mock.calls).toEqual([
+			[
+				"media.guest_upload.preparation_failed",
+				{ stage: "session_read", reason: "session_unavailable" },
+			],
+		]);
+		expect(mocks.head).not.toHaveBeenCalled();
+	});
+	it("separates a failed recheck after a staging error from the initial session denial", async () => {
+		mocks.head.mockRejectedValue(new Error("storage detail should not appear"));
+		mocks.load
+			.mockResolvedValueOnce(session)
+			.mockRejectedValueOnce(new Error("GUEST_UPLOAD_UNAVAILABLE"));
+		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(mocks.warn.mock.calls).toEqual([
+			[
+				"media.guest_upload.preparation_failed",
+				{ stage: "session_recheck", reason: "session_unavailable" },
+			],
+		]);
+		expect(mocks.complete).not.toHaveBeenCalled();
+	});
+	it("identifies an explicit staging object failure without logging the object or the original error", async () => {
+		const error = Object.assign(new Error("private-stage and token must not appear"), {
+			name: "NotFound",
+		});
+		mocks.head.mockRejectedValueOnce(error);
+		await expect(invoke()).rejects.toBe(error);
+		expect(mocks.warn.mock.calls).toEqual([
+			[
+				"media.guest_upload.preparation_failed",
+				{ stage: "staging_metadata", reason: "object_not_found" },
+			],
+		]);
+		expect(mocks.load).toHaveBeenCalledTimes(2);
+		expect(mocks.complete).not.toHaveBeenCalled();
+	});
+	it("keeps an unknown finalization error unchanged and logs only the bounded phase and reason", async () => {
+		const error = Object.assign(new Error("private-stage and token must not appear"), {
+			code: "raw-code",
+		});
+		mocks.complete.mockRejectedValueOnce(error);
+		await expect(invoke()).rejects.toBe(error);
+		expect(mocks.warn.mock.calls).toEqual([
+			["media.guest_upload.preparation_failed", { stage: "seal", reason: "unknown" }],
+		]);
+		expect(mocks.complete).toHaveBeenCalledOnce();
+	});
 	it("rejects stale capabilities and unsupported additional fields", async () => {
 		await expect(invoke({ ...input, capabilityVersion: "old" })).rejects.toThrow(
 			"GUEST_CAPABILITY_STALE",
