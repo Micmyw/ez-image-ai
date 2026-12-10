@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ useGuestTrial: vi.fn() }));
 vi.mock("next-intl", async (importOriginal) => ({
 	...(await importOriginal<typeof import("next-intl")>()),
 	useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
-		if (namespace === "media.safety" || key === "errors.trialExhausted") {
+		if (namespace === "media.safety") {
 			const t = createTranslator({ locale: "en", messages: english, namespace });
 			return t(key as Parameters<typeof t>[0], values as Parameters<typeof t>[1]);
 		}
@@ -45,6 +45,7 @@ vi.mock("next-intl", async (importOriginal) => ({
 				retryChallenge: "Retry verification",
 				resultExpires: `Available until ${date}`,
 				trialConsumed: "This trial was consumed.",
+				"errors.trialExhausted": english.media.guest.errors.trialExhausted,
 				history: "History",
 				editAgain: "Edit Again",
 				cancel: "Cancel",
