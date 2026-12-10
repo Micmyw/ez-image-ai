@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	getSession: vi.fn(),
 	getStatus: vi.fn(),
+	inputSafety: vi.fn(),
 	result: vi.fn(async () => null as ReturnType<typeof imageResultFixture> | null),
 	database: {},
 	sign: vi.fn(async () => "https://private.test/preview"),
@@ -16,6 +17,7 @@ vi.mock("@repo/database/client", () => ({
 }));
 vi.mock("@repo/database/media-job-status", () => ({
 	getOwnedGenerationJobStatus: mocks.getStatus,
+	getOwnedJobInputSexualContentConfirmation: mocks.inputSafety,
 }));
 vi.mock("@repo/jobs/realtime/image-result", async () => ({
 	...(await vi.importActual<typeof import("@repo/jobs/realtime/image-result")>(
@@ -477,6 +479,55 @@ describe("getJob", () => {
 		expect(result.assets).toEqual([]);
 		expect(JSON.stringify(result)).not.toContain("asset-quarantined");
 	});
+
+	it.each([
+		[true, "sexualContent"],
+		[false, "restrictedContent"],
+	] as const)(
+		"uses the safe reason only for a confirmed owned reference (%s)",
+		async (confirmed, reason) => {
+			mocks.inputSafety.mockResolvedValueOnce(confirmed);
+			mocks.getStatus.mockResolvedValue({
+				...baseJob,
+				status: "FAILED",
+				attempts: [],
+				failureCode: "NO_USABLE_OUTPUT",
+				reservation: { settledAmount: 0n, releasedAmount: 17n },
+				assets: [
+					{
+						role: "INPUT",
+						position: 0,
+						asset: {
+							...asset("asset-input", "QUARANTINED"),
+							moderationResults: [{ status: "REJECTED", reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED" }],
+						},
+					},
+				],
+			});
+
+			const result = await call(
+				getJob,
+				{ jobId: "job-1" },
+				{ context: { headers: new Headers() } },
+			);
+			expect(result).toMatchObject({
+				failureReason: "CONTENT_NOT_ALLOWED",
+				moderationStage: "input",
+				moderationReason: reason,
+				creditsCharged: "0",
+				canRetry: false,
+				inputAssets: [],
+				assets: [],
+			});
+			expect(mocks.inputSafety).toHaveBeenCalledExactlyOnceWith(
+				"job-1",
+				"user-1",
+				"asset-input",
+				mocks.database,
+			);
+			expect(JSON.stringify(result)).not.toContain("rawEnvelope");
+		},
+	);
 
 	it("returns not found for a job outside the authenticated tenant boundary", async () => {
 		mocks.getStatus.mockResolvedValue(null);

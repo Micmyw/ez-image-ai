@@ -222,3 +222,54 @@ export async function getOwnedGenerationJobStatus(
 		})),
 	};
 }
+
+// Run only for a rejected reference with a generic SeeAPI reason. Keep raw
+// detector evidence inside the database; the authenticated caller gets one bit.
+export async function getOwnedJobInputSexualContentConfirmation(
+	jobId: string,
+	ownerId: string,
+	assetId: string,
+	client?: MediaDatabaseClient,
+): Promise<boolean> {
+	const [row] = await getMediaDatabaseClient(client).$queryRaw<Array<{ confirmed: boolean }>>`
+		SELECT EXISTS (
+			SELECT 1
+			FROM "generation_job" job
+			JOIN "generation_job_asset" binding ON binding."jobId" = job."id"
+			JOIN "media_asset" asset ON asset."id" = binding."assetId"
+			JOIN LATERAL (
+				SELECT result.* FROM "asset_moderation_result" result
+				WHERE result."assetId" = asset."id"
+				ORDER BY result."verificationGeneration" DESC, result."attemptNumber" DESC,
+					result."createdAt" DESC, result."id" DESC LIMIT 1
+			) evidence ON TRUE
+			WHERE job."id" = ${jobId} AND job."ownerId" = ${ownerId} AND job."ownerType" = 'USER'
+				AND job."executionEngine" = 'legacy' AND job."status" = 'FAILED'
+				AND binding."role" = 'INPUT' AND binding."assetId" = ${assetId}
+				AND asset."ownerType" = 'USER' AND asset."ownerId" = job."ownerId"
+				AND asset."kind" = 'INPUT' AND asset."status" = 'QUARANTINED' AND asset."deletedAt" IS NULL
+				AND (asset."deleteAfter" IS NULL OR asset."deleteAfter" > now())
+				AND asset."checksum" ~ '^[0-9a-fA-F]{64}$' AND binding."assetChecksum" = asset."checksum"
+				AND evidence."assetChecksum" = asset."checksum" AND evidence."status" = 'REJECTED'
+				AND evidence."evidenceKind" = 'INPUT' AND evidence."reasonCode" = 'SEEAPI_CONTENT_NOT_ALLOWED'
+				AND evidence."verificationGeneration" = asset."verificationGeneration"
+				AND evidence."attemptNumber" = asset."verificationAttemptCount" AND evidence."attemptNumber" > 0
+				AND evidence."provider" = 'seeapi' AND evidence."provider" = asset."verificationProvider"
+				AND evidence."providerTaskId" = asset."verificationProviderTaskId"
+				AND evidence."ruleVersion" = asset."verificationRuleVersion"
+				AND evidence."policyVersion" = asset."verificationPolicyVersion"
+				AND evidence."createdAt" <= job."terminalAt"
+				AND evidence."rawEnvelope"#>'{evidence,models}' = '["nsfw-filter-2"]'::jsonb
+				AND evidence."rawEnvelope"#>>'{evidence,requestId}' = evidence."providerTaskId"
+				AND evidence."rawEnvelope"#>>'{evidence,seeapi,taskId}' = evidence."providerTaskId"
+				AND evidence."rawEnvelope"#>'{evidence,seeapi,flagged}' = 'true'::jsonb
+				AND evidence."rawEnvelope"#>'{evidence,seeapi,specialCare}' = '[]'::jsonb
+				AND CASE WHEN jsonb_typeof(evidence."rawEnvelope"#>'{evidence,seeapi,nsfw}') = 'array'
+					THEN jsonb_array_length(evidence."rawEnvelope"#>'{evidence,seeapi,nsfw}') BETWEEN 1 AND 3
+						AND evidence."rawEnvelope"#>'{evidence,seeapi,nsfw}'
+							<@ '["nudity","sexual_activity","sexual_suggestive"]'::jsonb
+					ELSE false END
+		) AS "confirmed"
+	`;
+	return row?.confirmed === true;
+}

@@ -9,7 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
 import { PrismaClient, type Prisma } from "../../generated/client";
 import { getOwnedMediaAssetReadState } from "./assets";
-import { getOwnedGenerationJobStatus, MEDIA_JOB_STATUS_SELECT } from "./job-status";
+import {
+	getOwnedGenerationJobStatus,
+	getOwnedJobInputSexualContentConfirmation,
+	MEDIA_JOB_STATUS_SELECT,
+} from "./job-status";
 import type { MediaDatabaseClient } from "./types";
 
 let client: PrismaClient;
@@ -416,6 +420,71 @@ async function readEquivalentStatus(
 	);
 	return result;
 }
+
+describe("confirmed adult-content reference notice", () => {
+	it.each([
+		{
+			labels: ["nudity", "sexual_activity", "sexual_suggestive"],
+			specialCare: [],
+			confirmed: true,
+		},
+		{ labels: ["sexual_suggestive"], specialCare: ["other"], confirmed: false },
+		{ labels: ["sexual_suggestive", "other"], specialCare: [], confirmed: false },
+		{ labels: [], specialCare: [], confirmed: false },
+		{ labels: "nudity", specialCare: [], confirmed: false },
+		{ labels: ["nudity"], specialCare: [], mismatchedTask: true, confirmed: false },
+		{ labels: ["nudity"], specialCare: [], staleEvidence: true, confirmed: false },
+	])(
+		"returns only an owner-bound confirmation: $confirmed",
+		async ({ labels, specialCare, mismatchedTask, staleEvidence, confirmed }) => {
+			const terminalAt = new Date(Date.now() + 60_000);
+			const job = await createStatusJob({
+				status: "FAILED",
+				terminalAt,
+				failureCode: "NO_USABLE_OUTPUT",
+			});
+			const input = await createStatusAsset(job.ownerId, {
+				kind: "INPUT",
+				status: "QUARANTINED",
+				verificationGeneration: 1,
+				verificationAttemptCount: 1,
+				verificationProvider: "seeapi",
+				verificationProviderTaskId: "fixture-task",
+				verificationRuleVersion: "v1",
+				verificationPolicyVersion: "v1",
+			});
+			await client.generationJobAsset.create({
+				data: { jobId: job.id, assetId: input.id, assetChecksum: "a".repeat(64), role: "INPUT" },
+			});
+			await createStatusEvidence(input.id, {
+				evidenceKind: "INPUT",
+				status: "REJECTED",
+				attemptNumber: staleEvidence ? 2 : 1,
+				reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+				provider: "seeapi",
+				providerTaskId: "fixture-task",
+				rawEnvelope: {
+					evidence: {
+						requestId: "fixture-task",
+						models: ["nsfw-filter-2"],
+						seeapi: {
+							taskId: mismatchedTask ? "other-task" : "fixture-task",
+							flagged: true,
+							nsfw: labels,
+							specialCare,
+						},
+					},
+				},
+			});
+			await expect(
+				getOwnedJobInputSexualContentConfirmation(job.id, job.ownerId, input.id, client),
+			).resolves.toBe(confirmed);
+			await expect(
+				getOwnedJobInputSexualContentConfirmation(job.id, "other-owner", input.id, client),
+			).resolves.toBe(false);
+		},
+	);
+});
 
 describe("single-statement job status equivalence", () => {
 	it.each(["REJECTED", "BLOCKED", "APPROVED", "RETRYING"])(

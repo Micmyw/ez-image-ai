@@ -57,6 +57,19 @@ describe("customer moderation feedback", () => {
 		expect(markup).toContain("job-support-reference");
 		expect(markup).not.toMatch(/waffo|seeapi|NSFW|CONTENT_NOT_ALLOWED|No credits were charged/i);
 	});
+	it("identifies a confirmed adult-content reference and directs the user to replace it", () => {
+		const markup = render({
+			creditsCharged: "0",
+			failureCode: "NO_USABLE_OUTPUT",
+			moderationReason: "sexualContent",
+			moderationStage: "input",
+		});
+		expect(markup).toContain("Please choose another image");
+		expect(markup).toContain("sexually explicit content or suggestive material");
+		expect(markup).toContain("Choose a different reference image");
+		expect(markup).toContain("No credits were charged");
+		expect(markup).not.toMatch(/The image was generated|NO_USABLE_OUTPUT|SeeAPI/i);
+	});
 	it("explains the preserved historical waiver without offering it to new jobs", () => {
 		const markup = render({ creditsCharged: "0", moderationBilling: "WAIVED" });
 		expect(markup).toContain("No credits were charged");
