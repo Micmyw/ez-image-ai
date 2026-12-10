@@ -59,7 +59,9 @@ export async function prepareGuestUpload(
 	| { status: "SEALED"; assetId: string; reviewPending: boolean }
 	| { status: "PENDING"; retryAfterMs: number }
 > {
-	const completion = await loadGuestUploadCompletion(identity, db);
+	const completion = await loadGuestUploadCompletion(identity, db).catch((error: unknown) =>
+		rethrowPreparationFailure("session_read", error),
+	);
 	const sealed = {
 		status: "SEALED" as const,
 		assetId: completion.assetId,
@@ -80,10 +82,12 @@ export async function prepareGuestUpload(
 		} catch (error) {
 			// Another request can finish and remove staging between the identity read and HEAD.
 			// Only the same authorized completed session proves that sealing already succeeded.
-			const current = await loadGuestUploadCompletion(identity, db);
+			const current = await loadGuestUploadCompletion(identity, db).catch((recheckError: unknown) =>
+				rethrowPreparationFailure("session_recheck", recheckError),
+			);
 			if (current.status === "COMPLETED")
 				return { ...sealed, reviewPending: current.reviewPending };
-			throw error;
+			rethrowPreparationFailure("staging_metadata", error);
 		}
 	}
 	try {
@@ -98,9 +102,29 @@ export async function prepareGuestUpload(
 		// The next poll re-reads the authorized session and its finalization lease.
 		const pending = guestUploadPendingAfterStartTimeout(error, "seal");
 		if (pending) return pending;
-		throw error;
+		rethrowPreparationFailure("seal", error);
 	}
 	return sealed;
+}
+
+function rethrowPreparationFailure(
+	stage: "session_read" | "session_recheck" | "staging_metadata" | "seal",
+	error: unknown,
+): never {
+	let reason = "unknown";
+	if (error instanceof Error) {
+		if (error.message === "GUEST_UPLOAD_UNAVAILABLE") reason = "session_unavailable";
+		else if (error.message === "GUEST_UPLOAD_METADATA_MISMATCH") reason = "metadata_mismatch";
+		else if ("code" in error && error.code === "P2028") reason = "transaction_error";
+		else if (
+			stage === "staging_metadata" &&
+			(error.name === "NotFound" || error.name === "NoSuchKey")
+		)
+			reason = "object_not_found";
+	}
+	// Intentionally omit the exception and all customer/session/object identifiers.
+	logger.warn("media.guest_upload.preparation_failed", { stage, reason });
+	throw error;
 }
 
 export async function recordGuestUploadSealed(
