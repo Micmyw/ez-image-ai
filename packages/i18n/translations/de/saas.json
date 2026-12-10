@@ -2365,6 +2365,7 @@
 				"expired": "Dieses Gast-Ergebnis ist abgelaufen"
 			},
 			"errors": {
+				"trialExhausted": "Es sind keine kostenlosen Gastversuche mehr verfügbar. Melde dich an oder erstelle ein Konto, um fortzufahren.",
 				"eligibility": "Diese Gastbearbeitung konnte nicht wiederhergestellt werden. Kehre zu EzImageAI zurück und bereite sie erneut vor.",
 				"submit": "Diese Bearbeitung konnte nicht gesendet werden. Prüfe den markierten Schritt und versuche es erneut.",
 				"access": "Der private Ergebnislink ist nicht verfügbar. Fordere ihn erneut an.",

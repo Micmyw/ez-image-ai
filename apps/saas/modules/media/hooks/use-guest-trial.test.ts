@@ -156,7 +156,7 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("@shared/lib/orpc-client", () => ({ orpcClient: { media: api } }));
 vi.mock("../lib/guest-device", () => device);
 
-import { useGuestTrial } from "./use-guest-trial";
+import { type InlineGuestDraft, useGuestTrial } from "./use-guest-trial";
 
 const locationAssign = vi.fn();
 let visibilityState: DocumentVisibilityState = "visible";
@@ -446,6 +446,56 @@ describe("useGuestTrial", () => {
 		expect(locationAssign).toHaveBeenCalledWith("/signup?redirectTo=%2Ftry");
 	});
 
+	it("does not retry a spent guest trial and preserves the account handoff", async () => {
+		api.getGuestEligibility.mockResolvedValue(eligibleDraft());
+		api.beginGuestLinkIntent.mockResolvedValue({});
+		api.submitGuestGeneration.mockRejectedValueOnce({
+			code: "CONFLICT",
+			data: { code: "GUEST_TRIAL_UNAVAILABLE" },
+		});
+		renderHook();
+		let trial = await settleAndRender();
+		await trial.actions.submit("token-one");
+		trial = renderHook();
+
+		expect(trial.errorKey).toBe("trialExhausted");
+		expect(trial.moderationError).toBeNull();
+		expect(trial.canSubmit).toBe(false);
+		await trial.actions.submit("token-two");
+		expect(api.submitGuestGeneration).toHaveBeenCalledOnce();
+		expect(analytics.guestAdmitted).not.toHaveBeenCalled();
+
+		await trial.actions.beginLink("signup");
+		expect(api.beginGuestLinkIntent).toHaveBeenCalledWith(
+			expect.objectContaining({ sourceAssetId: "source-1", returnPath: "/try" }),
+		);
+		expect(locationAssign).toHaveBeenCalledWith("/signup?redirectTo=%2Ftry");
+	});
+
+	it.each([false, true])("recovers an existing inline job if available: %s", async (hasJob) => {
+		const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
+		api.submitGuestGeneration.mockRejectedValueOnce({
+			code: "CONFLICT",
+			data: { code: "GUEST_TRIAL_UNAVAILABLE" },
+		});
+		api.getGuestEligibility.mockResolvedValueOnce({
+			eligible: false,
+			reason: "EXISTING_TRIAL",
+			existingJobId: hasJob ? "guest-job-1" : null,
+			trialAllowance: { remaining: 0, limit: 1, resetsAt: null },
+		});
+		api.getGuestJob.mockResolvedValue(waitingSnapshot());
+
+		let trial = await settleAndRender(false, undefined, inlineDraft);
+		await trial.actions.submit("token-one");
+		trial = renderHook(false, undefined, inlineDraft);
+
+		expect(api.submitGuestGeneration).toHaveBeenCalledOnce();
+		expect(trial.canSubmit).toBe(false);
+		expect(trial.errorKey).toBe(hasJob ? undefined : "trialExhausted");
+		if (hasJob) expect(trial.view.jobId).toBe("guest-job-1");
+	});
+
 	it("allows a failed submit to retry with a fresh one-time Turnstile token", async () => {
 		api.getGuestEligibility.mockResolvedValue(eligibleDraft());
 		api.submitGuestGeneration
@@ -561,18 +611,22 @@ describe("useGuestTrial", () => {
 	});
 });
 
-function renderHook(registered = false, effectReturnPath?: string) {
+function renderHook(registered = false, effectReturnPath?: string, inlineDraft?: InlineGuestDraft) {
 	hookRuntime.beginRender();
-	const trial = useGuestTrial({ registered, effectReturnPath });
+	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft });
 	hookRuntime.flushEffects();
 	return trial;
 }
 
-async function settleAndRender(registered = false, effectReturnPath?: string) {
-	let trial = renderHook(registered, effectReturnPath);
+async function settleAndRender(
+	registered = false,
+	effectReturnPath?: string,
+	inlineDraft?: InlineGuestDraft,
+) {
+	let trial = renderHook(registered, effectReturnPath, inlineDraft);
 	for (let cycle = 0; cycle < 3; cycle += 1) {
 		for (let index = 0; index < 8; index += 1) await Promise.resolve();
-		trial = renderHook(registered, effectReturnPath);
+		trial = renderHook(registered, effectReturnPath, inlineDraft);
 	}
 	return trial;
 }

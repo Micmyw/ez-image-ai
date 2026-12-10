@@ -53,6 +53,7 @@ type GuestErrorKey =
 	| "regionExcluded"
 	| "regionUnverified"
 	| "eligibility"
+	| "trialExhausted"
 	| "submit"
 	| "access"
 	| "download"
@@ -85,6 +86,7 @@ export function useGuestTrial({
 	const [prompt, setPrompt] = useState("");
 	const [snapshot, setSnapshot] = useState<GuestTrialSnapshot | null>(null);
 	const [errorKey, setErrorKey] = useState<GuestErrorKey>();
+	const [trialExhausted, setTrialExhausted] = useState(false);
 	const [moderationError, setModerationError] = useState<{
 		outcome: NonNullable<ReturnType<typeof getPromptSafetyOutcome>>;
 		reason: PublicModerationReason | null;
@@ -274,7 +276,14 @@ export function useGuestTrial({
 		turnstileToken: string,
 		originalClick?: { actionRef?: string; startedAt: number },
 	) {
-		if (submitInFlight.current || snapshot || !draft || !capabilityVersion || !prompt.trim())
+		if (
+			submitInFlight.current ||
+			trialExhausted ||
+			snapshot ||
+			!draft ||
+			!capabilityVersion ||
+			!prompt.trim()
+		)
 			return;
 		if (!turnstileToken) {
 			setErrorKey("turnstile");
@@ -337,6 +346,12 @@ export function useGuestTrial({
 			void saasGrowthFunnel.guestGenerationAdmitted(next.jobId, attribution);
 		} catch (error) {
 			const outcome = getPromptSafetyOutcome(error);
+			const response =
+				error && typeof error === "object"
+					? (error as { code?: unknown; data?: { code?: unknown } })
+					: null;
+			const spent =
+				response?.code === "CONFLICT" && response.data?.code === "GUEST_TRIAL_UNAVAILABLE";
 			if (!outcome && inlineDraft) {
 				// Recover an existing job (including a lost response) or the current
 				// eligibility reason without a separate pre-submit discovery request.
@@ -347,7 +362,7 @@ export function useGuestTrial({
 						updateSnapshot(await pollJob(eligibility.existingJobId));
 						return;
 					}
-					if (!eligibility.eligible) {
+					if (!eligibility.eligible && !spent) {
 						setErrorKey(
 							eligibility.reason === "REGION_EXCLUDED"
 								? "regionExcluded"
@@ -360,6 +375,12 @@ export function useGuestTrial({
 				} catch {
 					/* Keep the original retry identity if recovery is unavailable. */
 				}
+			}
+			if (spent) {
+				setTrialExhausted(true);
+				setErrorKey("trialExhausted");
+				setSubmitErrorNonce((value) => value + 1);
+				return;
 			}
 			if (outcome) {
 				submissionAttempt.current = null;
@@ -447,6 +468,7 @@ export function useGuestTrial({
 			draft &&
 			capabilityVersion &&
 			!snapshot &&
+			!trialExhausted &&
 			!["regionExcluded", "regionUnverified", "eligibility"].includes(errorKey ?? "") &&
 			(trialAllowance?.remaining ?? 1) > 0,
 		),
@@ -470,6 +492,7 @@ export function useGuestTrial({
 			});
 		},
 		isSubmitting,
+		trialExhausted,
 		errorKey,
 		moderationError,
 		resultUrl,

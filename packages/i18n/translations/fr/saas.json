@@ -2365,6 +2365,7 @@
 				"expired": "Ce résultat invité a expiré"
 			},
 			"errors": {
+				"trialExhausted": "Il ne reste plus d’essai gratuit en mode invité. Connectez-vous ou créez un compte pour continuer.",
 				"eligibility": "Impossible de récupérer cette retouche invitée. Revenez sur EzImageAI et préparez-la à nouveau.",
 				"submit": "Impossible d’envoyer cette retouche. Vérifiez l’étape indiquée et réessayez.",
 				"access": "Le lien privé du résultat est indisponible. Demandez-le à nouveau.",

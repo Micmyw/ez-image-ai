@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/server";
 import { imageAspectRatioSchema, promptSchema } from "@repo/ai";
 import { imageBackgroundSchema, imageOutputFormatSchema } from "@repo/config";
 import { optionalGenerationJourneyRefsSchema } from "@repo/config/generation-journey";
@@ -79,6 +80,12 @@ export const submitGuestGeneration = guestMediaProcedure
 			"default",
 		).catch((error: unknown) => {
 			if (error instanceof TextModerationError) throw toMediaOrpcError(error);
+			if (error instanceof Error && error.message === "GUEST_TRIAL_UNAVAILABLE") {
+				throw new ORPCError("CONFLICT", {
+					message: "GUEST_TRIAL_UNAVAILABLE",
+					data: { code: "GUEST_TRIAL_UNAVAILABLE" },
+				});
+			}
 			throw error;
 		});
 		context.responseHeaders?.set("Cache-Control", "no-store");

@@ -45,6 +45,7 @@ vi.mock("next-intl", async (importOriginal) => ({
 				retryChallenge: "Retry verification",
 				resultExpires: `Available until ${date}`,
 				trialConsumed: "This trial was consumed.",
+				"errors.trialExhausted": english.media.guest.errors.trialExhausted,
 				history: "History",
 				editAgain: "Edit Again",
 				cancel: "Cancel",
@@ -124,6 +125,24 @@ describe("GuestTrialWorkspace", () => {
 		expect(renderToStaticMarkup(<GuestTrialWorkspace registered />)).not.toContain(
 			"One-time 8-credit bonus",
 		);
+	});
+
+	it("explains a spent guest trial and offers account actions instead of retrying", () => {
+		mocks.useGuestTrial.mockReturnValue({
+			...mocks.useGuestTrial(),
+			view: { state: "idle" },
+			errorKey: "trialExhausted",
+			trialExhausted: true,
+			submitErrorNonce: 1,
+			canSubmit: false,
+			trialAllowance: null,
+		});
+		const markup = renderToStaticMarkup(<GuestTrialWorkspace />);
+		expect(markup).toContain("No free guest trials remain.");
+		expect(markup).toContain('role="alert"');
+		expect(markup).toContain("Sign in");
+		expect(markup).toContain("Create account");
+		expect(markup).not.toContain("Start my image edit");
 	});
 
 	it("does not advertise account credits as a way around a moderation rejection", () => {
