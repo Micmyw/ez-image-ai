@@ -2365,6 +2365,7 @@
 				"expired": "This guest result has expired"
 			},
 			"errors": {
+				"trialExhausted": "No free guest trials remain. Sign in or create an account to continue.",
 				"eligibility": "We could not recover this guest edit. Return to EzImageAI and prepare it again.",
 				"submit": "We could not submit this edit. Check the highlighted step and try again.",
 				"access": "The private result link is unavailable. Request it again.",

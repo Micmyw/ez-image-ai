@@ -152,6 +152,20 @@ describe("submitGuestGeneration", () => {
 		);
 	});
 
+	it("reports a spent trial as a recoverable conflict without starting another job", async () => {
+		vi.mocked(submitGuestGenerationForGuest).mockRejectedValueOnce(
+			new Error("GUEST_TRIAL_UNAVAILABLE"),
+		);
+		await expect(
+			call(submitGuestGeneration, validInput(), { context: { headers: new Headers() } }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			status: 409,
+			data: { code: "GUEST_TRIAL_UNAVAILABLE" },
+		});
+		expect(dispatchJob).not.toHaveBeenCalled();
+	});
+
 	it("does not dispatch when the guest admission transaction fails", async () => {
 		vi.mocked(submitGuestGenerationForGuest).mockRejectedValueOnce(new Error("ADMISSION_FAILED"));
 		await expect(

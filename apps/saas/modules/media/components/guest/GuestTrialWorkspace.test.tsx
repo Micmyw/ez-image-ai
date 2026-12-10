@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ useGuestTrial: vi.fn() }));
 vi.mock("next-intl", async (importOriginal) => ({
 	...(await importOriginal<typeof import("next-intl")>()),
 	useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
-		if (namespace === "media.safety") {
+		if (namespace === "media.safety" || key === "errors.trialExhausted") {
 			const t = createTranslator({ locale: "en", messages: english, namespace });
 			return t(key as Parameters<typeof t>[0], values as Parameters<typeof t>[1]);
 		}
@@ -124,6 +124,24 @@ describe("GuestTrialWorkspace", () => {
 		expect(renderToStaticMarkup(<GuestTrialWorkspace registered />)).not.toContain(
 			"One-time 8-credit bonus",
 		);
+	});
+
+	it("explains a spent guest trial and offers account actions instead of retrying", () => {
+		mocks.useGuestTrial.mockReturnValue({
+			...mocks.useGuestTrial(),
+			view: { state: "idle" },
+			errorKey: "trialExhausted",
+			trialExhausted: true,
+			submitErrorNonce: 1,
+			canSubmit: false,
+			trialAllowance: null,
+		});
+		const markup = renderToStaticMarkup(<GuestTrialWorkspace />);
+		expect(markup).toContain("No free guest trials remain.");
+		expect(markup).toContain('role="alert"');
+		expect(markup).toContain("Sign in");
+		expect(markup).toContain("Create account");
+		expect(markup).not.toContain("Start my image edit");
 	});
 
 	it("does not advertise account credits as a way around a moderation rejection", () => {

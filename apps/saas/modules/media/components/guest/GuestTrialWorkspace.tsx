@@ -113,7 +113,7 @@ export function GuestTrialWorkspace({
 	}
 
 	const error = trial.errorKey ? t(`errors.${trial.errorKey}`) : null;
-	const submissionError = trial.errorKey === "submit" || trial.errorKey === "turnstile";
+	const submissionError = ["submit", "turnstile", "trialExhausted"].includes(trial.errorKey ?? "");
 	const showForm =
 		trial.canSubmit &&
 		(!autoSubmit || submissionError || (trial.submitErrorNonce > 0 && !trial.isSubmitting));
@@ -136,7 +136,8 @@ export function GuestTrialWorkspace({
 		(trial.view.state === "ready" ||
 			(!trial.moderationError &&
 				!trial.view.safety &&
-				(trial.trialAllowance?.remaining === 0 ||
+				(trial.trialExhausted ||
+					trial.trialAllowance?.remaining === 0 ||
 					["eligibility", "regionExcluded", "regionUnverified"].includes(trial.errorKey ?? ""))));
 
 	return (

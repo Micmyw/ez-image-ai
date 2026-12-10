@@ -2365,6 +2365,7 @@
 				"expired": "Este resultado de invitado ha caducado"
 			},
 			"errors": {
+				"trialExhausted": "No quedan pruebas gratuitas de invitado. Inicia sesión o crea una cuenta para continuar.",
 				"eligibility": "No pudimos recuperar esta edición de invitado. Vuelve a EzImageAI y prepárala de nuevo.",
 				"submit": "No pudimos enviar esta edición. Revisa el paso resaltado y vuelve a intentarlo.",
 				"access": "El enlace privado del resultado no está disponible. Solicítalo de nuevo.",
