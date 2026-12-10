@@ -981,6 +981,27 @@ describe("LandingGenerator verification feedback", () => {
 		},
 	);
 
+	it.each([
+		["GUEST_UPLOAD_RATE_LIMITED", "capacity"],
+		["GUEST_UPLOAD_PREPARATION_FAILED", "unavailable"],
+		["GUEST_UPLOAD_SESSION_EXPIRED", "expired"],
+		["unclassified exception", "unknown"],
+	])("reports background upload %s as %s without recording the error", async (code, reason) => {
+		const tree = await readyWorkspace();
+		harness.prepare.mockRejectedValueOnce(new Error(code));
+		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
+		renderWorkspace();
+		harness.preparationEffect?.();
+
+		await vi.waitFor(() => {
+			const failures = harness.journey.mock.calls
+				.map(([event]) => event)
+				.filter((event) => event.stage === "upload_failed");
+			expect(failures).toEqual([{ stage: "upload_failed", reason, draftRef: expect.any(String) }]);
+		});
+		expect(harness.upload).not.toHaveBeenCalled();
+	});
+
 	it("keeps the upload limit explanation when the refreshed widget fails", async () => {
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
