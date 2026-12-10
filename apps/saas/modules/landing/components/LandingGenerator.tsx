@@ -841,10 +841,19 @@ function LandingGeneratorWorkspace({
 			);
 		},
 		onError: (error) => {
+			const code = error instanceof Error ? error.message : undefined;
+			const reason =
+				code === "GUEST_UPLOAD_RATE_LIMITED"
+					? "capacity"
+					: code === "GUEST_UPLOAD_PREPARATION_FAILED"
+						? "unavailable"
+						: code === "GUEST_UPLOAD_SESSION_EXPIRED"
+							? "expired"
+							: "unknown";
 			void trackGenerationJourney({
 				stage: "upload_failed",
 				draftRef: journeyDraftRef.current,
-				reason: "network",
+				reason,
 			});
 			if (error instanceof Error && error.message.startsWith("SOURCE_IMAGE_"))
 				setFileError(fileErrorMessage(error, t, maximumMegabytes));
