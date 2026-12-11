@@ -177,21 +177,25 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 					},
 				}
 			: {}),
-		// Signed-in library/history views restore this copy at their own boundaries.
+		// Account forms and opened history panels supply their own detailed job copy.
 		...(media
 			? {
 					media: {
-						...Object.fromEntries(
-							Object.entries(media).filter(
-								([key]) => !["assets", "edits", "history"].includes(key),
-							),
-						),
-						// Account input preparation is rendered only inside the registered editor.
-						create: Object.fromEntries(
-							Object.entries(media.create).filter(([key]) => key !== "preparation"),
-						),
-						// UserMenu's history link is also available on public pages.
+						guest: media.guest,
+						safety: media.safety,
+						uploader: media.uploader,
+						create: {
+							eyebrow: media.create.eyebrow,
+							products: media.create.products,
+							skus: media.create.skus,
+							fields: media.create.fields,
+							suggestions: media.create.suggestions,
+							modelMenu: media.create.modelMenu,
+							outputSettings: media.create.outputSettings,
+							errors: media.create.errors,
+						},
 						history: { title: media.history.title },
+						status: { queueWait: media.status.queueWait },
 					},
 				}
 			: {}),

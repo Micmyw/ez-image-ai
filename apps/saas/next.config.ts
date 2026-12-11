@@ -135,7 +135,7 @@ const nextConfig: NextConfig = {
 			},
 		];
 	},
-	webpack: (config, { webpack, isServer }) => {
+	webpack: (config, { webpack, isServer, nextRuntime }) => {
 		config.plugins.push(
 			new webpack.IgnorePlugin({
 				resourceRegExp: isWorkersBuild ? /^pg-native$/ : /^pg-native$|^cloudflare:sockets$/,
@@ -168,6 +168,13 @@ const nextConfig: NextConfig = {
 				test: /[\\/]packages[\\/]i18n[\\/]translations[\\/].*\.json$/,
 				layer: "shared-i18n",
 			});
+			if (isWorkersBuild && nextRuntime === "nodejs") {
+				config.module.rules.push({
+					test: /[\\/]packages[\\/]i18n[\\/]translations[\\/][^\\/]+[\\/](saas|marketing)\.json$/,
+					type: "javascript/auto",
+					use: path.resolve(import.meta.dirname, "cloudflare/worker-messages-loader.mjs"),
+				});
+			}
 			config.plugins.push(new PrismaPlugin());
 		}
 

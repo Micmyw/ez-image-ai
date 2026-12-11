@@ -92,6 +92,24 @@
 			"empty": "Noch keine Bild-Assets.",
 			"more": "Mehr laden"
 		},
+		"detail": {
+			"loading": "Erstellung wird geladen…",
+			"unavailableTitle": "Diese Erstellung ist nicht verfügbar",
+			"unavailableDescription": "Kehren Sie zum Verlauf zurück und wählen Sie eine andere Erstellung.",
+			"legacyProduct": "Frühere Erstellung",
+			"back": "Zurück zum Verlauf",
+			"reserved": "Reservierte Credits",
+			"charged": "Berechnete Credits",
+			"released": "Zurückgegebene Credits",
+			"safeFailure": "Die Erstellung konnte nicht abgeschlossen werden. Berechtigte reservierte Credits wurden zurückgegeben.",
+			"reuse": "Gleiche Einstellungen",
+			"retry": "Erneut versuchen"
+		},
+		"durationEstimate": {
+			"processing": "Dein Bild wird verarbeitet.",
+			"range": "Zuletzt abgeschlossene Aufträge: {minimum}–{maximum} Sekunden (P50–P90).",
+			"basis": "{count} erfolgreiche Aufträge der letzten 7 Tage, von Erstellung bis Abschluss. Markierte interne Aufträge ausgeschlossen. Aktualisiert: {asOf}."
+		},
 		"edits": {
 			"title": "Bearbeitungssitzungen",
 			"subtitle": "Setzen Sie private Bildbearbeitungen fort oder verzweigen Sie von jeder fertigen Version.",
@@ -115,6 +133,19 @@
 			"unavailableTitle": "Diese Bearbeitungssitzung ist nicht verfügbar",
 			"unavailableDescription": "Kehren Sie zu Ihren Bearbeitungen zurück und wählen Sie eine andere Sitzung."
 		},
+		"failure": {
+			"confirming": "Dies dauert länger als üblich. Wir prüfen das Ergebnis. Deine Credits bleiben reserviert, bis das Ergebnis feststeht.",
+			"timeout": "Entschuldigung, der Bilddienst hat das Zeitlimit überschritten und konnte dein Bild nicht fertigstellen.",
+			"serviceUnavailable": "Entschuldigung, der Bilddienst war vorübergehend nicht verfügbar und konnte dein Bild nicht fertigstellen.",
+			"generic": "Entschuldigung, dieses Bild konnte nicht fertiggestellt werden.",
+			"creditsPending": "Ihre Credits bleiben bis zur bestätigten Abrechnung reserviert. Die Rückgabe ist noch nicht abgeschlossen.",
+			"creditsReturned": "Es wurden keine Credits berechnet. Deine {credits} reservierten Credits wurden zurückgegeben.",
+			"retryHint": "Dein Prompt und deine Einstellungen sind gespeichert. Du kannst es erneut versuchen.",
+			"referenceExpired": "Dein Prompt und deine Einstellungen sind gespeichert. Bitte wähle vor dem erneuten Versuch ein Referenzbild aus.",
+			"recoveryHelp": "Wiederherstellungsschritte lesen oder Support kontaktieren",
+			"inputUnavailable": "Dein Referenzbild oder deine Eingabe konnte für diese Generierung nicht verwendet werden. Prüfe sie und versuche es erneut.",
+			"deliveryFailed": "Dein Bild wurde erzeugt, konnte aber nicht ausgeliefert werden. Bitte versuche es erneut."
+		},
 		"history": {
 			"title": "Erstellungsverlauf",
 			"subtitle": "Verfolgen Sie jeden Lauf und setzen Sie Arbeit nach dem Aktualisieren fort.",
@@ -131,6 +162,78 @@
 			"legacyProduct": "Frühere Bearbeitung",
 			"empty": "Keine Erstellungen für diesen Filter.",
 			"more": "Mehr laden"
+		},
+		"status": {
+			"emptyTitle": "Ihre Ausgabe erscheint hier",
+			"emptyDescription": "Beschreibe ein Bild oder füge eine Vorlage hinzu, prüfe die Credits und klicke auf Bild generieren oder Bearbeitung starten.",
+			"loading": "Bearbeitung wird geladen…",
+			"unavailableTitle": "Diese Bearbeitung ist nicht verfügbar",
+			"unavailableDescription": "Die ausgewählte Erstellung kann in diesem Editor nicht geöffnet werden.",
+			"progress": "Bearbeitungsfortschritt: {progress}%",
+			"reserved": "Reserviert",
+			"charged": "Berechnet",
+			"released": "Zurückgegeben",
+			"cancel": "Abbrechen",
+			"download": "Herunterladen",
+			"editAgain": "Erneut bearbeiten",
+			"new": "Neue Bearbeitung",
+			"details": "Details anzeigen",
+			"recent": "Letzte Erstellungen",
+			"all": "Alle anzeigen",
+			"creditSummaryReserved": "{reserved} Credits sind während der Bearbeitung reserviert.",
+			"creditSummaryFinalizing": "Dein Bild ist fertig. Deine {reserved} reservierten Credits werden im Hintergrund abgerechnet.",
+			"creditSummarySucceeded": "{charged} Credits wurden berechnet und {released} zurückgegeben.",
+			"creditSummaryReturned": "Es wurden keine Credits berechnet. Alle {released} von {reserved} reservierten Credits wurden zurückgegeben.",
+			"moderationRejected": "Die Inhaltsprüfung hat dieses Ergebnis gesperrt. Es kann nicht angezeigt werden. Bitte ändere Anweisung oder Referenzbild. Die Abrechnung steht in der Credit-Übersicht dieses Auftrags.",
+			"failureHelp": "Die Bearbeitung konnte nicht abgeschlossen werden. Berechtigte reservierte Credits wurden zurückgegeben; passen Sie die Anweisung an und starten Sie neu.",
+			"comparisonUnavailable": "Quellbild oder freigegebenes Ergebnis ist für den Vergleich nicht mehr verfügbar.",
+			"downloadUnavailable": "Der private Download ist momentan nicht verfügbar. Bitte versuche es erneut.",
+			"cancelUnavailable": "Der Status hat sich geändert; die Bearbeitung kann nicht mehr sicher abgebrochen werden.",
+			"stages": {
+				"reserved": "Reserviert",
+				"queued": "In Warteschlange",
+				"starting": "Wird gestartet",
+				"creating": "Wird erstellt",
+				"finishing": "Wird fertiggestellt",
+				"ready": "Bereit",
+				"failed": "Handlung nötig",
+				"canceled": "Abgebrochen",
+				"checkingReference": "Referenz wird geprüft",
+				"confirming": "Ergebnis wird geprüft"
+			},
+			"headings": {
+				"reserved": "Credits reserviert",
+				"queued": "Ihre Bearbeitung wartet",
+				"starting": "Bearbeitung wird vorbereitet",
+				"creating": "Ihr Bild wird bearbeitet",
+				"finishing": "Ergebnis wird vorbereitet",
+				"ready": "Ihre Bearbeitung ist bereit",
+				"failed": "Bearbeitung nicht abgeschlossen",
+				"canceled": "Bearbeitung abgebrochen",
+				"checkingReference": "Dein Referenzbild wird geprüft",
+				"confirming": "Wir prüfen dein Ergebnis"
+			},
+			"compare": {
+				"loading": "Private Vorher-/Nachher-Vorschau wird vorbereitet…",
+				"beforeAlt": "Ursprüngliches Quellbild",
+				"afterAlt": "Bearbeitetes Ergebnisbild",
+				"control": "Original und bearbeitetes Bild vergleichen",
+				"showOriginal": "Original anzeigen",
+				"sideBySide": "Nebeneinander",
+				"slider": "Schieberegler",
+				"enlargeOriginal": "Original vergrößern",
+				"enlargeResult": "Ergebnis vergrößern",
+				"close": "Vergrößertes Bild schließen",
+				"showResult": "Ergebnis anzeigen",
+				"before": "Original",
+				"after": "Ergebnis"
+			},
+			"queueWait": "Die Generierung kann in {seconds, plural, one {# Sekunde} other {# Sekunden}} starten.",
+			"generatedReady": "Dein Bild ist fertig",
+			"generatedAlt": "Generiertes Bild",
+			"moderationWaived": "Dieses generierte Bild wurde von der Sicherheitsprüfung gesperrt und kann nicht angezeigt werden. Es wurden keine Credits berechnet: Der einmalige Erlass aus der für diese Generierung gespeicherten Preisregel wurde angewendet. Bitte ändere die Anweisung oder das Referenzbild vor einem weiteren Versuch. Kontaktiere den Support, wenn du einen Fehler vermutest.",
+			"moderationCharged": "Dieses generierte Bild wurde von der Sicherheitsprüfung gesperrt und kann nicht angezeigt werden. Für diese Generierung wurden wie angeboten {credits} Credits berechnet. Bitte ändere die Anweisung oder das Referenzbild vor einem weiteren Versuch. Kontaktiere den Support, wenn du einen Fehler vermutest.",
+			"moderationUnavailable": "Die Sicherheitsprüfung konnte nicht abgeschlossen werden, daher bleibt dieses Bild nicht verfügbar. Es wurden keine Credits berechnet. Bitte versuche es später erneut."
 		}
 	},
 	"settings": {

@@ -20,8 +20,12 @@ for (const locale of locales) {
 			imagePass: source.imagePass,
 			media: {
 				assets: source.media.assets,
+				detail: source.media.detail,
+				durationEstimate: source.media.durationEstimate,
 				edits: source.media.edits,
+				failure: source.media.failure,
 				history: source.media.history,
+				status: source.media.status,
 			},
 			settings: source.settings,
 		},

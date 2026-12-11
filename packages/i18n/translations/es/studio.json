@@ -92,6 +92,24 @@
 			"empty": "Aún no hay recursos de imagen.",
 			"more": "Cargar más"
 		},
+		"detail": {
+			"loading": "Cargando creación…",
+			"unavailableTitle": "Esta creación no está disponible",
+			"unavailableDescription": "Vuelve al historial y elige otra creación.",
+			"legacyProduct": "Creación anterior",
+			"back": "Volver al historial",
+			"reserved": "Créditos reservados",
+			"charged": "Créditos cobrados",
+			"released": "Créditos devueltos",
+			"safeFailure": "La creación no pudo completarse. Los créditos reservados aplicables se devolvieron.",
+			"reuse": "Usar los mismos ajustes",
+			"retry": "Intentar de nuevo"
+		},
+		"durationEstimate": {
+			"processing": "Tu imagen se está procesando.",
+			"range": "Tareas completadas recientemente: {minimum}–{maximum} segundos (P50–P90).",
+			"basis": "{count} tareas completadas con éxito en los últimos 7 días, desde la creación hasta la finalización. Se excluyen las tareas marcadas como internas. Actualizado: {asOf}."
+		},
 		"edits": {
 			"title": "Sesiones de edición",
 			"subtitle": "Continúa revisiones privadas de imágenes o crea una rama desde cualquier versión lista.",
@@ -115,6 +133,19 @@
 			"unavailableTitle": "Esta sesión de edición no está disponible",
 			"unavailableDescription": "Vuelve a tus sesiones de edición y elige otra."
 		},
+		"failure": {
+			"confirming": "Esto está tardando más de lo habitual. Estamos comprobando el resultado. Tus créditos siguen reservados mientras lo confirmamos.",
+			"timeout": "Lo sentimos, el servicio de generación superó el tiempo de espera y no pudo completar tu imagen.",
+			"serviceUnavailable": "Lo sentimos, el servicio de generación no estaba disponible temporalmente y no pudo completar tu imagen.",
+			"generic": "Lo sentimos, no se pudo completar esta imagen.",
+			"creditsPending": "Tus créditos siguen reservados hasta que se confirme la liquidación. Todavía no se ha completado su devolución.",
+			"creditsReturned": "No se cobró ningún crédito. Se han devuelto tus {credits} créditos reservados.",
+			"retryHint": "Tu descripción y ajustes están guardados. Puedes volver a intentarlo.",
+			"referenceExpired": "Tu descripción y ajustes están guardados. Selecciona una imagen de referencia antes de volver a intentarlo.",
+			"recoveryHelp": "Consulta los pasos de recuperación o contacta con soporte",
+			"inputUnavailable": "No pudimos usar tu imagen de referencia o tu entrada para esta generación. Revísala e inténtalo de nuevo.",
+			"deliveryFailed": "Tu imagen se generó, pero no se pudo entregar. Inténtalo de nuevo."
+		},
 		"history": {
 			"title": "Historial de creaciones",
 			"subtitle": "Sigue cada proceso y recupera el trabajo después de actualizar.",
@@ -131,6 +162,78 @@
 			"legacyProduct": "Edición anterior",
 			"empty": "No hay creaciones para este filtro.",
 			"more": "Cargar más"
+		},
+		"status": {
+			"emptyTitle": "Tu resultado aparecerá aquí",
+			"emptyDescription": "Describe una imagen o añade una referencia, comprueba los créditos y pulsa Generar imagen o Iniciar edición.",
+			"loading": "Cargando tu edición…",
+			"unavailableTitle": "Esta edición no está disponible",
+			"unavailableDescription": "La creación seleccionada no se puede abrir en este editor.",
+			"progress": "Progreso de edición: {progress}%",
+			"reserved": "Reservados",
+			"charged": "Cobrados",
+			"released": "Devueltos",
+			"cancel": "Cancelar",
+			"download": "Descargar",
+			"editAgain": "Editar de nuevo",
+			"new": "Nueva edición",
+			"details": "Ver detalles",
+			"recent": "Creaciones recientes",
+			"all": "Ver todas",
+			"creditSummaryReserved": "Hay {reserved} créditos reservados mientras se procesa la edición.",
+			"creditSummaryFinalizing": "Tu imagen está lista. Tus {reserved} créditos reservados se están liquidando en segundo plano.",
+			"creditSummarySucceeded": "Se cobraron {charged} créditos y se devolvieron {released}.",
+			"creditSummaryReturned": "No se cobraron créditos. Se devolvieron los {released} de {reserved} créditos reservados.",
+			"moderationRejected": "La revisión de contenido ha bloqueado este resultado y no puede mostrarse. Modifica la instrucción o la imagen de referencia. Consulta el resumen de créditos de esta tarea para ver el cobro.",
+			"failureHelp": "La edición no pudo terminar. Se devolvieron los créditos reservados correspondientes; ajusta la instrucción e inicia otra edición.",
+			"comparisonUnavailable": "La imagen de origen o el resultado aprobado ya no está disponible para comparar.",
+			"downloadUnavailable": "La descarga privada no está disponible en este momento. Inténtalo de nuevo.",
+			"cancelUnavailable": "El estado cambió y la edición ya no puede cancelarse de forma segura.",
+			"stages": {
+				"reserved": "Reservado",
+				"queued": "En cola",
+				"starting": "Iniciando",
+				"creating": "Creando",
+				"finishing": "Finalizando",
+				"ready": "Listo",
+				"failed": "Requiere atención",
+				"canceled": "Cancelado",
+				"checkingReference": "Comprobando referencia",
+				"confirming": "Comprobando resultado"
+			},
+			"headings": {
+				"reserved": "Créditos reservados",
+				"queued": "Tu edición está en cola",
+				"starting": "Preparando tu edición",
+				"creating": "Editando tu imagen",
+				"finishing": "Preparando el resultado",
+				"ready": "Tu edición está lista",
+				"failed": "La edición no pudo terminar",
+				"canceled": "La edición fue cancelada",
+				"checkingReference": "Comprobando tu imagen de referencia",
+				"confirming": "Estamos confirmando tu resultado"
+			},
+			"compare": {
+				"loading": "Preparando las vistas privadas de antes y después…",
+				"beforeAlt": "Imagen de origen original",
+				"afterAlt": "Imagen con el resultado editado",
+				"control": "Comparar imagen original y editada",
+				"showOriginal": "Mostrar original",
+				"sideBySide": "Lado a lado",
+				"slider": "Deslizador",
+				"enlargeOriginal": "Ampliar original",
+				"enlargeResult": "Ampliar resultado",
+				"close": "Cerrar imagen ampliada",
+				"showResult": "Mostrar resultado",
+				"before": "Original",
+				"after": "Resultado"
+			},
+			"queueWait": "La generación podrá empezar en {seconds, plural, one {# segundo} other {# segundos}}.",
+			"generatedReady": "Tu imagen está lista",
+			"generatedAlt": "Imagen generada",
+			"moderationWaived": "Esta imagen generada fue bloqueada por la revisión de seguridad y no puede mostrarse. No se cobraron créditos: se aplicó la exención única de la política de precios guardada para esta generación. Cambia la instrucción o la imagen de referencia antes de volver a intentarlo. Contacta con soporte si crees que se trata de un error.",
+			"moderationCharged": "Esta imagen generada fue bloqueada por la revisión de seguridad y no puede mostrarse. Se cobraron {credits} créditos por esta generación, según la cotización. Cambia la instrucción o la imagen de referencia antes de volver a intentarlo. Contacta con soporte si crees que se trata de un error.",
+			"moderationUnavailable": "No pudimos completar la revisión de seguridad, por lo que esta imagen sigue sin estar disponible. No se cobraron créditos. Inténtalo más tarde."
 		}
 	},
 	"settings": {

@@ -92,6 +92,24 @@
 			"empty": "No image assets yet.",
 			"more": "Load more"
 		},
+		"detail": {
+			"loading": "Loading creation…",
+			"unavailableTitle": "This creation is unavailable",
+			"unavailableDescription": "Return to your history and choose another creation.",
+			"legacyProduct": "Legacy creation",
+			"back": "Back to history",
+			"reserved": "Reserved credits",
+			"charged": "Charged credits",
+			"released": "Returned credits",
+			"safeFailure": "The creation could not be completed. Your eligible reserved credits were returned.",
+			"reuse": "Use same settings",
+			"retry": "Try again"
+		},
+		"durationEstimate": {
+			"processing": "Your image is processing.",
+			"range": "Recent completed tasks: {minimum}–{maximum} seconds (P50–P90).",
+			"basis": "{count} successful tasks over the last 7 days, from job creation to completion. Marked internal tasks excluded. Updated {asOf}."
+		},
 		"edits": {
 			"title": "Edit sessions",
 			"subtitle": "Continue private image revisions and branch from any ready version.",
@@ -115,6 +133,19 @@
 			"unavailableTitle": "This edit session is unavailable",
 			"unavailableDescription": "Return to your edit sessions and choose another one."
 		},
+		"failure": {
+			"confirming": "This is taking longer than usual. We are checking the generation result. Your credits remain reserved while we confirm what happened.",
+			"timeout": "Sorry, the generation service timed out and could not complete your image.",
+			"serviceUnavailable": "Sorry, the generation service was temporarily unavailable and could not complete your image.",
+			"generic": "Sorry, this image could not be completed.",
+			"creditsPending": "Your credits remain reserved until settlement is confirmed. This is not yet a completed refund.",
+			"creditsReturned": "No credits were charged. Your {credits} reserved credits have been returned.",
+			"retryHint": "Your prompt and settings are saved. You can try again.",
+			"referenceExpired": "Your prompt and settings are saved. Please select a reference image again before retrying.",
+			"recoveryHelp": "Read the recovery steps or contact support",
+			"inputUnavailable": "Sorry, we could not use your reference image or input for this generation. Check it and try again.",
+			"deliveryFailed": "Your image was generated but could not be delivered. Please try again."
+		},
 		"history": {
 			"title": "Creation history",
 			"subtitle": "Follow every run and recover work after a refresh.",
@@ -131,6 +162,78 @@
 			"legacyProduct": "Legacy edit",
 			"empty": "No creations match this filter.",
 			"more": "Load more"
+		},
+		"status": {
+			"emptyTitle": "Your output will appear here",
+			"emptyDescription": "Describe an image or add a reference, check the credit cost, and click Generate image or Start edit.",
+			"loading": "Loading your edit…",
+			"unavailableTitle": "This edit is unavailable",
+			"unavailableDescription": "The selected creation cannot be opened in this editor.",
+			"progress": "Edit progress: {progress}%",
+			"reserved": "Reserved",
+			"charged": "Charged",
+			"released": "Returned",
+			"cancel": "Cancel",
+			"download": "Download",
+			"editAgain": "Edit Again",
+			"new": "New edit",
+			"details": "View details",
+			"recent": "Recent creations",
+			"all": "View all",
+			"creditSummaryReserved": "{reserved} credits are reserved while this edit runs.",
+			"creditSummaryFinalizing": "Your image is ready. Your {reserved} reserved credits are being settled in the background.",
+			"creditSummarySucceeded": "{charged} credits were charged and {released} were returned.",
+			"creditSummaryReturned": "No credits were charged. All {released} of {reserved} reserved credits were returned.",
+			"moderationRejected": "This result was blocked by the content-safety check and cannot be shown. Please change the instruction or reference image before trying again. See this job’s credit summary for the billing outcome.",
+			"failureHelp": "This edit could not finish. Any eligible reserved credits were returned; you can adjust the instruction and try a new edit.",
+			"comparisonUnavailable": "The private source or approved result is no longer available for comparison.",
+			"downloadUnavailable": "The private download is unavailable right now. Please try again.",
+			"cancelUnavailable": "This edit changed state and can no longer be canceled safely.",
+			"stages": {
+				"reserved": "Reserved",
+				"queued": "In line",
+				"starting": "Starting",
+				"creating": "Creating",
+				"finishing": "Finishing",
+				"ready": "Ready",
+				"failed": "Needs attention",
+				"canceled": "Canceled",
+				"checkingReference": "Checking reference",
+				"confirming": "Checking result"
+			},
+			"headings": {
+				"reserved": "Credits reserved",
+				"queued": "Your edit is in line",
+				"starting": "Preparing your edit",
+				"creating": "Editing your image",
+				"finishing": "Preparing your result",
+				"ready": "Your edit is ready",
+				"failed": "This edit could not finish",
+				"canceled": "This edit was canceled",
+				"checkingReference": "Checking your reference image",
+				"confirming": "We are confirming your result"
+			},
+			"compare": {
+				"loading": "Preparing private before and after previews…",
+				"beforeAlt": "Original source image",
+				"afterAlt": "Edited result image",
+				"control": "Compare original and edited image",
+				"showOriginal": "Show original",
+				"sideBySide": "Side by side",
+				"slider": "Slider",
+				"enlargeOriginal": "Enlarge original",
+				"enlargeResult": "Enlarge result",
+				"close": "Close enlarged image",
+				"showResult": "Show result",
+				"before": "Original",
+				"after": "Result"
+			},
+			"queueWait": "Generation can start in {seconds, plural, one {# second} other {# seconds}}.",
+			"generatedReady": "Your image is ready",
+			"generatedAlt": "Generated image",
+			"moderationWaived": "This generated image was blocked by the content-safety check and cannot be shown. No credits were charged: the one-time waiver in this generation’s saved pricing policy was used. Please change the instruction or reference image before trying again. Contact support if you believe this was a mistake.",
+			"moderationCharged": "This generated image was blocked by the content-safety check and cannot be shown. {credits} credits were charged for this generation, as quoted. Please change the instruction or reference image before trying again. Contact support if you believe this was a mistake.",
+			"moderationUnavailable": "We could not complete the safety review, so this image remains unavailable. No credits were charged. Please try again later."
 		}
 	},
 	"settings": {

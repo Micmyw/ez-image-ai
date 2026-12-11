@@ -27,6 +27,7 @@ describe("loadUserPlanEntitlement", () => {
 			maximumInputBytes: 20 * 1024 * 1024,
 			allowedProducts: [
 				"image-minimax-h3",
+				"image-nano-banana-3",
 				"image-nano-banana-2-lite",
 				"image-nano-banana",
 				"image-nano-banana-2",
