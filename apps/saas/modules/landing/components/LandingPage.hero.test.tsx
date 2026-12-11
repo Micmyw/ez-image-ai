@@ -185,6 +185,10 @@ describe("LandingPage hero hierarchy", () => {
 		const faq = markup.match(/<section id="faq"[\s\S]*?<\/section>/)?.[0] ?? "";
 
 		expect(headingText).toBe("AI Image Editor No Restrictions");
+		expect(markup.match(/data-image-pass-banner/g)).toHaveLength(1);
+		expect(markup.indexOf("data-image-pass-banner")).toBeGreaterThan(
+			markup.indexOf('id="pricing"'),
+		);
 		expect(heading).toContain('class="text-[#b79cff]"');
 		expect(heading.match(/text-\[#b79cff\]/g)).toHaveLength(1);
 		expect(hero).toContain("Upload an image and describe the change you want.");

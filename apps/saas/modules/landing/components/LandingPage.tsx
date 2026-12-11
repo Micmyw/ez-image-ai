@@ -34,8 +34,11 @@ export async function LandingPage({
 	return (
 		<StudioShell>
 			<main className="studio-home relative bg-[radial-gradient(circle_at_50%_-8rem,rgba(169,139,255,0.17),transparent_34rem),radial-gradient(circle_at_94%_42%,rgba(255,183,124,0.08),transparent_32rem),radial-gradient(circle_at_4%_72%,rgba(108,77,255,0.08),transparent_34rem)]">
-				<ImagePassBanner />
-				<section id="image-editor" className="studio-hero studio-hero-with-image-pass scroll-mt-16">
+				{workspace && <ImagePassBanner />}
+				<section
+					id="image-editor"
+					className={`studio-hero scroll-mt-16${workspace ? " studio-hero-with-image-pass" : ""}`}
+				>
 					<div className="container">
 						<GenerationWorkspaceHeading
 							imageTitle={
@@ -149,6 +152,11 @@ export async function LandingPage({
 								{t("home.pricing.description")}
 							</p>
 						</div>
+						{!workspace && (
+							<div className="mt-6">
+								<ImagePassBanner />
+							</div>
+						)}
 						<PublicPricingPlans locale={locale} headingLevel={3} className="mt-10 sm:mt-12" />
 					</div>
 				</section>

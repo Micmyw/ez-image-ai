@@ -1431,8 +1431,21 @@ test.describe("image-to-image landing page", () => {
 		page,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
-		await page.goto("/image-to-image");
-		await page.locator("#image-example-tab-style").click();
+		const scripts = Promise.withResolvers<void>();
+		await page.route(/\/_next\/static\/chunks\/.*\.js(?:\?|$)/, async (route) => {
+			await scripts.promise;
+			await route.continue();
+		});
+		const watercolorTab = page.locator("#image-example-tab-style");
+		try {
+			await page.goto("/image-to-image", { waitUntil: "commit" });
+			await watercolorTab.click();
+			await expect(page).toHaveURL(/#image-example-style$/);
+		} finally {
+			scripts.resolve();
+		}
+		await expect(watercolorTab).toHaveAttribute("aria-selected", "true");
+		await expect(page).toHaveURL(/\/image-to-image$/);
 		const choose = page.getByRole("button", { name: "Try this edit with my photo" });
 		const picker = page.waitForEvent("filechooser");
 		await choose.click();

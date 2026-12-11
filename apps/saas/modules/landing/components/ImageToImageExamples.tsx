@@ -2,7 +2,7 @@
 
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { ArrowLeftRightIcon, ArrowUpRightIcon, CheckIcon, ImageIcon } from "lucide-react";
-import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 
 import artwork from "../lib/image-to-image-artwork.json";
 import {
@@ -152,15 +152,30 @@ export function ImageToImageExamples({
 }) {
 	const [selected, setSelected] = useState<ImageExampleKey>("background");
 	const [applied, setApplied] = useState<ImageExampleKey | null>(null);
-	const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+	const tabRefs = useRef<Array<HTMLAnchorElement | null>>([]);
 	const editorReady = useSyncExternalStore(subscribePhotoEditor, hasPhotoEditor, () => false);
 
-	function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+	useLayoutEffect(() => {
+		// A tap before hydration follows the native fragment. Adopt it before enabling the CTA.
+		const restoreSelection = () => {
+			const item = items.find(({ key }) => window.location.hash === `#image-example-${key}`);
+			if (!item) return;
+			setSelected(item.key);
+			const { pathname, search } = window.location;
+			window.history.replaceState(window.history.state, "", pathname + search);
+		};
+		restoreSelection();
+		window.addEventListener("hashchange", restoreSelection);
+		return () => window.removeEventListener("hashchange", restoreSelection);
+	}, [items]);
+
+	function navigateTabs(event: KeyboardEvent<HTMLAnchorElement>, index: number) {
 		let next: number;
 		if (event.key === "ArrowRight") next = (index + 1) % items.length;
 		else if (event.key === "ArrowLeft") next = (index - 1 + items.length) % items.length;
 		else if (event.key === "Home") next = 0;
 		else if (event.key === "End") next = items.length - 1;
+		else if (event.key === " ") next = index;
 		else return;
 		event.preventDefault();
 		setSelected(items[next]!.key);
@@ -206,18 +221,21 @@ export function ImageToImageExamples({
 			</div>
 			<div className="image-edit-tabs" role="tablist" aria-label={labels.choose}>
 				{items.map((item, index) => (
-					<button
+					<a
 						key={item.key}
 						ref={(element) => {
 							tabRefs.current[index] = element;
 						}}
-						type="button"
+						href={`#image-example-${item.key}`}
 						role="tab"
 						id={`image-example-tab-${item.key}`}
 						aria-controls={`image-example-${item.key}`}
 						aria-selected={selected === item.key}
 						tabIndex={selected === item.key ? 0 : -1}
-						onClick={() => setSelected(item.key)}
+						onClick={(event) => {
+							event.preventDefault();
+							setSelected(item.key);
+						}}
 						onKeyDown={(event) => navigateTabs(event, index)}
 					>
 						<span className="image-edit-tab-art">
@@ -225,7 +243,7 @@ export function ImageToImageExamples({
 						</span>
 						<span>{item.label}</span>
 						<ArrowUpRightIcon className="image-edit-tab-arrow" size={17} aria-hidden="true" />
-					</button>
+					</a>
 				))}
 			</div>
 			{items.map((item) => (
