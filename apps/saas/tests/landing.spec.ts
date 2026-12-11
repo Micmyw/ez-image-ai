@@ -68,7 +68,7 @@ for (const width of [1440, 390, 320]) {
 		await expect
 			.poll(() =>
 				ideas
-					.locator("img")
+					.locator(".quick-start-grid img")
 					.evaluateAll((images) =>
 						images.every(
 							(image) =>

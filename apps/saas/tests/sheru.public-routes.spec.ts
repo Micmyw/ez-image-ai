@@ -113,6 +113,8 @@ for (const width of [1440, 390, 320]) {
 		// The isolated development server compiles the destination on its first navigation.
 		await expect(page).toHaveURL(/\/blog\/sheru-bhai-ai-photo$/, { timeout: 45_000 });
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sheru Bhai AI Photo Prompts");
+		// Check search metadata on a direct article load after exercising the homepage link.
+		await page.reload();
 		const rejectOptionalCookies = page.getByRole("button", {
 			name: "Reject non-essential",
 			exact: true,
