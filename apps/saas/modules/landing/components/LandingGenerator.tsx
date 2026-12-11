@@ -695,6 +695,19 @@ function LandingGeneratorWorkspace({
 		}
 
 		window.addEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
+		const input = inputRef.current;
+		const initialPrompt = input?.dataset?.showcasePrompt;
+		if (input && initialPrompt) {
+			delete input.dataset.showcasePrompt;
+			selectExamplePrompt(
+				new CustomEvent(LANDING_PROMPT_SELECTED_EVENT, { detail: { prompt: initialPrompt } }),
+			);
+			const picked = input.files?.[0];
+			if (picked) {
+				input.value = "";
+				void chooseFileRef.current(picked);
+			}
+		}
 		return () => window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
 	}, [paidTemplate, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
 

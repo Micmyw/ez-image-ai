@@ -145,6 +145,9 @@ describe("prompt safety feedback", () => {
 		},
 	);
 	it("offers a fresh photo project only for a confirmed adult rejection", () => {
+		const promptNotice = notice({ onStartPortrait: vi.fn() }).html;
+		expect(promptNotice).toContain("Try an outfit portrait");
+		expect(promptNotice).toContain(english.studio.photoStyles.portrait);
 		expect(notice({ stage: "input", onStartPortrait: vi.fn() }).html).toContain(
 			"Choose a new photo for a magazine portrait",
 		);

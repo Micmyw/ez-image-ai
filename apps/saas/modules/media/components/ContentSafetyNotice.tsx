@@ -182,11 +182,7 @@ export function ContentSafetyNotice({
 						{styles(stage === "input" ? "portraitNewPhoto" : "portrait")}
 					</Button>
 				)}
-				{!onStartPortrait &&
-				blockedPrompt &&
-				safeReason === "sexualContent" &&
-				onNewPrompt &&
-				onRevise ? (
+				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
 					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
 				) : (
 					onRevise &&

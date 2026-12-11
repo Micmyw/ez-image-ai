@@ -5,11 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { publicPagePath } from "../../public-content/lib/indexing";
-import {
-	HOMEPAGE_SHOWCASE_KEYS,
-	HOMEPAGE_SHOWCASE_MEDIA,
-	type HomepageShowcaseSlide,
-} from "../lib/homepage-showcase";
+import { HOMEPAGE_SHOWCASE_KEYS, type HomepageShowcaseEntry } from "../lib/homepage-showcase";
 import { HomepageShowcase } from "./HomepageShowcase";
 import { QuickStartAction } from "./QuickStartAction";
 import { QuickStartCard, type QuickStartCardData } from "./QuickStartCard";
@@ -37,9 +33,8 @@ export async function QuickStartIdeas() {
 			href: publicPagePath(getVideoTemplate("green-booth-freestyle")!.canonicalPath, locale),
 		},
 	};
-	const previewSlides: HomepageShowcaseSlide[] = HOMEPAGE_SHOWCASE_KEYS.map((key) => ({
+	const previewSlides: HomepageShowcaseEntry[] = HOMEPAGE_SHOWCASE_KEYS.map((key) => ({
 		key,
-		...HOMEPAGE_SHOWCASE_MEDIA[key],
 		...previewActions[key],
 		title: t(`home.showcasePopup.items.${key}.title`),
 		label: t(`home.showcasePopup.items.${key}.label`),

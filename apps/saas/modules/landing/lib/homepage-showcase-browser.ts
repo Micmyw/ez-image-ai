@@ -17,6 +17,7 @@ type PreviewHandlers = {
 };
 type HomepageShowcaseController = {
 	close: (options?: CloseOptions) => void;
+	pickInitialPhoto: (prompt: string) => boolean;
 	prepareComparison: () => HTMLImageElement | undefined;
 	connect: (handlers: PreviewHandlers) => () => void;
 };
@@ -141,6 +142,20 @@ export function mountHomepageShowcase(
 		}
 	}
 
+	function pickInitialPhoto(prompt: string) {
+		const input = document.getElementById("landing-source-image");
+		if (!(input instanceof HTMLInputElement) || input.disabled || input.closest("[hidden]"))
+			return false;
+		// Keep this click and the native FileList on the same editor until React takes over.
+		input.dataset.showcasePrompt = prompt;
+		const panel = input.closest('[data-generator-panel="image"]');
+		const textarea = panel?.querySelector<HTMLTextAreaElement>("textarea");
+		if (textarea) textarea.value = prompt;
+		if (!input.files?.length && !input.closest('[data-source-selected="true"]')) input.click();
+		panel?.scrollIntoView({ block: "start" });
+		return true;
+	}
+
 	function hasActiveInteraction() {
 		const focused = document.activeElement;
 		if (focused?.isConnected && focused !== document.body && focused !== document.documentElement)
@@ -242,15 +257,15 @@ export function mountHomepageShowcase(
 			const prompt = link.dataset.showcasePrompt;
 			if (!prompt) return;
 			close({ immediate: true, restoreFocus: false });
-			// A partially hydrated editor can already own an upload or prompt. Let it accept the idea
-			// before following the regular Create link, which also works when the app JS never runs.
+			// Give a mounted editor first choice so it can preserve its current photo and settings.
 			if (
 				!window.dispatchEvent(
 					new CustomEvent(options.promptEvent, {
 						cancelable: true,
 						detail: { prompt, photo: "if-empty" },
 					}),
-				)
+				) ||
+				pickInitialPhoto(prompt)
 			) {
 				event.preventDefault();
 				const editor = document.getElementById("image-editor");
@@ -290,6 +305,7 @@ export function mountHomepageShowcase(
 
 	const controller = {
 		close,
+		pickInitialPhoto,
 		prepareComparison,
 		connect(handlers: PreviewHandlers) {
 			watchConsent.disconnect();
