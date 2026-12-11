@@ -29,6 +29,7 @@ import {
 	shouldRestoreInlineGuestTrial,
 } from "../../landing/lib/inline-guest-trial";
 import { getModerationErrorReason, getPromptSafetyOutcome } from "../lib/editor-error";
+import type { GenerationFormValues } from "../lib/form-schema";
 import { getGuestDeviceId } from "../lib/guest-device";
 import {
 	isGuestTrialTerminal,
@@ -85,6 +86,9 @@ export function useGuestTrial({
 	const [draft, setDraft] = useState<GuestDraft>();
 	const [prompt, setPrompt] = useState("");
 	const [snapshot, setSnapshot] = useState<GuestTrialSnapshot | null>(null);
+	// Keep a remix of this accepted edit in this component only. Restored jobs
+	// have no private prompt or source available for reuse.
+	const confirmedEdit = useRef<{ jobId: string; values: GenerationFormValues } | null>(null);
 	const [errorKey, setErrorKey] = useState<GuestErrorKey>();
 	const [trialExhausted, setTrialExhausted] = useState(false);
 	const [moderationError, setModerationError] = useState<{
@@ -338,6 +342,18 @@ export function useGuestTrial({
 				actionRef: submissionAttempt.current?.actionRef,
 				startedAt: submissionAttempt.current!.startedAt,
 			});
+			confirmedEdit.current = {
+				jobId: next.jobId,
+				values: {
+					productKey: draft.productKey,
+					skuKey: draft.skuKey,
+					aspectRatio: draft.aspectRatio,
+					background: draft.background,
+					outputFormat: inlineDraft?.outputFormat,
+					prompt: prompt.trim(),
+					sourceAssetId: "",
+				},
+			};
 			updateSnapshot(next);
 			if (inlineDraft) rememberInlineGuestTrial();
 			setTrialAllowance((current) =>
@@ -410,7 +426,7 @@ export function useGuestTrial({
 		}
 	}
 
-	async function beginLink(destination: LinkDestination) {
+	async function beginLink(destination: LinkDestination, nextPhotoDraftId?: string) {
 		if (registered || !capabilityVersion) return;
 		setErrorKey(undefined);
 		try {
@@ -436,7 +452,11 @@ export function useGuestTrial({
 				idempotencyKey: createIdempotencyKey("guest-link"),
 			});
 			void saasGrowthFunnel.guestSignInCtaStarted(view.jobId ?? "draft");
-			window.location.assign(`/${destination}?redirectTo=${encodeURIComponent("/try")}`);
+			const returnTo =
+				nextPhotoDraftId && view.jobId && view.state === "ready"
+					? `/try?nextPhoto=${encodeURIComponent(nextPhotoDraftId)}`
+					: "/try";
+			window.location.assign(`/${destination}?redirectTo=${encodeURIComponent(returnTo)}`);
 		} catch {
 			setErrorKey("link");
 		}
@@ -453,6 +473,10 @@ export function useGuestTrial({
 	return {
 		view,
 		resultPrompt: snapshot?.toolPrompt,
+		nextPhotoValues:
+			confirmedEdit.current && confirmedEdit.current.jobId === view.jobId
+				? confirmedEdit.current.values
+				: undefined,
 		trialAllowance,
 		draft,
 		prompt,

@@ -65,6 +65,10 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"prompt_copied",
 	"preset_selected",
 	"example_prompt_selected",
+	"photo_style_shared",
+	"photo_style_opened",
+	"photo_style_recovery_selected",
+	"next_photo_selected",
 	"homepage_idea_selected",
 	"homepage_idea_preview_selected",
 	"source_upload_started",
@@ -171,6 +175,7 @@ export const growthAnalyticsPropertiesSchema = z
 	.object({
 		...contentAttributionShape,
 		homepageIdea: z.enum(HOMEPAGE_IDEA_KEYS).optional(),
+		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),
 		homepageVariant: z.enum(HOMEPAGE_BIRTHDAY_VARIANTS).optional(),
 		experiment: z

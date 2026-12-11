@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useRef, useState } from "react";
 
 import type { MediaUploadItem, MediaUploadStatus } from "../../hooks/use-media-upload";
 import { useTemporaryReferenceStatus } from "../../hooks/use-temporary-reference-status";
@@ -15,7 +15,7 @@ import { getModerationErrorReason } from "../../lib/editor-error";
 import { temporaryReferenceReviewPresentation } from "../../lib/temporary-reference-review";
 import type { TemporaryReferenceReceipt } from "../../lib/temporary-reference-upload";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
-import { MediaUploader } from "../MediaUploader";
+import { MediaUploader, type PhotoPicker } from "../MediaUploader";
 
 interface LocalPreview {
 	file: File;
@@ -35,6 +35,8 @@ const uploadStatusLabels = {
 } as const;
 
 export function ImageSourcePanel({
+	pickerRef,
+	onStartPortrait,
 	ownerId = null,
 	active = true,
 	sourceAssetId,
@@ -49,6 +51,8 @@ export function ImageSourcePanel({
 	uploadLabel,
 	presentation = "default",
 }: {
+	pickerRef?: Ref<PhotoPicker>;
+	onStartPortrait?: () => void;
 	ownerId?: string | null;
 	active?: boolean;
 	sourceAssetId: string;
@@ -290,6 +294,7 @@ export function ImageSourcePanel({
 					}
 					billing="beforeGeneration"
 					onRevise={removeSource}
+					onStartPortrait={onStartPortrait}
 				/>
 			)}
 			<SubscriptionCompensationDialog
@@ -305,6 +310,7 @@ export function ImageSourcePanel({
 			/>
 			<div hidden={compact && Boolean(sourceAssetId) && !pending}>
 				<MediaUploader
+					pickerRef={pickerRef}
 					temporaryReference
 					initialReferenceFile={
 						!sourceAssetId && uploadRevision === 0 ? initialReferenceFile : undefined

@@ -5,7 +5,9 @@ import { ContentSafetyNotice, type SafetyBillingOutcome } from "./ContentSafetyN
 export function ModerationNotice({
 	job,
 	offerPortraitPack = false,
+	onStartPortrait,
 }: {
+	onStartPortrait?: () => void;
 	offerPortraitPack?: boolean;
 	job: {
 		id?: string;
@@ -46,6 +48,7 @@ export function ModerationNotice({
 			jobId={job.id}
 			providerRejection={providerRejection}
 			offerPortraitPack={offerPortraitPack}
+			onStartPortrait={onStartPortrait}
 		/>
 	);
 }

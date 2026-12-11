@@ -3,6 +3,7 @@
 import { isPublicModerationReason } from "@repo/config/client";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
+import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import { useGrowthExperiment } from "@shared/hooks/use-growth-experiment";
 import { InfoIcon, ShieldAlertIcon } from "lucide-react";
@@ -65,6 +66,7 @@ export function ContentSafetyNotice({
 	jobId,
 	onRevise,
 	onNewPrompt,
+	onStartPortrait,
 	providerRejection = false,
 	offerPortraitPack = false,
 	className,
@@ -78,12 +80,14 @@ export function ContentSafetyNotice({
 	jobId?: string;
 	onRevise?: () => void;
 	onNewPrompt?: (prompt: string) => void;
+	onStartPortrait?: () => void;
 	providerRejection?: boolean;
 	offerPortraitPack?: boolean;
 	className?: string;
 }) {
 	const t = useTranslations("media.safety");
 	const pass = useTranslations("imagePass");
+	const styles = useTranslations("studio.photoStyles");
 	const blocked = outcome === "blocked";
 	const safeReason = isPublicModerationReason(reason) ? reason : "restrictedContent";
 	const blockedPrompt = blocked && stage === "prompt" && billing === "beforeGeneration";
@@ -161,7 +165,28 @@ export function ContentSafetyNotice({
 						</dd>
 					</div>
 				</dl>
-				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
+				{blocked && safeReason === "sexualContent" && onStartPortrait && (
+					<Button
+						type="button"
+						size="sm"
+						variant="secondary"
+						className="min-h-11"
+						onClick={() => {
+							onStartPortrait();
+							void trackBrowserGrowthEvent({
+								name: "photo_style_recovery_selected",
+								properties: { photoStyle: "magazine-portrait" },
+							});
+						}}
+					>
+						{styles(stage === "input" ? "portraitNewPhoto" : "portrait")}
+					</Button>
+				)}
+				{!onStartPortrait &&
+				blockedPrompt &&
+				safeReason === "sexualContent" &&
+				onNewPrompt &&
+				onRevise ? (
 					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
 				) : (
 					onRevise &&

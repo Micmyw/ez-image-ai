@@ -2751,6 +2751,20 @@
 		"viewStatus": "View checkout status"
 	},
 	"studio": {
+		"photoStyles": {
+			"pickerBusy": "Finish the current upload or edit, then choose a photo.",
+			"signInToEdit": "Sign in to edit this photo",
+			"openEditor": "Open my new photo in the editor",
+			"draftFailed": "This photo could not be prepared. Choose another image.",
+			"useMyPhoto": "Use my photo",
+			"share": "Share this style",
+			"copied": "Style link copied",
+			"copyManually": "Select and copy the style link",
+			"another": "Try this look on another photo",
+			"anotherWatercolor": "Try watercolor on another photo",
+			"portrait": "Try a magazine portrait",
+			"portraitNewPhoto": "Choose a new photo for a magazine portrait"
+		},
 		"dailyCheckIn": {
 			"title": "Daily check-in",
 			"rules": "Get 2 credits each day you check in and 4 on every third consecutive day. Missing a day resets your streak.",

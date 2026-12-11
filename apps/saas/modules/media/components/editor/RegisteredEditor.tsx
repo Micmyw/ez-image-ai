@@ -27,7 +27,10 @@ import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 
+import { sharedPhotoStyle } from "../../../landing/lib/quick-start-ideas";
+
 export interface CreatePageFilters {
+	example?: string;
 	model?: string;
 	reuseJob?: string;
 	asset?: string;
@@ -49,7 +52,9 @@ export async function RegisteredEditor({
 	const session = await getSession();
 	const filters = await searchParams;
 	const cookieStore = await cookies();
-	const draftId = cookieStore.get("media_claimed_draft")?.value;
+	const draftId = sharedPhotoStyle(filters.example)
+		? undefined
+		: cookieStore.get("media_claimed_draft")?.value;
 	const requested = hasEditorRecoveryRequest(filters, draftId);
 	let candidate: { productKey: string | null; input: Record<string, unknown> } | null = null;
 	let sourceAsset: {

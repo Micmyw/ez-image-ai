@@ -43,7 +43,10 @@ export async function QuickStartIdeas() {
 		...previewActions[key],
 		title: t(`home.showcasePopup.items.${key}.title`),
 		label: t(`home.showcasePopup.items.${key}.label`),
-		action: t(`home.showcasePopup.items.${key}.action`),
+		action:
+			key === "watercolor" || key === "vintage-photo"
+				? t("studio.photoStyles.useMyPhoto")
+				: t(`home.showcasePopup.items.${key}.action`),
 		description: t(`home.showcasePopup.items.${key}.description`),
 	}));
 	const previewCopy = {

@@ -445,6 +445,27 @@ describe("useGuestTrial", () => {
 		);
 		expect(locationAssign).toHaveBeenCalledWith("/signup?redirectTo=%2Ftry");
 	});
+	it("claims the original guest result through the usual login before offering a private next-photo draft", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			existingJobId: "guest-job-1",
+		});
+		api.getGuestJob.mockResolvedValue(readySnapshot());
+		api.getGuestAssetAccessUrl.mockResolvedValue({ url: "https://private.test/result" });
+		api.beginGuestLinkIntent.mockResolvedValue({});
+		renderHook();
+		const trial = await settleAndRender();
+		const id = "12345678-1234-4123-8123-123456789012";
+		await trial.actions.beginLink("login", id);
+		expect(api.beginGuestLinkIntent).toHaveBeenCalledWith(
+			expect.objectContaining({ jobId: "guest-job-1", returnPath: "/try" }),
+		);
+		expect(locationAssign).toHaveBeenCalledWith(
+			"/login?redirectTo=" + encodeURIComponent("/try?nextPhoto=" + id),
+		);
+		expect(api.submitGuestGeneration).not.toHaveBeenCalled();
+	});
 
 	it("does not retry a spent guest trial and preserves the account handoff", async () => {
 		api.getGuestEligibility.mockResolvedValue(eligibleDraft());

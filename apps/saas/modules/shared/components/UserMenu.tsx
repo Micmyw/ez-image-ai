@@ -2,7 +2,10 @@
 
 import { useSession } from "@auth/hooks/use-session";
 import { config } from "@config";
-import { clearGtaWorkspaceDraftsForOwner, WORKSPACE_DRAFT_KEY } from "@media/lib/workspace-draft";
+import {
+	clearScopedWorkspaceDraftsForOwner,
+	WORKSPACE_DRAFT_KEY,
+} from "@media/lib/workspace-draft";
 import { authClient } from "@repo/auth/client";
 import {
 	cn,
@@ -94,7 +97,7 @@ export function UserMenu({
 						}
 					}
 					try {
-						if (user?.id) clearGtaWorkspaceDraftsForOwner(window.sessionStorage, user.id);
+						if (user?.id) clearScopedWorkspaceDraftsForOwner(window.sessionStorage, user.id);
 						window.sessionStorage.removeItem(WORKSPACE_DRAFT_KEY);
 					} catch {
 						/* Storage may be disabled. */

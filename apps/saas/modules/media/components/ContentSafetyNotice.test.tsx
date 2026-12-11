@@ -144,6 +144,17 @@ describe("prompt safety feedback", () => {
 			expect(html).not.toMatch(/Try again later|sexually explicit content|Waffo|Sightengine/);
 		},
 	);
+	it("offers a fresh photo project only for a confirmed adult rejection", () => {
+		expect(notice({ stage: "input", onStartPortrait: vi.fn() }).html).toContain(
+			"Choose a new photo for a magazine portrait",
+		);
+		expect(
+			notice({ stage: "input", outcome: "unavailable", onStartPortrait: vi.fn() }).html,
+		).not.toContain("magazine portrait");
+		expect(
+			notice({ stage: "input", reason: "minorSafety", onStartPortrait: vi.fn() }).html,
+		).not.toContain("magazine portrait");
+	});
 	it("translates the distinct review outcome", () => {
 		const html = renderToStaticMarkup(
 			<NextIntlClientProvider locale="de" timeZone="UTC" messages={german}>

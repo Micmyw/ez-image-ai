@@ -4,6 +4,7 @@ import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import { getTranslations } from "next-intl/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 
 import { EFFECT_EDITOR_RETURN_COOKIE } from "../../../modules/effects/lib/editor-return";
 import { resolvePublishedEffectReturnPath } from "../../../modules/effects/lib/editor-return.server";
@@ -12,7 +13,13 @@ import { sanitizeToolReturnPath } from "../../../modules/media/lib/tool-return-p
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function GuestTrialPage() {
+export default async function GuestTrialPage({
+	searchParams,
+}: {
+	searchParams: Promise<{ nextPhoto?: string }>;
+}) {
+	const nextPhoto = z.uuid().safeParse((await searchParams).nextPhoto);
+	const nextPhotoDraftId = nextPhoto.success ? nextPhoto.data : undefined;
 	const session = await getSession();
 	if (!session) redirect("/login?redirectTo=%2Ftry");
 	const registered = !isAnonymousUser(session.user);
@@ -21,7 +28,9 @@ export default async function GuestTrialPage() {
 	const effectReturn =
 		sanitizeToolReturnPath(savedReturn) ?? resolvePublishedEffectReturnPath(savedReturn);
 	if (registered && !cookieStore.has("media_guest_link_intent"))
-		redirect(effectReturn ?? "/create");
+		redirect(
+			effectReturn ?? (nextPhotoDraftId ? `/create?authDraft=${nextPhotoDraftId}` : "/create"),
+		);
 	const t = await getTranslations("effects.editor");
 	return (
 		<>
@@ -35,7 +44,11 @@ export default async function GuestTrialPage() {
 					</a>
 				</div>
 			)}
-			<GuestTrialWorkspace registered={registered} effectReturnPath={effectReturn ?? undefined} />
+			<GuestTrialWorkspace
+				registered={registered}
+				nextPhotoDraftId={registered ? nextPhotoDraftId : undefined}
+				effectReturnPath={effectReturn ?? undefined}
+			/>
 		</>
 	);
 }

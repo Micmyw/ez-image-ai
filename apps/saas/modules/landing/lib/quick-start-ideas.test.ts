@@ -17,6 +17,12 @@ vi.mock("next-intl", async (original) => ({
 	useTranslations: (namespace: "home.showcase" | "home.quickStartPrompts") =>
 		createTranslator({ locale: state.locale, messages: translations[state.locale], namespace }),
 }));
+import {
+	isPublicPhotoStyle,
+	matchPublicPhotoStyle,
+	publicPhotoStylePath,
+	sharedPhotoStyle,
+} from "./quick-start-ideas";
 import { useShowcasePrompt } from "./use-showcase-prompt";
 
 describe("quick-start preset URLs", () => {
@@ -36,12 +42,36 @@ describe("quick-start preset URLs", () => {
 			expect(useShowcasePrompt()).toBe(translations[locale].home.quickStartPrompts.watercolor);
 			state.example = "vintage-photo";
 			expect(useShowcasePrompt()).toBe(translations[locale].home.quickStartPrompts.vintagePhoto);
+			state.example = "shared-magazine-portrait";
+			expect(useShowcasePrompt()).toBe(
+				translations[locale].home.quickStartPrompts.magazinePortrait,
+			);
 			state.example = "mediterranean";
 			expect(useShowcasePrompt()).toBe(
 				translations[locale].home.showcase.items.mediterranean.prompt,
 			);
 		},
 	);
+	it("only shares a fixed public style, even from a private result URL", () => {
+		const t = (key: keyof typeof en.home.quickStartPrompts) => en.home.quickStartPrompts[key];
+		expect(matchPublicPhotoStyle(t("watercolor"), t)).toBe("watercolor");
+		expect(matchPublicPhotoStyle(t("watercolor") + " with private notes", t)).toBeUndefined();
+		for (const value of [
+			"a private prompt",
+			"watercolor&job=private",
+			"__proto__",
+			"constructor",
+		]) {
+			expect(isPublicPhotoStyle(value)).toBe(false);
+			expect(sharedPhotoStyle("shared-" + value)).toBeUndefined();
+			expect(() => publicPhotoStylePath(value as never, true)).toThrow();
+		}
+		const url = new URL(
+			publicPhotoStylePath("vintage-photo", true),
+			"https://example.test/create?job=private&token=secret#asset",
+		);
+		expect(url.pathname + url.search + url.hash).toBe("/create?example=shared-vintage-photo");
+	});
 	it.each(["unknown", "__proto__", "constructor", ""])(
 		"leaves unrecognized preset %s empty",
 		(example) => {

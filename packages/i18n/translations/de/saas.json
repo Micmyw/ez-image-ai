@@ -2751,6 +2751,20 @@
 		"viewStatus": "Kaufstatus ansehen"
 	},
 	"studio": {
+		"photoStyles": {
+			"pickerBusy": "Schließe den aktuellen Upload oder die Bearbeitung ab und wähle dann ein Foto.",
+			"signInToEdit": "Anmelden und Foto bearbeiten",
+			"openEditor": "Neues Foto im Editor öffnen",
+			"draftFailed": "Das Foto konnte nicht vorbereitet werden. Wähle ein anderes Bild.",
+			"useMyPhoto": "Mein Foto verwenden",
+			"share": "Diesen Stil teilen",
+			"copied": "Stillink kopiert",
+			"copyManually": "Link zum Stil auswählen und kopieren",
+			"another": "Diesen Look mit einem anderen Foto ausprobieren",
+			"anotherWatercolor": "Ein anderes Foto in ein Aquarell verwandeln",
+			"portrait": "Ein Magazinporträt ausprobieren",
+			"portraitNewPhoto": "Neues Foto für ein Magazinporträt wählen"
+		},
 		"dailyCheckIn": {
 			"title": "Täglicher Check-in",
 			"rules": "Für jeden Check-in bekommst du 2 Credits, an jedem dritten Tag in Folge 4. Lässt du einen Tag aus, beginnt die Serie von vorn.",

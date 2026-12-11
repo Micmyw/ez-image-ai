@@ -70,6 +70,21 @@ import { ToolPromptProvider } from "../../lib/tool-prompt-context";
 import { EditorResultPanel } from "./EditorResultPanel";
 
 describe("EditorResultPanel", () => {
+	it("allows another photo for a successful private edit and shares only an exact public look", () => {
+		const markup = (prompt: string) => {
+			mocks.jobQuery = {
+				data: { ...imageJob(), input: { kind: "image-to-image", prompt } },
+				isError: false,
+			};
+			return renderToStaticMarkup(
+				<EditorResultPanel jobId="job-1" onNew={vi.fn()} onPhotoAction={vi.fn()} />,
+			);
+		};
+		const custom = markup("watercolor with private additions");
+		expect(custom).toContain("another");
+		expect(custom).not.toContain(">share<");
+		expect(markup("watercolor")).toContain("share");
+	});
 	it.each(["image/gif", "image/svg+xml"])(
 		"previews and downloads %s without offering incompatible raster-input actions",
 		(mimeType) => {

@@ -2751,6 +2751,20 @@
 		"viewStatus": "Ver estado de la compra"
 	},
 	"studio": {
+		"photoStyles": {
+			"pickerBusy": "Termina la carga o edición actual y elige una foto.",
+			"signInToEdit": "Iniciar sesión para editar esta foto",
+			"openEditor": "Abrir mi nueva foto en el editor",
+			"draftFailed": "No se pudo preparar la foto. Elige otra imagen.",
+			"useMyPhoto": "Usar mi foto",
+			"share": "Compartir este estilo",
+			"copied": "Enlace al estilo copiado",
+			"copyManually": "Selecciona y copia el enlace al estilo",
+			"another": "Probar este estilo con otra foto",
+			"anotherWatercolor": "Convertir otra foto en acuarela",
+			"portrait": "Probar un retrato editorial",
+			"portraitNewPhoto": "Elegir otra foto para un retrato editorial"
+		},
 		"dailyCheckIn": {
 			"title": "Recompensa diaria",
 			"rules": "Recoge 2 créditos cada día y 4 cada tercer día consecutivo. Si te saltas un día, la racha vuelve a empezar.",

@@ -5,6 +5,7 @@ import {
 	type TemporaryReference,
 } from "@repo/config";
 
+import { isConfirmedAdultReference } from "./confirmed-adult-reference";
 import type { MediaDatabaseClient } from "./types";
 
 interface TemporaryReferenceStatusRow {
@@ -27,7 +28,9 @@ export async function getTemporaryReferenceStatus(
 	assertTemporaryReferenceUsable(reference, input.ownerId, reference.assetId, input.now);
 	// One bounded read also handles a valid pure upload with no speculative review.
 	// The committed reservation, immutable object and expiry stay bound to the signed receipt.
-	const [row] = await client.$queryRaw<TemporaryReferenceStatusRow[]>`
+	const [row] = await client.$queryRaw<
+		Array<TemporaryReferenceStatusRow & { adultEvidence: unknown; taskId: string | null }>
+	>`
 		SELECT CASE
 			WHEN asset."id" IS NULL THEN 'NOT_STARTED'
 			WHEN asset."status" IN ('UPLOADING', 'VERIFYING') THEN 'PENDING'
@@ -41,7 +44,16 @@ export async function getTemporaryReferenceStatus(
 				AND evidence."validUntil" = asset."verificationValidUntil"
 				THEN 'APPROVED'
 			ELSE 'UNAVAILABLE' END AS "status",
-			evidence."status"::text AS "moderationStatus", evidence."reasonCode"
+			evidence."status"::text AS "moderationStatus", evidence."reasonCode",
+			evidence."providerTaskId" AS "taskId",
+			CASE WHEN asset."status" = 'QUARANTINED' AND evidence."status" = 'REJECTED'
+				AND asset."verificationAttemptCount" > 0 AND evidence."provider" = 'seeapi'
+				AND evidence."provider" = ${verification.provider}
+				AND evidence."ruleVersion" = ${verification.ruleVersion} AND evidence."policyVersion" = ${verification.policyVersion}
+				AND evidence."reasonCode" = 'SEEAPI_CONTENT_NOT_ALLOWED'
+				AND ((asset."verificationValidUntil" IS NULL AND evidence."validUntil" IS NULL)
+					OR (asset."verificationValidUntil" = evidence."validUntil" AND evidence."validUntil" > clock_timestamp()))
+				THEN evidence."rawEnvelope" END AS "adultEvidence"
 		FROM "storage_usage_reservation" reservation
 		LEFT JOIN "media_asset" asset ON asset."id" = ${reference.assetId}
 		LEFT JOIN "asset_moderation_result" evidence ON evidence."assetId" = asset."id"
@@ -72,5 +84,9 @@ export async function getTemporaryReferenceStatus(
 			))
 		LIMIT 1
 	`;
-	return row ?? null;
+	if (!row) return null;
+	const { adultEvidence, taskId, ...status } = row;
+	return adultEvidence && isConfirmedAdultReference(adultEvidence, taskId)
+		? { ...status, reasonCode: "SEXUAL_CONTENT" }
+		: status;
 }

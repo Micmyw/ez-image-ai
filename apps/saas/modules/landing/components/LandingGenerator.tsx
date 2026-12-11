@@ -81,6 +81,7 @@ import {
 	type ChangeEvent,
 	type DragEvent,
 	type FormEvent,
+	useCallback,
 	useEffect,
 	useMemo,
 	useRef,
@@ -187,7 +188,12 @@ function LandingGeneratorWorkspace({
 	const [inlineGuestTrial, setInlineGuestTrial] = useState<"start" | "resume" | null>(null);
 	const [inlineDraft, setInlineDraft] = useState<InlineGuestDraft>();
 	useEffect(() => {
-		if (!startEmpty && shouldRestoreInlineGuestTrial()) setInlineGuestTrial("resume");
+		if (
+			!startEmpty &&
+			!new URLSearchParams(window.location.search).has("authDraft") &&
+			shouldRestoreInlineGuestTrial()
+		)
+			setInlineGuestTrial("resume");
 	}, [startEmpty]);
 	async function saveSignInDraft(destination: URL) {
 		if (!selectedProduct || !selectedSku || (!prompt.trim() && !file)) return;
@@ -246,6 +252,8 @@ function LandingGeneratorWorkspace({
 			effectPreset?.inputRequirement === "required");
 	const queryClient = useQueryClient();
 	const examplePrompt = useShowcasePrompt();
+	const photoPrompts = useTranslations("home.quickStartPrompts");
+	const photoStyles = useTranslations("studio.photoStyles");
 	const t = useTranslations("home.generator");
 	const tCreate = useTranslations("media.create");
 	const studio = useTranslations("studio");
@@ -282,8 +290,20 @@ function LandingGeneratorWorkspace({
 	);
 	const [retainedFile, setFile] = useState<File | null>(null);
 	const file = referenceSuspended ? null : retainedFile;
-	const [rejectedReference, setRejectedReference] = useState<File | null>(null);
-	const mustReplaceReference = file !== null && file === rejectedReference;
+	const [rejectedReference, setRejectedReference] = useState<{ file: File; adult: boolean } | null>(
+		null,
+	);
+	const mustReplaceReference = file !== null && file === rejectedReference?.file;
+	const portraitOnPick = useRef(false);
+	const openReferencePicker = useCallback((portrait = false) => {
+		const input = inputRef.current;
+		if (!input) return;
+		portraitOnPick.current = portrait;
+		input.oncancel = () => {
+			portraitOnPick.current = false;
+		};
+		input.click();
+	}, []);
 	const sourceFileRef = useRef<File | null>(startEmpty ? null : (initialFile ?? null));
 	const draftInteractionRevision = useRef(0);
 	const authDraftRestored = useRef(false);
@@ -630,9 +650,20 @@ function LandingGeneratorWorkspace({
 		function selectExamplePrompt(event: Event) {
 			const detail = (event as CustomEvent<LandingPromptSelectedDetail>).detail;
 			if (!detail?.prompt.trim()) return;
+			if (
+				detail.photo &&
+				(submissionInFlight.current || inlineGuestTrial || inputRef.current?.disabled)
+			) {
+				event.preventDefault();
+				return;
+			}
+			if (detail.photo && !inputRef.current) return;
 			event.preventDefault();
 
+			draftInteractionRevision.current += 1;
 			setPrompt(detail.prompt);
+			if (detail.photo && (!file || mustReplaceReference || detail.photo === "replace"))
+				openReferencePicker();
 			const selection = detail.selection;
 			const parsed = selection && parseImageSelection(selection.productKey, selection);
 			if (selection && parsed && isEditorProductKey(selection.productKey) && !paidTemplate) {
@@ -665,7 +696,7 @@ function LandingGeneratorWorkspace({
 
 		window.addEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
 		return () => window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
-	}, [paidTemplate]);
+	}, [paidTemplate, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
 
 	useEffect(
 		() => () => {
@@ -1041,7 +1072,12 @@ function LandingGeneratorWorkspace({
 
 	function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
 		const nextFile = event.target.files?.[0];
-		if (nextFile) void chooseFile(nextFile);
+		const portrait = portraitOnPick.current;
+		portraitOnPick.current = false;
+		if (nextFile)
+			void chooseFile(nextFile).then((ready) => {
+				if (ready && portrait) setPrompt(photoPrompts("magazinePortrait"));
+			});
 		event.target.value = "";
 	}
 
@@ -1167,7 +1203,7 @@ function LandingGeneratorWorkspace({
 		event.preventDefault();
 		if (effectSelectionUnavailable || submissionInFlight.current) return;
 		if (mustReplaceReference) {
-			inputRef.current?.click();
+			openReferencePicker();
 			return;
 		}
 		const fingerprint = JSON.stringify([
@@ -1396,7 +1432,10 @@ function LandingGeneratorWorkspace({
 			} else if (error instanceof Error && error.message === "GUEST_BROWSER_COOKIE_REQUIRED") {
 				setSubmitError("browserCookie");
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_CONTENT_REJECTED") {
-				setRejectedReference(file);
+				setRejectedReference({
+					file,
+					adult: "moderationReason" in error && error.moderationReason === "sexualContent",
+				});
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_REVIEW_REQUIRED") {
 				setSubmitError("reviewRequired");
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_SAFETY_UNAVAILABLE") {
@@ -1525,6 +1564,25 @@ function LandingGeneratorWorkspace({
 	const composerSuggestionKeys = isImageEdit
 		? ["background", "object", "lighting", "style"]
 		: ["portrait", "product", "landscape", "illustration"];
+	const recoveryPortrait = mustReplaceReference &&
+		rejectedReference?.adult &&
+		!effectEditor &&
+		!toolPrompt && (
+			<Button
+				type="button"
+				variant="secondary"
+				className="mt-2 min-h-11"
+				onClick={() => {
+					openReferencePicker(true);
+					void trackBrowserGrowthEvent({
+						name: "photo_style_recovery_selected",
+						properties: { photoStyle: "magazine-portrait" },
+					});
+				}}
+			>
+				{photoStyles("portraitNewPhoto")}
+			</Button>
+		);
 	const referencePanel = (
 		<section
 			data-test="landing-source-panel"
@@ -1560,7 +1618,7 @@ function LandingGeneratorWorkspace({
 				data-reference-upload=""
 				disabled={isBusy}
 				onClick={() => {
-					inputRef.current?.click();
+					openReferencePicker();
 				}}
 				onDragEnter={(event) => {
 					event.preventDefault();
@@ -1816,7 +1874,7 @@ function LandingGeneratorWorkspace({
 							}
 							onClick={
 								needsReferenceUpload
-									? () => inputRef.current?.click()
+									? () => openReferencePicker()
 									: canRetryCapability
 										? retryCapability
 										: undefined
@@ -1878,6 +1936,7 @@ function LandingGeneratorWorkspace({
 						>
 							<AlertDescription>
 								{t(`errors.${submitError}`)}
+								{recoveryPortrait}
 								{submitError === "rateLimit" && (
 									<Button
 										type="button"
@@ -1968,7 +2027,7 @@ function LandingGeneratorWorkspace({
 										type="button"
 										className="group min-h-28 sm:min-h-32 border-white/20 bg-black/10 hover:bg-white/[0.035] relative flex items-center justify-center overflow-hidden rounded-xl border border-dashed text-center transition hover:border-[#c9b9ff]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b79cff] motion-reduce:transition-none"
 										onClick={() => {
-											inputRef.current?.click();
+											openReferencePicker();
 										}}
 										onDragEnter={(event) => {
 											event.preventDefault();
@@ -2071,7 +2130,7 @@ function LandingGeneratorWorkspace({
 										}
 										onClick={
 											needsReferenceUpload
-												? () => inputRef.current?.click()
+												? () => openReferencePicker()
 												: canRetryCapability
 													? retryCapability
 													: undefined
@@ -2142,6 +2201,7 @@ function LandingGeneratorWorkspace({
 									>
 										<AlertDescription>
 											{t(`errors.${submitError}`)}
+											{recoveryPortrait}
 											{submitError === "rateLimit" && (
 												<Button
 													type="button"
@@ -2168,7 +2228,7 @@ function LandingGeneratorWorkspace({
 									className="size-12 border-white/10 relative grid shrink-0 place-items-center overflow-hidden rounded-xl border bg-[#1b1425] text-[#c9b9ff] transition hover:border-[#b79cff]/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b79cff]"
 									disabled={isBusy}
 									onClick={() => {
-										inputRef.current?.click();
+										openReferencePicker();
 									}}
 									aria-label={t("floating.upload")}
 								>

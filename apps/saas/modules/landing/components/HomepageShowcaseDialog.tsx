@@ -16,6 +16,8 @@ import {
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { type HomepageShowcaseCopy, type HomepageShowcaseSlide } from "../lib/homepage-showcase";
+import { isPublicPhotoStyle } from "../lib/quick-start-ideas";
+import { SharePhotoStyle } from "./SharePhotoStyle";
 
 export function HomepageShowcaseDialogContent({
 	slides,
@@ -82,16 +84,21 @@ export function HomepageShowcaseDialogContent({
 							{slide.description}
 						</p>
 					</div>
-					<a
-						href={slide.href}
-						className="homepage-showcase-cta"
-						data-showcase-create=""
-						data-showcase-prompt={slide.prompt}
-						data-test="showcase-create"
-					>
-						{slide.action}
-						<ArrowRightIcon size={17} aria-hidden="true" />
-					</a>
+					<div className="gap-x-2 sm:flex-col sm:items-stretch flex flex-wrap items-center">
+						<a
+							href={slide.href}
+							className="homepage-showcase-cta"
+							data-showcase-create=""
+							data-showcase-prompt={slide.prompt}
+							data-test="showcase-create"
+						>
+							{slide.action}
+							<ArrowRightIcon size={17} aria-hidden="true" />
+						</a>
+						{isPublicPhotoStyle(slide.key) && (
+							<SharePhotoStyle key={slide.key} styleId={slide.key} />
+						)}
+					</div>
 				</div>
 				{showPicker && (
 					<div className="homepage-showcase-navigation">

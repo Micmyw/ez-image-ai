@@ -21,6 +21,9 @@ import { useEffect, useState } from "react";
 import { WallpaperButton } from "../../../christmas/components/WallpaperButton";
 import { WallpaperResultPublisher } from "../../../christmas/lib/wallpaper-result-context";
 import { ColoringPageLink } from "../../../coloring/components/ColoringPageLink";
+import { SharePhotoStyle } from "../../../landing/components/SharePhotoStyle";
+import type { LandingPromptSelectedDetail } from "../../../landing/lib/prompt-selection";
+import { matchPublicPhotoStyle } from "../../../landing/lib/quick-start-ideas";
 import { useJob } from "../../hooks/use-job";
 import { isEditorProductKey, type EditorProductKey } from "../../lib/editor-recovery";
 import { getSignedComparisonState, requestPrivateDownload } from "../../lib/editor-result";
@@ -41,13 +44,18 @@ import { usePrivateAssetPreview } from "./use-private-asset-preview";
 export function EditorResultPanel({
 	jobId,
 	onNew,
+	onPhotoAction,
 	offerPortraitPack = false,
 }: {
 	jobId: string | null;
 	onNew: () => void;
+	onPhotoAction?: (detail: LandingPromptSelectedDetail) => boolean;
 	offerPortraitPack?: boolean;
 }) {
 	const t = useTranslations("media.status");
+	const styles = useTranslations("studio.photoStyles");
+	const photoPrompts = useTranslations("home.quickStartPrompts");
+	const [pickerUnavailable, setPickerUnavailable] = useState(false);
 	const tools = useTranslations("studio.tools");
 	const pass = useTranslations("imagePass");
 	const allowPrinting = useToolPrompt()?.allowPrinting ?? false;
@@ -137,6 +145,22 @@ export function EditorResultPanel({
 	});
 	const productKey = job.data.productKey;
 	const source = job.data.inputAssets[0];
+	const input = job.data.input;
+	const styleId = matchPublicPhotoStyle(input?.prompt, photoPrompts);
+	const selection = {
+		productKey,
+		skuKey: job.data.skuKey,
+		aspectRatio: job.data.aspectRatio,
+		outputFormat: input?.outputFormat ?? undefined,
+		background: input?.background ?? undefined,
+		frameCount: input?.frameCount,
+		frameDurationMs: input?.frameDurationMs,
+	};
+	function chooseNewPhoto(prompt: string) {
+		const opened = onPhotoAction?.({ prompt, photo: "replace", selection }) ?? false;
+		setPickerUnavailable(!opened);
+		return opened;
+	}
 	const output = job.data.assets[0];
 	const reusableRasterOutput = Boolean(
 		output && ["image/png", "image/jpeg", "image/webp"].includes(output.mimeType),
@@ -197,7 +221,13 @@ export function EditorResultPanel({
 					? pass("fundingPolicy")
 					: creditSummary(t, job.data)}
 			</p>
-			<ModerationNotice job={job.data} offerPortraitPack={offerPortraitPack} />
+			<ModerationNotice
+				job={job.data}
+				offerPortraitPack={offerPortraitPack}
+				onStartPortrait={
+					onPhotoAction ? () => chooseNewPhoto(photoPrompts("magazinePortrait")) : undefined
+				}
+			/>
 			<GenerationFailureNotice job={job.data} />
 			{presentation.stage === "ready" && output && (
 				<WallpaperResultPublisher
@@ -296,6 +326,27 @@ export function EditorResultPanel({
 				)}
 				{presentation.stage === "ready" && output && (
 					<DownloadButton assetId={output.id} jobId={jobId!} productKey={productKey} />
+				)}
+				{job.data.status === "SUCCEEDED" && output && onPhotoAction && input?.prompt && (
+					<Button
+						type="button"
+						variant="secondary"
+						onClick={() => {
+							if (chooseNewPhoto(input.prompt))
+								void trackBrowserGrowthEvent({
+									name: "next_photo_selected",
+									properties: { photoStyle: styleId },
+								});
+						}}
+					>
+						{styles("another")}
+					</Button>
+				)}
+				{job.data.status === "SUCCEEDED" && output && styleId && (
+					<SharePhotoStyle key={styleId} styleId={styleId} />
+				)}
+				{pickerUnavailable && (
+					<output className="text-sm self-center">{styles("pickerBusy")}</output>
 				)}
 				{presentation.stage === "ready" && output && reusableRasterOutput && (
 					<WallpaperButton
