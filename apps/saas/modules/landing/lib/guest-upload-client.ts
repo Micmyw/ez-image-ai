@@ -309,6 +309,7 @@ export async function completeGuestDraftUpload(
 			skuKey?: unknown;
 			accessHint?: unknown;
 			code?: unknown;
+			moderationReason?: unknown;
 		};
 		try {
 			const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -346,7 +347,13 @@ export async function completeGuestDraftUpload(
 				].includes(result.code)
 			)
 				throw new Error("GUEST_UPLOAD_COMPLETION_INVALID");
-			throw new Error(result.code);
+			throw Object.assign(
+				new Error(result.code),
+				result.code === "GUEST_UPLOAD_CONTENT_REJECTED" &&
+					result.moderationReason === "sexualContent"
+					? { moderationReason: "sexualContent" }
+					: {},
+			);
 		}
 		if (result.status === "PENDING") {
 			if (

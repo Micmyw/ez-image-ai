@@ -35,7 +35,15 @@ import {
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { captureCheckoutTrigger } from "@shared/lib/purchase-attribution";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type Ref,
+	useCallback,
+	useEffect,
+	useImperativeHandle,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useForm } from "react-hook-form";
 
 import { useEffectEditor, useEffectEditorBinding } from "../../effects/lib/editor-context";
@@ -100,10 +108,12 @@ import { ImageFundingSelector, type ImageFundingSource } from "./ImageFundingSel
 import { ImageModelSelector } from "./ImageModelSelector";
 import { ImageOutputSettings } from "./ImageOutputSettings";
 import { ImagePurposeShortcuts } from "./ImagePurposeShortcuts";
+import type { PhotoPicker } from "./MediaUploader";
 
 import "./editor/generation-composer.css";
 
 export function GenerationForm({
+	photoActionRef,
 	onCreated,
 	onDraftChange,
 	onSourceChanged,
@@ -122,6 +132,7 @@ export function GenerationForm({
 	requireReference: referenceRequired = false,
 	layout = "default",
 }: {
+	photoActionRef?: Ref<(detail: LandingPromptSelectedDetail) => boolean>;
 	onCreated: (jobId: string) => void;
 	onDraftChange?: (
 		values: GenerationFormValues,
@@ -152,6 +163,7 @@ export function GenerationForm({
 	const actionVersion = useRef(0);
 	const mounted = useRef(true);
 	const submittingRef = useRef<object | null>(null);
+	const photoPicker = useRef<PhotoPicker>(null);
 	const journeyActionRef = useRef<string | undefined>(undefined);
 	const journeyStartedAt = useRef<number | undefined>(undefined);
 	const acceptedJob = useRef<{ id: string; ownerId: string; draftKey: string } | null>(null);
@@ -204,6 +216,7 @@ export function GenerationForm({
 	} | null>(ownerId && initialFundingSource ? { ownerId, source: initialFundingSource } : null);
 	const fundingSource = ownedFunding?.ownerId === ownerId ? ownedFunding.source : "CREDITS";
 	const studio = useTranslations("studio");
+	const photoPrompts = useTranslations("home.quickStartPrompts");
 	const composer = useTranslations("studio.composer");
 	const imageToImage = useTranslations("imageToImage");
 	const outputFormatFromUrl = useRequestedImageOutputFormat();
@@ -702,11 +715,15 @@ export function GenerationForm({
 		},
 	});
 
-	useEffect(() => {
-		function selectPrompt(event: Event) {
-			const detail = (event as CustomEvent<LandingPromptSelectedDetail>).detail;
-			if (typeof detail?.prompt === "string" && detail.prompt.trim()) {
-				event.preventDefault();
+	const applyEditorPrompt = useCallback(
+		(detail: LandingPromptSelectedDetail) => {
+			if (typeof detail?.prompt !== "string" || !detail.prompt.trim()) return false;
+			if (
+				detail.photo &&
+				(!ready || paidTemplate || toolPrompt || effectEditor || submittingRef.current)
+			)
+				return false;
+			function applySelection() {
 				updatePrompt(detail.prompt.slice(0, 10000));
 				const selection = detail.selection;
 				const parsed = selection && parseImageSelection(selection.productKey, selection);
@@ -728,6 +745,29 @@ export function GenerationForm({
 					replaceImageModelInUrl(selection.productKey);
 				}
 			}
+			if (detail.photo === "replace") {
+				if (!photoPicker.current?.open(applySelection)) return false;
+			} else {
+				if (
+					detail.photo &&
+					!sourcePendingRef.current &&
+					(!form.getValues("sourceAssetId") || !sourceReady) &&
+					!photoPicker.current?.open()
+				)
+					return false;
+				applySelection();
+			}
+			return true;
+		},
+		[updatePrompt, form, paidTemplate, ready, toolPrompt, effectEditor, sourceReady],
+	);
+	useImperativeHandle(photoActionRef, () => applyEditorPrompt, [applyEditorPrompt]);
+
+	useEffect(() => {
+		function selectPrompt(event: Event) {
+			const detail = (event as CustomEvent<LandingPromptSelectedDetail>).detail;
+			if (applyEditorPrompt(detail) || (detail?.photo && submittingRef.current))
+				event.preventDefault();
 		}
 		function selectAsset(event: Event) {
 			const detail = (event as CustomEvent<{ assetId?: string }>).detail;
@@ -741,7 +781,7 @@ export function GenerationForm({
 			window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, selectPrompt);
 			window.removeEventListener(STUDIO_ASSET_SELECTED_EVENT, selectAsset);
 		};
-	}, [updatePrompt, updateSourceAsset, form, paidTemplate]);
+	}, [applyEditorPrompt, updateSourceAsset]);
 
 	useEffect(() => {
 		if (!onDraftChange) return;
@@ -1205,6 +1245,16 @@ export function GenerationForm({
 					referencePanel={
 						toolPrompt?.allowReference !== false && (
 							<ImageSourcePanel
+								pickerRef={photoPicker}
+								onStartPortrait={
+									active && ready && !effectEditor && !toolPrompt
+										? () => {
+												photoPicker.current?.open(() =>
+													updatePrompt(photoPrompts("magazinePortrait")),
+												);
+											}
+										: undefined
+								}
 								active={active}
 								ownerId={ownerId}
 								compact
@@ -1487,6 +1537,14 @@ export function GenerationForm({
 					reason={getModerationErrorReason(error)}
 					billing="beforeGeneration"
 					offerPortraitPack={active}
+					onStartPortrait={
+						active && !effectEditor && !toolPrompt
+							? () => {
+									updatePrompt(photoPrompts("magazinePortrait"));
+									document.getElementById("generation-prompt")?.focus();
+								}
+							: undefined
+					}
 					fundingSource={fundingSource}
 					onNewPrompt={
 						active && !effectEditor && !toolPrompt && error.message === "CONTENT_NOT_ALLOWED"

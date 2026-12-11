@@ -16,6 +16,17 @@ export function growthDiagnosticProjection(
 	if (event.name === PORTRAIT_PACK_OBSERVED && properties.portraitPack) {
 		return properties.portraitPack;
 	}
+	if (
+		properties.photoStyle &&
+		[
+			"photo_style_shared",
+			"photo_style_opened",
+			"photo_style_recovery_selected",
+			"next_photo_selected",
+		].includes(event.name)
+	) {
+		return { photoStyle: properties.photoStyle };
+	}
 	const legacy = {
 		...(properties.task_hash ? { task_hash: properties.task_hash } : {}),
 		...(properties.latencyBucket ? { latencyBucket: properties.latencyBucket } : {}),

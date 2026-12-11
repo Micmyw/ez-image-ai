@@ -27,6 +27,7 @@ import {
 	hasCurrentApprovedMediaAssetEvidence,
 	type MediaAssetVerificationBoundary,
 } from "./assets";
+import { isConfirmedAdultReference } from "./confirmed-adult-reference";
 import {
 	bindGuestBootstrapToExistingOwner,
 	createGuestSessionBootstrapWithClaimFence,
@@ -313,7 +314,16 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 					throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 				const verification = { ...input.verification, now };
 				if (!hasCurrentApprovedMediaAssetEvidence(session.asset, verification)) {
-					throw new Error(guestUploadVerificationError(session.asset, verification));
+					const code = guestUploadVerificationError(session.asset, verification);
+					const evidence = session.asset.moderationResults[0];
+					const adult =
+						code === "GUEST_UPLOAD_CONTENT_REJECTED" &&
+						evidence &&
+						(evidence.reasonCode === "SEXUAL_CONTENT" ||
+							(evidence.reasonCode === "SEEAPI_CONTENT_NOT_ALLOWED" &&
+								evidence.provider === "seeapi" &&
+								isConfirmedAdultReference(evidence.rawEnvelope, evidence.providerTaskId)));
+					throw Object.assign(new Error(code), adult ? { moderationReason: "sexualContent" } : {});
 				}
 			};
 			const now = await readDatabaseTime();

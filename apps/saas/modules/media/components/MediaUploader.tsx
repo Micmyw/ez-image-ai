@@ -4,7 +4,14 @@ import { getPublicConfig } from "@repo/config/client";
 import { Button } from "@repo/ui/components/button";
 import { PlusIcon, UploadCloudIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { type ClipboardEvent, useCallback, useEffect, useRef } from "react";
+import {
+	type ClipboardEvent,
+	type Ref,
+	useCallback,
+	useEffect,
+	useImperativeHandle,
+	useRef,
+} from "react";
 import { useDropzone } from "react-dropzone";
 
 import { type MediaUploadItem, useMediaUpload } from "../hooks/use-media-upload";
@@ -24,7 +31,12 @@ export function filterEzPicImageFiles(
 	);
 }
 
+export interface PhotoPicker {
+	open: (afterSelection?: () => void) => boolean;
+}
+
 export interface MediaUploaderProps {
+	pickerRef?: Ref<PhotoPicker>;
 	value?: string[];
 	onChange: (assetIds: string[], reference?: TemporaryReferenceReceipt) => void;
 	temporaryReference?: boolean;
@@ -39,6 +51,7 @@ export interface MediaUploaderProps {
 }
 
 export function MediaUploader({
+	pickerRef,
 	onChange,
 	onPendingChange,
 	onUploadChange,
@@ -58,6 +71,7 @@ export function MediaUploader({
 	const addFiles = uploader.addFiles;
 	const restoredFile = useRef<File | null>(null);
 	const manuallySelected = useRef(false);
+	const afterPick = useRef<(() => void) | undefined>(undefined);
 	useEffect(() => {
 		if (
 			!initialReferenceFile ||
@@ -86,21 +100,39 @@ export function MediaUploader({
 	useEffect(() => onUploadChange?.(selectedUpload), [onUploadChange, selectedUpload]);
 	const addImageFiles = useCallback(
 		(files: File[]) => {
+			const apply = afterPick.current;
+			afterPick.current = undefined;
 			const acceptedFiles = filterEzPicImageFiles(files, imageByteLimit);
 			if (acceptedFiles.length) {
 				manuallySelected.current = true;
 				onPendingChange?.(true);
+				apply?.();
 				addFiles(multiple ? acceptedFiles : acceptedFiles.slice(0, 1));
 			}
 		},
 		[addFiles, imageByteLimit, multiple, onPendingChange],
 	);
-	const { getInputProps, getRootProps, isDragActive } = useDropzone({
+	const { getInputProps, getRootProps, isDragActive, open } = useDropzone({
 		onDrop: addImageFiles,
+		onFileDialogCancel: () => {
+			afterPick.current = undefined;
+		},
 		multiple,
 		maxSize: imageByteLimit,
 		accept: IMAGE_UPLOAD_ACCEPT,
 	});
+	useImperativeHandle(
+		pickerRef,
+		() => ({
+			open(afterSelection) {
+				if (pending || !open) return false;
+				afterPick.current = afterSelection;
+				open();
+				return true;
+			},
+		}),
+		[open, pending],
+	);
 	const onPaste = useCallback(
 		(event: ClipboardEvent<HTMLDivElement>) => {
 			const files = Array.from(event.clipboardData.files);
@@ -114,7 +146,12 @@ export function MediaUploader({
 		<div className="composer-uploader space-y-3">
 			<div
 				hidden={!multiple && uploader.items.length > 0}
-				{...getRootProps({ role: "button" })}
+				{...getRootProps({
+					role: "button",
+					onClick: () => {
+						afterPick.current = undefined;
+					},
+				})}
 				onPaste={onPaste}
 				className={
 					compact

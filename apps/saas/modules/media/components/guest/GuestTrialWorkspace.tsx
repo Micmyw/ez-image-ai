@@ -9,10 +9,12 @@ import { ArrowRightIcon, CheckIcon, ImageIcon, LockKeyholeIcon } from "lucide-re
 import { useTranslations } from "next-intl";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
+import { publicPhotoStylePath } from "../../../landing/lib/quick-start-ideas";
 import { useGuestTrial, type InlineGuestDraft } from "../../hooks/use-guest-trial";
 import { useGenerationMode } from "../../lib/generation-mode-context";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
 import { GuestConversionActions } from "./GuestConversionActions";
+import { GuestNextPhoto } from "./GuestNextPhoto";
 import { GuestResultCard } from "./GuestResultCard";
 import { useGuestShellLinking } from "./GuestShell";
 import { GuestStatusPanel } from "./GuestStatusPanel";
@@ -22,6 +24,7 @@ const LOCAL_TURNSTILE_EVIDENCE = "local-guest-generate";
 
 export function GuestTrialWorkspace({
 	registered = false,
+	nextPhotoDraftId,
 	effectReturnPath,
 	embedded = false,
 	autoSubmit = false,
@@ -29,6 +32,7 @@ export function GuestTrialWorkspace({
 	inlineDraft,
 }: {
 	registered?: boolean;
+	nextPhotoDraftId?: string;
 	effectReturnPath?: string;
 	embedded?: boolean;
 	/** Set only by the original Generate click, never when restoring a page. */
@@ -37,6 +41,8 @@ export function GuestTrialWorkspace({
 	inlineDraft?: InlineGuestDraft;
 }) {
 	const t = useTranslations("media.guest");
+	const photoPrompts = useTranslations("home.quickStartPrompts");
+	const photoActions = useTranslations("studio.photoStyles");
 	const active = useGenerationMode()?.mode !== "video";
 	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft });
 	const [turnstileToken, setTurnstileToken] = useState(
@@ -286,6 +292,16 @@ export function GuestTrialWorkspace({
 											outcome={outputSafety.outcome}
 											reason={outputSafety.reason}
 											billing="sponsored"
+											onStartPortrait={
+												active && !effectReturnPath
+													? () =>
+															window.open(
+																publicPhotoStylePath("magazine-portrait"),
+																"_blank",
+																"noopener,noreferrer",
+															)
+													: undefined
+											}
 											offerPortraitPack={
 												active && (autoSubmissionStarted.current || manualSubmissionStarted.current)
 											}
@@ -308,6 +324,14 @@ export function GuestTrialWorkspace({
 									outcome={trial.moderationError.outcome}
 									reason={trial.moderationError.reason}
 									billing="beforeGeneration"
+									onStartPortrait={
+										active && !effectReturnPath
+											? () => {
+													trial.setPrompt(photoPrompts("magazinePortrait"));
+													document.getElementById("guest-edit-prompt")?.focus();
+												}
+											: undefined
+									}
 									offerPortraitPack={active}
 									onNewPrompt={active && !effectReturnPath ? trial.setPrompt : undefined}
 									onRevise={() => document.getElementById("guest-edit-prompt")?.focus()}
@@ -352,6 +376,35 @@ export function GuestTrialWorkspace({
 						/>
 					)}
 					{showAccountActions && <GuestConversionActions onBeginLink={trial.actions.beginLink} />}
+					{registered && ready && nextPhotoDraftId && (
+						<a
+							className="min-h-11 font-medium inline-flex items-center underline"
+							href={`/create?authDraft=${nextPhotoDraftId}`}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							{photoActions("openEditor")}
+						</a>
+					)}
+					{active &&
+						!effectReturnPath &&
+						!nextPhotoDraftId &&
+						ready &&
+						trial.resultUrl &&
+						trial.view.resultAssetId &&
+						trial.view.jobId && (
+							<GuestNextPhoto
+								key={trial.view.jobId}
+								jobId={trial.view.jobId}
+								values={trial.nextPhotoValues}
+								onSignIn={
+									!registered &&
+									(trial.view.trialConsumed === true || trial.trialAllowance?.remaining === 0)
+										? (id) => void trial.actions.beginLink("login", id)
+										: undefined
+								}
+							/>
+						)}
 					{!registered && ["ready", "rejected", "failed", "expired"].includes(trial.view.state) && (
 						<div className="text-sm text-center">
 							{trial.trialAllowance?.remaining ? (

@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import { useEffectEditor } from "../../../effects/lib/editor-context";
 import { effectWorkspacePath } from "../../../effects/lib/editor-selection";
+import type { LandingPromptSelectedDetail } from "../../../landing/lib/prompt-selection";
 import { canConfirmEditorUpgrade } from "../../lib/editor-entitlement";
 import {
 	isEditorProductKey,
@@ -69,6 +70,7 @@ export function ImageEditorWorkspace({
 	const { user } = useSession();
 	const initialized = useRef(false);
 	const activeAuthDraftId = useRef<string | undefined>(undefined);
+	const photoActionRef = useRef<((detail: LandingPromptSelectedDetail) => boolean) | null>(null);
 	const [draftReady, setDraftReady] = useState(false);
 	const [storageUnavailable, setStorageUnavailable] = useState(false);
 	const router = useRouter();
@@ -339,6 +341,11 @@ export function ImageEditorWorkspace({
 				</Button>
 			</div>
 			<EditorResultPanel
+				onPhotoAction={
+					active && draftReady && !effectEditor && !toolPrompt
+						? (detail) => photoActionRef.current?.(detail) ?? false
+						: undefined
+				}
 				jobId={jobId}
 				onNew={beginNewEdit}
 				offerPortraitPack={active && jobId === submittedJobId}
@@ -375,6 +382,7 @@ export function ImageEditorWorkspace({
 			)}
 			<div data-editor-layout="inline" className="min-w-0">
 				<GenerationForm
+					photoActionRef={photoActionRef}
 					ready={draftReady}
 					requireReference={requireReference}
 					layout={

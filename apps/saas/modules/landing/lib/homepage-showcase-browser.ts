@@ -240,25 +240,24 @@ export function mountHomepageShowcase(
 			}
 			if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 			const prompt = link.dataset.showcasePrompt;
+			if (!prompt) return;
+			close({ immediate: true, restoreFocus: false });
 			// A partially hydrated editor can already own an upload or prompt. Let it accept the idea
 			// before following the regular Create link, which also works when the app JS never runs.
 			if (
-				prompt &&
 				!window.dispatchEvent(
-					new CustomEvent(options.promptEvent, { cancelable: true, detail: { prompt } }),
+					new CustomEvent(options.promptEvent, {
+						cancelable: true,
+						detail: { prompt, photo: "if-empty" },
+					}),
 				)
 			) {
 				event.preventDefault();
-				close({
-					restoreFocus: false,
-					afterClose: () => {
-						const editor = document.getElementById("image-editor");
-						editor
-							?.querySelector<HTMLElement>('[data-generator-panel="image"] textarea')
-							?.focus({ preventScroll: true });
-						editor?.scrollIntoView({ block: "start" });
-					},
-				});
+				const editor = document.getElementById("image-editor");
+				editor
+					?.querySelector<HTMLElement>('[data-generator-panel="image"] textarea')
+					?.focus({ preventScroll: true });
+				editor?.scrollIntoView({ block: "start" });
 			}
 		},
 		events,

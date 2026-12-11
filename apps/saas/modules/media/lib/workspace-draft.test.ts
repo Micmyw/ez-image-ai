@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-	clearGtaWorkspaceDraftsForOwner,
+	clearScopedWorkspaceDraftsForOwner,
 	loadWorkspaceDraft,
 	saveWorkspaceDraft,
 	WORKSPACE_DRAFT_KEY,
@@ -29,6 +29,21 @@ const draft: WorkspaceDraft = {
 };
 
 describe("workspace continuity across account and checkout navigation", () => {
+	it("keeps a shared public style draft separate from the customer's existing work", () => {
+		const store = storage();
+		const path = "/create?example=shared-watercolor";
+		saveWorkspaceDraft(store, "owner-a", draft, 1000);
+		expect(loadWorkspaceDraft(store, "owner-a", 1001, path)).toBeNull();
+		saveWorkspaceDraft(
+			store,
+			"owner-a",
+			{ ...draft, values: { ...draft.values, prompt: "Watercolor", sourceAssetId: "" } },
+			1002,
+			path,
+		);
+		expect(loadWorkspaceDraft(store, "owner-a", 1003)?.values.prompt).toBe(draft.values.prompt);
+		expect(workspaceDraftReturnPath(store, "owner-a", 1003)).toBe(path + "&resume=workspace");
+	});
 	it("clears only the logging-out owner's GTA drafts and matching return pointer", () => {
 		const store = storage();
 		saveWorkspaceDraft(store, "owner-c", draft, 1000, "/christmas-wallpaper");
@@ -37,7 +52,7 @@ describe("workspace continuity across account and checkout navigation", () => {
 				saveWorkspaceDraft(store, owner, draft, 1000, path);
 			}
 		}
-		clearGtaWorkspaceDraftsForOwner(store, "owner-a");
+		clearScopedWorkspaceDraftsForOwner(store, "owner-a");
 		for (const path of ["/gta-6-wallpaper", "/gta-loading-screen-generator"]) {
 			expect(loadWorkspaceDraft(store, "owner-a", 2000, path)).toBeNull();
 			expect(loadWorkspaceDraft(store, "owner-b", 2000, path)).toEqual(draft);
@@ -47,7 +62,7 @@ describe("workspace continuity across account and checkout navigation", () => {
 		);
 		expect(loadWorkspaceDraft(store, "owner-c", 2000, "/christmas-wallpaper")).toEqual(draft);
 		saveWorkspaceDraft(store, "owner-a", draft, 1000, "/gta-6-wallpaper");
-		clearGtaWorkspaceDraftsForOwner(store, "owner-a");
+		clearScopedWorkspaceDraftsForOwner(store, "owner-a");
 		expect(store.getItem("ezpic.workspace-draft-return.v1")).toBeNull();
 		expect(loadWorkspaceDraft(store, "owner-b", 2000, "/gta-6-wallpaper")).toEqual(draft);
 	});

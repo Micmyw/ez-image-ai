@@ -30,10 +30,10 @@ export function useLandingPromptSelection() {
 		const frame = requestAnimationFrame(focusImageEditor);
 		return () => cancelAnimationFrame(frame);
 	}, [mode]);
-	return (prompt: string) => {
+	return (prompt: string, photo?: LandingPromptSelectedDetail["photo"]) => {
 		const selection = new CustomEvent<LandingPromptSelectedDetail>(LANDING_PROMPT_SELECTED_EVENT, {
 			cancelable: true,
-			detail: { prompt },
+			detail: { prompt, photo },
 		});
 		if (window.dispatchEvent(selection)) return false;
 		if (mode === "video") {

@@ -276,7 +276,28 @@ describe("guest upload terminal projection", () => {
 			expect(tx.generationDraft.create).not.toHaveBeenCalled();
 		},
 	);
-	it("keeps a genuinely unfinished review pending", async () => {
+	it("offers a separate project only for matched adult-only evidence and never issues a rejected draft", async () => {
+		const value = asset("QUARANTINED", "REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED");
+		const seeapi = {
+			taskId: "task-1",
+			flagged: true,
+			nsfw: ["nudity"],
+			specialCare: [] as string[],
+		};
+		Object.assign(value.moderationResults[0]!, {
+			rawEnvelope: { evidence: { models: ["nsfw-filter-2"], requestId: "task-1", seeapi } },
+		});
+		const { tx, client } = fixture(value);
+		const run = () => finalizeGuestDraftFromReadyUploadTransaction(request, client as never);
+		await expect(run()).rejects.toMatchObject({
+			message: "GUEST_UPLOAD_CONTENT_REJECTED",
+			moderationReason: "sexualContent",
+		});
+		seeapi.specialCare.push("other safety flag");
+		await expect(run()).rejects.not.toHaveProperty("moderationReason");
+		expect(tx.generationDraft.create).not.toHaveBeenCalled();
+	});
+	it("keeps a genuinely unfinished review pending before issuing a draft", async () => {
 		const { client } = fixture(asset("VERIFYING", "PENDING", "IMAGE_PROCESSING"));
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),

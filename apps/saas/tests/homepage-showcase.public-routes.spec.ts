@@ -860,7 +860,9 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 		["homepage_idea_preview_selected", "green-booth-freestyle", "showcase"],
 		["homepage_idea_preview_selected", "watercolor", "showcase"],
 	]);
-	await dialog.getByRole("link", { name: "Try this photo edit" }).click();
+	const picker = page.waitForEvent("filechooser");
+	await dialog.getByRole("link", { name: "Use my photo" }).click();
+	await (await picker).setFiles([]);
 	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
 		/^Reinterpret this image/,
 	);
@@ -879,14 +881,49 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 	await page.route("**/api/analytics/events", (route) => route.abort());
 	await page.getByRole("button", { name: "Explore new ideas" }).click();
 	await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
-	await dialog.getByRole("link", { name: "Restyle my portrait" }).click();
+	await dialog.getByRole("link", { name: "Use my photo" }).click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
 		/^Restyle the uploaded portrait/,
 	);
 });
 
-test("photo CTA closes smoothly, retains the upload and focuses the image editor from video mode", async ({
+test("shares only the public look and opens an editable prompt for a mobile recipient", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, "share", {
+			configurable: true,
+			value: async (data: ShareData) => {
+				document.documentElement.dataset.testSharedData = JSON.stringify(data);
+			},
+		});
+	});
+	await page.goto("/?utm_source=private-test");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByRole("button", { name: "Vintage portrait", exact: true })).toBeVisible();
+	await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
+	await dialog.getByRole("button", { name: "Share this style" }).click();
+	const link = new URL("/create?example=shared-vintage-photo", page.url()).href;
+	await expect(page.locator("html")).toHaveAttribute(
+		"data-test-shared-data",
+		JSON.stringify({ url: link }),
+	);
+	await page.goto(link);
+	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
+		/^Restyle the uploaded portrait/,
+	);
+	await expect(page.locator("#landing-source-image")).toBeAttached();
+	expect(
+		await page
+			.locator("#landing-source-image")
+			.evaluate((input) => (input as HTMLInputElement).files?.length),
+	).toBe(0);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("photo CTA retains the upload and focuses the image editor from video mode", async ({
 	page,
 }) => {
 	test.setTimeout(75_000);
@@ -904,11 +941,16 @@ test("photo CTA closes smoothly, retains the upload and focuses the image editor
 	await page.locator('[data-generator-panel="image"] [data-generator-mode="video"]').click();
 	await expect(page.locator('[data-generator-panel="video"]')).toBeVisible();
 	await page.getByRole("button", { name: "Explore new ideas" }).click();
-	await page.getByRole("link", { name: "Try this photo edit" }).click();
+	let extraPicker = false;
+	page.once("filechooser", () => {
+		extraPicker = true;
+	});
+	await page.getByRole("link", { name: "Use my photo" }).click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 	const prompt = page.getByRole("textbox", { name: "Edit instruction", exact: true });
 	await expect(prompt).toHaveValue(/^Reinterpret this image as a soft watercolor/);
 	await expect(prompt).toBeFocused();
+	expect(extraPicker).toBe(false);
 	await expect(page.getByRole("img", { name: /preview of keep-me/i })).toBeVisible();
 	await expect(page).toHaveURL(/\/$/);
 });

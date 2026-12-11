@@ -188,6 +188,21 @@ describe("consented first-party ingestion", () => {
 			);
 		},
 	);
+	it.each([
+		"photo_style_shared",
+		"photo_style_opened",
+		"photo_style_recovery_selected",
+		"next_photo_selected",
+	] as const)("records only the public style for %s", async (name) => {
+		await invoke({
+			...input,
+			path: "/create",
+			event: { name, properties: { anonymousSessionHash: hash, photoStyle: "watercolor" } },
+		});
+		expect(mocks.record).toHaveBeenCalledWith(
+			expect.objectContaining({ name, diagnostics: { photoStyle: "watercolor" } }),
+		);
+	});
 	it.each(["sheru-bhai", "christmas", "restore-photo", "birthday-card", "kung-fu-cat"])(
 		"keeps the selected homepage idea %s in stored click diagnostics",
 		async (homepageIdea) => {

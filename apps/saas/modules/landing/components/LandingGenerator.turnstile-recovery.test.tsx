@@ -68,6 +68,7 @@ vi.mock("react", async (importOriginal) => {
 				harness.authRestoreEffect = effect;
 		},
 		useMemo: <T,>(factory: () => T) => factory(),
+		useCallback: <T,>(callback: T) => callback,
 		useRef: <T,>(initial: T) => {
 			const index = harness.refCursor++;
 			harness.refs[index] ??= { current: initial };

@@ -179,6 +179,24 @@ describe("temporary reference status read", () => {
 			before,
 		);
 	});
+	it("projects a confirmed adult-only input refusal without exposing detector details", async () => {
+		const f = await fixture();
+		const taskId = `${f.reference.assetId}:task`;
+		await f.verdict("REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED", {
+			rawEnvelope: {
+				evidence: {
+					models: ["nsfw-filter-2"],
+					requestId: taskId,
+					seeapi: { taskId, flagged: true, specialCare: [], nsfw: ["nudity"] },
+				},
+			},
+		});
+		expect(await f.read()).toEqual({
+			status: "UNAVAILABLE",
+			moderationStatus: "REJECTED",
+			reasonCode: "SEXUAL_CONTENT",
+		});
+	});
 	it.each([
 		["REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED"],
 		["ERROR", "MODERATION_TIMEOUT"],

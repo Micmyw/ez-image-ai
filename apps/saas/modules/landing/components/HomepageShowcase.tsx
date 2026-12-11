@@ -60,9 +60,10 @@ export function HomepageShowcase({
 			if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 			event.preventDefault();
 			dialogRef.current?.homepageShowcase?.close({
+				immediate: Boolean(slide.prompt),
 				restoreFocus: false,
 				afterClose: () => {
-					if (!slide.prompt || !applyPrompt(slide.prompt)) router.push(slide.href);
+					if (!slide.prompt || !applyPrompt(slide.prompt, "if-empty")) router.push(slide.href);
 				},
 			});
 		};

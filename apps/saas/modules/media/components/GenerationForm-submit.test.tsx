@@ -87,6 +87,9 @@ vi.mock("react", async (importOriginal) => ({
 	},
 	useMemo: (fn: () => unknown) => fn(),
 	useCallback: (fn: unknown) => fn,
+	useImperativeHandle: <T,>(ref: { current: T } | undefined, create: () => T) => {
+		if (ref) ref.current = create();
+	},
 }));
 vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ loaded: state.loaded, user: { id: state.ownerId } }),
@@ -420,6 +423,35 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 describe("GenerationForm submission callbacks", () => {
+	it("waits for a new reference before applying a result's settings and leaves Generate to the customer", () => {
+		const photoActionRef = {
+			current: null as
+				| ((
+						detail: import("../../landing/lib/prompt-selection").LandingPromptSelectedDetail,
+				  ) => boolean)
+				| null,
+		};
+		const tree = render(vi.fn(), "previous-job", undefined, { photoActionRef });
+		const source = find(tree, PromptPanel).props.referencePanel as unknown as ReactElement<
+			React.ComponentProps<typeof ImageSourcePanel>
+		>;
+		const picker = source.props.pickerRef as React.RefObject<import("./MediaUploader").PhotoPicker>;
+		let selected: (() => void) | undefined;
+		picker.current = {
+			open(callback) {
+				selected = callback;
+				return true;
+			},
+		};
+		const previous = state.values.prompt;
+		expect(photoActionRef.current?.({ prompt: "An editorial portrait", photo: "replace" })).toBe(
+			true,
+		);
+		expect(state.values.prompt).toBe(previous);
+		selected?.();
+		expect(state.values.prompt).toBe("An editorial portrait");
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
 	it("hides raw preset editing while preserving the complete submission prompt", async () => {
 		state.toolComposer = {
 			beforeReference: "Upload first",

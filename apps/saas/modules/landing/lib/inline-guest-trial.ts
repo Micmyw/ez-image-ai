@@ -1,6 +1,7 @@
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
 import { sanitizeToolReturnPath } from "../../media/lib/tool-return-path";
 import type { GuestDraftHandoff } from "./guest-draft-client";
+import { sharedPhotoStyle } from "./quick-start-ideas";
 
 /** Reuse the existing HttpOnly claim and bootstrap boundaries without navigating. */
 export async function prepareInlineGuestTrial(
@@ -81,6 +82,7 @@ export function rememberInlineGuestTrial(pendingClaim = false): void {
 			RECOVERY_KEY,
 			JSON.stringify({
 				path: window.location.pathname,
+				sharedStyle: sharedPhotoStyle(new URLSearchParams(window.location.search).get("example")),
 				pendingClaim,
 				expiresAt: Date.now() + 24 * 60 * 60_000,
 			}),
@@ -95,6 +97,8 @@ export function shouldRestoreInlineGuestTrial(pendingOnly = false): boolean {
 		const saved = JSON.parse(window.sessionStorage.getItem(RECOVERY_KEY) ?? "null");
 		return (
 			saved?.path === window.location.pathname &&
+			saved.sharedStyle ===
+				sharedPhotoStyle(new URLSearchParams(window.location.search).get("example")) &&
 			saved.expiresAt > Date.now() &&
 			(!pendingOnly || saved.pendingClaim === true)
 		);

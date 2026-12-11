@@ -73,6 +73,7 @@ export const completeGuestDraftUpload = publicProcedure
 			z
 				.object({
 					status: z.literal("FAILED"),
+					moderationReason: z.literal("sexualContent").optional(),
 					code: z.enum([
 						"GUEST_UPLOAD_CONTENT_REJECTED",
 						"GUEST_UPLOAD_REVIEW_REQUIRED",
@@ -173,6 +174,11 @@ export const completeGuestDraftUpload = publicProcedure
 				) {
 					return {
 						status: "FAILED" as const,
+						...(error.message === "GUEST_UPLOAD_CONTENT_REJECTED" &&
+						"moderationReason" in error &&
+						error.moderationReason === "sexualContent"
+							? { moderationReason: "sexualContent" as const }
+							: {}),
 						code: error.message as
 							| "GUEST_UPLOAD_CONTENT_REJECTED"
 							| "GUEST_UPLOAD_REVIEW_REQUIRED"

@@ -9,6 +9,8 @@ import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorksp
 import { getLocale, getTranslations } from "next-intl/server";
 
 import { LandingPage } from "../../modules/landing/components/LandingPage";
+import { SharedPhotoStyleVisit } from "../../modules/landing/components/SharePhotoStyle";
+import { sharedPhotoStyle } from "../../modules/landing/lib/quick-start-ideas";
 import type { PublicMetadataProps } from "../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../modules/public-content/lib/metadata";
 
@@ -33,11 +35,20 @@ export default async function CreatePage({
 }: {
 	searchParams?: Promise<CreatePageFilters>;
 }) {
-	const session = await getSession();
-	if (!session || isAnonymousUser(session.user)) return <LandingPage workspace />;
+	const [session, filters] = await Promise.all([getSession(), searchParams]);
+	const styleId = sharedPhotoStyle(filters.example);
+	const visit = styleId ? <SharedPhotoStyleVisit styleId={styleId} /> : null;
+	if (!session || isAnonymousUser(session.user))
+		return (
+			<>
+				{visit}
+				<LandingPage workspace />
+			</>
+		);
 	return (
 		<RegisteredWorkspaceBoundary>
 			<MainAccountBoundary>
+				{visit}
 				<LandingPage workspace editor={<RegisteredEditor searchParams={searchParams} />} />
 			</MainAccountBoundary>
 		</RegisteredWorkspaceBoundary>

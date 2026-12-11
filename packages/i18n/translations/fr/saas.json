@@ -2751,6 +2751,20 @@
 		"viewStatus": "Voir l’état de l’achat"
 	},
 	"studio": {
+		"photoStyles": {
+			"pickerBusy": "Terminez l’importation ou la retouche en cours, puis choisissez une photo.",
+			"signInToEdit": "Me connecter pour retoucher cette photo",
+			"openEditor": "Ouvrir ma nouvelle photo dans l’éditeur",
+			"draftFailed": "La photo n’a pas pu être préparée. Choisissez une autre image.",
+			"useMyPhoto": "Utiliser ma photo",
+			"share": "Partager ce style",
+			"copied": "Lien du style copié",
+			"copyManually": "Sélectionnez et copiez le lien du style",
+			"another": "Essayer ce style avec une autre photo",
+			"anotherWatercolor": "Transformer une autre photo en aquarelle",
+			"portrait": "Essayer un portrait de magazine",
+			"portraitNewPhoto": "Choisir une autre photo pour un portrait de magazine"
+		},
 		"dailyCheckIn": {
 			"title": "Bonus quotidien",
 			"rules": "Récupérez 2 crédits par jour et 4 tous les trois jours consécutifs. Si vous manquez un jour, la série repart à zéro.",

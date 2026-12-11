@@ -2,12 +2,17 @@ import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
 import { z } from "zod";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
+import {
+	PUBLIC_PHOTO_STYLES,
+	publicPhotoStylePath,
+	type PublicPhotoStyle,
+} from "../../landing/lib/quick-start-ideas";
 import { generationFormValuesSchema, type GenerationFormValues } from "./form-schema";
 import {
 	temporaryReferenceReceiptSchema,
 	type TemporaryReferenceReceipt,
 } from "./temporary-reference-upload";
-import { GTA_IMAGE_TOOL_PATHS, isGtaToolPath } from "./tool-return-path";
+import { GTA_IMAGE_TOOL_PATHS } from "./tool-return-path";
 
 export interface WorkspaceDraft {
 	/** Browser-local capsule ID only; never a media authorization token. */
@@ -25,17 +30,24 @@ export interface WorkspaceStorage {
 export const WORKSPACE_DRAFT_KEY = "ezpic.workspace-draft.v1";
 const WORKSPACE_DRAFT_RETURN_KEY = "ezpic.workspace-draft-return.v1";
 
+const isolatedPaths = [
+	...GTA_IMAGE_TOOL_PATHS,
+	...(Object.keys(PUBLIC_PHOTO_STYLES) as PublicPhotoStyle[]).map((style) =>
+		publicPhotoStylePath(style, true),
+	),
+];
+
 function workspaceStorageKey(ownerId: string, pathname: string): string {
-	return isGtaToolPath(pathname)
+	return isolatedPaths.includes(pathname)
 		? `${WORKSPACE_DRAFT_KEY}:${ownerId}:${pathname}`
 		: WORKSPACE_DRAFT_KEY;
 }
 
-export function clearGtaWorkspaceDraftsForOwner(
+export function clearScopedWorkspaceDraftsForOwner(
 	storage: Pick<WorkspaceStorage, "getItem" | "removeItem">,
 	ownerId: string,
 ): void {
-	const keys = GTA_IMAGE_TOOL_PATHS.map((path) => workspaceStorageKey(ownerId, path));
+	const keys = isolatedPaths.map((path) => workspaceStorageKey(ownerId, path));
 	for (const key of keys) storage.removeItem(key);
 	if (keys.includes(storage.getItem(WORKSPACE_DRAFT_RETURN_KEY) ?? "")) {
 		storage.removeItem(WORKSPACE_DRAFT_RETURN_KEY);
@@ -146,9 +158,7 @@ export function workspaceDraftReturnPath(
 	if (!storage || !ownerId) return "/create";
 	try {
 		const recentKey = storage.getItem(WORKSPACE_DRAFT_RETURN_KEY);
-		const key = GTA_IMAGE_TOOL_PATHS.some(
-			(path) => recentKey === workspaceStorageKey(ownerId, path),
-		)
+		const key = isolatedPaths.some((path) => recentKey === workspaceStorageKey(ownerId, path))
 			? recentKey!
 			: WORKSPACE_DRAFT_KEY;
 		const serialized = storage.getItem(key);
