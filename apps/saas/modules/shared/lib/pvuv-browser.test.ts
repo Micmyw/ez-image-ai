@@ -1,6 +1,10 @@
+import {
+	growthExperimentVariant,
+	HOMEPAGE_HEADLINE_EXPERIMENT,
+} from "@repo/config/growth-experiments";
 import { describe, expect, it, vi } from "vitest";
 
-import { updatePvuvBrowser } from "./pvuv-browser";
+import { recordPvuvHeadlineExposure, updatePvuvBrowser } from "./pvuv-browser";
 
 function fixture(origin = "https://ezimageai.com") {
 	const location = new URL(origin);
@@ -9,10 +13,16 @@ function fixture(origin = "https://ezimageai.com") {
 	const pvuv = vi.fn();
 	const script = { dataset: {} as Record<string, string>, onload: () => {}, src: "" };
 	const appendChild = vi.fn();
+	const memory = new Map<string, string>();
 	const browser = {
 		location,
 		fetch,
 		pvuv,
+		dispatchEvent: vi.fn(),
+		localStorage: {
+			getItem: (key: string) => memory.get(key),
+			setItem: (key: string, value: string) => memory.set(key, value),
+		},
 		navigator: { sendBeacon: beacon },
 		document: {
 			cookie: "consent=true; consent_version=2",
@@ -27,6 +37,59 @@ function fixture(origin = "https://ezimageai.com") {
 const collector = "https://in.pvuv.ai/in";
 const base = { s: "rTVWLsSg", e: "pageview", vid: "a78fa3dc-68cf-4212-83cf-70a7de6e1c66" };
 describe("consent-controlled PVUV tracking", () => {
+	it("delivers both visible headline variants once per UTC day and carries only the public exposure across navigation", async () => {
+		const arms = new Set<string>();
+		for (let index = 0; index < 32 && arms.size < 2; index++) {
+			const hash = "sha256:" + index.toString(16).padStart(64, "0");
+			const variant = growthExperimentVariant(HOMEPAGE_HEADLINE_EXPERIMENT, hash);
+			if (arms.has(variant)) continue;
+			arms.add(variant);
+			const f = fixture();
+			f.browser.document.cookie += "; ezpic_analytics_session=" + hash;
+			const browser = f.browser as unknown as Window;
+			f.update(true);
+			recordPvuvHeadlineExposure(browser, hash, variant);
+			expect(f.pvuv).not.toHaveBeenCalled();
+			f.script.onload();
+			recordPvuvHeadlineExposure(browser, hash, variant);
+			recordPvuvHeadlineExposure(browser, hash, variant);
+			const props = { experiment: HOMEPAGE_HEADLINE_EXPERIMENT, variant };
+			expect(f.pvuv.mock.calls.filter(([op]) => op === "event")).toEqual([
+				["event", "exposure", props],
+			]);
+			const ts = Date.now();
+			const exposure = {
+				...base,
+				e: "exposure",
+				u: "https://ezimageai.com/",
+				ts,
+				p: { ...props, prompt: "private" },
+			};
+			f.browser.location = new URL("https://ezimageai.com/create?job=private");
+			await f.browser.fetch(collector, {
+				method: "POST",
+				body: JSON.stringify([
+					exposure,
+					{ ...exposure, u: "https://ezimageai.com/?mode=video" },
+					{ ...exposure, p: { ...props, variant: "unknown" } },
+					{ ...exposure, u: f.browser.location.href },
+					{ ...base, e: "pageview", ts, u: f.browser.location.href },
+				]),
+			});
+			const body = f.fetch.mock.calls[0]?.[1]?.body;
+			if (typeof body !== "string") throw new Error("Missing PVUV request body");
+			expect(JSON.parse(body)).toMatchObject({
+				e: "exposure",
+				p: props,
+				u: "https://ezimageai.com/",
+			});
+			expect(body).not.toMatch(/private|unknown|prompt":|create|pageview/);
+			f.update(false);
+			await f.browser.fetch(collector, { method: "POST", body: JSON.stringify(exposure) });
+			expect(f.fetch).toHaveBeenCalledOnce();
+		}
+		expect(arms).toEqual(new Set(["control", "prompt"]));
+	});
 	it("loads the correct tracker once, identifies the current user and drops sensitive URLs and SDK text", async () => {
 		const f = fixture();
 		f.update(false);

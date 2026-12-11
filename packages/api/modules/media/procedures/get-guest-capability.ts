@@ -1,4 +1,6 @@
 import { imageAspectRatioSchema } from "@repo/ai";
+import { auth } from "@repo/auth";
+import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import {
 	EZPIC_PRODUCT_KEYS,
 	imageBackgroundSchema,
@@ -8,12 +10,15 @@ import {
 import {
 	GUEST_CAPABILITY_CATALOG_PRESENTATION,
 	GUEST_CAPABILITY_PRESENTATION_HEADER,
+	GUEST_TRIAL_ALLOWANCE_HEADER,
 } from "@repo/config/guest-trial";
+import { guestBrowserHasTrialReceipt, getGuestLifetimeAllowance } from "@repo/database";
+import { db } from "@repo/database/client";
 import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 import { z } from "zod";
 
 import { publicProcedure } from "../../../orpc/procedures";
-import { ensureGuestBrowserSubject } from "../lib/guest-browser";
+import { ensureGuestBrowserSubject, readGuestBrowserSubject } from "../lib/guest-browser";
 import { loadGuestCapability } from "../lib/guest-capability";
 
 const guestImageSpecControlSchema = z.discriminatedUnion("key", [
@@ -131,12 +136,39 @@ export const getGuestCapability = publicProcedure
 		const { snapshot, catalogRevision } = await loadGuestCapability();
 		const region = getRequestGuestTrialEligibility();
 		// Upload capability also serves account/purchase handoff. Only sponsorship is regional.
-		const reason =
+		let reason =
 			snapshot.enabled && region.status !== "eligible"
 				? region.status === "excluded"
 					? "REGION_EXCLUDED"
 					: "REGION_UNVERIFIED"
 				: snapshot.reason;
+		// Check the lifetime receipt on photo selection, off the initial page and submission paths.
+		if (
+			snapshot.enabled &&
+			!reason &&
+			region.status === "eligible" &&
+			context.headers.get(GUEST_TRIAL_ALLOWANCE_HEADER) === "1"
+		) {
+			const subject = readGuestBrowserSubject(context.headers);
+			if (subject) {
+				try {
+					const session = await auth.api.getSession({ headers: context.headers });
+					if (session?.user && !isAnonymousUser(session.user)) reason = "ACCOUNT_REQUIRED";
+					else if (session?.user) {
+						const allowance = await getGuestLifetimeAllowance(
+							{ ownerId: session.user.id, browserSubjectHash: subject },
+							db,
+						);
+						reason = allowance.remaining ? "TRIAL_AVAILABLE" : "TRIAL_USED";
+					} else
+						reason = (await guestBrowserHasTrialReceipt(subject, db))
+							? "TRIAL_USED"
+							: "TRIAL_AVAILABLE";
+				} catch {
+					/* An unknown allowance leaves the neutral action available. */
+				}
+			}
+		}
 		const { products, ...details } = snapshot;
 		const requestedCatalog =
 			context.headers.get(GUEST_CAPABILITY_PRESENTATION_HEADER) ===

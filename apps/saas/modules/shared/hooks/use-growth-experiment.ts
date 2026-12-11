@@ -15,7 +15,14 @@ import { useCallback, useEffect, useState } from "react";
 import { useCookieConsent } from "./cookie-consent";
 
 /** No new cookie. SSR is the existing experience; explicit choices always win. */
-export function useGrowthExperiment(id: GrowthExperimentId, eligible = true) {
+export function useGrowthExperiment(
+	id: GrowthExperimentId,
+	eligible = true,
+	exposure?: {
+		readyEvent: string;
+		record: (hash: string, variant: GrowthExperimentVariant) => void;
+	},
+) {
 	const { analyticsAllowed } = useCookieConsent();
 	const [assignment, setAssignment] = useState<{
 		hash: string;
@@ -32,7 +39,7 @@ export function useGrowthExperiment(id: GrowthExperimentId, eligible = true) {
 						setAssignment({ hash, variant: growthExperimentVariant(id, hash) });
 				})
 				.catch(() => undefined);
-		}
+		} else setAssignment(undefined);
 		return () => {
 			active = false;
 		};
@@ -52,19 +59,25 @@ export function useGrowthExperiment(id: GrowthExperimentId, eligible = true) {
 					experiment: { experimentId: id, variant: active.variant },
 				},
 			};
+			if (name === "experiment_exposed") exposure?.record(active.hash, active.variant);
 			// A click also proves exposure. The report handles either arrival order.
 			void trackBrowserGrowthEvent(
 				event,
 				name === "experiment_exposed" ? { dedupeKey: `${id}:${active.hash}:exposure` } : undefined,
 			);
 		},
-		[active, id],
+		[active, id, exposure],
 	);
 	useEffect(() => {
 		if (!target || !active || typeof IntersectionObserver === "undefined") return;
 		let visible = false;
 		const record = () => {
-			if (visible && document.visibilityState === "visible") observe("experiment_exposed");
+			if (
+				visible &&
+				document.visibilityState === "visible" &&
+				(!exposure || !document.querySelector("dialog[open]"))
+			)
+				observe("experiment_exposed");
 		};
 		const observer = new IntersectionObserver(
 			([entry]) => {
@@ -75,13 +88,19 @@ export function useGrowthExperiment(id: GrowthExperimentId, eligible = true) {
 		);
 		observer.observe(target);
 		document.addEventListener("visibilitychange", record);
+		if (exposure) {
+			window.addEventListener(exposure.readyEvent, record);
+			document.addEventListener("close", record, true);
+		}
 		return () => {
 			observer.disconnect();
 			document.removeEventListener("visibilitychange", record);
+			if (exposure) window.removeEventListener(exposure.readyEvent, record);
+			document.removeEventListener("close", record, true);
 		};
-	}, [active, observe, target]);
+	}, [active, exposure, observe, target]);
 	return {
-		variant: eligible ? assignment?.variant : undefined,
+		variant: active?.variant,
 		exposureRef: setTarget,
 		trackClick: () => observe("experiment_clicked"),
 	};

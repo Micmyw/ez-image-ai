@@ -29,6 +29,11 @@ describe("getGuestJob", () => {
 			trialConsumed: true,
 			linkReady: true,
 			inputPrompt: `${header}\n\nPrivate text and customer name and sourceAssetId`,
+			versionSelection: {
+				productKey: "image-gpt-image-2",
+				skuKey: "gpt-image-2-1k",
+				aspectRatio: "1:1",
+			},
 		});
 		const result = await call(
 			getGuestJob,
@@ -36,6 +41,11 @@ describe("getGuestJob", () => {
 			{ context: { headers: new Headers() } },
 		);
 		expect(result.toolPrompt).toBe(header);
+		expect(result.versionSelection).toEqual({
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
+			aspectRatio: "1:1",
+		});
 		expect(JSON.stringify(result)).not.toMatch(
 			/Private text|customer name|sourceAssetId|inputPrompt/,
 		);

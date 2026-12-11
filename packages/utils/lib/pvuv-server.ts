@@ -1,8 +1,24 @@
 import { PVUV_ORIGIN, PVUV_SITE } from "./pvuv";
 
-type PvuvEvent = { userId: string; key: string; timestamp: number } & (
-	| { name: "signup"; visitorId?: string }
-	| { name: "purchase"; revenue: number; currency: string }
+type PvuvEvent = { key: string; timestamp: number } & (
+	| { name: "signup"; userId: string; visitorId?: string }
+	| { name: "purchase"; userId: string; revenue: number; currency: string }
+	| { name: "image_result_visible"; userId?: string; visitorId?: string }
+	| {
+			name: "photo_example_selected";
+			userId?: string;
+			visitorId?: string;
+			props: {
+				example: "product_background" | "portrait_lighting" | "watercolor";
+				entry: "homepage" | "image_to_image";
+			};
+	  }
+	| {
+			name: "result_version_selected";
+			userId?: string;
+			visitorId?: string;
+			props: { version: "print" | "variation" };
+	  }
 );
 
 type DeliveryReason =
@@ -28,7 +44,9 @@ export function pvuvReportingEnabled() {
 
 /** Only called after commit. The same account creation or settled charge always has the same event ID. */
 export async function reportPvuvEvent(event: PvuvEvent): Promise<void> {
-	if (!pvuvReportingEnabled() || !/^[A-Za-z0-9_-]{1,128}$/.test(event.userId)) return;
+	if (!pvuvReportingEnabled()) return;
+	if (event.userId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(event.userId)) return;
+	if (!event.userId && (!("visitorId" in event) || !event.visitorId)) return;
 	if (!Number.isSafeInteger(event.timestamp) || event.timestamp < Date.now() - 7 * 86_400_000)
 		return;
 	let reason: DeliveryReason = "internal";
@@ -44,7 +62,8 @@ export async function reportPvuvEvent(event: PvuvEvent): Promise<void> {
 					user_id: event.userId,
 					id,
 					ts: event.timestamp,
-					...(event.name === "signup"
+					...("props" in event ? { props: event.props } : {}),
+					...(event.name !== "purchase"
 						? { visitor_id: event.visitorId }
 						: {
 								revenue: event.revenue,

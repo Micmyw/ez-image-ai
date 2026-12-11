@@ -10,6 +10,8 @@ import { WallpaperButton } from "../../../christmas/components/WallpaperButton";
 import { WallpaperResultPublisher } from "../../../christmas/lib/wallpaper-result-context";
 import { ColoringPageLink } from "../../../coloring/components/ColoringPageLink";
 import type { GuestTrialView } from "../../lib/guest-trial-state";
+import type { GuestTrialSnapshot } from "../../lib/guest-trial-state";
+import { ResultVersionActions } from "../ResultVersionActions";
 
 export function GuestResultCard({
 	view,
@@ -18,6 +20,8 @@ export function GuestResultCard({
 	prompt,
 	aspectRatio,
 	registered = false,
+	versionInput,
+	onVersionSignIn,
 }: {
 	view: GuestTrialView;
 	resultUrl: string | null;
@@ -25,6 +29,8 @@ export function GuestResultCard({
 	prompt?: string;
 	aspectRatio?: string;
 	registered?: boolean;
+	versionInput?: GuestTrialSnapshot["versionSelection"];
+	onVersionSignIn?: (draftId: string) => Promise<void>;
 }) {
 	const t = useTranslations("media.guest");
 	const getImageUrl = useCallback(async () => {
@@ -40,6 +46,7 @@ export function GuestResultCard({
 		return access.url;
 	}, [registered, view.jobId, view.resultAssetId]);
 	const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
+	const [seenResult, setSeenResult] = useState<string>();
 	useEffect(() => {
 		if (
 			!loadedImage ||
@@ -62,6 +69,7 @@ export function GuestResultCard({
 			)
 				return;
 			recorded = true;
+			setSeenResult(view.resultAssetId);
 			void trackJourneyResultVisible(view.jobId!);
 			void saasGrowthFunnel.guestResultViewed(view.resultAssetId!);
 		};
@@ -154,6 +162,19 @@ export function GuestResultCard({
 							</div>
 						</details>
 					</div>
+					{versionInput &&
+						onVersionSignIn &&
+						view.jobId &&
+						view.resultAssetId &&
+						seenResult === view.resultAssetId && (
+							<ResultVersionActions
+								key={view.resultAssetId}
+								jobId={view.jobId}
+								assetId={view.resultAssetId}
+								input={versionInput}
+								guest={{ registered, onSignIn: onVersionSignIn }}
+							/>
+						)}
 					{view.resultExpiresAt && (
 						<p className="mt-3 text-xs text-muted-foreground">
 							{t("resultExpires", { date: new Date(view.resultExpiresAt).toLocaleString() })}

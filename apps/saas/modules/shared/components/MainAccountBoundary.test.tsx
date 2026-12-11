@@ -60,6 +60,55 @@ describe("main account authentication boundary", () => {
 		});
 	});
 
+	it.each([
+		{
+			path: "/create" as const,
+			params: {
+				authDraft: "10000000-0000-4000-8000-000000000001",
+				resume: "text",
+				model: "image-gpt-image-2",
+				prompt: "private text",
+			},
+			expected:
+				"/create?authDraft=10000000-0000-4000-8000-000000000001&resume=text&model=image-gpt-image-2",
+		},
+		{
+			path: "/image-to-image" as const,
+			params: {
+				lang: "fr",
+				asset: "asset_123",
+				parentJob: "job_123",
+				resultVersion: "print",
+				redirectTo: "//elsewhere.invalid",
+				token: "private",
+			},
+			expected: "/image-to-image?lang=fr&asset=asset_123&parentJob=job_123&resultVersion=print",
+		},
+		{
+			path: "/" as const,
+			params: {
+				authDraft: "invalid",
+				model: "https://elsewhere.invalid",
+				asset: "/private?sig=test",
+				lang: ["de", "es"],
+			},
+			expected: "/",
+		},
+	])(
+		"returns a new user to the requested editor after onboarding",
+		async ({ path, params, expected }) => {
+			mocks.getSession.mockResolvedValue({
+				user: { id: "member", isAnonymous: false, onboardingComplete: false },
+			});
+			const query = new URLSearchParams({ redirectTo: expected });
+			await expect(
+				MainAccountBoundary({ children: null, editor: { path, params } }),
+			).rejects.toMatchObject({
+				digest: `NEXT_REDIRECT;replace;/onboarding?${query};307;`,
+			});
+		},
+	);
+
 	it("renders the account for an onboarded member", async () => {
 		mocks.getSession.mockResolvedValue({
 			user: { id: "member", isAnonymous: false, onboardingComplete: true },

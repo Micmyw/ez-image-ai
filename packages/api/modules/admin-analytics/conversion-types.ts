@@ -77,6 +77,8 @@ export const conversionOutputSchema = z.object({
 					paid: count,
 					mature: count,
 					maturePaid: count,
+					matureNewAccounts: count.optional(),
+					matureNewPayers: count.optional(),
 				}),
 			),
 		}),

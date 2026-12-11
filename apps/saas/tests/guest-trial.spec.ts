@@ -145,7 +145,7 @@ async function enterGuestWorkspace(page: Page, prompt: string, clientIp: string)
 	await page.keyboard.press("Escape");
 	await expect(panel).toBeHidden();
 	const trialAction = page.locator('[data-test="landing-generate"]');
-	await expect(trialAction).toHaveAccessibleName(/try free/i, { timeout: 30_000 });
+	await expect(trialAction).toHaveAccessibleName("Try one free edit", { timeout: 30_000 });
 	const submissions: Array<{
 		idempotencyKey: string;
 		sourceAssetId: string;

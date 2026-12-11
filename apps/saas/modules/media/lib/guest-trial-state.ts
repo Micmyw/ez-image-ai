@@ -1,5 +1,7 @@
 import type { PublicModerationReason } from "@repo/config/client";
 
+import type { GenerationFormValues } from "./form-schema";
+
 export type GuestTrialServerStage =
 	| "WAITING"
 	| "EDITING"
@@ -10,6 +12,10 @@ export type GuestTrialServerStage =
 	| "EXPIRED";
 
 export interface GuestTrialSnapshot {
+	versionSelection?: Pick<
+		GenerationFormValues,
+		"productKey" | "skuKey" | "aspectRatio" | "outputFormat" | "background"
+	>;
 	toolPrompt?: string;
 	safety?: GuestSafetyFeedback;
 	jobId: string;

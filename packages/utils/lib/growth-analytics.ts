@@ -65,6 +65,8 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"prompt_copied",
 	"preset_selected",
 	"example_prompt_selected",
+	"photo_example_selected",
+	"result_version_selected",
 	"photo_style_shared",
 	"photo_style_opened",
 	"photo_style_recovery_selected",
@@ -176,12 +178,14 @@ export const growthAnalyticsPropertiesSchema = z
 		...contentAttributionShape,
 		homepageIdea: z.enum(HOMEPAGE_IDEA_KEYS).optional(),
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
+		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
+		resultVersion: z.enum(["print", "variation"]).optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),
 		homepageVariant: z.enum(HOMEPAGE_BIRTHDAY_VARIANTS).optional(),
 		experiment: z
 			.object({
 				experimentId: z.enum(GROWTH_EXPERIMENT_IDS),
-				variant: z.enum(["annual", "monthly", "control", "guide", "edit", "outfit"]),
+				variant: z.enum(Object.values(GROWTH_EXPERIMENTS).flat()),
 			})
 			.strict()
 			.refine((value) =>

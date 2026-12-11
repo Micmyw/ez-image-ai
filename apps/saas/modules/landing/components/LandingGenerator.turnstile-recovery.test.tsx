@@ -118,7 +118,6 @@ vi.mock("../lib/inline-guest-trial", () => ({
 vi.mock("@media/components/ImageModelSelector", () => ({
 	ImageModelSelector: harness.modelSelector,
 }));
-vi.mock("@media/components/ImagePurposeShortcuts", () => ({ ImagePurposeShortcuts: () => null }));
 vi.mock("@auth/lib/auth-draft-storage", () => ({
 	saveAuthDraft: harness.saveAuthDraft,
 	readAuthDraft: harness.readAuthDraft,
@@ -376,7 +375,7 @@ describe("LandingGenerator verification feedback", () => {
 			});
 			const tree = await readyWorkspace();
 			harness.preparationEffect?.();
-			expect(visibleText(tree)).toContain("generation.signIn");
+			expect(visibleText(tree)).toContain("actions.signInPhoto");
 			expect(visibleText(tree)).not.toContain("actions.standard");
 			await callback<(event: { preventDefault: () => void }) => Promise<void>>(
 				tree,

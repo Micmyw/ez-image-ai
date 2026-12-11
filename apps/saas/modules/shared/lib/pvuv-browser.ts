@@ -1,6 +1,13 @@
+import {
+	growthExperimentVariant,
+	HOMEPAGE_HEADLINE_EXPERIMENT,
+} from "@repo/config/growth-experiments";
 import { analyticsPageLocation, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
 import { analyticsCookieValue } from "@repo/utils/lib/analytics-policy";
-import { hasGrowthAnalyticsConsent } from "@repo/utils/lib/growth-analytics-cookie";
+import {
+	hasGrowthAnalyticsConsent,
+	readGrowthAnalyticsSessionHash,
+} from "@repo/utils/lib/growth-analytics-cookie";
 import { PVUV_ORIGIN, PVUV_SITE } from "@repo/utils/lib/pvuv";
 
 import { publicPageUpdates } from "../../../content/page-updates";
@@ -27,7 +34,11 @@ const publicQueryKeys = new Set([
 	"fbclid",
 	"msclkid",
 ]);
-type Browser = Window & { pvuv?: (command: string, value: string) => void };
+export const PVUV_READY_EVENT = "ezpic:pvuv-ready";
+export const PVUV_HEADLINE_STORAGE = "pvuv.exp." + HOMEPAGE_HEADLINE_EXPERIMENT;
+type Browser = Window & {
+	pvuv?: (command: string, value: string, props?: Record<string, string>) => void;
+};
 type State = {
 	allowed: boolean;
 	since: number;
@@ -35,8 +46,51 @@ type State = {
 	identified?: string;
 	loaded: boolean;
 	script?: HTMLScriptElement;
+	lastExposure?: string;
 };
 const documents = new WeakMap<Browser, State>();
+
+export function homepageHeadlineQuery(params: URLSearchParams) {
+	for (const [key, value] of params) {
+		if (!publicQueryKeys.has(key) || (key === "mode" && value !== "image")) return false;
+	}
+	return true;
+}
+
+function isImageHomepage(value: unknown) {
+	if (!publicPage(value)) return false;
+	const url = new URL(value as string);
+	return url.pathname === "/" && homepageHeadlineQuery(url.searchParams);
+}
+
+/** Both arms report only after the assigned heading is visible and the site's SDK is ready. */
+export function recordPvuvHeadlineExposure(browser: Browser, hash: string, variant: string) {
+	const state = documents.get(browser);
+	if (
+		!state?.allowed ||
+		!state.loaded ||
+		!browser.pvuv ||
+		!hasGrowthAnalyticsConsent(browser.document.cookie) ||
+		readGrowthAnalyticsSessionHash(browser.document.cookie) !== hash ||
+		growthExperimentVariant(HOMEPAGE_HEADLINE_EXPERIMENT, hash) !== variant ||
+		!isImageHomepage(browser.location.href)
+	)
+		return;
+	const marker = [hash, variant, new Date().toISOString().slice(0, 10)].join("|");
+	if (state.lastExposure === marker) return;
+	try {
+		if (browser.localStorage.getItem(PVUV_HEADLINE_STORAGE) === marker) return;
+	} catch {
+		/* The in-memory marker also works with storage disabled. */
+	}
+	browser.pvuv("event", "exposure", { experiment: HOMEPAGE_HEADLINE_EXPERIMENT, variant });
+	state.lastExposure = marker;
+	try {
+		browser.localStorage.setItem(PVUV_HEADLINE_STORAGE, marker);
+	} catch {
+		/* Optional storage. */
+	}
+}
 
 function publicPage(value: unknown) {
 	if (typeof value !== "string") return null;
@@ -84,29 +138,31 @@ function numbers(value: unknown) {
 }
 
 // f.js batches full URLs, click labels and error messages, including on SPA navigation.
-// Forward only public visits and numeric measurements. Server conversions have their own transport.
+// Only public visits, numeric measurements and the two public headline variants leave the browser.
 function safeBody(browser: Browser, state: State, body: unknown) {
 	if (
 		!state.allowed ||
 		!hasGrowthAnalyticsConsent(browser.document.cookie) ||
-		!publicPage(browser.location.href) ||
 		typeof body !== "string"
 	)
 		return null;
 	try {
 		const parsed: unknown = JSON.parse(body);
 		const events = (Array.isArray(parsed) ? parsed : [parsed]).flatMap((event) => {
-			if (
-				!event ||
-				event.s !== PVUV_SITE ||
-				!pageEvents.has(event.e) ||
-				!Number.isFinite(event.ts) ||
-				event.ts < state.since
-			)
+			if (!event || event.s !== PVUV_SITE || !Number.isFinite(event.ts) || event.ts < state.since)
 				return [];
 			const url = publicPage(event.u);
 			if (!url || (event.e === "identify" && (!state.userId || event.uid !== state.userId)))
 				return [];
+			const hash = readGrowthAnalyticsSessionHash(browser.document.cookie);
+			const exposure =
+				event.e === "exposure" &&
+				hash &&
+				isImageHomepage(event.u) &&
+				event.p?.experiment === HOMEPAGE_HEADLINE_EXPERIMENT &&
+				event.p.variant === growthExperimentVariant(HOMEPAGE_HEADLINE_EXPERIMENT, hash);
+			// A real homepage exposure can flush after the visitor opens a private result.
+			if (!exposure && (!pageEvents.has(event.e) || !publicPage(browser.location.href))) return [];
 			// Use the same campaign-value sanitizer as the site's GA4 integration for first touch.
 			const first = new URL("/", PVUV_ORIGIN);
 			for (const [key, field] of [
@@ -126,6 +182,9 @@ function safeBody(browser: Browser, state: State, body: unknown) {
 					...metrics,
 					s: PVUV_SITE,
 					e: event.e,
+					...(exposure
+						? { p: { experiment: HOMEPAGE_HEADLINE_EXPERIMENT, variant: event.p.variant } }
+						: {}),
 					u: url,
 					ts: event.ts,
 					r: originOnly(event.r),
@@ -197,10 +256,12 @@ export function updatePvuvBrowser(browser: Browser, allowed: boolean, userId?: s
 		documents.set(browser, state);
 	}
 	const permitted = allowed && hasGrowthAnalyticsConsent(browser.document.cookie);
-	if (!state.allowed && permitted) state.since = Date.now();
+	const newlyAllowed = !state.allowed && permitted;
+	if (newlyAllowed) state.since = Date.now();
 	state.allowed = permitted;
 	state.userId = userId && /^[a-zA-Z0-9_-]{1,128}$/.test(userId) ? userId : undefined;
 	if (!permitted) {
+		state.lastExposure = undefined;
 		state.identified = undefined;
 		if (state.loaded) browser.pvuv?.("consent", "denied");
 		return;
@@ -224,6 +285,7 @@ export function updatePvuvBrowser(browser: Browser, allowed: boolean, userId?: s
 		script.onload = () => {
 			current.loaded = true;
 			updatePvuvBrowser(browser, current.allowed, current.userId);
+			if (current.allowed) browser.dispatchEvent(new Event(PVUV_READY_EVENT));
 		};
 		browser.document.head.appendChild(script);
 	}
@@ -232,4 +294,5 @@ export function updatePvuvBrowser(browser: Browser, allowed: boolean, userId?: s
 		browser.pvuv?.("consent", "granted");
 	if (state.userId && state.identified !== state.userId) browser.pvuv?.("identify", state.userId);
 	state.identified = state.userId;
+	if (newlyAllowed) browser.dispatchEvent(new Event(PVUV_READY_EVENT));
 }

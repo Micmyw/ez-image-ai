@@ -3,7 +3,8 @@ import { call } from "@orpc/server";
 import { growthExperimentVariant } from "@repo/config/growth-experiments";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ session: vi.fn(), record: vi.fn() }));
+const mocks = vi.hoisted(() => ({ session: vi.fn(), record: vi.fn(), report: vi.fn() }));
+vi.mock("@repo/utils/lib/pvuv-server", () => ({ reportPvuvEvent: mocks.report }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.session } } }));
 vi.mock("@repo/database", () => ({ recordGrowthEvent: mocks.record }));
 import { ingestGrowthEvent } from "./ingest";
@@ -30,6 +31,7 @@ function invoke(body: unknown = input, values: Record<string, string> = {}) {
 	});
 }
 beforeEach(() => {
+	mocks.report.mockReset();
 	vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://ezimageai.com");
 	mocks.session.mockReset().mockResolvedValue({
 		user: { id: "customer", email: "user@example.test", role: "user", isAnonymous: false },
@@ -38,6 +40,97 @@ beforeEach(() => {
 	mocks.record.mockReset().mockResolvedValue({ accepted: true });
 });
 describe("consented first-party ingestion", () => {
+	it("forwards only a recorded, visible result with a hashed task and consent, including a guest's PVUV visitor", async () => {
+		const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
+		const headers = {
+			cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}`,
+		};
+		const body = {
+			...input,
+			path: "/create?job=private",
+			event: {
+				name: "generation_journey_observed_v1",
+				properties: {
+					anonymousSessionHash: hash,
+					task_hash: hash,
+					journey: { version: 1, stage: "result_visible" },
+				},
+			},
+		};
+		mocks.session.mockResolvedValue(null);
+		await invoke(body, headers);
+		expect(mocks.report).toHaveBeenCalledWith({
+			name: "image_result_visible",
+			visitorId,
+			userId: undefined,
+			key: "result-visible:" + hash,
+			timestamp: expect.any(Number),
+		});
+		mocks.report.mockClear();
+		await invoke(body, { cookie: "consent=false" });
+		mocks.record.mockResolvedValueOnce({ accepted: false });
+		await invoke(body, headers);
+		mocks.session.mockResolvedValue({ user: { id: "admin", role: "admin" }, session: {} });
+		await invoke(body, headers);
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
+	it.each([
+		[
+			"photo_example_selected",
+			"/image-to-image",
+			{ photoExample: "watercolor" },
+			{ example: "watercolor", entry: "image_to_image" },
+		],
+		[
+			"photo_example_selected",
+			"/image-to-image",
+			{ photoExample: "product_background" },
+			{ example: "product_background", entry: "image_to_image" },
+		],
+		[
+			"result_version_selected",
+			"/create?job=private",
+			{ resultVersion: "print" },
+			{ version: "print" },
+		],
+	] as const)("sends only the public choice for %s", async (name, path, choice, props) => {
+		await invoke({
+			...input,
+			path,
+			event: { name, properties: { anonymousSessionHash: hash, ...choice } },
+		});
+		expect(mocks.report).toHaveBeenCalledWith({
+			name,
+			props,
+			visitorId: undefined,
+			userId: "customer",
+			key: input.id,
+			timestamp: expect.any(Number),
+		});
+	});
+
+	it("includes the existing homepage watercolor action in the case funnel", async () => {
+		await invoke({
+			...input,
+			path: "/",
+			event: {
+				name: "homepage_idea_selected",
+				properties: {
+					anonymousSessionHash: hash,
+					homepageIdea: "watercolor",
+					homepagePlacement: "showcase",
+					status: "selected",
+				},
+			},
+		});
+		expect(mocks.report).toHaveBeenCalledWith(
+			expect.objectContaining({
+				name: "photo_example_selected",
+				props: { example: "watercolor", entry: "homepage" },
+			}),
+		);
+	});
+
 	it("requires explicit consent for outfit experiment measurements and only stores the assigned arm", async () => {
 		const experiment = {
 			experimentId: "editor-outfit-v1",

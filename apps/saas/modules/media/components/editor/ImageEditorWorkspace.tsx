@@ -308,7 +308,15 @@ export function ImageEditorWorkspace({
 		const url = new URL(window.location.href);
 		if (nextJobId) url.searchParams.set("job", nextJobId);
 		else url.searchParams.delete("job");
-		for (const key of ["asset", "reuseJob", "parentJob", "draftError", "upgrade", "resume"])
+		for (const key of [
+			"asset",
+			"reuseJob",
+			"parentJob",
+			"resultVersion",
+			"draftError",
+			"upgrade",
+			"resume",
+		])
 			url.searchParams.delete(key);
 		window.history.replaceState(null, "", url.pathname + url.search + url.hash);
 	}

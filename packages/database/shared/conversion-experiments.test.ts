@@ -75,6 +75,26 @@ function row(data = facts(), events = [event()], start = from) {
 	)!;
 }
 describe("experiment conversion evidence", () => {
+	it("counts first-week new payers after seven complete days from registration, including a purchase after the exposure window", () => {
+		const data = facts();
+		data.users[0]!.createdAt = date(3);
+		data.payments[0]!.paidAt = date(9);
+		const headline = "homepage-headline-v1";
+		const see = {
+			...event(),
+			createdAt: date(1),
+			diagnostics: { experimentId: headline, variant: growthExperimentVariant(headline, hash) },
+		};
+		const registered = { ...event("identity_observed", 3), diagnostics: null };
+		const report = (end: Date) =>
+			buildConversionExperiments(data, [see, registered], from, end, {})
+				.find((row) => row.experimentId === headline)!
+				.variants.find((row) => row.variant === see.diagnostics.variant);
+		expect(report(date(9))).toMatchObject({ matureNewAccounts: 0, matureNewPayers: 0 });
+		expect(report(date(11))).toMatchObject({ matureNewAccounts: 1, matureNewPayers: 1, paid: 0 });
+		data.payments[0]!.renewal = true;
+		expect(report(date(11))).toMatchObject({ matureNewAccounts: 1, matureNewPayers: 0 });
+	});
 	it("counts linked outfit participants with a new image job, completed image and verified payment once each", () => {
 		const see = {
 			...event(),

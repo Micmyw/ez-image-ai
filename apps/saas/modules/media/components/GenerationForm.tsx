@@ -53,7 +53,7 @@ import {
 	isEffectSelectionAvailable,
 } from "../../effects/lib/editor-selection";
 import {
-	LANDING_PROMPT_SELECTED_EVENT,
+	listenForLandingPrompt,
 	type LandingPromptSelectedDetail,
 } from "../../landing/lib/prompt-selection";
 import { useShowcasePrompt } from "../../landing/lib/use-showcase-prompt";
@@ -107,7 +107,6 @@ import { RegisteredEditorDock } from "./editor/RegisteredEditorDock";
 import { ImageFundingSelector, type ImageFundingSource } from "./ImageFundingSelector";
 import { ImageModelSelector } from "./ImageModelSelector";
 import { ImageOutputSettings } from "./ImageOutputSettings";
-import { ImagePurposeShortcuts } from "./ImagePurposeShortcuts";
 import type { PhotoPicker } from "./MediaUploader";
 
 import "./editor/generation-composer.css";
@@ -533,6 +532,11 @@ export function GenerationForm({
 		displayedCredits !== undefined &&
 		paidCreditBalance !== undefined &&
 		Number(paidCreditBalance) < Number(displayedCredits);
+	const ownedPassCanFund =
+		passSkuAllowed &&
+		(passAvailable ?? 0) > 0 &&
+		(!upgradeRequired || imagePassIncludesSkuAccess(generation.imagePass?.data, values.skuKey));
+	const balanceNeedsPass = !passSelected && paidCreditsInsufficient && !passAccessUnknown;
 	const preparationActions = useRef(generation);
 	preparationActions.current = generation;
 	const preparationKey = JSON.stringify([
@@ -775,13 +779,16 @@ export function GenerationForm({
 				updateSourceAsset(detail.assetId);
 			}
 		}
-		window.addEventListener(LANDING_PROMPT_SELECTED_EVENT, selectPrompt);
+		const stop = listenForLandingPrompt(
+			selectPrompt,
+			ready && active && !paidTemplate && !toolPrompt && !effectEditor,
+		);
 		window.addEventListener(STUDIO_ASSET_SELECTED_EVENT, selectAsset);
 		return () => {
-			window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, selectPrompt);
+			stop();
 			window.removeEventListener(STUDIO_ASSET_SELECTED_EVENT, selectAsset);
 		};
-	}, [applyEditorPrompt, updateSourceAsset]);
+	}, [applyEditorPrompt, updateSourceAsset, ready, active, paidTemplate, toolPrompt, effectEditor]);
 
 	useEffect(() => {
 		if (!onDraftChange) return;
@@ -951,7 +958,7 @@ export function GenerationForm({
 					values: form.getValues(),
 					parentJobId: temporaryReference ? null : (parentJobId ?? null),
 					temporaryReference,
-					fundingSource: paidTemplate ? "IMAGE_PASS" : fundingSource,
+					fundingSource: "IMAGE_PASS",
 				},
 				Date.now(),
 				workspaceDraftPath,
@@ -967,16 +974,7 @@ export function GenerationForm({
 		captureCheckoutTrigger();
 		router.push("/image-pass");
 		return true;
-	}, [
-		ownerId,
-		form,
-		temporaryReference,
-		parentJobId,
-		paidTemplate,
-		fundingSource,
-		workspaceDraftPath,
-		router,
-	]);
+	}, [ownerId, form, temporaryReference, parentJobId, workspaceDraftPath, router]);
 
 	const continueToUpgrade = useCallback(() => {
 		if (sourcePendingRef.current || submittingRef.current) return false;
@@ -1182,20 +1180,6 @@ export function GenerationForm({
 				<output className="mb-3 text-sm text-amber-200 block">{effects("modelUnavailable")}</output>
 			)}
 			{!toolComposer && <ComposerHeader />}
-			{!effectEditor && !rasterOnly && (
-				<ImagePurposeShortcuts
-					products={products}
-					value={values.productKey}
-					skuKey={values.skuKey}
-					outputFormat={controlValues.outputFormat}
-					frameCount={controlValues.frameCount}
-					disabled={!ready || generation.createGeneration.isPending}
-					onSelect={(productKey, skuKey) => {
-						updateProduct(productKey, skuKey);
-						replaceImageModelInUrl(productKey);
-					}}
-				/>
-			)}
 			<ImageFundingSelector
 				value={fundingSource}
 				available={passAvailable}
@@ -1509,7 +1493,9 @@ export function GenerationForm({
 				</output>
 			)}
 			{!paidTemplate &&
+				!ownedPassCanFund &&
 				(upgradeRequired ||
+					(values.sourceAssetId && balanceNeedsPass) ||
 					errorKey === "insufficientCredits" ||
 					errorKey === "insufficientImagePasses") && (
 					<SelectedImagePassOffer

@@ -1,8 +1,10 @@
-import { isPermittedModerationEvidence } from "@repo/config";
+import { isPermittedModerationEvidence, parseImageSelection } from "@repo/config";
 import {
 	GUEST_TRIAL_PRODUCT_KEYS,
+	GUEST_TRIAL_MODELS,
 	isGuestTrialModel,
 	type GuestTrialProductKey,
+	type GuestTrialSkuKey,
 } from "@repo/config/guest-trial";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 import { z } from "zod";
@@ -38,6 +40,9 @@ export type GuestJobStage =
 	| "EXPIRED";
 
 export interface GuestJobSnapshot {
+	versionSelection?: { productKey: GuestTrialProductKey; skuKey: GuestTrialSkuKey } & NonNullable<
+		ReturnType<typeof parseImageSelection>
+	>;
 	/** Server-only frozen input, filtered to a public preset header by the status API. */
 	inputPrompt?: string;
 	/** Server-only evidence summary; the API maps this to public categories. */
@@ -547,6 +552,8 @@ export async function getGuestJobSnapshot(
 		return null;
 	}
 	const outputBinding = job.assets[0];
+	const model = GUEST_TRIAL_MODELS.find((item) => item.productKey === job.productKey);
+	const selection = model && parseImageSelection(model.productKey, job.inputSnapshot);
 	const output = outputBinding?.asset;
 	const outputEvidence = output?.moderationResults[0];
 	const watermarked = Boolean(
@@ -557,6 +564,9 @@ export async function getGuestJobSnapshot(
 	);
 	return {
 		jobId: job.id,
+		...(model && selection?.skuKey === model.skuKey
+			? { versionSelection: { ...selection, productKey: model.productKey, skuKey: model.skuKey } }
+			: {}),
 		stage: watermarked
 			? "READY"
 			: job.status === "SUCCEEDED"

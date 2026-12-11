@@ -39,6 +39,19 @@ export async function getGuestLifetimeAllowance(
 	};
 }
 
+/** Before an anonymous account exists, only its signed browser receipt can be checked. */
+export async function guestBrowserHasTrialReceipt(
+	browserSubjectHash: string,
+	client: EntitlementClient,
+) {
+	return Boolean(
+		await client.guestTrialEntitlement.findUnique({
+			where: { subjectKey: `browser:${browserSubjectHash}` },
+			select: { trialId: true },
+		}),
+	);
+}
+
 /** Caller holds all sorted subject advisory locks and commits job/funding together. */
 export async function reserveGuestLifetimeEntitlement(
 	input: { ownerId: string; browserSubjectHash: string; trialId: string; jobId: string; now: Date },

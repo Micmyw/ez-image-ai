@@ -84,7 +84,7 @@
 			"compare": "Vergleichen",
 			"drag": "Zum Vergleichen ziehen",
 			"promptAdded": "Prompt im Editor eingefügt",
-			"ownImage": "Füge dein eigenes Referenzbild hinzu und starte, wenn du bereit bist.",
+			"ownImage": "Du kannst die Anweisung vor dem Erzeugen ändern.",
 			"note": "KI-generierte Illustrationen von Bearbeitungsideen, keine verifizierten EzImageAI-Ergebnisse. Deine Ergebnisse variieren je nach Bild, Prompt und Einstellungen.",
 			"background": {
 				"label": "Produkthintergrund",
@@ -149,7 +149,7 @@
 			}
 		},
 		"promptLabel": "Beispiel-Prompt",
-		"usePrompt": "Diesen Prompt verwenden",
+		"usePrompt": "Mit meinem Foto ausprobieren",
 		"guide": {
 			"title": "Ein gutes Referenzbild und ein genauer Prompt ergänzen sich",
 			"body": "Beginne mit einer klaren Änderung. Beschreibe wichtige Details, die erhalten bleiben sollen, vermeide widersprüchliche Anweisungen und prüfe kleine Schrift, Gesichter und Kanten. Du kannst das Referenzbild auch weglassen und nach der Anmeldung direkt auf dieser Seite ein Bild aus einem Textprompt erstellen.",
@@ -404,12 +404,14 @@
 				"verification": "Schließe die Überprüfung ab, um fortzufahren."
 			},
 			"actions": {
-				"standard": "Gratis testen",
+				"standard": "Eine Bearbeitung kostenlos ausprobieren",
 				"quality": "Weiter",
 				"retry": "Erneut versuchen",
 				"retrySubmission": "Einreichung wiederholen",
 				"retryAvailability": "Verfügbarkeit prüfen",
-				"signInBonus": "Anmelden · einmalig 8 Credits pro Konto"
+				"signInBonus": "Anmelden · einmalig 8 Credits pro Konto",
+				"signInPhoto": "Anmelden und mit diesem Foto fortfahren",
+				"continuePhoto": "Mit diesem Foto fortfahren"
 			},
 			"errors": {
 				"turnstile": "Schließe die Überprüfung ab und versuche es erneut.",
@@ -552,7 +554,8 @@
 			"title": "KI-Bildeditor <accent>ohne starre Vorlagen</accent>",
 			"subtitle": "Lade ein Bild hoch und beschreibe die gewünschte Änderung.",
 			"private": "Private Quellbilder",
-			"draftOnly": "Eine Nano Banana 2 Lite-Gastbearbeitung"
+			"draftOnly": "Eine Nano Banana 2 Lite-Gastbearbeitung",
+			"promptTitle": "Fotos <accent>per Texteingabe bearbeiten</accent>"
 		},
 		"beforeAfter": {
 			"eyebrow": "Eine Quelle, eine klare Änderung",

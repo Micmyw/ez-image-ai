@@ -1186,7 +1186,10 @@
 				"outfit": "Ofrecer un retrato de moda",
 				"imageSubmitters": "Cuentas que solicitaron una imagen",
 				"imageCreators": "Cuentas con una imagen generada",
-				"editor-outfit-v1": "Retrato de moda tras una instrucción rechazada (v1)"
+				"editor-outfit-v1": "Retrato de moda tras una instrucción rechazada (v1)",
+				"homepage-headline-v1": "Título de la página de inicio (v1)",
+				"prompt": "Edita fotos con una instrucción",
+				"newCohortPaid": "Primeros compradores / cuentas nuevas con 7 días completos"
 			},
 			"checkoutDiagnostics": {
 				"title": "Diagnóstico del pago",
@@ -2669,13 +2672,6 @@
 			"inputUnavailable": "No pudimos usar tu imagen de referencia o tu entrada para esta generación. Revísala e inténtalo de nuevo.",
 			"deliveryFailed": "Tu imagen se generó, pero no se pudo entregar. Inténtalo de nuevo."
 		},
-		"purposeShortcuts": {
-			"label": "Empieza por un objetivo",
-			"everyday": "Imágenes cotidianas",
-			"layouts": "Texto y composición",
-			"details": "Detalles fotográficos",
-			"selection": "{model} · {credits} créditos"
-		},
 		"durationEstimate": {
 			"processing": "Tu imagen se está procesando.",
 			"range": "Tareas completadas recientemente: {minimum}–{maximum} segundos (P50–P90).",
@@ -2763,7 +2759,12 @@
 			"another": "Probar este estilo con otra foto",
 			"anotherWatercolor": "Convertir otra foto en acuarela",
 			"portrait": "Probar un retrato editorial",
-			"portraitNewPhoto": "Elegir otra foto para un retrato editorial"
+			"portraitNewPhoto": "Elegir otra foto para un retrato editorial",
+			"newVersion": "Crear otra versión",
+			"printVersion": "Crear una versión 4K para imprimir",
+			"variationPrompt": "Crea una variante sutil de esta imagen. Conserva el sujeto y la composición y cambia ligeramente la iluminación.",
+			"printPrompt": "Prepara una versión detallada de esta imagen para imprimir. Conserva el sujeto, la composición y los colores.",
+			"versionFailed": "No se pudo abrir esta imagen para editarla. Inténtalo de nuevo."
 		},
 		"dailyCheckIn": {
 			"title": "Recompensa diaria",

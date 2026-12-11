@@ -9,7 +9,6 @@ import {
 	ImageOutputSettings,
 	type ImageOutputSettingsLabels,
 } from "@media/components/ImageOutputSettings";
-import { ImagePurposeShortcuts } from "@media/components/ImagePurposeShortcuts";
 import type { InlineGuestDraft } from "@media/hooks/use-guest-trial";
 import {
 	replaceImageModelInUrl,
@@ -109,6 +108,7 @@ import {
 	LANDING_IMAGE_CONTENT_TYPES,
 	submitGuestDraftHandoff,
 	uploadGuestDraft,
+	getGuestCapabilityPresentation,
 	validateLandingImageFile,
 } from "../lib/guest-draft-client";
 import {
@@ -127,6 +127,7 @@ import {
 } from "../lib/landing-generator-workflow";
 import {
 	LANDING_PROMPT_SELECTED_EVENT,
+	listenForLandingPrompt,
 	type LandingPromptSelectedDetail,
 } from "../lib/prompt-selection";
 import { useGuestUploadPreparation } from "../lib/use-guest-upload-preparation";
@@ -147,7 +148,6 @@ export function LandingGenerator(
 	props: {
 		requireReference?: boolean;
 		initialFile?: File;
-		responsivePurposeShortcuts?: boolean;
 	} = {},
 ) {
 	const [reset, setReset] = useState<{ key: number; productKey?: GuestProductKey }>({ key: 0 });
@@ -175,13 +175,11 @@ function LandingGeneratorWorkspace({
 	initialFile,
 	initialProductKey,
 	startEmpty = false,
-	responsivePurposeShortcuts = false,
 }: {
 	requireReference?: boolean;
 	initialFile?: File;
 	initialProductKey?: GuestProductKey;
 	startEmpty?: boolean;
-	responsivePurposeShortcuts?: boolean;
 }) {
 	const effectEditor = useEffectEditor();
 	const workspace = useGenerationMode();
@@ -694,7 +692,7 @@ function LandingGeneratorWorkspace({
 			);
 		}
 
-		window.addEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
+		const stop = listenForLandingPrompt(selectExamplePrompt, !inlineGuestTrial && !paidTemplate);
 		const input = inputRef.current;
 		const initialPrompt = input?.dataset?.showcasePrompt;
 		if (input && initialPrompt) {
@@ -708,7 +706,7 @@ function LandingGeneratorWorkspace({
 				void chooseFileRef.current(picked);
 			}
 		}
-		return () => window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, selectExamplePrompt);
+		return stop;
 	}, [paidTemplate, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
 
 	useEffect(
@@ -804,8 +802,35 @@ function LandingGeneratorWorkspace({
 		selectedProduct?.skuMatrix.cells.find((cell) => cell.skuKey === selectedSkuKey) ?? null;
 	const regionRequiresAccount =
 		capability?.reason === "REGION_EXCLUDED" || capability?.reason === "REGION_UNVERIFIED";
+	const [trialHint, setTrialHint] = useState<{ file: File; reason: string | null }>();
+	useEffect(() => {
+		if (!file || !capability?.enabled || regionRequiresAccount || paidTemplate || inlineGuestTrial)
+			return;
+		const controller = new AbortController();
+		void getGuestCapabilityPresentation(
+			(url, init) =>
+				fetch(url, {
+					...init,
+					cache: "no-store",
+					signal: init?.signal
+						? AbortSignal.any([controller.signal, init.signal])
+						: controller.signal,
+				}),
+			true,
+		)
+			.then((snapshot) => {
+				if (!controller.signal.aborted) setTrialHint({ file, reason: snapshot.reason });
+			})
+			.catch(() => {});
+		return () => controller.abort();
+	}, [file, capability?.enabled, regionRequiresAccount, paidTemplate, inlineGuestTrial]);
+	const allowanceReason = file && trialHint?.file === file ? trialHint.reason : null;
+	const accountRequired =
+		regionRequiresAccount ||
+		allowanceReason === "TRIAL_USED" ||
+		allowanceReason === "ACCOUNT_REQUIRED";
 	const selectedGuestTrial = Boolean(
-		!regionRequiresAccount &&
+		!accountRequired &&
 		selectedProduct &&
 		selectedSku &&
 		isGuestTrialModel(selectedProduct.key, selectedSku.skuKey),
@@ -831,7 +856,7 @@ function LandingGeneratorWorkspace({
 			!mustReplaceReference &&
 			capabilityUsable &&
 			capability?.enabled &&
-			(!regionRequiresAccount || paidTemplate),
+			(!accountRequired || paidTemplate),
 		),
 		capabilityVersion: capability?.version,
 		productKey: selectedProduct?.key,
@@ -951,7 +976,7 @@ function LandingGeneratorWorkspace({
 		prompt,
 		turnstileReady:
 			!file ||
-			(regionRequiresAccount && !paidTemplate) ||
+			(accountRequired && !paidTemplate) ||
 			Boolean(turnstileToken) ||
 			guestPreparation.inFlight ||
 			Boolean(guestPreparation.checkpoint?.intent),
@@ -1244,7 +1269,7 @@ function LandingGeneratorWorkspace({
 			setFileError(t("fileErrors.required"));
 			return;
 		}
-		if (regionRequiresAccount && !paidTemplate) {
+		if (accountRequired && !paidTemplate) {
 			if (!canSubmit) return;
 			submissionInFlight.current = true;
 			await continueWithAccount();
@@ -1498,13 +1523,19 @@ function LandingGeneratorWorkspace({
 					? t("actions.retryAvailability")
 					: stage === "failed" && selectedProduct
 						? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
-						: ((!file && !requireReference) || regionRequiresAccount) && !paidTemplate
-							? studio("generation.signIn")
+						: ((!file && !requireReference) || accountRequired) && !paidTemplate
+							? file
+								? t("actions.signInPhoto")
+								: studio("generation.signIn")
 							: paidTemplate
 								? composer("generate")
 								: !selectedGuestTrial
 									? t("actions.quality")
-									: t("actions.standard");
+									: t(
+											allowanceReason === "TRIAL_AVAILABLE"
+												? "actions.standard"
+												: "actions.continuePhoto",
+										);
 	const stageLabel =
 		stage === "uploading"
 			? t("states.uploading", { percentage: uploadPercentage ?? 0 })
@@ -1816,19 +1847,6 @@ function LandingGeneratorWorkspace({
 
 					{toolComposer?.afterReference}
 					{toolComposer?.summary}
-					{!isEffectEditor && !rasterOnly && (
-						<ImagePurposeShortcuts
-							products={localizedProducts}
-							value={selectedProductKey}
-							skuKey={selectedSkuKey}
-							outputFormat={controlValues.outputFormat}
-							frameCount={controlValues.frameCount}
-							onSelect={changeModel}
-							disabled={isBusy || !capabilityUsable}
-							compactOnNarrow={responsivePurposeShortcuts}
-							pending={availabilityStatus === "checking"}
-						/>
-					)}
 					<div
 						data-test="landing-controls-panel"
 						className="mt-4 gap-2 px-1 flex flex-wrap items-center"
@@ -1990,7 +2008,9 @@ function LandingGeneratorWorkspace({
 								? t(freeAccountSelection ? "freeAccountAccess" : "qualityAccess", {
 										model: selectedProduct.label,
 									})
-								: t("freeQueue")}
+								: allowanceReason === "TRIAL_AVAILABLE"
+									? t("freeQueue")
+									: null}
 					</span>
 				)}
 				{(file || requireReference) && (

@@ -1,3 +1,5 @@
+import { HOMEPAGE_HEADLINE_EXPERIMENT } from "@repo/config/growth-experiments";
+
 /** Remove only the known optional vendor cookies, including parent-domain variants. */
 export function clearVendorAnalyticsCookies(browser: Window) {
 	const names = browser.document.cookie
@@ -9,6 +11,7 @@ export function clearVendorAnalyticsCookies(browser: Window) {
 		);
 	try {
 		browser.localStorage.removeItem("_pv_id");
+		browser.localStorage.removeItem("pvuv.exp." + HOMEPAGE_HEADLINE_EXPERIMENT);
 	} catch {
 		/* Storage may be unavailable. */
 	}

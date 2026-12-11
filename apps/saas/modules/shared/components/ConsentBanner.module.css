@@ -19,6 +19,14 @@
 	box-shadow: 0 10px 36px #0005;
 }
 
+@media (max-width: 639px) {
+	:global(html):has(.viewport) {
+		scroll-padding-block-end: calc(
+			var(--viewport-consent-height, 0px) + max(12px, env(safe-area-inset-bottom))
+		);
+	}
+}
+
 /* Keep both bottom panels independently scrollable when space is tight. */
 :global(body:has([data-viewport-editor-dock])) .viewport {
 	max-block-size: min(

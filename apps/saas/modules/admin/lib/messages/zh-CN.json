@@ -129,7 +129,10 @@
 			"outfit": "可选穿搭人像草稿",
 			"imageSubmitters": "提交图片任务的账号",
 			"imageCreators": "成功出图的账号",
-			"editor-outfit-v1": "文字请求被拒后尝试穿搭人像（v1）"
+			"editor-outfit-v1": "文字请求被拒后尝试穿搭人像（v1）",
+			"newCohortPaid": "注册满 7 天的新客中首次实付人数 / 同期新客数",
+			"homepage-headline-v1": "首页主标题（v1）",
+			"prompt": "用提示词编辑照片"
 		},
 		"checkoutDiagnostics": {
 			"title": "订单支付诊断",

@@ -1186,7 +1186,10 @@
 				"outfit": "Outfit-Porträt anbieten",
 				"imageSubmitters": "Konten mit Bildauftrag",
 				"imageCreators": "Konten mit erfolgreichem Bild",
-				"editor-outfit-v1": "Outfit-Porträt nach abgelehnter Anweisung (v1)"
+				"editor-outfit-v1": "Outfit-Porträt nach abgelehnter Anweisung (v1)",
+				"homepage-headline-v1": "Überschrift der Startseite (v1)",
+				"prompt": "Fotos per Texteingabe bearbeiten",
+				"newCohortPaid": "Erstkäufer / neue Konten mit 7 Tagen Beobachtung"
 			},
 			"checkoutDiagnostics": {
 				"title": "Checkout-Diagnose",
@@ -2669,13 +2672,6 @@
 			"inputUnavailable": "Dein Referenzbild oder deine Eingabe konnte für diese Generierung nicht verwendet werden. Prüfe sie und versuche es erneut.",
 			"deliveryFailed": "Dein Bild wurde erzeugt, konnte aber nicht ausgeliefert werden. Bitte versuche es erneut."
 		},
-		"purposeShortcuts": {
-			"label": "Mit einem Verwendungszweck starten",
-			"everyday": "Bilder für den Alltag",
-			"layouts": "Text und Layouts",
-			"details": "Fotodetails",
-			"selection": "{model} · {credits} Credits"
-		},
 		"durationEstimate": {
 			"processing": "Dein Bild wird verarbeitet.",
 			"range": "Zuletzt abgeschlossene Aufträge: {minimum}–{maximum} Sekunden (P50–P90).",
@@ -2763,7 +2759,12 @@
 			"another": "Diesen Look mit einem anderen Foto ausprobieren",
 			"anotherWatercolor": "Ein anderes Foto in ein Aquarell verwandeln",
 			"portrait": "Ein Magazinporträt ausprobieren",
-			"portraitNewPhoto": "Neues Foto für ein Magazinporträt wählen"
+			"portraitNewPhoto": "Neues Foto für ein Magazinporträt wählen",
+			"newVersion": "Weitere Version erstellen",
+			"printVersion": "4K-Druckversion erstellen",
+			"variationPrompt": "Erstelle eine dezente Variante dieses Bildes. Behalte Motiv und Bildaufbau bei und ändere die Beleuchtung leicht.",
+			"printPrompt": "Erstelle eine detailreiche Druckversion dieses Bildes. Erhalte Motiv, Bildaufbau und Farben.",
+			"versionFailed": "Das Bild konnte nicht zur Bearbeitung geöffnet werden. Versuche es erneut."
 		},
 		"dailyCheckIn": {
 			"title": "Täglicher Check-in",

@@ -1,4 +1,5 @@
 /** Public stable keys only. Costs and provider routes remain in their existing catalogs. */
+export const GUEST_TRIAL_ALLOWANCE_HEADER = "x-ezpic-check-trial";
 export const DEFAULT_IMAGE_MODEL = {
 	productKey: "image-gpt-image-2",
 	skuKey: "gpt-image-2-1k",

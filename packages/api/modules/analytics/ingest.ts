@@ -1,7 +1,11 @@
 import { ORPCError } from "@orpc/server";
 import { auth } from "@repo/auth";
 import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
-import { growthExperimentVariant } from "@repo/config/growth-experiments";
+import { GENERATION_JOURNEY_OBSERVED } from "@repo/config/generation-journey";
+import {
+	growthExperimentVariant,
+	HOMEPAGE_HEADLINE_EXPERIMENT,
+} from "@repo/config/growth-experiments";
 import { PORTRAIT_PACK_OBSERVED } from "@repo/config/portrait-packs";
 import { recordGrowthEvent } from "@repo/database";
 import {
@@ -24,6 +28,8 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "@repo/utils/lib/growth-analytics-cookie";
+import { pvuvVisitorId } from "@repo/utils/lib/pvuv";
+import { reportPvuvEvent } from "@repo/utils/lib/pvuv-server";
 import { z } from "zod";
 
 import { publicProcedure } from "../../orpc/procedures";
@@ -80,6 +86,8 @@ export const ingestGrowthEvent = publicProcedure
 		const session = await auth.api.getSession({ headers: context.headers });
 		const user = session?.user && !isAnonymousUser(session.user) ? session.user : null;
 		const experiment = input.event.properties.experiment;
+		if (experiment?.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && input.path !== "/")
+			return { accepted: false };
 		if (
 			experiment &&
 			experiment.variant !== growthExperimentVariant(experiment.experimentId, sessionHash)
@@ -99,11 +107,12 @@ export const ingestGrowthEvent = publicProcedure
 			return { accepted: false };
 		const agent = context.headers.get("user-agent") ?? "";
 		if (/bot|spider|crawler|headless/i.test(agent)) return { accepted: false };
-		return recordGrowthEvent({
+		const internal = user?.role === "admin" || Boolean(session?.session.impersonatedBy);
+		const receipt = await recordGrowthEvent({
 			id: input.id,
 			sessionHash,
 			userId: user?.id ?? null,
-			internal: user?.role === "admin" || Boolean(session?.session.impersonatedBy),
+			internal,
 			name: input.event.name,
 			path: path ? growthAnalyticsPath(new URL(path, origin)) : null,
 			source: acquisitionSource(firstTouch),
@@ -114,4 +123,47 @@ export const ingestGrowthEvent = publicProcedure
 			errorCategory: input.event.properties.errorCategory ?? null,
 			diagnostics: growthDiagnosticProjection(input.event),
 		});
+		const taskHash = input.event.properties.task_hash;
+		if (!receipt.accepted || internal) return receipt;
+		const identity = { visitorId: pvuvVisitorId(cookie), userId: user?.id, timestamp: Date.now() };
+		const homeWatercolor =
+			path === "/" &&
+			input.event.name === "homepage_idea_selected" &&
+			input.event.properties.homepageIdea === "watercolor" &&
+			input.event.properties.homepagePlacement === "showcase";
+		const example = homeWatercolor
+			? "watercolor"
+			: path === "/image-to-image" && input.event.name === "photo_example_selected"
+				? input.event.properties.photoExample
+				: undefined;
+		if (
+			input.event.name === GENERATION_JOURNEY_OBSERVED &&
+			input.event.properties.journey?.stage === "result_visible" &&
+			taskHash
+		) {
+			// Report a decoded, visible preview without exporting its URL, task ID or draft.
+			await reportPvuvEvent({
+				name: "image_result_visible",
+				...identity,
+				key: `result-visible:${taskHash}`,
+			});
+		} else if (example) {
+			await reportPvuvEvent({
+				...identity,
+				name: "photo_example_selected",
+				key: input.id,
+				props: { example, entry: homeWatercolor ? "homepage" : "image_to_image" },
+			});
+		} else if (
+			input.event.name === "result_version_selected" &&
+			input.event.properties.resultVersion
+		) {
+			await reportPvuvEvent({
+				...identity,
+				name: "result_version_selected",
+				key: input.id,
+				props: { version: input.event.properties.resultVersion },
+			});
+		}
+		return receipt;
 	});

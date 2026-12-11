@@ -250,7 +250,7 @@ async function ImageToImageWorkspace({
 	const registered = Boolean(session && !isAnonymousUser(session.user));
 	return registered ? (
 		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
+			<MainAccountBoundary editor={{ path: "/image-to-image", params: await searchParams }}>
 				<RegisteredEditor searchParams={searchParams} />
 			</MainAccountBoundary>
 		</RegisteredWorkspaceBoundary>
