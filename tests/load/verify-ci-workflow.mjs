@@ -374,7 +374,11 @@ function assertNarrowGitleaksFixtureIgnores(value) {
 		.split("\n")
 		.map((line) => line.trim())
 		.filter((line) => line && !line.startsWith("#"));
-	const expectedCount = 30 + historicalPublicPlacements.size;
+	const reviewedTestFixtures = new Set([
+		"1304da5c4bfe88fac4da603cfe2f0bc9c0467a51:packages/config/provider-diagnostics.test.ts:jwt:48",
+		"da3ca2e3ea7b254b94654ff56550fdd23aa53663:packages/jobs/src/orchestration/image-phase-event.test.ts:generic-api-key:7",
+	]);
+	const expectedCount = 30 + historicalPublicPlacements.size + reviewedTestFixtures.size;
 	if (fingerprints.length !== expectedCount || new Set(fingerprints).size !== expectedCount) {
 		throw new Error(
 			`Gitleaks fixture allowlist must contain exactly ${expectedCount} unique known fingerprints`,
@@ -384,11 +388,9 @@ function assertNarrowGitleaksFixtureIgnores(value) {
 		value,
 		"20eb0eac01807f476072dc1bdb5baf6a707ff60d:tooling/e2e/src/scanless-image-callback.test.ts:generic-api-key:23",
 	);
-	for (const fingerprint of historicalPublicPlacements) {
+	for (const fingerprint of [...historicalPublicPlacements, ...reviewedTestFixtures]) {
 		if (!fingerprints.includes(fingerprint)) {
-			throw new Error(
-				"Gitleaks public placement fingerprints must match the exact reviewed history",
-			);
+			throw new Error("Gitleaks fingerprints must match the exact reviewed history");
 		}
 	}
 	const historicalPlaceholders = new Set([
@@ -399,6 +401,7 @@ function assertNarrowGitleaksFixtureIgnores(value) {
 		if (
 			!historicalPlaceholders.has(fingerprint) &&
 			!historicalPublicPlacements.has(fingerprint) &&
+			!reviewedTestFixtures.has(fingerprint) &&
 			!/^[0-9a-f]{40}:[^:]+\.test\.ts:(?:generic-api-key|stripe-access-token):[0-9]+$/.test(
 				fingerprint,
 			)

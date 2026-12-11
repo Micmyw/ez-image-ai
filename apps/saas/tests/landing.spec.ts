@@ -49,12 +49,16 @@ test("homepage previews open automatically, reopen on demand and return after re
 
 for (const width of [1440, 390, 320]) {
 	test(`homepage quick starts keep photos and apply ideas at ${width}px`, async ({
+		baseURL,
 		page,
 	}, testInfo) => {
 		test.setTimeout(60_000);
 		await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 		await page.setViewportSize({ width, height: 1000 });
-		await page.goto("/");
+		await page
+			.context()
+			.addCookies([{ name: "consent", value: "false", url: new URL("/", baseURL).href }]);
+		await page.goto("/#quick-start");
 		await page.addStyleTag({ content: "nextjs-portal { visibility: hidden; }" });
 		const ideas = page.locator("#quick-start");
 		await ideas.scrollIntoViewIfNeeded();
@@ -95,7 +99,7 @@ for (const width of [1440, 390, 320]) {
 		await ideas.getByRole("link", { name: /create a birthday card/i }).click();
 		await expect(prompt).toHaveValue(/^Create a playful birthday photo card/);
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
-		await expect(page).toHaveURL(/\/$/);
+		await expect(page).toHaveURL((url) => url.pathname === "/" && !url.search);
 		await expect(ideas.locator('[data-quick-start="kung-fu-cat"]')).toHaveCount(0);
 		await expect(
 			page

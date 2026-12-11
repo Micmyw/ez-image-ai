@@ -118,11 +118,12 @@ for (const width of [1440, 390, 320]) {
 			exact: true,
 		});
 		if (await rejectOptionalCookies.isVisible()) await rejectOptionalCookies.click();
-		await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "index, follow");
-		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-			"href",
-			/\/blog\/sheru-bhai-ai-photo$/,
-		);
+		const robots = page.locator('meta[name="robots"]');
+		const canonical = page.locator('link[rel="canonical"]');
+		await expect(robots).toHaveCount(1);
+		await expect(robots).toHaveAttribute("content", "index, follow");
+		await expect(canonical).toHaveCount(1);
+		await expect(canonical).toHaveAttribute("href", /\/blog\/sheru-bhai-ai-photo$/);
 		const coStar = page.getByRole("button", { name: "Photo with Sheru", exact: true });
 		await expect(coStar).toHaveAttribute("aria-pressed", "true");
 		const generator = page.locator('[data-test="landing-generator"]');
