@@ -37,6 +37,7 @@ import {
 } from "@media/lib/public-catalog-query";
 import { useToolComposer } from "@media/lib/tool-composer-context";
 import { useToolPrompt, useToolPromptBinding } from "@media/lib/tool-prompt-context";
+import { imageToolReturnHref } from "@media/lib/tool-return-path";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import {
 	savePaidTemplatePurchase,
@@ -96,6 +97,7 @@ import {
 import {
 	useGenerationMode,
 	useGeneratorSignInDraft,
+	useToolDraftSignIn,
 } from "../../media/lib/generation-mode-context";
 import {
 	fullGuestCapabilityQueryOptions,
@@ -190,8 +192,10 @@ function LandingGeneratorWorkspace({
 			!startEmpty &&
 			!new URLSearchParams(window.location.search).has("authDraft") &&
 			shouldRestoreInlineGuestTrial()
-		)
-			setInlineGuestTrial("resume");
+		) {
+			// Resuming the editor must preserve an existing Generate click.
+			setInlineGuestTrial((current) => current ?? "resume");
+		}
 	}, [startEmpty]);
 	async function saveSignInDraft(destination: URL) {
 		if (!selectedProduct || !selectedSku || (!prompt.trim() && !file)) return;
@@ -228,6 +232,7 @@ function LandingGeneratorWorkspace({
 	const isEffectEditor = Boolean(effectEditor);
 	const effectPreset = effectEditor?.selectedPreset;
 	const toolPrompt = useToolPrompt();
+	const presetOnly = toolPrompt?.presetOnly === true;
 	const paidTemplate =
 		effectEditor?.effect.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
 	const purchaseEffectId = effectEditor?.effect.id ?? toolPrompt?.returnPath;
@@ -311,14 +316,19 @@ function LandingGeneratorWorkspace({
 		if (!initialFile || startEmpty) return;
 		void chooseFileRef.current(initialFile);
 	}, [initialFile, startEmpty]);
-	const [prompt, setPrompt] = useState(
+	const [editablePrompt, setPrompt] = useState(
 		effectPreset?.prompt ?? toolPrompt?.initialPrompt ?? (startEmpty ? "" : examplePrompt),
 	);
-	const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(
+	const prompt = presetOnly ? toolPrompt.initialPrompt : editablePrompt;
+	const [editableRatio, setAspectRatio] = useState<ImageAspectRatio>(
 		effectPreset?.parameters.aspectRatio ??
 			toolPrompt?.initialAspectRatio ??
 			(requestedOutputFormat === "gif" ? "1:1" : "auto"),
 	);
+	const aspectRatio =
+		presetOnly && lockAspectRatio
+			? (toolPrompt.initialAspectRatio ?? editableRatio)
+			: editableRatio;
 	const [controlValues, setControlValues] = useState<ImageSpecControlValues>({
 		outputFormat: effectPreset?.parameters.outputFormat ?? requestedOutputFormat,
 		background: effectPreset?.parameters.background,
@@ -589,7 +599,7 @@ function LandingGeneratorWorkspace({
 	]);
 
 	useEffect(() => {
-		if (isEffectEditor || isToolComposer) return;
+		if (isEffectEditor || isToolComposer || presetOnly) return;
 		const generator = generatorRef.current;
 		if (!generator) return;
 		const page = generator.closest(".studio-home, [data-image-to-image-page]");
@@ -623,7 +633,7 @@ function LandingGeneratorWorkspace({
 		for (const example of examples) observer.observe(example);
 
 		return () => observer.disconnect();
-	}, [isEffectEditor, isToolComposer]);
+	}, [isEffectEditor, isToolComposer, presetOnly]);
 
 	useEffect(() => {
 		if (!isDockExpanded) return;
@@ -645,6 +655,7 @@ function LandingGeneratorWorkspace({
 	}, [isDockExpanded]);
 
 	useEffect(() => {
+		if (presetOnly) return;
 		function selectExamplePrompt(event: Event) {
 			const detail = (event as CustomEvent<LandingPromptSelectedDetail>).detail;
 			if (!detail?.prompt.trim()) return;
@@ -707,7 +718,7 @@ function LandingGeneratorWorkspace({
 			}
 		}
 		return stop;
-	}, [paidTemplate, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
+	}, [paidTemplate, presetOnly, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
 
 	useEffect(
 		() => () => {
@@ -1024,6 +1035,7 @@ function LandingGeneratorWorkspace({
 		prompt,
 		busy: isBusy,
 		applyPrompt: (nextPrompt, options) => {
+			if (presetOnly) return false;
 			if (
 				options?.aspectRatio &&
 				(selectedSku || !lockAspectRatio) &&
@@ -1196,7 +1208,7 @@ function LandingGeneratorWorkspace({
 		try {
 			const returnPath =
 				effectEditor?.getReturnPath("resume") ??
-				`${toolPrompt?.returnPath ?? "/create"}?resume=text`;
+				imageToolReturnHref(toolPrompt, { resume: "text" });
 			let redirectTo: string;
 			if (workspace) redirectTo = await workspace.prepareSignIn(returnPath);
 			else {
@@ -1209,6 +1221,21 @@ function LandingGeneratorWorkspace({
 			setTextDraftError(true);
 		}
 	}
+	useToolDraftSignIn(
+		presetOnly && !inlineGuestTrial && Boolean(file)
+			? () => {
+					if (submissionInFlight.current) return;
+					if (!selectedProduct || !selectedSku) {
+						setTextDraftError(true);
+						return;
+					}
+					submissionInFlight.current = true;
+					void continueWithAccount().finally(() => {
+						submissionInFlight.current = false;
+					});
+				}
+			: null,
+	);
 
 	function changeModel(key: string, skuKey?: string) {
 		const next = localizedProducts.find((product) => product.key === key);
@@ -1328,7 +1355,7 @@ function LandingGeneratorWorkspace({
 				}
 				const redirectTo =
 					effectEditor?.getReturnPath("resume") ??
-					`${toolPrompt?.returnPath ?? "/create"}?resume=text&model=${encodeURIComponent(selectedProduct.key)}`;
+					imageToolReturnHref(toolPrompt, { resume: "text", model: selectedProduct.key });
 				let restoredDestination: string;
 				if (workspace) restoredDestination = await workspace.prepareSignIn(redirectTo);
 				else {
@@ -1424,7 +1451,8 @@ function LandingGeneratorWorkspace({
 				const claimOnSubmit = await prepareInlineGuestTrial(
 					handoff,
 					fetch,
-					effectEditor?.getReturnPath() ?? toolPrompt?.returnPath,
+					effectEditor?.getReturnPath() ??
+						(toolPrompt?.returnPath && imageToolReturnHref(toolPrompt)),
 					Boolean(model && sourceAssetId),
 				);
 				if (claimOnSubmit && model && sourceAssetId)
@@ -1452,7 +1480,8 @@ function LandingGeneratorWorkspace({
 			submitGuestDraftHandoff(
 				paidTemplate ? { ...handoff, accessHint: "paid-account" } : handoff,
 				document,
-				effectEditor?.getReturnPath() ?? toolPrompt?.returnPath,
+				effectEditor?.getReturnPath() ??
+					(toolPrompt?.returnPath && imageToolReturnHref(toolPrompt)),
 			);
 		} catch (error) {
 			submissionInFlight.current = false;
@@ -1539,7 +1568,9 @@ function LandingGeneratorWorkspace({
 	const stageLabel =
 		stage === "uploading"
 			? t("states.uploading", { percentage: uploadPercentage ?? 0 })
-			: t(`states.${stage === "verifying" ? "preparing" : stage}`);
+			: presetOnly && stage === "ready"
+				? null
+				: t(`states.${stage === "verifying" ? "preparing" : stage}`);
 	const statusLabel = screenRatioUnavailable
 		? screenCopy("unsupportedRatio")
 		: submitError === "rateLimit"
@@ -1547,13 +1578,17 @@ function LandingGeneratorWorkspace({
 			: !file && canSubmit
 				? studio("generation.textHint")
 				: disabledReason && disabledReason !== "busy"
-					? t(`guidance.${disabledReason}`)
+					? t(
+							presetOnly && disabledReason === "unavailable"
+								? "states.unavailable"
+								: `guidance.${disabledReason}`,
+						)
 					: stageLabel;
 	const promptContract = selectedContract;
 	const maximumPromptLength = promptContract?.maximumPromptLength ?? 10_000;
 	const showCharacterCount = prompt.length >= maximumPromptLength * 0.9;
 	const unavailableHelp =
-		!toolComposer && !capabilityUsable && stage !== "checking" ? (
+		!toolComposer && !presetOnly && !capabilityUsable && stage !== "checking" ? (
 			<div className="mt-3 gap-x-5 gap-y-2 text-sm text-violet-200 flex flex-wrap">
 				<a
 					href="/blog/ai-image-editing-prompts"
@@ -1730,11 +1765,16 @@ function LandingGeneratorWorkspace({
 				data-composer-kind="image-to-image"
 				className="[&_.composer-category]:min-h-11! mt-6 mx-auto max-w-[76rem]"
 			>
-				{!toolComposer && <ComposerHeader />}
+				{!toolComposer && !presetOnly && <ComposerHeader />}
 				<GuestTrialWorkspace
 					embedded
 					autoSubmit={inlineGuestTrial === "start"}
 					inlineDraft={inlineDraft}
+					preset={
+						presetOnly
+							? { prompt, aspectRatio: lockAspectRatio ? aspectRatio : undefined }
+							: undefined
+					}
 					originalClick={
 						journeyAction.current
 							? {
@@ -1743,7 +1783,10 @@ function LandingGeneratorWorkspace({
 								}
 							: undefined
 					}
-					effectReturnPath={effectEditor?.getReturnPath() ?? toolPrompt?.returnPath}
+					effectReturnPath={
+						effectEditor?.getReturnPath() ??
+						(toolPrompt?.returnPath && imageToolReturnHref(toolPrompt))
+					}
 				/>
 			</div>
 		);
@@ -1759,7 +1802,7 @@ function LandingGeneratorWorkspace({
 				className="mt-6 p-3 sm:p-4 relative isolate mx-auto max-w-[76rem] overflow-hidden rounded-[1.75rem] border border-[#b79cff]/20 bg-[#2b2137] shadow-[0_34px_100px_-48px_rgba(0,0,0,0.95),0_28px_70px_-50px_rgba(169,139,255,0.72),inset_0_1px_0_rgba(255,255,255,0.07)]"
 			>
 				<form className="relative" onSubmit={(event) => void submit(event)}>
-					{!toolComposer && <ComposerHeader />}
+					{!toolComposer && !presetOnly && <ComposerHeader />}
 					{effectSelectionUnavailable && (
 						<output className="mb-3 text-sm text-amber-200 block">
 							{effects("modelUnavailable")}
@@ -1784,14 +1827,14 @@ function LandingGeneratorWorkspace({
 					<div
 						data-test="landing-composer-inputs"
 						className={
-							toolComposer
+							toolComposer || presetOnly
 								? "bg-black/10 p-1.5 rounded-[1.3rem]"
 								: "gap-1.5 sm:gap-2 sm:grid-cols-[7.5rem_minmax(0,1fr)] md:grid-cols-[8.5rem_minmax(0,1fr)] bg-black/10 p-1.5 grid grid-cols-[4.75rem_minmax(0,1fr)] rounded-[1.3rem]"
 						}
 					>
 						{toolPrompt?.allowReference !== false && referencePanel}
 
-						{!toolComposer && (
+						{!toolComposer && !presetOnly && (
 							<>
 								<PromptIdeas
 									disabled={isBusy}
@@ -2021,7 +2064,7 @@ function LandingGeneratorWorkspace({
 				)}
 			</div>
 
-			{!toolComposer && isDockVisible && (
+			{!toolComposer && !presetOnly && isDockVisible && (
 				<aside
 					ref={floatingDockRef}
 					data-viewport-editor-dock=""

@@ -1,0 +1,231 @@
+.page {
+	--banana-text: #f6f1f6;
+	--banana-muted: #c5bdca;
+	--banana-accent: #d4eab4;
+	--banana-rule: #423b46;
+	min-height: 100vh;
+	background: #1a171e;
+	color: var(--banana-text);
+}
+.container {
+	width: min(100% - 2.5rem, 75rem);
+	margin-inline: auto;
+	padding-bottom: 2rem;
+}
+.hero {
+	padding: clamp(1.5rem, 4vw, 3.25rem) 0 1.5rem;
+}
+.hero h1 {
+	max-width: 23ch;
+	margin: 0;
+	font-size: clamp(2rem, 4.4vw, 3.8rem);
+	line-height: 1.04;
+	letter-spacing: -0.045em;
+	font-weight: 650;
+	text-wrap: balance;
+}
+.hero p,
+.section p,
+.sample details p {
+	color: var(--banana-muted);
+	line-height: 1.6;
+}
+.hero p {
+	margin-top: 0.8rem;
+	max-width: 65ch;
+}
+.studio {
+	display: grid;
+	gap: clamp(1rem, 3vw, 2.25rem);
+	align-items: start;
+}
+.editor {
+	min-width: 0;
+	scroll-margin-top: 5rem;
+}
+.editor :global([data-test="landing-generator"]) {
+	margin-top: 0;
+}
+.policy {
+	display: inline-block;
+	margin: 0.5rem;
+	font-size: 0.78rem;
+	color: var(--banana-muted);
+	text-decoration: underline;
+	text-underline-offset: 0.2em;
+}
+.sample {
+	min-width: 0;
+	margin: 0;
+}
+.sample img {
+	width: 100%;
+	height: auto;
+	display: block;
+	border-radius: 1rem;
+}
+.sample figcaption {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3rem 1rem;
+	align-items: baseline;
+	justify-content: space-between;
+	padding-block: 0.7rem;
+	font-size: 0.9rem;
+}
+.sample figcaption span {
+	font-weight: 650;
+}
+.sample figcaption a,
+.section a {
+	color: var(--banana-accent);
+	text-decoration: underline;
+	text-underline-offset: 0.22em;
+}
+.sample summary,
+.question summary {
+	cursor: pointer;
+}
+.sample details {
+	font-size: 0.9rem;
+	color: var(--banana-muted);
+}
+.page :global(.model-prompt-button) {
+	margin-top: 0.8rem;
+	display: inline-flex;
+	gap: 0.65rem;
+	align-items: center;
+	padding: 0.55rem 0.85rem;
+	border-radius: 0.55rem;
+	font-weight: 650;
+	font-size: 0.88rem;
+	background: var(--banana-accent);
+	color: #223011;
+	cursor: pointer;
+}
+.page :global(.model-prompt-button:hover) {
+	background: #e7f6ce;
+}
+.page :is(a, summary, button):focus-visible {
+	outline: 2px solid var(--banana-accent);
+	outline-offset: 3px;
+}
+.section {
+	margin-top: clamp(2rem, 5vw, 4rem);
+	padding-top: 1.4rem;
+	border-top: 1px solid var(--banana-rule);
+}
+.section h2 {
+	font-size: clamp(1.6rem, 2.8vw, 2.15rem);
+	line-height: 1.2;
+	letter-spacing: -0.035em;
+	font-weight: 650;
+	margin-bottom: 1.25rem;
+}
+.features {
+	display: grid;
+	gap: 1.15rem 2.5rem;
+	padding: 0;
+	list-style: none;
+}
+.features h3 {
+	margin: 0 0 0.35rem;
+	font-weight: 650;
+}
+.resolutionNote {
+	margin-bottom: 0.6rem;
+}
+.promptGrid {
+	display: grid;
+	gap: 1rem;
+}
+.promptGrid article {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	padding: 1.25rem;
+	border: 1px solid var(--banana-rule);
+	border-radius: 0.85rem;
+}
+.promptGrid h3,
+.question summary {
+	font-weight: 600;
+}
+.promptGrid p {
+	flex: 1;
+	margin-top: 0.5rem;
+}
+.rates {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 1px;
+	background: var(--banana-rule);
+	border: 1px solid var(--banana-rule);
+	border-radius: 0.85rem;
+	overflow: hidden;
+	margin: 0 0 1rem;
+}
+.rates div {
+	padding: 1rem;
+	background: #211d25;
+}
+.rates dt {
+	font-size: 0.85rem;
+	color: var(--banana-muted);
+}
+.rates dd {
+	font-size: 1.25rem;
+	font-weight: 650;
+	color: var(--banana-accent);
+	margin: 0.2rem 0 0;
+}
+.question {
+	border-bottom: 1px solid var(--banana-rule);
+	padding-block: 0.85rem;
+}
+.question p {
+	margin-top: 0.65rem;
+	max-width: 70ch;
+}
+.section:last-of-type {
+	margin-bottom: 3rem;
+}
+@media (min-width: 58rem) {
+	.features {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.studio {
+		grid-template-columns: minmax(0, 2.4fr) minmax(14rem, 1fr);
+	}
+	.promptGrid {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+	.rates {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+@media (max-width: 57.99rem) {
+	.sample {
+		width: min(100%, 28rem);
+		margin-inline: auto;
+	}
+}
+@media (max-width: 26rem) {
+	.page
+		:global(#image-editor :is(.studio-composer-controls, [data-test="landing-controls-panel"])) {
+		display: flex;
+		flex-wrap: wrap;
+	}
+	.page :global(#image-editor .image-edit-control-field) {
+		flex: 1 1 max-content;
+	}
+	.page :global(#image-editor .image-edit-control-field > button) {
+		width: 100%;
+		min-height: 44px;
+		padding-inline: 0.45rem;
+		gap: 0.25rem;
+	}
+	.page :global(#image-editor :is(.studio-submit, [data-test="landing-generate"])) {
+		flex: 1 0 100%;
+	}
+}

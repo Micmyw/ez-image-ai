@@ -47,6 +47,7 @@ vi.mock("@repo/ui/components/button", () => ({ Button: vi.fn(() => null) }));
 vi.mock("@repo/ui/components/textarea", () => ({ Textarea: vi.fn(() => null) }));
 vi.mock("../../lib/generation-mode-context", () => ({
 	useGenerationMode: () => ({ mode: "image" }),
+	useToolDraftSignIn: vi.fn(),
 }));
 vi.mock("../../hooks/use-guest-trial", () => ({
 	useGuestTrial: () => ({

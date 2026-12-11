@@ -1,35 +1,72 @@
 "use client";
 
+import { requestToolDraftSignIn } from "@media/lib/generation-mode-context";
+import { imageToolReturnHref } from "@media/lib/tool-return-path";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, type ReactNode } from "react";
+import { Suspense, type MouseEvent, type MouseEventHandler, type ReactNode } from "react";
 
+import { FIGURINE_PATH, isFigurinePreset } from "../../../figurine/lib/presets";
 import { isVideoEffectPath } from "../../../video-effects/lib/paths";
 import { videoEffectSignInHref } from "../../../video-effects/lib/sign-in";
 
 type Props = { children: ReactNode; className?: string };
 
+function studioSignInHref(
+	pathname: string,
+	search: Pick<URLSearchParams, "getAll"> = new URLSearchParams(),
+) {
+	if (pathname !== FIGURINE_PATH) return videoEffectSignInHref(pathname, search);
+	const languages = search.getAll("lang");
+	const looks = search.getAll("look");
+	const returnPath = imageToolReturnHref({
+		returnPath: FIGURINE_PATH,
+		returnLocale: languages.length === 1 ? languages[0] : undefined,
+		returnLook: looks.length === 1 && isFigurinePreset(looks[0]) ? looks[0] : undefined,
+	});
+	return `/login?redirectTo=${encodeURIComponent(returnPath)}`;
+}
+
 export function StudioSignInLink({ children, className }: Props) {
 	const pathname = usePathname();
+	const onClick = pathname === FIGURINE_PATH ? saveFigurineDraft : undefined;
 	const fallback = (
-		<a className={className} href={videoEffectSignInHref(pathname)}>
+		<a className={className} href={studioSignInHref(pathname)} onClick={onClick}>
 			{children}
 		</a>
 	);
-	if (!isVideoEffectPath(pathname)) return fallback;
+	if (pathname !== FIGURINE_PATH && !isVideoEffectPath(pathname)) return fallback;
 	return (
 		<Suspense fallback={fallback}>
-			<EffectSignInLink className={className} pathname={pathname}>
+			<ReturnSignInLink className={className} pathname={pathname} onClick={onClick}>
 				{children}
-			</EffectSignInLink>
+			</ReturnSignInLink>
 		</Suspense>
 	);
 }
 
-function EffectSignInLink({ pathname, children, className }: Props & { pathname: string }) {
+function saveFigurineDraft(event: MouseEvent<HTMLAnchorElement>) {
+	if (
+		event.defaultPrevented ||
+		event.button !== 0 ||
+		event.altKey ||
+		event.ctrlKey ||
+		event.metaKey ||
+		event.shiftKey
+	)
+		return;
+	if (requestToolDraftSignIn()) event.preventDefault();
+}
+
+function ReturnSignInLink({
+	pathname,
+	children,
+	className,
+	onClick,
+}: Props & { pathname: string; onClick?: MouseEventHandler<HTMLAnchorElement> }) {
 	const search = useSearchParams();
 	// A document navigation reloads the root locale provider on account routes.
 	return (
-		<a className={className} href={videoEffectSignInHref(pathname, search)}>
+		<a className={className} href={studioSignInHref(pathname, search)} onClick={onClick}>
 			{children}
 		</a>
 	);

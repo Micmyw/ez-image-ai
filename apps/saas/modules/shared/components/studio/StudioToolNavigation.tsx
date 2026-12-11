@@ -21,6 +21,7 @@ import { type MouseEvent, useState } from "react";
 
 import {
 	PUBLIC_NAVIGATION_GROUPS,
+	localizedPublicHref,
 	type PublicNavigationGroup,
 	type PublicNavigationLink,
 } from "./public-navigation";
@@ -46,7 +47,9 @@ export function StudioToolNavigation({
 	const t = useTranslations();
 	const vertical = sidebar || drawer;
 	const pathname = usePathname();
-	const videoMode = useSearchParams().get("mode") === "video";
+	const search = useSearchParams();
+	const videoMode = search.get("mode") === "video";
+	const lang = search.get("lang");
 	const selected = useRequestedImageModel();
 	const [menu, setMenu] = useState<PublicNavigationGroup["id"] | null>(null);
 	const [prefetchModelHref, setPrefetchModelHref] = useState<string | null>(null);
@@ -64,7 +67,7 @@ export function StudioToolNavigation({
 		productKey: string,
 	) => {
 		if (
-			pathname === href &&
+			pathname === href.split("?")[0] &&
 			!event.defaultPrevented &&
 			event.button === 0 &&
 			!event.metaKey &&
@@ -79,6 +82,11 @@ export function StudioToolNavigation({
 		navigate();
 	};
 	const navigationLink = (link: PublicNavigationLink) => {
+		if (
+			"catalogProductKey" in link &&
+			products.some((product) => product.key === link.catalogProductKey)
+		)
+			return null;
 		const Icon = navigationIcons[link.icon];
 		const active =
 			link.href === "/create?mode=video"
@@ -89,7 +97,7 @@ export function StudioToolNavigation({
 		return (
 			<Link
 				key={link.href}
-				href={link.href}
+				href={"localized" in link ? localizedPublicHref(link.href, lang) : link.href}
 				prefetch={false}
 				onClick={(event) =>
 					link.href === "/create"
@@ -108,12 +116,12 @@ export function StudioToolNavigation({
 		);
 	};
 	const modelLinks = products.map((product) => {
-		const href = imageModelHref(product.key);
+		const href = localizedPublicHref(imageModelHref(product.key), lang);
 		return (
 			<Link
 				key={product.key}
 				href={href}
-				prefetch={prefetchModelHref === href && pathname !== href ? null : false}
+				prefetch={prefetchModelHref === href && pathname !== href.split("?")[0] ? null : false}
 				onMouseEnter={() => setPrefetchModelHref(href)}
 				onFocus={() => setPrefetchModelHref(href)}
 				onClick={(event) => navigateToWorkspace(event, href, product.key)}

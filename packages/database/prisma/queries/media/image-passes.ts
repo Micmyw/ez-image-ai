@@ -1,6 +1,7 @@
 import { IMAGE_SKU_KEYS_BY_PRODUCT, resolvePlanEntitlement } from "@repo/config";
 import {
 	IMAGE_PASS_PUBLIC_OFFER,
+	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 	imagePassCoversSelection,
 	imagePassEffectiveSkuKeys,
@@ -50,6 +51,14 @@ export async function getGenerationFundingReservation(
 	>`SELECT r."id",1::bigint AS "amount",r."status",'IMAGE_PASS'::text AS "fundingSource" FROM "image_pass_reservation" r JOIN "generation_job" job ON job."id"=r."jobId" WHERE r."jobId"=${jobId} AND job."fundingSource"='IMAGE_PASS' AND job."creditsReserved"=0 AND job."ownerId"=r."ownerId"`;
 	return pass ?? null;
 }
+function usesLegacySheruAccess(skuKey: unknown, policy: unknown): boolean {
+	return (
+		skuKey === "nano-banana-2-1k" &&
+		(policy === undefined ||
+			record(policy)?.version === IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY.version)
+	);
+}
+
 export async function assertImagePassAvailable(
 	input: {
 		ownerId: string;
@@ -66,9 +75,7 @@ export async function assertImagePassAvailable(
 	assertImagePassSelection({ ...input, requestedOutputCount: input.requestedOutputCount ?? 1 });
 	assertImagePassBenefitSelection(input);
 	// Keep historical quote compatibility; all new quotes use the same model-access policy.
-	const legacySheruAccess =
-		record(input.imagePassBenefitPolicy)?.version !==
-			IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY.version && input.skuKey === "nano-banana-2-1k";
+	const legacySheruAccess = usesLegacySheruAccess(input.skuKey, input.imagePassBenefitPolicy);
 	const requireModelAccess = input.requireModelAccess && !legacySheruAccess;
 	const expanded = isExpandedImagePassSelection(input.skuKey, input.imagePassBenefitPolicy);
 	const [unit] = await tx.$queryRaw<
@@ -143,10 +150,7 @@ export async function reserveImagePassForJobInTransaction(
 	);
 	const entitlement = resolvePlanEntitlement(subscription?.plan.metadata, subscription?.plan.name);
 	const requireModelAccess =
-		!(
-			record(snapshot?.imagePassBenefitPolicy)?.version !==
-				IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY.version && snapshot?.skuKey === "nano-banana-2-1k"
-		) &&
+		!usesLegacySheruAccess(snapshot?.skuKey, snapshot?.imagePassBenefitPolicy) &&
 		(!entitlement.allowedProducts.some((key) => key === job.productKey) ||
 			(snapshot?.requiresPaidImageAccess === true && !subscription));
 	const [unit] = await tx.$queryRaw<

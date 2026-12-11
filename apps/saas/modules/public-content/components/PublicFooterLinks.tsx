@@ -1,7 +1,10 @@
 import "server-only";
 import { config } from "@config";
 import { FeedbackButton } from "@shared/components/FeedbackButton";
-import { PUBLIC_FOOTER_GROUPS } from "@shared/components/studio/public-navigation";
+import {
+	localizedPublicHref,
+	PUBLIC_FOOTER_GROUPS,
+} from "@shared/components/studio/public-navigation";
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 
@@ -18,7 +21,8 @@ const legalLinks = [
 
 export function PublicFooterLinks({ className }: { className?: string }) {
 	const t = useTranslations();
-	const featuredPhotoIdeas = getFeaturedPhotoIdeas(useLocale(), 2);
+	const locale = useLocale();
+	const featuredPhotoIdeas = getFeaturedPhotoIdeas(locale, 2);
 
 	return (
 		<div className={`public-footer-navigation ${className ?? ""}`} data-footer-navigation>
@@ -27,10 +31,17 @@ export function PublicFooterLinks({ className }: { className?: string }) {
 					<nav key={group.id} aria-label={t(group.labelKey)} data-footer-group={group.id}>
 						<h2>{t(group.labelKey)}</h2>
 						<ul>
-							{group.links.map(({ href, labelKey }) => (
-								<li key={href}>
-									<Link href={href} prefetch={false}>
-										{t(labelKey)}
+							{group.links.map((link) => (
+								<li key={link.href}>
+									<Link
+										href={
+											group.id === "models" || "localized" in link
+												? localizedPublicHref(link.href, locale)
+												: link.href
+										}
+										prefetch={false}
+									>
+										{t(link.labelKey)}
 									</Link>
 								</li>
 							))}

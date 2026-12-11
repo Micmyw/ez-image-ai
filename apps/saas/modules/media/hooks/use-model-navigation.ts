@@ -10,6 +10,7 @@ const imageToolModels: Record<string, EditorProductKey | undefined> = {
 	"/gta-loading-screen-generator": "image-gpt-image-2-6-sunburst",
 	"/minimax-h3-image": "image-minimax-h3",
 	"/seedream-5-5": "image-seedream-5-5",
+	"/nano-banana-3": "image-nano-banana-3",
 	"/gpt-image-2-6-flare": "image-gpt-image-2-6-flare",
 	"/gpt-image-2-6-sunburst": "image-gpt-image-2-6-sunburst",
 	"/gpt-image-2-6": "image-gpt-image-2-6-flare",
@@ -20,6 +21,7 @@ const imageToolModels: Record<string, EditorProductKey | undefined> = {
 export function imageModelHref(productKey: string) {
 	if (productKey === "image-minimax-h3") return "/minimax-h3-image";
 	if (productKey === "image-seedream-5-5") return "/seedream-5-5";
+	if (productKey === "image-nano-banana-3") return "/nano-banana-3";
 	if (productKey === "image-gpt-image-2-6-flare" || productKey === "image-gpt-image-2-6-sunburst")
 		return `/${productKey.slice("image-".length)}`;
 	return `/models/${encodeURIComponent(productKey.replace(/^image-/, ""))}`;

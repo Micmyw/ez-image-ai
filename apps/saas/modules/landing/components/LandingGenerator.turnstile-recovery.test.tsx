@@ -25,6 +25,7 @@ const harness = vi.hoisted(() => {
 		turnstile: vi.fn(() => null),
 		modelSelector: vi.fn(() => null),
 		toolBinding: vi.fn(),
+		toolSignIn: vi.fn(),
 		toolComposer: null as null | {
 			beforeReference: ReactNode;
 			afterReference: ReactNode;
@@ -41,7 +42,11 @@ const harness = vi.hoisted(() => {
 			suspendReference?: boolean;
 			allowReference?: boolean;
 			lockAspectRatio?: boolean;
-			returnPath?: "/gta-6-wallpaper";
+			initialAspectRatio?: "1:1";
+			presetOnly?: boolean;
+			initialPrompt?: string;
+			returnLook?: "camera" | "guitar";
+			returnPath?: "/gta-6-wallpaper" | "/photo-to-figurine";
 			generationAccess?: "paid";
 		},
 	};
@@ -143,6 +148,7 @@ vi.mock("../../effects/lib/editor-context", () => ({
 vi.mock("../../media/lib/generation-mode-context", () => ({
 	useGenerationMode: () => null,
 	useGeneratorSignInDraft: vi.fn(),
+	useToolDraftSignIn: harness.toolSignIn,
 }));
 vi.mock("../lib/use-showcase-prompt", () => ({
 	useShowcasePrompt: () => "Preserve this guest edit",
@@ -278,6 +284,139 @@ describe("LandingGenerator verification feedback", () => {
 		const tree = renderWorkspace(false);
 		expect(findElement(tree, Textarea)).toBeUndefined();
 		expect(harness.toolBinding.mock.calls.at(-1)![0].prompt).toBe("Preserve this guest edit");
+	});
+	it("submits only the selected figurine preset with the restored personal file and square canvas", async () => {
+		const capability = await harness.getCapability();
+		harness.getCapability.mockResolvedValue({
+			...capability,
+			products: [
+				{
+					...product,
+					aspectRatios: ["auto", "1:1"],
+					skuMatrix: {
+						...product.skuMatrix,
+						cells: [{ ...product.skuMatrix.cells[0], aspectRatios: ["auto", "1:1"] }],
+					},
+				},
+			],
+		});
+		harness.toolPrompt = {
+			presetOnly: true,
+			initialPrompt: "Camera figurine preset",
+			returnLook: "camera",
+			returnPath: "/photo-to-figurine",
+			requireReference: true,
+			initialAspectRatio: "1:1",
+			lockAspectRatio: true,
+		};
+		vi.stubGlobal("window", {
+			location: {
+				href: "https://app.ezpic.test/photo-to-figurine?look=camera&authDraft=10000000-0000-4000-8000-000000000001",
+			},
+			sessionStorage: { getItem: () => null },
+		});
+		harness.readAuthDraft.mockResolvedValue({
+			file: source,
+			values: {
+				productKey: product.key,
+				skuKey: "nano-banana-2-lite-1k",
+				sourceAssetId: "",
+				prompt: "An unrelated saved instruction",
+				aspectRatio: "auto",
+			},
+		});
+		const empty = renderWorkspace(false);
+		callback<(event: { preventDefault(): void }) => void>(
+			empty,
+			"form",
+			"onSubmit",
+		)({ preventDefault() {} });
+		expect(harness.upload).not.toHaveBeenCalled();
+		harness.capabilityEffect?.();
+		harness.authRestoreEffect?.();
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "section")?.props["data-source-selected"]).toBe(
+				true,
+			),
+		);
+		harness.toolPrompt = {
+			...harness.toolPrompt,
+			initialPrompt: "Guitar figurine preset",
+			returnLook: "guitar",
+		};
+		const changed = renderWorkspace(false);
+		expect(findElement(changed, Textarea)).toBeUndefined();
+		expect(
+			harness.toolBinding.mock.calls
+				.at(-1)![0]
+				.applyPrompt("An arbitrary edit", { clearReference: true }),
+		).toBe(false);
+		callback<(token: string) => void>(changed, Turnstile, "onToken")("photo-proof");
+		harness.upload.mockResolvedValueOnce({
+			accessHint: "guest-trial",
+			productKey: product.key,
+			skuKey: "nano-banana-2-lite-1k",
+			claimToken: "c".repeat(43),
+		});
+		callback<(event: { preventDefault(): void }) => void>(
+			renderWorkspace(false),
+			"form",
+			"onSubmit",
+		)({ preventDefault() {} });
+		await vi.waitFor(() =>
+			expect(harness.upload).toHaveBeenCalledWith(
+				expect.objectContaining({
+					file: source,
+					prompt: "Guitar figurine preset",
+					aspectRatio: "1:1",
+					productKey: product.key,
+					skuKey: "nano-banana-2-lite-1k",
+				}),
+			),
+		);
+		await vi.waitFor(() =>
+			expect(harness.prepareInline).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.anything(),
+				"/photo-to-figurine?look=guitar",
+				true,
+			),
+		);
+	});
+	it("saves the current photo and look before the visitor follows the header sign-in link", async () => {
+		harness.toolPrompt = {
+			presetOnly: true,
+			initialPrompt: "Guitar figurine",
+			requireReference: true,
+			returnLook: "guitar",
+			returnPath: "/photo-to-figurine",
+		};
+		const assign = vi.fn();
+		vi.stubGlobal("window", {
+			location: {
+				assign,
+				origin: "https://app.ezpic.test",
+				href: "https://app.ezpic.test/photo-to-figurine?look=guitar",
+				pathname: "/photo-to-figurine",
+				search: "?look=guitar",
+			},
+			history: { state: null, replaceState: vi.fn() },
+		});
+		await readyWorkspace();
+		harness.toolSignIn.mock.calls.at(-1)![0]();
+		await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+		expect(harness.saveAuthDraft).toHaveBeenCalledWith(
+			expect.objectContaining({
+				file: source,
+				values: expect.objectContaining({ prompt: "Guitar figurine" }),
+			}),
+		);
+		const login = new URL(assign.mock.calls[0]![0], "https://app.ezpic.test");
+		const afterLogin = new URL(login.searchParams.get("redirectTo")!, login.origin);
+		expect(afterLogin.pathname).toBe("/photo-to-figurine");
+		expect(afterLogin.searchParams.get("look")).toBe("guitar");
+		expect(afterLogin.searchParams.get("authDraft")).toBeTruthy();
+		expect(harness.upload).not.toHaveBeenCalled();
 	});
 	it("keeps GTA preset edits local while a slow catalog is unresolved", async () => {
 		let resolveCatalog!: (catalog: unknown) => void;

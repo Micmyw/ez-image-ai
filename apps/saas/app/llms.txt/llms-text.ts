@@ -23,6 +23,7 @@ const PUBLIC_PAGES = [
 	["/create", "Signed-in image editor."],
 	["/image-to-image", "Edit an image from a reference and a prompt."],
 	["/photo-to-coloring-page", "Turn a photo into a coloring page."],
+	["/photo-to-figurine", "Use a reference photo to make a digital collectible figurine image."],
 	["/examples", "Example prompts and results."],
 	["/effects", "Photo effect starting points."],
 	["/blog", "Published articles."],
@@ -151,6 +152,8 @@ function pageLabel(path: string): string {
 			return "Image to image";
 		case "/photo-to-coloring-page":
 			return "Photo to coloring page";
+		case "/photo-to-figurine":
+			return "Photo to figurine";
 		case "/examples":
 			return "Examples";
 		case "/effects":

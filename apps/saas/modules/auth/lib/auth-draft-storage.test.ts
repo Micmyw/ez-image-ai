@@ -80,6 +80,36 @@ function fixture() {
 }
 
 describe("local authentication draft capsules", () => {
+	it("restores the private file on the selected figurine look and strips unrelated query text", async () => {
+		const f = fixture();
+		const path = "/photo-to-figurine?lang=de&look=postcard&resume=text";
+		const saved = await f.store.save({
+			...input,
+			returnPath: path,
+			originPath: "/photo-to-figurine?look=postcard&lang=de&prompt=private",
+		});
+		expect(saved?.returnPath).toBe(path + "&authDraft=" + id);
+		expect(
+			await f.store.restore({ id, ownerId: "owner", returnPath: saved!.returnPath }),
+		).toMatchObject({
+			file: input.file,
+			returnPath: path,
+			originPath: "/photo-to-figurine?lang=de&look=postcard",
+		});
+		expect(await f.store.restore({ id, ownerId: "other", returnPath: path })).toBeNull();
+		expect(
+			await f.store.restore({
+				id,
+				ownerId: "owner",
+				returnPath: "/photo-to-figurine?lang=fr&look=camera",
+			}),
+		).toMatchObject({ file: input.file });
+		expect(
+			safeAuthDraftReturnPath(
+				"/photo-to-figurine?look=camera&look=postcard&lang=invalid&prompt=private",
+			),
+		).toBe("/photo-to-figurine");
+	});
 	it("preserves original bytes and all public parameters while session storage holds only a pointer", async () => {
 		const f = fixture();
 		const saved = await f.store.save(input);

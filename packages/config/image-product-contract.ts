@@ -6,6 +6,7 @@ import {
 	IMAGE_ASPECT_RATIOS,
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
+	IMAGE_SKU_KEYS_BY_PRODUCT,
 	imageSkuKeySchema,
 	type ImageAspectRatio,
 	type ImageBackground,
@@ -151,6 +152,35 @@ export const IMAGE_PRODUCT_SELECTION_CONTRACTS: Readonly<
 	},
 	"image-gpt-image-2-6-flare": gptImage26Selection("flare"),
 	"image-gpt-image-2-6-sunburst": gptImage26Selection("sunburst"),
+	"image-nano-banana-3": {
+		maximumPromptLength: 10_000,
+		defaultSkuKey: "nano-banana-3-1k",
+		defaultAspectRatio: "auto",
+		cells: IMAGE_SKU_KEYS_BY_PRODUCT["image-nano-banana-3"].map((skuKey) => ({
+			skuKey,
+			aspectRatios: [
+				"auto",
+				"1:1",
+				"2:3",
+				"3:2",
+				"1:4",
+				"4:1",
+				"3:4",
+				"4:3",
+				"4:5",
+				"5:4",
+				"1:8",
+				"8:1",
+				"9:16",
+				"16:9",
+				"21:9",
+			],
+			controls: [
+				{ key: "outputFormat", defaultValue: "jpeg", options: ["jpeg", "png"] },
+				{ key: "background", defaultValue: "auto", options: ["auto", "transparent", "opaque"] },
+			],
+		})),
+	},
 	"image-nano-banana-2-lite": {
 		maximumPromptLength: 10_000,
 		defaultSkuKey: "nano-banana-2-lite-1k",
@@ -528,6 +558,12 @@ export function parseImageSelection(
 		selection.background = background.data;
 	}
 	if (
+		productKey === "image-nano-banana-3" &&
+		selection.background === "transparent" &&
+		(selection.outputFormat ?? "jpeg") !== "png"
+	)
+		return null;
+	if (
 		productKey === "image-seedream-5-5" &&
 		selection.background === "transparent" &&
 		(selection.outputFormat ?? "png") !== "png"
@@ -546,6 +582,18 @@ export function parseImageSelection(
 		} else if (input.frameCount !== undefined || input.frameDurationMs !== undefined) return null;
 	} else if (input.frameCount !== undefined || input.frameDurationMs !== undefined) return null;
 	return selection;
+}
+
+/** A fixed Nano Banana 3 background requires a PNG or JPEG reference. */
+export function acceptsNanoBanana3Reference(
+	mimeType: string | undefined,
+	background?: ImageBackground,
+): boolean {
+	return (
+		mimeType === "image/png" ||
+		mimeType === "image/jpeg" ||
+		(mimeType === "image/webp" && (background ?? "auto") === "auto")
+	);
 }
 
 export function isValidImageSelection(productKey: string, value: unknown): boolean {

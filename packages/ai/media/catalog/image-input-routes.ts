@@ -11,6 +11,7 @@ const TEXT_IMAGE_MODELS: Readonly<Record<string, string>> = {
 	"nano-banana-2-lite": "nano-banana-2-lite",
 	"google/nano-banana-edit": "google/nano-banana",
 	"nano-banana-2": "nano-banana-2",
+	"nano-banana-3": "nano-banana-3",
 	"nano-banana-pro": "nano-banana-pro",
 	"gpt-image/1.5-image-to-image": "gpt-image/1.5-text-to-image",
 	"gpt-image-2-image-to-image": "gpt-image-2-text-to-image",

@@ -1,11 +1,42 @@
-export const GTA_IMAGE_TOOL_PATHS = ["/gta-6-wallpaper", "/gta-loading-screen-generator"] as const;
+import { FIGURINE_PATH, isFigurinePreset, type FigurinePreset } from "../../figurine/lib/presets";
+import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
 
-export const PUBLIC_IMAGE_TOOL_PATHS = ["/christmas-wallpaper", ...GTA_IMAGE_TOOL_PATHS] as const;
+export const GTA_IMAGE_TOOL_PATHS = ["/gta-6-wallpaper", "/gta-loading-screen-generator"] as const;
+export const SCOPED_IMAGE_TOOL_PATHS = [...GTA_IMAGE_TOOL_PATHS, FIGURINE_PATH] as const;
+
+export const PUBLIC_IMAGE_TOOL_PATHS = [
+	"/christmas-wallpaper",
+	"/nano-banana-3",
+	...SCOPED_IMAGE_TOOL_PATHS,
+] as const;
 
 export type PublicImageToolPath = (typeof PUBLIC_IMAGE_TOOL_PATHS)[number];
 
-export function isGtaToolPath(value: string | null | undefined): value is PublicImageToolPath {
-	return value === "/gta-6-wallpaper" || value === "/gta-loading-screen-generator";
+export function imageToolReturnHref(
+	tool: {
+		returnPath?: PublicImageToolPath;
+		returnLocale?: string;
+		returnLook?: FigurinePreset;
+	} | null,
+	query: Record<string, string> = {},
+) {
+	const path = tool?.returnPath ?? "/create";
+	const search = new URLSearchParams();
+	if (
+		tool?.returnLocale &&
+		tool.returnLocale !== "en" &&
+		PUBLIC_PAGE_LANGUAGES[path]?.includes(tool.returnLocale)
+	)
+		search.set("lang", tool.returnLocale);
+	if (path === FIGURINE_PATH && isFigurinePreset(tool?.returnLook))
+		search.set("look", tool.returnLook);
+	for (const [key, value] of Object.entries(query)) search.set(key, value);
+	return search.size ? `${path}?${search}` : path;
+}
+
+export function scopedImageToolPath(value: string) {
+	const pathname = value.split("?", 1)[0];
+	return SCOPED_IMAGE_TOOL_PATHS.find((path) => path === pathname);
 }
 
 /** Only registered tool routes and bounded recovery flags may leave the editor. */
@@ -23,11 +54,22 @@ export function sanitizeToolReturnPath(value: unknown): string | null {
 		!PUBLIC_IMAGE_TOOL_PATHS.includes(url.pathname as PublicImageToolPath)
 	)
 		return null;
-	if ([...url.searchParams.keys()].some((key) => !["upgrade", "resume"].includes(key))) return null;
-	if (["upgrade", "resume"].some((key) => url.searchParams.getAll(key).length > 1)) return null;
+	const figurine = url.pathname === FIGURINE_PATH;
+	if (
+		[...url.searchParams.keys()].some(
+			(key) =>
+				(!["upgrade", "resume", "lang"].includes(key) && !(figurine && key === "look")) ||
+				url.searchParams.getAll(key).length !== 1,
+		)
+	)
+		return null;
+	if (url.searchParams.has("look") && !isFigurinePreset(url.searchParams.get("look"))) return null;
+	const lang = url.searchParams.get("lang");
+	if (lang !== null && !PUBLIC_PAGE_LANGUAGES[url.pathname]?.includes(lang)) return null;
 	if (url.searchParams.has("upgrade") && url.searchParams.get("upgrade") !== "complete")
 		return null;
-	if (url.searchParams.has("resume") && url.searchParams.get("resume") !== "text") return null;
+	const resume = url.searchParams.get("resume");
+	if (resume !== null && resume !== "text" && !(figurine && resume === "workspace")) return null;
 	if (url.searchParams.has("upgrade") && url.searchParams.has("resume")) return null;
 	return url.pathname + url.search;
 }

@@ -298,6 +298,28 @@ describe("GuestTrialWorkspace", () => {
 		expect(visibleText).toContain("16 / 10000");
 		expect(markup).not.toContain("private-source-id");
 	});
+	it("offers verification and submission after a preset retry without a free-text field", () => {
+		mocks.useGuestTrial.mockReturnValue({
+			view: { state: "preparingSession" },
+			draft: { sourceAssetId: "owned-photo", productKey: "image-gpt-image-2" },
+			prompt: "Preset instruction",
+			setModel: vi.fn(),
+			canSubmit: true,
+			submitErrorNonce: 1,
+			errorKey: "submit",
+			actions: { submit: vi.fn(), beginLink: vi.fn() },
+		});
+		const markup = renderToStaticMarkup(
+			<GuestTrialWorkspace
+				embedded
+				autoSubmit
+				preset={{ prompt: "Preset instruction", aspectRatio: "1:1" }}
+			/>,
+		);
+		expect(markup).toContain('type="submit"');
+		expect(markup).toContain("Private source ready");
+		expect(markup).not.toMatch(/<textarea|guest-edit-prompt|Preset instruction/);
+	});
 
 	it("shows the private watermarked result, exact expiry, download, and fenced account actions", () => {
 		mocks.useGuestTrial.mockReturnValue({

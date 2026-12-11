@@ -98,12 +98,14 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 		pathname === "/blog/1980s-ai-photo" ||
 		pathname.startsWith("/effects-preview/") ||
 		pathname === "/photo-to-coloring-page" ||
+		pathname === "/photo-to-figurine" ||
 		pathname === "/christmas-wallpaper" ||
 		pathname === "/gpt-image-2-6" ||
 		pathname === "/gpt-image-2-6-flare" ||
 		pathname === "/gpt-image-2-6-sunburst" ||
 		pathname === "/minimax-h3-image" ||
 		pathname === "/seedream-5-5" ||
+		pathname === "/nano-banana-3" ||
 		pathname === "/ai-svg-generator" ||
 		pathname === "/ai-gif-generator" ||
 		pathname.startsWith("/models/");

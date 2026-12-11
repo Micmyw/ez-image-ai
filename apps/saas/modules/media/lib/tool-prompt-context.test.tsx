@@ -41,8 +41,8 @@ type Tool = {
 	report: (prompt: string, busy: boolean) => void;
 };
 
-function value(): Tool {
-	const element = ToolPromptProvider({ initialPrompt: "Photo preset", children: null });
+function value(initialPrompt = "Photo preset", presetOnly = false): Tool {
+	const element = ToolPromptProvider({ initialPrompt, presetOnly, children: null });
 	return (element.props as { value: Tool }).value;
 }
 
@@ -55,6 +55,18 @@ describe("tool prompt draft synchronization", () => {
 		const tool = value();
 		tool.bind({ current: { prompt: "Restored scene preset", busy: true, applyPrompt: vi.fn() } });
 		expect(value()).toMatchObject({ prompt: "Restored scene preset", busy: true, ready: true });
+	});
+	it("keeps the selected preset authoritative over restored text and imperative changes", () => {
+		const tool = value("Camera figurine", true);
+		const applyPrompt = vi.fn();
+		tool.bind({ current: { prompt: "Previous free text", busy: false, applyPrompt } });
+		tool.report("Previous free text", false);
+		expect(tool.apply("A different instruction", { clearReference: true })).toBe(false);
+		expect(applyPrompt).not.toHaveBeenCalled();
+		expect(value("Guitar figurine", true)).toMatchObject({
+			prompt: "Guitar figurine",
+			ready: true,
+		});
 	});
 	it.each([true, undefined])(
 		"reports a successful apply immediately before child effects (%s)",

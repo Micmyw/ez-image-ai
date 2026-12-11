@@ -1,5 +1,6 @@
 import {
 	IMAGE_PRODUCT_SELECTION_CONTRACTS,
+	acceptsNanoBanana3Reference,
 	isKieRejectionWithoutOutput,
 	kieZeroCostRejectionEvidenceSchema,
 	parseImageSelection,
@@ -306,6 +307,12 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 	const selection = imageSelectionBySku.get(skuKey);
 	const parsedSelection = selection && parseImageSelection(selection.productKey, input.input);
 	if (!selection || !parsedSelection) throw unsupportedKieInput();
+	if (
+		selection.productKey === "image-nano-banana-3" &&
+		input.input.kind === "image-to-image" &&
+		!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, parsedSelection.background)
+	)
+		throw unsupportedKieInput();
 	const maximumInputPixels = selection.contract.maximumInputPixels;
 	if (input.input.kind === "image-to-image" && maximumInputPixels !== undefined) {
 		const { width, height } = input.input.sourceAsset;
@@ -403,6 +410,10 @@ const SEEDREAM_4_IMAGE_SIZES: Readonly<Record<string, string>> = {
 };
 
 const KIE_IMAGE_REQUEST_SPECS = {
+	"nano-banana-3-1k": nanoBanana3RequestSpec("1K"),
+	"nano-banana-3-2k": nanoBanana3RequestSpec("2K"),
+	"nano-banana-3-4k": nanoBanana3RequestSpec("4K"),
+	"nano-banana-3-8k": nanoBanana3RequestSpec("8K"),
 	"seedream-5-5-1k": seedream55RequestSpec("1K"),
 	"seedream-5-5-1-5k": seedream55RequestSpec("1.5K"),
 	"seedream-5-5-2k": seedream55RequestSpec("2K"),
@@ -587,6 +598,16 @@ const KIE_IMAGE_REQUEST_SPECS = {
 		outputFormats: { png: "png", jpeg: "jpeg" },
 	},
 } as const satisfies Record<ImageSkuKey, KieImageRequestSpec>;
+
+function nanoBanana3RequestSpec(resolution: "1K" | "2K" | "4K" | "8K"): KieImageRequestSpec {
+	return {
+		providerModelId: "nano-banana-3",
+		sourceField: "image_input",
+		parameters: { resolution, background: "auto", output_format: "jpeg" },
+		outputFormats: { png: "png", jpeg: "jpeg" },
+		backgrounds: { auto: "auto", transparent: "transparent", opaque: "opaque" },
+	};
+}
 
 function seedream55RequestSpec(size: "1K" | "1.5K" | "2K"): KieImageRequestSpec {
 	return {

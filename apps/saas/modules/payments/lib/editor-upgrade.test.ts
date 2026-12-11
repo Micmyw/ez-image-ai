@@ -4,7 +4,7 @@ import {
 	activePlanChoosePlanDestination,
 	buildCheckoutReturnUrl,
 	checkoutReturnDestination,
-	clearGtaEditorUpgradeDraftsForOwner,
+	clearScopedEditorUpgradeDraftsForOwner,
 	createChoosePlanPath,
 	readEditorUpgradeDraft,
 	sanitizeEditorReturnPath,
@@ -38,16 +38,21 @@ const draft = {
 };
 
 describe("editor upgrade navigation", () => {
-	it("clears only the current owner's two GTA upgrade drafts on logout", () => {
+	it("clears only the current owner's scoped tool upgrade drafts on logout", () => {
 		const store = memoryStorage();
+		const paths = [
+			"/gta-6-wallpaper",
+			"/gta-loading-screen-generator",
+			"/photo-to-figurine",
+		] as const;
 		writeEditorUpgradeDraft(store, draft, 1000);
 		for (const ownerId of ["owner-a", "owner-b"]) {
-			for (const returnPath of ["/gta-6-wallpaper", "/gta-loading-screen-generator"] as const) {
+			for (const returnPath of paths) {
 				writeEditorUpgradeDraft(store, draft, 1000, { ownerId, returnPath });
 			}
 		}
-		clearGtaEditorUpgradeDraftsForOwner(store, "owner-a");
-		for (const returnPath of ["/gta-6-wallpaper", "/gta-loading-screen-generator"] as const) {
+		clearScopedEditorUpgradeDraftsForOwner(store, "owner-a");
+		for (const returnPath of paths) {
 			expect(readEditorUpgradeDraft(store, 2000, { ownerId: "owner-a", returnPath })).toBeNull();
 			expect(readEditorUpgradeDraft(store, 2000, { ownerId: "owner-b", returnPath })).toEqual(
 				draft,

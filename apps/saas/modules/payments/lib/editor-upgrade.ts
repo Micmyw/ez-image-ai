@@ -18,8 +18,8 @@ import {
 	type TemporaryReferenceReceipt,
 } from "../../media/lib/temporary-reference-upload";
 import {
-	isGtaToolPath,
-	GTA_IMAGE_TOOL_PATHS,
+	scopedImageToolPath,
+	SCOPED_IMAGE_TOOL_PATHS,
 	sanitizeToolReturnPath,
 	type PublicImageToolPath,
 } from "../../media/lib/tool-return-path";
@@ -77,7 +77,7 @@ export interface EditorUpgradeDraft {
 export type EditorUpgradeScope = { ownerId: string; returnPath: PublicImageToolPath };
 
 function upgradeStorageKey(scope?: EditorUpgradeScope): string {
-	return scope && isGtaToolPath(scope.returnPath)
+	return scope && scopedImageToolPath(scope.returnPath)
 		? `${EDITOR_UPGRADE_STORAGE_KEY}:${scope.ownerId}:${scope.returnPath}`
 		: EDITOR_UPGRADE_STORAGE_KEY;
 }
@@ -88,11 +88,11 @@ interface BrowserStorage {
 	setItem(key: string, value: string): unknown;
 }
 
-export function clearGtaEditorUpgradeDraftsForOwner(
+export function clearScopedEditorUpgradeDraftsForOwner(
 	storage: Pick<BrowserStorage, "removeItem">,
 	ownerId: string,
 ): void {
-	for (const returnPath of GTA_IMAGE_TOOL_PATHS) {
+	for (const returnPath of SCOPED_IMAGE_TOOL_PATHS) {
 		storage.removeItem(upgradeStorageKey({ ownerId, returnPath }));
 	}
 }

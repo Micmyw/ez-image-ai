@@ -33,6 +33,7 @@ import {
 	SEEDREAM_5_PRO_MATRIX,
 } from "./image-spec-matrices";
 import { MINIMAX_H3_IMAGE_MATRIX } from "./minimax-h3-image";
+import { NANO_BANANA_3_MATRIX } from "./nano-banana-3";
 import {
 	executableRouteGraph,
 	type CatalogRoute,
@@ -111,6 +112,17 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 				weight: 100,
 			},
 		],
+	},
+	"image-nano-banana-3": {
+		key: "image-nano-banana-3",
+		label: "Nano Banana 3",
+		description:
+			"Generate images and edit a photo at 1K to 8K, with native transparent PNG output.",
+		mediaKind: "image",
+		inputKinds: ["text-to-image", "image-to-image"],
+		credits: PRODUCT_CREDIT_COSTS["image-nano-banana-3"],
+		routes: matrixRoutes(NANO_BANANA_3_MATRIX),
+		imageSpecMatrix: NANO_BANANA_3_MATRIX,
 	},
 	"image-nano-banana-2-lite": {
 		key: "image-nano-banana-2-lite",
@@ -368,7 +380,10 @@ export function quoteCatalogInput(input: unknown): {
 	if (cell) {
 		assertImageSpecAspectRatio(cell, parsed.input);
 		assertImageSpecControls(cell, parsed.input);
-		if (isGptImage26Sku(cell.skuKey) && !parseImageSelection(parsed.productKey, parsed.input))
+		if (
+			(isGptImage26Sku(cell.skuKey) || parsed.productKey === "image-nano-banana-3") &&
+			!parseImageSelection(parsed.productKey, parsed.input)
+		)
 			throw new Error(`Invalid image selection for ${parsed.productKey}`);
 	}
 	if (

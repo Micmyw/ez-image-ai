@@ -4,6 +4,7 @@ import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
+	IMAGE_PASS_NOV_17_BENEFIT_POLICY,
 	imagePassEffectiveSkuKeys,
 	imagePassCoversSelection,
 	isImagePassBenefitPolicy,
@@ -46,6 +47,15 @@ describe("all-model paid image access", () => {
 		expect(imagePassEffectiveSkuKeys(offer, IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY)).toHaveLength(
 			35,
 		);
+		const november = imagePassEffectiveSkuKeys(offer, IMAGE_PASS_NOV_17_BENEFIT_POLICY);
+		expect(november).toHaveLength(41);
+		expect(november).not.toContain("nano-banana-3-8k");
+		expect(
+			isImagePassBenefitPolicy({
+				...IMAGE_PASS_NOV_17_BENEFIT_POLICY,
+				addedSkuKeys: IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY.addedSkuKeys,
+			}),
+		).toBe(false);
 		expect(JSON.stringify(offer)).toBe(before);
 		for (const old of oldOffers)
 			expect(imagePassEffectiveSkuKeys(old, IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY)).toEqual(

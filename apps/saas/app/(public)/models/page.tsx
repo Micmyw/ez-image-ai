@@ -1,6 +1,7 @@
 import { StudioShell } from "@shared/components/studio/StudioShell";
 import Link from "next/link";
 
+import { NANO_BANANA_3_CUP } from "../../../modules/image-tools/lib/nano-banana-3";
 import { SEEDREAM_5_5_EXAMPLES } from "../../../modules/image-tools/lib/seedream-5-5-examples";
 import { ModelArtwork } from "../../../modules/models/components/ModelArtwork";
 import { MODEL_PAGES, modelPath } from "../../../modules/models/lib/model-pages";
@@ -91,6 +92,25 @@ export default function ModelsPage() {
 							</div>
 						)}
 						<div className="model-directory-grid">
+							{family === "Nano Banana" && (
+								<Link href="/nano-banana-3" className="model-directory-card">
+									<div className="model-directory-image">
+										<img
+											{...NANO_BANANA_3_CUP.image}
+											alt={NANO_BANANA_3_CUP.image.alt}
+											loading="lazy"
+											decoding="async"
+										/>
+									</div>
+									<div className="model-directory-card-copy">
+										<h3>
+											Nano Banana 3 <span aria-hidden="true">↗</span>
+										</h3>
+										<p>Light a product shot, edit a photo or make a transparent sticker.</p>
+										<span>1K / 2K / 4K / 8K</span>
+									</div>
+								</Link>
+							)}
 							{family === "Seedream" && (
 								<Link href="/seedream-5-5" className="model-directory-card">
 									<div className="model-directory-image">

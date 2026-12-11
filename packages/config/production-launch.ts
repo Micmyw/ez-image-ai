@@ -99,6 +99,7 @@ export interface EzPicLaunchEnvironment {
 		nanoBanana2LiteEnabled: boolean;
 		nanoBananaEnabled: boolean;
 		nanoBanana2Enabled: boolean;
+		nanoBanana3Enabled: boolean;
 		nanoBananaProEnabled: boolean;
 		gptImage15Enabled: boolean;
 		gptImage2Enabled: boolean;
@@ -206,6 +207,7 @@ export function validateEzPicLaunchEnvironment(
 	const nanoBanana2LiteEnabled = requiredBoolean(input, "MEDIA_NANO_BANANA_2_LITE_ENABLED");
 	const nanoBananaEnabled = requiredBoolean(input, "MEDIA_NANO_BANANA_ENABLED");
 	const nanoBanana2Enabled = requiredBoolean(input, "MEDIA_NANO_BANANA_2_ENABLED");
+	const nanoBanana3Enabled = optionalBoolean(input, "MEDIA_NANO_BANANA_3_ENABLED") ?? false;
 	const nanoBananaProEnabled = requiredBoolean(input, "MEDIA_NANO_BANANA_PRO_ENABLED");
 	const gptImage15Enabled = requiredBoolean(input, "MEDIA_GPT_IMAGE_1_5_ENABLED");
 	const gptImage2Enabled = requiredBoolean(input, "MEDIA_GPT_IMAGE_2_ENABLED");
@@ -248,6 +250,7 @@ export function validateEzPicLaunchEnvironment(
 		["MEDIA_NANO_BANANA_2_LITE_ENABLED", nanoBanana2LiteEnabled],
 		["MEDIA_NANO_BANANA_ENABLED", nanoBananaEnabled],
 		["MEDIA_NANO_BANANA_2_ENABLED", nanoBanana2Enabled],
+		["MEDIA_NANO_BANANA_3_ENABLED", nanoBanana3Enabled],
 		["MEDIA_NANO_BANANA_PRO_ENABLED", nanoBananaProEnabled],
 		["MEDIA_GPT_IMAGE_1_5_ENABLED", gptImage15Enabled],
 		["MEDIA_GPT_IMAGE_2_ENABLED", gptImage2Enabled],
@@ -320,6 +323,7 @@ export function validateEzPicLaunchEnvironment(
 			nanoBanana2LiteEnabled,
 			nanoBananaEnabled,
 			nanoBanana2Enabled,
+			nanoBanana3Enabled,
 			nanoBananaProEnabled,
 			gptImage15Enabled,
 			gptImage2Enabled,
@@ -380,6 +384,7 @@ export function isEzPicProductEnvironmentEnabled(
 		return failClosed ||
 			[
 				"image-minimax-h3",
+				"image-nano-banana-3",
 				"image-seedream-5-5",
 				"image-gpt-image-2-5-flare",
 				"image-gpt-image-2-5-sunburst",
@@ -400,6 +405,7 @@ export const EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS: Readonly<Record<string, strin
 		"image-nano-banana-2-lite": "MEDIA_NANO_BANANA_2_LITE_ENABLED",
 		"image-nano-banana": "MEDIA_NANO_BANANA_ENABLED",
 		"image-nano-banana-2": "MEDIA_NANO_BANANA_2_ENABLED",
+		"image-nano-banana-3": "MEDIA_NANO_BANANA_3_ENABLED",
 		"image-nano-banana-pro": "MEDIA_NANO_BANANA_PRO_ENABLED",
 		"image-gpt-image-1-5": "MEDIA_GPT_IMAGE_1_5_ENABLED",
 		"image-gpt-image-2": "MEDIA_GPT_IMAGE_2_ENABLED",

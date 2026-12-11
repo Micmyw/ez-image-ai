@@ -12,6 +12,7 @@ import {
 	type ReactNode,
 } from "react";
 
+import type { FigurinePreset } from "../../figurine/lib/presets";
 import type { PublicImageToolPath } from "./tool-return-path";
 
 export type ToolPromptOptions = { aspectRatio?: ImageAspectRatio; clearReference?: boolean };
@@ -24,6 +25,9 @@ type ToolPrompt = {
 	initialPrompt: string;
 	initialAspectRatio?: ImageAspectRatio;
 	returnPath?: PublicImageToolPath;
+	returnLocale?: string;
+	returnLook?: FigurinePreset;
+	presetOnly: boolean;
 	generationAccess?: "paid";
 	allowPrinting: boolean;
 	allowReference: boolean;
@@ -46,6 +50,9 @@ export function ToolPromptProvider({
 	initialPrompt,
 	initialAspectRatio,
 	returnPath,
+	returnLocale,
+	returnLook,
+	presetOnly = false,
 	generationAccess,
 	allowPrinting = false,
 	allowReference = true,
@@ -58,6 +65,10 @@ export function ToolPromptProvider({
 	initialPrompt: string;
 	initialAspectRatio?: ImageAspectRatio;
 	returnPath?: PublicImageToolPath;
+	returnLocale?: string;
+	returnLook?: FigurinePreset;
+	/** The selected tool preset supplies the full instruction, including after draft recovery. */
+	presetOnly?: boolean;
 	generationAccess?: "paid";
 	allowPrinting?: boolean;
 	allowReference?: boolean;
@@ -85,18 +96,25 @@ export function ToolPromptProvider({
 			current.prompt === prompt && current.busy === busy ? current : { ...current, prompt, busy },
 		);
 	}, []);
-	const apply = useCallback((prompt: string, options?: ToolPromptOptions) => {
-		const current = binding.current?.current;
-		if (!current || current.busy || !prompt.trim() || prompt.length > 10_000) return false;
-		if (current.applyPrompt(prompt, options) === false) return false;
-		setState((value) => ({ ...value, prompt }));
-		return true;
-	}, []);
+	const apply = useCallback(
+		(prompt: string, options?: ToolPromptOptions) => {
+			const current = binding.current?.current;
+			if (presetOnly || !current || current.busy || !prompt.trim() || prompt.length > 10_000)
+				return false;
+			if (current.applyPrompt(prompt, options) === false) return false;
+			setState((value) => ({ ...value, prompt }));
+			return true;
+		},
+		[presetOnly],
+	);
 	const value = useMemo(
 		() => ({
 			initialPrompt,
 			initialAspectRatio,
 			returnPath,
+			returnLocale,
+			returnLook,
+			presetOnly,
 			generationAccess,
 			allowPrinting,
 			allowReference,
@@ -105,6 +123,7 @@ export function ToolPromptProvider({
 			rasterOnly,
 			lockAspectRatio,
 			...state,
+			prompt: presetOnly ? initialPrompt : state.prompt,
 			bind,
 			report,
 			apply,
@@ -113,6 +132,9 @@ export function ToolPromptProvider({
 			initialPrompt,
 			initialAspectRatio,
 			returnPath,
+			returnLocale,
+			returnLook,
+			presetOnly,
 			generationAccess,
 			allowPrinting,
 			allowReference,

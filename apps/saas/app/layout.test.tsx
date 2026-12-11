@@ -220,6 +220,11 @@ describe("SaaS root layout", () => {
 			expect(clientMessages).not.toHaveProperty("publicContent");
 			expect(clientMessages).not.toHaveProperty("videoV1");
 			expect(clientMessages).not.toHaveProperty("videoTemplates");
+			expect(clientMessages).not.toHaveProperty("nanoBanana3");
+			expect(clientMessages.figurine).toEqual({
+				name: fullMessages.figurine.name,
+				navigationDescription: fullMessages.figurine.navigationDescription,
+			});
 			expect(clientMessages.organizations).toEqual({
 				invitationAlert: fullMessages.organizations.invitationAlert,
 				organizationSelect: fullMessages.organizations.organizationSelect,
@@ -359,6 +364,8 @@ describe("SaaS root layout", () => {
 						"settings",
 						"faq",
 						"publicContent",
+						"figurine",
+						"nanoBanana3",
 						"guides",
 						"home",
 						"videoV1",

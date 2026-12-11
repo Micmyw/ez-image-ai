@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
 	refresh: vi.fn(),
 	refetch: vi.fn(),
 }));
+vi.mock("../../lib/tool-prompt-context", () => ({ useToolPrompt: () => null }));
 vi.mock("react", async (original) => ({
 	...(await original<typeof import("react")>()),
 	useRef: (current: unknown) => (state.slots[state.cursor++] ??= { current }),

@@ -8,6 +8,9 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { useToolPrompt } from "../../lib/tool-prompt-context";
+import { imageToolReturnHref } from "../../lib/tool-return-path";
+
 export function AccountInputPreparation({
 	draftId,
 	ownerId,
@@ -18,6 +21,7 @@ export function AccountInputPreparation({
 	initialStatus: AccountInputCopyStatus;
 }) {
 	const t = useTranslations("media.create.preparation");
+	const tool = useToolPrompt();
 	const router = useRouter();
 	const { loaded, user } = useSession();
 	const sameOwner = loaded && user?.id === ownerId;
@@ -101,7 +105,7 @@ export function AccountInputPreparation({
 			{!unavailable && (status === "FAILED" || status === "EXPIRED") && (
 				<a
 					className="text-sm self-start underline underline-offset-4"
-					href="/create?draftError=unavailable"
+					href={imageToolReturnHref(tool?.presetOnly ? tool : null, { draftError: "unavailable" })}
 				>
 					{t("chooseAnother")}
 				</a>

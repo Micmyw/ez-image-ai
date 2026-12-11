@@ -610,6 +610,29 @@ describe("GenerationForm product copy", () => {
 		expect(recovered).toContain("Keep my own customized instruction");
 		expect(recovered).not.toContain("Turn my uploaded photo into coloring outlines");
 	});
+	it("keeps only the source uploader and existing controls for a preset-only edit", () => {
+		const html = renderToStaticMarkup(
+			<ToolPromptProvider initialPrompt="Camera figurine preset" presetOnly requireReference>
+				<GenerationForm
+					onCreated={vi.fn()}
+					initialDraft={{
+						productKey: "image-nano-banana-2-lite",
+						input: {
+							kind: "image-to-image",
+							prompt: "Previous free-form text",
+							sourceAssetId: "owned-source",
+							skuKey: "nano-banana-2-lite-1k",
+						},
+					}}
+				/>
+			</ToolPromptProvider>,
+		);
+		expect(html).not.toMatch(
+			/<textarea|generation-prompt|Previous free-form text|Camera figurine preset|registered-editor-dock|data-generator-mode/,
+		);
+		expect(html).toContain('data-composer-kind="image-to-image"');
+		expect(html).toContain('data-test="generation-submit"');
+	});
 	it("keeps a deliberately empty recovered prompt instead of inserting the tool starter", () => {
 		const html = renderToStaticMarkup(
 			<ToolPromptProvider initialPrompt="A starter image that must not replace a draft">
@@ -644,6 +667,7 @@ describe("GenerationForm product copy", () => {
 			/>,
 		);
 		expect(html).toContain("Localized GPT Image 2");
+		expect(html).not.toContain('data-test="image-purpose-shortcuts"');
 		expect(
 			mocks.modelOptions.mock.lastCall?.[0].products.map((product: { key: string }) => product.key),
 		).toContain("image-minimax-h3");

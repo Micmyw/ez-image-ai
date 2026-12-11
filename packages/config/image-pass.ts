@@ -142,8 +142,8 @@ export const IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY = /* @__PURE__ */ Object.fre
 	unitsPerSuccessfulOutput: 1,
 } as const);
 
-/** Current additive benefit, authorized 2026-11-17. Keep prior policies readable. */
-export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
+/** Frozen coverage on 2026-11-17. Accepted quotes retain this exact policy. */
+export const IMAGE_PASS_NOV_17_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
 	...IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	version: "image-pass-all-image-models-2026-11-17-v1",
 	addedSkuKeys: /* @__PURE__ */ Object.freeze([
@@ -157,22 +157,34 @@ export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freez
 	] as const satisfies readonly ImageSkuKey[]),
 } as const);
 
-type ImagePassBenefitPolicy =
-	| typeof IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY
-	| typeof IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY;
+export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
+	...IMAGE_PASS_NOV_17_BENEFIT_POLICY,
+	version: "image-pass-all-image-models-2026-12-11-v1",
+	addedSkuKeys: /* @__PURE__ */ Object.freeze([
+		...IMAGE_PASS_NOV_17_BENEFIT_POLICY.addedSkuKeys,
+		"nano-banana-3-1k",
+		"nano-banana-3-2k",
+		"nano-banana-3-4k",
+		"nano-banana-3-8k",
+	] as const satisfies readonly ImageSkuKey[]),
+} as const);
+
+const imagePassPolicies = [
+	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
+	IMAGE_PASS_NOV_17_BENEFIT_POLICY,
+	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
+] as const;
+type ImagePassBenefitPolicy = (typeof imagePassPolicies)[number];
 
 export function isImagePassBenefitPolicy(value: unknown): value is ImagePassBenefitPolicy {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const policy = value as Record<string, unknown>;
-	const expected =
-		policy.version === IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY.version
-			? IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY
-			: IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY;
+	const expected = imagePassPolicies.find((candidate) => candidate.version === policy.version);
+	if (!expected) return false;
 	const addedSkuKeys = policy.addedSkuKeys;
 	const outputFormats = policy.outputFormats;
 	return (
 		Object.keys(policy).length === Object.keys(expected).length &&
-		policy.version === expected.version &&
 		policy.eligibleOfferVersion === expected.eligibleOfferVersion &&
 		policy.unitsPerSuccessfulOutput === expected.unitsPerSuccessfulOutput &&
 		Array.isArray(addedSkuKeys) &&

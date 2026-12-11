@@ -10,8 +10,12 @@ import { useTranslations } from "next-intl";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { publicPhotoStylePath } from "../../../landing/lib/quick-start-ideas";
-import { useGuestTrial, type InlineGuestDraft } from "../../hooks/use-guest-trial";
-import { useGenerationMode } from "../../lib/generation-mode-context";
+import {
+	useGuestTrial,
+	type GuestToolPreset,
+	type InlineGuestDraft,
+} from "../../hooks/use-guest-trial";
+import { useGenerationMode, useToolDraftSignIn } from "../../lib/generation-mode-context";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
 import { GuestConversionActions } from "./GuestConversionActions";
 import { GuestNextPhoto } from "./GuestNextPhoto";
@@ -30,6 +34,7 @@ export function GuestTrialWorkspace({
 	autoSubmit = false,
 	originalClick,
 	inlineDraft,
+	preset,
 }: {
 	registered?: boolean;
 	nextPhotoDraftId?: string;
@@ -39,12 +44,13 @@ export function GuestTrialWorkspace({
 	autoSubmit?: boolean;
 	originalClick?: { actionRef?: string; startedAt: number };
 	inlineDraft?: InlineGuestDraft;
+	preset?: GuestToolPreset;
 }) {
 	const t = useTranslations("media.guest");
 	const photoPrompts = useTranslations("home.quickStartPrompts");
 	const photoActions = useTranslations("studio.photoStyles");
 	const active = useGenerationMode()?.mode !== "video";
-	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft });
+	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft, preset });
 	const [turnstileToken, setTurnstileToken] = useState(
 		GUEST_TURNSTILE_SITE_KEY ? "" : LOCAL_TURNSTILE_EVIDENCE,
 	);
@@ -52,6 +58,11 @@ export function GuestTrialWorkspace({
 	const [challengeFailed, setChallengeFailed] = useState(false);
 	const errorRef = useRef<HTMLDivElement>(null);
 	const linkHandler = trial.actions.beginLink;
+	useToolDraftSignIn(
+		preset && !registered && (trial.draft || trial.view.jobId)
+			? () => void linkHandler("login")
+			: null,
+	);
 	const { setLinkHandler } = useGuestShellLinking(linkHandler);
 	const autoSubmissionStarted = useRef(false);
 	const manualSubmissionStarted = useRef(false);
@@ -187,23 +198,25 @@ export function GuestTrialWorkspace({
 									</div>
 								</div>
 							</div>
-							<div>
-								<label htmlFor="guest-edit-prompt" className="text-sm font-medium">
-									{t("promptLabel")}
-								</label>
-								<Textarea
-									id="guest-edit-prompt"
-									className="mt-2 min-h-32 resize-y border-input bg-background focus-visible:ring-ring"
-									maxLength={10_000}
-									required
-									disabled={trial.submissionLocked}
-									value={trial.prompt}
-									onChange={(event) => trial.setPrompt(event.target.value)}
-								/>
-								<p className="mt-1 text-xs text-right text-muted-foreground tabular-nums">
-									{t("characterCount", { count: trial.prompt.length, maximum: 10_000 })}
-								</p>
-							</div>
+							{!preset && (
+								<div>
+									<label htmlFor="guest-edit-prompt" className="text-sm font-medium">
+										{t("promptLabel")}
+									</label>
+									<Textarea
+										id="guest-edit-prompt"
+										className="mt-2 min-h-32 resize-y border-input bg-background focus-visible:ring-ring"
+										maxLength={10_000}
+										required
+										disabled={trial.submissionLocked}
+										value={trial.prompt}
+										onChange={(event) => trial.setPrompt(event.target.value)}
+									/>
+									<p className="mt-1 text-xs text-right text-muted-foreground tabular-nums">
+										{t("characterCount", { count: trial.prompt.length, maximum: 10_000 })}
+									</p>
+								</div>
+							)}
 							<div className="min-w-0 space-y-2">
 								<div
 									data-test="guest-product-selection"
@@ -333,8 +346,10 @@ export function GuestTrialWorkspace({
 											: undefined
 									}
 									offerPortraitPack={active}
-									onNewPrompt={active && !effectReturnPath ? trial.setPrompt : undefined}
-									onRevise={() => document.getElementById("guest-edit-prompt")?.focus()}
+									onNewPrompt={active && !effectReturnPath && !preset ? trial.setPrompt : undefined}
+									onRevise={
+										preset ? undefined : () => document.getElementById("guest-edit-prompt")?.focus()
+									}
 								/>
 							) : (
 								<Alert
@@ -415,7 +430,11 @@ export function GuestTrialWorkspace({
 						<div className="text-sm text-center">
 							{trial.trialAllowance?.remaining ? (
 								<a
-									href="/#image-editor"
+									href={
+										preset && effectReturnPath
+											? `${effectReturnPath}#image-editor`
+											: "/#image-editor"
+									}
 									className="min-h-11 font-medium inline-flex items-center text-ring underline underline-offset-4"
 								>
 									{t("editAnother")}

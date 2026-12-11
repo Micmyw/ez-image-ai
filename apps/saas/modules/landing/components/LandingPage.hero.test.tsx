@@ -32,6 +32,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@auth/hooks/use-session", () => ({ useSession: () => ({ user: null }) }));
 vi.mock("@auth/lib/api", () => ({ useSessionQuery: () => ({ isPending: true }) }));
 vi.mock("next-intl", () => ({
+	NextIntlClientProvider: ({ children }: { children: ReactNode }) => children,
 	useMessages: () => ({}),
 	useLocale: () => "en",
 	useTranslations: () => (key: string) => key,
@@ -227,6 +228,9 @@ describe("LandingPage hero hierarchy", () => {
 		const uses = markup.indexOf('id="editing-use-cases"');
 		const photoIdeas = markup.indexOf('id="photo-idea-recommendations"');
 		expect(models).toBeGreaterThan(heroEnd);
+		const figurineAction = markup.indexOf('href="/photo-to-figurine?look=camera');
+		expect(figurineAction).toBeGreaterThan(heroEnd);
+		expect(figurineAction).toBeLessThan(markup.indexOf('id="quick-start"'));
 		expect(markup.indexOf('id="quick-start"')).toBeGreaterThan(heroEnd);
 		expect(markup.indexOf('id="quick-start"')).toBeLessThan(models);
 		expect(examples).toBeGreaterThan(models);
@@ -336,7 +340,9 @@ describe("LandingPage hero hierarchy", () => {
 		},
 	);
 	it("keeps the create workspace focused on the editor", async () => {
-		expect(await renderLandingPage({ workspace: true })).not.toContain('id="quick-start"');
+		const html = await renderLandingPage({ workspace: true });
+		expect(html).not.toContain('id="quick-start"');
+		expect(html).not.toContain('href="/photo-to-figurine?look=');
 	});
 });
 

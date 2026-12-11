@@ -4,6 +4,8 @@ export const PUBLIC_PAGE_LANGUAGES: Record<string, readonly string[]> = {
 	"/create": ["en", "de", "es", "fr"],
 	"/examples": ["en", "de", "es", "fr"],
 	"/portrait-packs": ["en", "de", "es", "fr"],
+	"/photo-to-figurine": ["en", "de", "es", "fr"],
+	"/nano-banana-3": ["en", "de", "es", "fr"],
 	"/image-to-image": ["en", "de", "es", "fr"],
 	"/pricing": ["en", "de", "es", "fr"],
 	"/contact": ["en", "de", "es", "fr"],

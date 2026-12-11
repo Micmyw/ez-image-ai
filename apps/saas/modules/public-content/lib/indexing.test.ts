@@ -24,6 +24,14 @@ function inspect(path: string, query = "") {
 }
 
 describe("public HTML and HTTP indexing agree", () => {
+	it("serves the selected figurine look with a clean localized canonical", () => {
+		const path = "/photo-to-figurine";
+		expect(proxyConfig.matcher).toContain(path);
+		const { metadata, header } = inspect(path, "lang=es&look=guitar");
+		expect(metadata.alternates?.canonical).toBe(`https://example.com${path}?lang=es`);
+		expect(metadata.robots).toEqual({ index: true, follow: true });
+		expect(header).toBeNull();
+	});
 	it.each(["/gta-6-wallpaper", "/gta-loading-screen-generator"])(
 		"indexes the canonical English GTA task at %s and excludes its private views",
 		(path) => {
@@ -122,6 +130,7 @@ describe("public HTML and HTTP indexing agree", () => {
 			"/create",
 			"/image-to-image",
 			"/photo-to-coloring-page",
+			"/photo-to-figurine",
 			"/gpt-image-2-6-flare",
 			"/gpt-image-2-6-sunburst",
 			"/minimax-h3-image",

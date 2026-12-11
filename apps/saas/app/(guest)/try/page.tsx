@@ -8,7 +8,15 @@ import { z } from "zod";
 
 import { EFFECT_EDITOR_RETURN_COOKIE } from "../../../modules/effects/lib/editor-return";
 import { resolvePublishedEffectReturnPath } from "../../../modules/effects/lib/editor-return.server";
-import { sanitizeToolReturnPath } from "../../../modules/media/lib/tool-return-path";
+import {
+	buildFigurinePrompt,
+	FIGURINE_PATH,
+	parseFigurinePreset,
+} from "../../../modules/figurine/lib/presets";
+import {
+	sanitizeToolReturnPath,
+	scopedImageToolPath,
+} from "../../../modules/media/lib/tool-return-path";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -16,17 +24,32 @@ export const revalidate = 0;
 export default async function GuestTrialPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ nextPhoto?: string }>;
+	searchParams: Promise<{ nextPhoto?: string; returnTo?: string | string[] }>;
 }) {
-	const nextPhoto = z.uuid().safeParse((await searchParams).nextPhoto);
+	const query = await searchParams;
+	const nextPhoto = z.uuid().safeParse(query.nextPhoto);
 	const nextPhotoDraftId = nextPhoto.success ? nextPhoto.data : undefined;
 	const session = await getSession();
 	if (!session) redirect("/login?redirectTo=%2Ftry");
 	const registered = !isAnonymousUser(session.user);
 	const cookieStore = await cookies();
 	const savedReturn = cookieStore.get(EFFECT_EDITOR_RETURN_COOKIE)?.value;
+	const savedTool = sanitizeToolReturnPath(savedReturn);
+	const figurine = savedTool !== null && scopedImageToolPath(savedTool) === FIGURINE_PATH;
+	const requested = figurine ? sanitizeToolReturnPath(query.returnTo) : null;
 	const effectReturn =
-		sanitizeToolReturnPath(savedReturn) ?? resolvePublishedEffectReturnPath(savedReturn);
+		requested && scopedImageToolPath(requested) === FIGURINE_PATH
+			? requested
+			: (savedTool ?? resolvePublishedEffectReturnPath(savedReturn));
+	const preset =
+		figurine && effectReturn
+			? {
+					prompt: buildFigurinePrompt(
+						parseFigurinePreset(new URLSearchParams(effectReturn.split("?")[1]).get("look")),
+					),
+					aspectRatio: "1:1" as const,
+				}
+			: undefined;
 	if (registered && !cookieStore.has("media_guest_link_intent"))
 		redirect(
 			effectReturn ?? (nextPhotoDraftId ? `/create?authDraft=${nextPhotoDraftId}` : "/create"),
@@ -48,6 +71,7 @@ export default async function GuestTrialPage({
 				registered={registered}
 				nextPhotoDraftId={registered ? nextPhotoDraftId : undefined}
 				effectReturnPath={effectReturn ?? undefined}
+				preset={preset}
 			/>
 		</>
 	);

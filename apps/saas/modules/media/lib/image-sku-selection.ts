@@ -212,7 +212,7 @@ export function resolveImageSpecControlValues(
 	)
 		next.background = "opaque";
 	if (
-		cell?.skuKey.startsWith("seedream-5-5-") &&
+		(cell?.skuKey.startsWith("seedream-5-5-") || cell?.skuKey.startsWith("nano-banana-3-")) &&
 		next.background === "transparent" &&
 		next.outputFormat !== "png"
 	) {

@@ -36,6 +36,7 @@ describe("consolidated SaaS sitemap", () => {
 				"/docs/video-beta",
 				"/image-to-image",
 				"/photo-to-coloring-page",
+				"/photo-to-figurine",
 				"/christmas-wallpaper",
 				"/gta-6-wallpaper",
 				"/gta-loading-screen-generator",
@@ -43,6 +44,7 @@ describe("consolidated SaaS sitemap", () => {
 				"/gpt-image-2-6-sunburst",
 				"/minimax-h3-image",
 				"/seedream-5-5",
+				"/nano-banana-3",
 				"/ai-svg-generator",
 				"/ai-gif-generator",
 				"/pricing",
@@ -97,9 +99,10 @@ describe("consolidated SaaS sitemap", () => {
 			entries.map((entry) => [new URL(entry.url).pathname, entry.lastModified]),
 		);
 		expect(dates).toMatchObject({
-			"/": "2026-11-14",
+			"/": "2026-12-11",
 			"/image-to-image": "2026-09-21",
 			"/photo-to-coloring-page": "2026-10-04",
+			"/photo-to-figurine": "2026-12-11",
 			"/christmas-wallpaper": "2026-11-04",
 			"/gta-6-wallpaper": "2026-11-17",
 			"/gta-loading-screen-generator": "2026-11-17",
@@ -121,13 +124,28 @@ describe("consolidated SaaS sitemap", () => {
 			"/blog/1980s-ai-photo": "2026-10-04",
 			"/blog/ai-image-editing-prompts": "2026-10-23",
 			"/blog/private-image-editing-workflow": "2026-09-22",
-			"/models": "2026-11-13",
+			"/models": "2026-12-11",
+			"/nano-banana-3": "2026-12-11",
 			"/docs": "2026-10-04",
 			"/docs/credits": "2026-11-29",
 			"/docs/image-editing": "2026-10-23",
 			"/docs/privacy": "2026-11-02",
 			"/docs/quick-start": "2026-12-07",
 		});
+	});
+
+	it("lists a canonical figurine tool for each translated language", () => {
+		const path = "https://www.ezpic.test/photo-to-figurine";
+		const languages = {
+			en: path,
+			de: `${path}?lang=de`,
+			es: `${path}?lang=es`,
+			fr: `${path}?lang=fr`,
+		};
+		const entries = sitemap().filter(({ url }) => new URL(url).pathname === "/photo-to-figurine");
+		expect(entries.map(({ url }) => url)).toEqual(Object.values(languages));
+		for (const entry of entries)
+			expect(entry.alternates?.languages).toEqual({ ...languages, "x-default": path });
 	});
 
 	it("never indexes legacy Effects routes and hides a Photo Idea with an unavailable recipe", () => {

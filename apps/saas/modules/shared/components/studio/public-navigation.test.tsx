@@ -4,16 +4,17 @@ import { renderToReadableStream } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getFeaturedPhotoIdeas = vi.hoisted(() => vi.fn<() => { slug: string; title: string }[]>());
+const publicLocale = vi.hoisted(() => ({ locale: "en" }));
 
 vi.mock("../../../public-content/lib/content", () => ({ getFeaturedPhotoIdeas }));
 
 vi.mock("next/navigation", () => ({
 	usePathname: () => "/blog/1980s-ai-photo",
-	useSearchParams: () => new URLSearchParams(),
+	useSearchParams: () => new URLSearchParams({ lang: publicLocale.locale }),
 	useRouter: () => ({ prefetch: vi.fn() }),
 }));
 vi.mock("next-intl", () => ({
-	useLocale: () => "en",
+	useLocale: () => publicLocale.locale,
 	useTranslations: (namespace?: string) => (key: string) =>
 		[namespace, key].filter(Boolean).join("."),
 }));
@@ -61,11 +62,23 @@ async function renderNavigation(children: ReactNode) {
 
 describe("public navigation taxonomy", () => {
 	beforeEach(() => {
+		publicLocale.locale = "en";
 		getFeaturedPhotoIdeas.mockReset();
 		getFeaturedPhotoIdeas.mockReturnValue([
 			{ slug: "1980s-ai-photo", title: "1980s AI Photo Ideas & Prompts" },
 		]);
 	});
+	it.each(["en", "de", "es", "fr"])(
+		"opens the %s figurine tool from the menu and footer",
+		async (locale) => {
+			publicLocale.locale = locale;
+			const href = `/photo-to-figurine${locale === "en" ? "" : `?lang=${locale}`}`;
+			const drawer = await renderNavigation(<StudioToolNavigation drawer />);
+			const footer = await renderNavigation(<PublicFooterLinks />);
+			expect(drawer).toContain(`href="${href}"`);
+			expect(footer).toContain(`href="${href}"`);
+		},
+	);
 
 	it("gives mobile readers the template directory alongside existing generators and guides", async () => {
 		const markup = await renderNavigation(<StudioToolNavigation drawer />);

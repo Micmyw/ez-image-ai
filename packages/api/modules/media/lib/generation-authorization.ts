@@ -6,6 +6,7 @@ import {
 } from "@repo/ai";
 import {
 	DEFAULT_PRODUCT_CONFIG,
+	acceptsNanoBanana3Reference,
 	assertTemporaryReferenceUsable,
 	type TemporaryReference,
 	getImageProductSelectionContract,
@@ -71,6 +72,7 @@ export interface GenerationAccessSnapshot {
 	planId: PlanId;
 	sourceAssetReady: boolean;
 	sourceAssetBytes: bigint | null;
+	sourceAssetMimeType?: string;
 }
 
 export interface GenerationAuthorizationInput {
@@ -249,6 +251,7 @@ const productionDependencies: GenerationAuthorizationDependencies = {
 				: maximumMediaStorageBytes(),
 			planId: planAccess.entitlement.id,
 			sourceAssetReady: isUsableGenerationSourceAsset(input.input, sourceAsset),
+			sourceAssetMimeType: sourceAsset?.mimeType,
 			sourceAssetBytes: sourceAsset?.byteSize ?? null,
 		};
 	},
@@ -338,6 +341,12 @@ export async function assertGenerationAllowed(
 		throw new Error("ENTITLEMENT_REQUIRED");
 	}
 	if (!access.sourceAssetReady) throw new Error("ASSET_NOT_READY");
+	if (
+		input.productKey === "image-nano-banana-3" &&
+		input.input.kind === "image-to-image" &&
+		!acceptsNanoBanana3Reference(access.sourceAssetMimeType, input.input.background)
+	)
+		throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
 	const maximumInputBytes = Math.min(
 		entitlement.maximumInputBytes,
 		getImageProductSelectionContract(input.productKey)?.maximumInputBytes ??

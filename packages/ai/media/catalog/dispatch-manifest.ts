@@ -16,6 +16,13 @@ export const STATIC_DISPATCH_ROUTE_MANIFEST = [
 	{
 		mediaKind: "image",
 		provider: "kie",
+		providerModelId: "nano-banana-3",
+		taskId: "media-dispatch-image-kie-nano-banana-3",
+		queueName: "media-image-kie-nano-banana-3",
+	},
+	{
+		mediaKind: "image",
+		provider: "kie",
 		providerModelId: "seedream/5-5-text-to-image",
 		taskId: "media-dispatch-image-kie-seedream_5-5-text-to-image",
 		queueName: "media-image-kie-seedream_5-5-text-to-image",

@@ -102,6 +102,12 @@ describe("homepage and signed-in tool navigation", () => {
 	});
 
 	it.each([
+		[
+			"/photo-to-figurine",
+			"look=guitar&lang=fr&asset=private-url&returnTo=https://evil.example",
+			"/photo-to-figurine?lang=fr&look=guitar",
+		],
+		["/photo-to-figurine", "look=guitar&look=postcard&lang=unknown", "/photo-to-figurine"],
 		["/video-effects/hotel-lobby-ai", "", "/video-effects/hotel-lobby-ai"],
 		["/blog/raindance-ai-trend", "mode=duo", "/blog/raindance-ai-trend?mode=duo"],
 		[

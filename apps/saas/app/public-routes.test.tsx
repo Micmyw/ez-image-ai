@@ -4,6 +4,7 @@ import { renderToReadableStream as renderStream } from "react-dom/server";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 const sessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+const registeredFilters = vi.hoisted(() => vi.fn());
 vi.mock("@auth/lib/server", () => ({ getSession: sessionMock }));
 vi.mock("@auth/hooks/use-session", () => ({ useSession: () => ({ user: null }) }));
 vi.mock("@auth/lib/api", () => ({ useSessionQuery: () => ({ isPending: true }) }));
@@ -38,7 +39,10 @@ vi.mock("@shared/components/MainAccountBoundary", () => ({
 	),
 }));
 vi.mock("@media/components/editor/RegisteredEditor", () => ({
-	RegisteredEditor: () => <div data-test="registered-generator" />,
+	RegisteredEditor: ({ searchParams }: { searchParams: Promise<unknown> }) => {
+		registeredFilters(searchParams);
+		return <div data-test="registered-generator" />;
+	},
 }));
 // These contracts exercise the server-owned account gates. The real client
 // workbench waits for public preset restoration before mounting this child.
@@ -157,7 +161,9 @@ vi.mock("next-intl/server", () => ({
 }));
 
 vi.mock("next-intl", () => ({
+	NextIntlClientProvider: ({ children }: { children: ReactNode }) => children,
 	useLocale: () => "en",
+	useMessages: () => ({ figurine: {} }),
 	useTranslations: () => createTranslator(),
 }));
 
@@ -265,6 +271,7 @@ const publicRoutes = [
 	{ modulePath: "./page", path: "/", robots: "index" },
 	{ modulePath: "./(public)/examples/page", path: "/examples", robots: "index" },
 	{ modulePath: "./(public)/image-to-image/page", path: "/image-to-image", robots: "index" },
+	{ modulePath: "./(public)/photo-to-figurine/page", path: "/photo-to-figurine", robots: "index" },
 	{
 		modulePath: "./(public)/gpt-image-2-6-flare/page",
 		path: "/gpt-image-2-6-flare",
@@ -276,6 +283,7 @@ const publicRoutes = [
 		robots: "index",
 	},
 	{ modulePath: "./(public)/minimax-h3-image/page", path: "/minimax-h3-image", robots: "index" },
+	{ modulePath: "./(public)/nano-banana-3/page", path: "/nano-banana-3", robots: "index" },
 	{ modulePath: "./(public)/seedream-5-5/page", path: "/seedream-5-5", robots: "index" },
 	{ modulePath: "./(public)/ai-svg-generator/page", path: "/ai-svg-generator", robots: "index" },
 	{ modulePath: "./(public)/ai-gif-generator/page", path: "/ai-gif-generator", robots: "index" },
@@ -753,11 +761,51 @@ describe("consolidated public route contract", () => {
 		"docs",
 		"examples",
 		"image-to-image",
+		"photo-to-figurine",
+		"nano-banana-3",
 		"christmas-wallpaper",
 		"gta-6-wallpaper",
 		"gta-loading-screen-generator",
 	])("reserves %s from organization slugs", (slug) => {
 		expect(authConfig.organizations.forbiddenOrganizationSlugs).toContain(slug);
+	});
+});
+
+describe("figurine tool workspace session selection", () => {
+	it.each([
+		[null, false],
+		[{ user: { id: "trial", isAnonymous: true } }, false],
+		[{ user: { id: "member", isAnonymous: false } }, true],
+	] as const)("mounts the appropriate photo editor for %j", async (session, registered) => {
+		const { default: Page } = await import("./(public)/photo-to-figurine/page");
+		sessionMock.mockResolvedValueOnce(session);
+		const html = await renderToStaticMarkup(
+			await Page({ searchParams: Promise.resolve({ look: "guitar" }) }),
+		);
+		expect(html).toContain('id="image-editor"');
+		expect(html).toContain('href="/terms#prohibited-content"');
+		expect(html.includes('data-test="registered-generator"')).toBe(registered);
+		expect(html.includes("data-account-gates")).toBe(registered);
+		expect(html.includes('data-test="landing-generator"')).toBe(!registered);
+	});
+	it("passes scalar job and source filters to the registered editor", async () => {
+		const { default: Page } = await import("./(public)/photo-to-figurine/page");
+		sessionMock.mockResolvedValueOnce({ user: { id: "member" } });
+		await renderToStaticMarkup(
+			await Page({
+				searchParams: Promise.resolve({
+					job: "my-job",
+					asset: "my-source",
+					reuseJob: ["first", "second"],
+					look: "camera",
+				}),
+			}),
+		);
+		await expect(registeredFilters.mock.lastCall?.[0]).resolves.toEqual({
+			job: "my-job",
+			asset: "my-source",
+			look: "camera",
+		});
 	});
 });
 

@@ -107,6 +107,18 @@ function claimedDraftCookiePath(header: string | null): string {
 		return "/create";
 	}
 	if (!effectReturn || effectReturn.length > 512) return "/create";
+	if (effectReturn === "/photo-to-figurine" || effectReturn.startsWith("/photo-to-figurine?")) {
+		const query = new URLSearchParams(effectReturn.slice("/photo-to-figurine".length));
+		if (
+			[...query].every(
+				([key, value]) =>
+					query.getAll(key).length === 1 &&
+					((key === "look" && ["camera", "guitar", "postcard"].includes(value)) ||
+						(key === "lang" && ["en", "de", "es", "fr"].includes(value))),
+			)
+		)
+			return "/photo-to-figurine";
+	}
 	// The app handoff validates publication and preset membership before writing
 	// this HttpOnly cookie. Recheck its shape when limiting the recovery scope.
 	const match = effectReturn.match(

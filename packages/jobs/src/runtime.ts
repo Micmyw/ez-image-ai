@@ -881,6 +881,9 @@ export function createDatabaseDispatchStore(
 							sourceAsset: {
 								assetId: binding.asset.id,
 								transferUrl,
+								...(job.productKey === "image-nano-banana-3"
+									? { mimeType: binding.asset.mimeType }
+									: {}),
 								...(contract?.maximumInputPixels !== undefined
 									? { width: dimensions.width, height: dimensions.height }
 									: {}),

@@ -1,5 +1,6 @@
 import { getCatalogEntry } from "@repo/ai";
 import type { ProductModelKey } from "@repo/config";
+import { IMAGE_PASS_NOV_17_BENEFIT_POLICY } from "@repo/config/image-pass";
 import { describe, expect, it } from "vitest";
 
 import officialContracts from "../../../../ai/media/providers/fixtures/kie-official-image-contracts-2026-09-14.json";
@@ -22,6 +23,51 @@ const KIE_ROUTE_OPTIONS = {
 };
 
 describe("buildMediaQuote", () => {
+	it.each([
+		["nano-banana-3-1k", 9n, 20_000n],
+		["nano-banana-3-2k", 13n, 30_000n],
+		["nano-banana-3-4k", 19n, 45_000n],
+		["nano-banana-3-8k", 38n, 90_000n],
+	] as const)(
+		"quotes the same single-output price for both %s input modes",
+		(skuKey, credits, costMicros) => {
+			const selection = { skuKey, aspectRatio: "1:1", prompt: "A green teacup" } as const;
+			for (const input of [
+				{ ...selection, kind: "text-to-image" },
+				{ ...selection, kind: "image-to-image", sourceAssetId: SOURCE_ASSET_ID },
+			] as const) {
+				const request = { productKey: "image-nano-banana-3", input } as const;
+				expect(buildMediaQuote(request, KIE_ROUTE_OPTIONS)).toMatchObject({
+					credits,
+					costMicros,
+					pricingSnapshot: {
+						skuKey,
+						settlementPolicy: { maxCharge: String(credits), requestedOutputCount: 1 },
+						routeGraph: {
+							allowedRoutes: [
+								{
+									provider: "kie",
+									providerModelId: "nano-banana-3",
+									providerCostMicros: Number(costMicros),
+								},
+							],
+						},
+					},
+				});
+				const passRequest = { ...request, fundingSource: "IMAGE_PASS" } as const;
+				expect(buildMediaQuote(passRequest, KIE_ROUTE_OPTIONS).pricingSnapshot).toMatchObject({
+					imagePassUnits: 1,
+					imagePassBenefitPolicy: { version: "image-pass-all-image-models-2026-12-11-v1" },
+				});
+				expect(() =>
+					buildMediaQuote(
+						{ ...passRequest, imagePassBenefitPolicy: IMAGE_PASS_NOV_17_BENEFIT_POLICY },
+						KIE_ROUTE_OPTIONS,
+					),
+				).toThrow("IMAGE_PASS_SELECTION_INVALID");
+			}
+		},
+	);
 	it.each([
 		["seedream-5-5-1k", 8n, 18_000n, 25_200n],
 		["seedream-5-5-1-5k", 12n, 18_000n, 25_200n],

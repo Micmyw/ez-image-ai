@@ -164,7 +164,34 @@ describe("completeGuestLinkIntent", () => {
 			expect(claimedCookie).toContain("Max-Age=86400");
 		},
 	);
+	it("returns an owner-checked figurine draft to the tool without placing its query in the cookie path", async () => {
+		vi.mocked(completeGuestLinkIntentTransaction).mockResolvedValue({
+			mode: "DRAFT",
+			draftId: "draft-1",
+			returnPath: "/try",
+		});
+		const responseHeaders = new Headers();
+		const returnTo = "/photo-to-figurine?lang=de&look=guitar";
+		await call(
+			completeGuestLinkIntent,
+			{},
+			{
+				context: {
+					headers: new Headers({
+						cookie: `media_guest_link_intent=${linkToken}; media_effect_return=${encodeURIComponent(returnTo)}`,
+					}),
+					responseHeaders,
+				},
+			},
+		);
+		expect(
+			responseHeaders.getSetCookie().find((value) => value.startsWith("media_claimed_draft=")),
+		).toContain("Path=/photo-to-figurine;");
+	});
 	it.each([
+		"/photo-to-figurine?look=unknown",
+		"/photo-to-figurine?look=camera&look=guitar",
+		"/photo-to-figurine?look=guitar&asset=private",
 		"/blog/unregistered-photo-idea?preset=studio-portrait",
 		"/effects/unregistered-photo-idea?preset=studio-portrait",
 		"/blog/1980s-ai-photo?preset=studio-portrait&prompt=private",

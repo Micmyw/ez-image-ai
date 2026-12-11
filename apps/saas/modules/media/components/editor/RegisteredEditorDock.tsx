@@ -18,18 +18,19 @@ export function RegisteredEditorDock({ prompt, jobId }: { prompt: string; jobId:
 		if (!editor || typeof IntersectionObserver === "undefined") return;
 		const page = editor.closest(".model-page, .studio-home, [data-image-to-image-page]");
 		const footer = page?.querySelector(".model-footer, [data-editor-end]");
-		const examples = page?.querySelector("[data-editor-dock-clear]");
+		const examples = [...(page?.querySelectorAll("[data-editor-dock-clear]") ?? [])];
 		const observer = new IntersectionObserver(() => {
 			const hasPassedEditor = editor.getBoundingClientRect().bottom < 0;
 			const beforeFooter = !footer || footer.getBoundingClientRect().top >= window.innerHeight;
-			const examplesRect = examples?.getBoundingClientRect();
-			const readingExamples =
-				examplesRect && examplesRect.bottom > 0 && examplesRect.top < window.innerHeight;
+			const readingExamples = examples.some((example) => {
+				const rect = example.getBoundingClientRect();
+				return rect.bottom > 0 && rect.top < window.innerHeight;
+			});
 			setVisible(hasPassedEditor && beforeFooter && !readingExamples);
 		});
 		observer.observe(editor);
 		if (footer) observer.observe(footer);
-		if (examples) observer.observe(examples);
+		for (const example of examples) observer.observe(example);
 		return () => observer.disconnect();
 	}, []);
 	if (!visible) return null;

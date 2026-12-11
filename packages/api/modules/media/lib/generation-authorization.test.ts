@@ -69,6 +69,47 @@ const BASE_SNAPSHOT = {
 } satisfies GenerationAccessSnapshot;
 
 describe("generation authorization", () => {
+	it.each([
+		["image/webp", "auto", true],
+		["image/webp", "transparent", false],
+		["image/webp", "opaque", false],
+		["image/png", "transparent", true],
+		["image/jpeg", "opaque", true],
+	] as const)(
+		"checks the owned Nano Banana 3 reference %s for a %s background",
+		async (sourceAssetMimeType, background, supported) => {
+			const productKey = "image-nano-banana-3";
+			const input = {
+				...IMAGE_EDIT_INPUT,
+				skuKey: "nano-banana-3-1k",
+				aspectRatio: "1:1",
+				outputFormat: "png",
+				background,
+			} as const;
+			const quote = buildMediaQuote({ productKey, input }, KIE_IMAGE_ROUTE_GRAPH);
+			const authorization = assertGenerationAllowed(
+				{
+					userId: "pack-owner",
+					productKey,
+					input,
+					credits: quote.credits,
+					costMicros: quote.costMicros,
+					routeGraphOptions: KIE_IMAGE_ROUTE_GRAPH,
+				},
+				{
+					isEnvironmentGenerationEnabled: () => true,
+					enforceRateLimit: async () => {},
+					loadAccess: async () => ({
+						...BASE_SNAPSHOT,
+						hasPaidImageAccess: true,
+						sourceAssetMimeType,
+					}),
+				},
+			);
+			if (supported) await expect(authorization).resolves.toBeUndefined();
+			else await expect(authorization).rejects.toThrow("IMAGE_INPUT_TYPE_UNSUPPORTED");
+		},
+	);
 	it.each(["gift", "subscription", "credit-pack", "image-pass"] as const)(
 		"requires paid access for an editable template on a basic SKU (%s)",
 		async (funding) => {

@@ -44,6 +44,41 @@ describe("workspace continuity across account and checkout navigation", () => {
 		expect(loadWorkspaceDraft(store, "owner-a", 1003)?.values.prompt).toBe(draft.values.prompt);
 		expect(workspaceDraftReturnPath(store, "owner-a", 1003)).toBe(path + "&resume=workspace");
 	});
+	it("returns from Image Pass to the owner's selected figurine, with its photo and funding", () => {
+		const store = storage();
+		const path = "/photo-to-figurine?lang=fr&look=guitar";
+		const figure = { ...draft, fundingSource: "IMAGE_PASS" as const };
+		saveWorkspaceDraft(store, "owner-a", draft, 1000, "/create");
+		expect(saveWorkspaceDraft(store, "owner-a", figure, 1000, path)).toBe(true);
+		expect(workspaceDraftReturnPath(store, "owner-a", 2000)).toBe(path + "&resume=workspace");
+		expect(loadWorkspaceDraft(store, "owner-a", 2000, path)).toEqual(figure);
+		expect(
+			loadWorkspaceDraft(store, "owner-a", 2000, "/photo-to-figurine?lang=de&look=camera"),
+		).toEqual(figure);
+		expect(loadWorkspaceDraft(store, "owner-b", 2000, path)).toBeNull();
+		clearScopedWorkspaceDraftsForOwner(store, "owner-a");
+		expect(loadWorkspaceDraft(store, "owner-a", 2000, path)).toBeNull();
+		expect(loadWorkspaceDraft(store, "owner-a", 2000, "/create")).toEqual(draft);
+	});
+	it("restores a localized Nano Banana 3 draft and its funding choice after checkout", () => {
+		const store = storage();
+		const path = "/nano-banana-3?lang=fr";
+		const saved = {
+			...draft,
+			fundingSource: "IMAGE_PASS",
+			values: {
+				...draft.values,
+				productKey: "image-nano-banana-3",
+				skuKey: "nano-banana-3-8k",
+				outputFormat: "png",
+				background: "transparent",
+			},
+		} as const;
+		expect(saveWorkspaceDraft(store, "owner", saved, 1000, path)).toBe(true);
+		expect(workspaceDraftReturnPath(store, "owner", 2000)).toBe(path + "&resume=workspace");
+		expect(loadWorkspaceDraft(store, "owner", 2000, path)).toEqual(saved);
+		expect(loadWorkspaceDraft(store, "another-owner", 2000, path)).toBeNull();
+	});
 	it("clears only the logging-out owner's GTA drafts and matching return pointer", () => {
 		const store = storage();
 		saveWorkspaceDraft(store, "owner-c", draft, 1000, "/christmas-wallpaper");

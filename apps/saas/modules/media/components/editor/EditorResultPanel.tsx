@@ -31,6 +31,7 @@ import { isPublicImageSkuKey } from "../../lib/image-sku-selection";
 import { getJobPresentation, hasUnsettledJobCredits } from "../../lib/job-status";
 import { recordOutputLoaded } from "../../lib/preview-timing";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
+import { imageToolReturnHref } from "../../lib/tool-return-path";
 import { GenerationDurationEstimate } from "../GenerationDurationEstimate";
 import { GenerationFailureNotice } from "../GenerationFailureNotice";
 import { GenerationQueueNotice } from "../GenerationQueueNotice";
@@ -59,7 +60,8 @@ export function EditorResultPanel({
 	const [pickerUnavailable, setPickerUnavailable] = useState(false);
 	const tools = useTranslations("studio.tools");
 	const pass = useTranslations("imagePass");
-	const allowPrinting = useToolPrompt()?.allowPrinting ?? false;
+	const toolPrompt = useToolPrompt();
+	const allowPrinting = toolPrompt?.allowPrinting ?? false;
 	const job = useJob(jobId);
 	const [canceling, setCanceling] = useState(false);
 	const [cancelError, setCancelError] = useState(false);
@@ -162,6 +164,14 @@ export function EditorResultPanel({
 		setPickerUnavailable(!opened);
 		return opened;
 	}
+	const retryMatchesPreset =
+		!toolPrompt?.presetOnly ||
+		(job.data.input?.prompt === toolPrompt.initialPrompt &&
+			(!toolPrompt.requireReference ||
+				(job.data.input.kind === "image-to-image" && Boolean(job.data.input.sourceAssetId))) &&
+			(!toolPrompt.lockAspectRatio || job.data.aspectRatio === toolPrompt.initialAspectRatio) &&
+			(!toolPrompt.rasterOnly ||
+				(job.data.input.outputFormat !== "svg" && job.data.input.outputFormat !== "gif")));
 	const output = job.data.assets[0];
 	const reusableRasterOutput = Boolean(
 		output && ["image/png", "image/jpeg", "image/webp"].includes(output.mimeType),
@@ -300,11 +310,10 @@ export function EditorResultPanel({
 											{ jobKey: jobId },
 										);
 									}}
-									href={
-										job.data?.input?.kind === "text-to-image"
-											? `/create?asset=${encodeURIComponent(output.id)}&reuseJob=${encodeURIComponent(jobId)}`
-											: `/create?asset=${encodeURIComponent(output.id)}&parentJob=${encodeURIComponent(jobId)}`
-									}
+									href={imageToolReturnHref(toolPrompt?.presetOnly ? toolPrompt : null, {
+										asset: output.id,
+										[job.data?.input?.kind === "text-to-image" ? "reuseJob" : "parentJob"]: jobId,
+									})}
 								>
 									{props.children}
 								</a>
@@ -313,7 +322,7 @@ export function EditorResultPanel({
 							{t("editAgain")}
 						</Button>
 					)}
-				{job.data.canRetry && (
+				{job.data.canRetry && retryMatchesPreset && (
 					<RetryGenerationButton
 						key={jobId}
 						jobId={jobId!}

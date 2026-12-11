@@ -65,9 +65,11 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		support: _support,
 		faq: _faq,
 		publicContent: _publicContent,
+		figurine,
 		guides,
 		home,
 		newsletter: _newsletter,
+		nanoBanana3: _nanoBanana3,
 		videoEffects,
 		videoTemplates: _videoTemplates,
 		imageToImage,
@@ -85,6 +87,9 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 	// Video workspaces supply their detailed copy locally; public navigation needs only its labels.
 	const clientMessages = {
 		...Object.fromEntries(Object.entries(messages).filter(([key]) => key !== "videoV1")),
+		...(figurine
+			? { figurine: { name: figurine.name, navigationDescription: figurine.navigationDescription } }
+			: {}),
 		// Image-to-image marketing, examples and FAQs render on the server. Keep only
 		// the shared composer and navigation copy in every page's hydration payload.
 		...(imageToImage

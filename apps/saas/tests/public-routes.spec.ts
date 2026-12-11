@@ -8,6 +8,7 @@ import {
 	growthExperimentVariant,
 	HOMEPAGE_HEADLINE_EXPERIMENT,
 } from "@repo/config/growth-experiments";
+import type { UnifiedAppMessages } from "@repo/i18n";
 
 import { GPT_IMAGE_2_6_EXAMPLES } from "../modules/image-tools/lib/gpt-image-2-6-examples";
 import { buildChristmasResultPreview } from "./fixtures/christmas-result-preview.mjs";
@@ -31,6 +32,7 @@ const indexableRoutes = [
 	"/ai-gif-generator",
 ] as const;
 const requiredFooterRoutes = [
+	"/photo-to-figurine",
 	"/image-to-image",
 	"/privacy",
 	"/terms",
@@ -1654,6 +1656,126 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 });
 
 test.describe("consolidated public routes", () => {
+	test("photo-to-figurine header sign-in keeps the selected photo and look in the browser draft", async ({
+		page,
+		baseURL,
+	}) => {
+		await page.route("**/api/**", (route) =>
+			route.fulfill({ status: route.request().method() === "GET" ? 200 : 403, json: null }),
+		);
+		await mockPublicImageAvailability(page);
+		await page.route("**/login?**", (route) =>
+			route.fulfill({ contentType: "text/html", body: "<h1>Sign in</h1>" }),
+		);
+		await page.goto("/photo-to-figurine?lang=fr&look=guitar");
+		await expect(page.locator('[data-test="figurine-studio"] input[value="guitar"]')).toBeEnabled();
+		await page.locator("#landing-source-image").setInputFiles({
+			name: "figurine-portrait.png",
+			mimeType: "image/png",
+			buffer: Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+				"base64",
+			),
+		});
+		const preview = page.getByRole("img", { name: /figurine-portrait/i }).first();
+		await expect(preview).toBeVisible();
+		await page.locator('header.studio-topbar a[href^="/login?"]:visible').first().click();
+		await expect(page).toHaveURL(/\/login\?redirectTo=/);
+		const returnUrl = new URL(new URL(page.url()).searchParams.get("redirectTo")!, baseURL);
+		expect(returnUrl.origin).toBe(new URL(baseURL!).origin);
+		expect(returnUrl.pathname).toBe("/photo-to-figurine");
+		expect(returnUrl.searchParams.get("lang")).toBe("fr");
+		expect(returnUrl.searchParams.get("look")).toBe("guitar");
+		expect(returnUrl.searchParams.get("authDraft")).toMatch(/^[\da-f-]{36}$/i);
+		await page.goto(returnUrl.href);
+		await expect(preview).toBeVisible();
+		await expect(page.locator('[data-test="figurine-studio"] input[value="guitar"]')).toBeChecked();
+	});
+
+	test("photo-to-figurine serves four translated tool pages and keeps personal views out of search", async ({
+		page,
+		baseURL,
+	}) => {
+		test.setTimeout(120_000);
+		await mockPublicImageAvailability(page);
+		const toolPath = "/photo-to-figurine";
+		const headings = new Set<string>();
+		for (const locale of ["en", "de", "es", "fr"] as const) {
+			const bundle = path.resolve(
+				__dirname,
+				`../../../packages/i18n/translations/${locale}/saas.json`,
+			);
+			const { figurine } = JSON.parse(await readFile(bundle, "utf8")) as Pick<
+				UnifiedAppMessages,
+				"figurine"
+			>;
+			const href = toolPath + (locale === "en" ? "" : `?lang=${locale}`);
+			const preview = new URL(href, baseURL);
+			preview.searchParams.set("look", "postcard");
+			const response = await page.goto(preview.href);
+			expect(response?.status()).toBe(200);
+			expect(response?.headers()["x-robots-tag"]).toBeUndefined();
+			await expect(page.locator("html")).toHaveAttribute("lang", locale);
+			const heading = page.getByRole("heading", { level: 1 });
+			await expect(heading).toHaveCount(1);
+			await expect(heading).toContainText(figurine.name);
+			await expect(heading).toContainText(figurine.studio.title);
+			await expect(
+				page.locator('[data-test="figurine-studio"] input[value="postcard"]'),
+			).toBeChecked();
+			headings.add(await heading.innerText());
+			await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+				"content",
+				figurine.meta.description,
+			);
+			await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+				"href",
+				new URL(href, baseURL).href,
+			);
+			await expect(page.locator('link[hreflang="fr"]')).toHaveAttribute(
+				"href",
+				new URL(`${toolPath}?lang=fr`, baseURL).href,
+			);
+			await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+				"content",
+				/^index, follow/,
+			);
+			await expect(
+				page.locator('[data-footer-group="tools"]').getByRole("link", { name: figurine.name }),
+			).toHaveAttribute("href", href);
+			await expect(page.locator('#image-editor [data-test="landing-generator"]')).toBeAttached();
+			const externalTargets = await page
+				.locator("main a[href], main img[src]")
+				.evaluateAll((elements) =>
+					elements.flatMap((element) => {
+						const target =
+							element instanceof HTMLImageElement
+								? element.currentSrc || element.src
+								: (element as HTMLAnchorElement).href;
+						const url = new URL(target, location.href);
+						const original = url.pathname === "/_next/image" ? url.searchParams.get("url") : null;
+						return [url, ...(original ? [new URL(original, url)] : [])]
+							.filter(
+								(result) => /^https?:$/.test(result.protocol) && result.origin !== location.origin,
+							)
+							.map((result) => result.href);
+					}),
+				);
+			expect(externalTargets).toEqual([]);
+		}
+		expect(headings.size).toBe(4);
+		const response = await page.goto(`${toolPath}?lang=fr&authDraft=private&look=guitar`);
+		expect(response?.headers()["x-robots-tag"]).toBe("noindex, nofollow");
+		await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+			"content",
+			"noindex, nofollow",
+		);
+		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+			"href",
+			new URL(`${toolPath}?lang=fr`, baseURL).href,
+		);
+	});
+
 	for (const path of indexableRoutes) {
 		test(`${path} is an indexable same-origin page`, async ({ page }) => {
 			if (path === "/") {

@@ -1,4 +1,97 @@
 {
+	"figurine": {
+		"name": "Photo to Figurine",
+		"title": "Photo to Figurine",
+		"navigationDescription": "Turn a portrait into a collectible figurine image.",
+		"meta": {
+			"title": "Photo to Figurine Generator",
+			"description": "Turn your portrait into a digital collectible figurine. Open a sample box, choose a camera, guitar or café scene, then make yours from a photo."
+		},
+		"studio": {
+			"title": "Unbox your mini.",
+			"intro": "Open the sample box, then choose a look for yours.",
+			"sourceCaption": "Sample photo",
+			"sourceAlt": "Sample portrait of a woman wearing glasses and an orange beanie",
+			"artAlt": {
+				"camera": "Sample collectible figurine with a miniature camera",
+				"guitar": "Sample collectible figurine with a miniature guitar",
+				"postcard": "Sample figurine in a café postcard scene"
+			},
+			"choices": "Choose a look",
+			"presets": {
+				"camera": "Camera",
+				"guitar": "Guitar",
+				"postcard": "Café postcard"
+			},
+			"reveal": "Pull to reveal",
+			"repack": "Pack it up",
+			"usePhoto": "Use my photo",
+			"editorTitle": "Make your figurine",
+			"editorIntro": "Add a portrait to try your chosen look."
+		}
+	},
+	"nanoBanana3": {
+		"title": "Nano Banana 3 Image Generator",
+		"intro": "Upload a product photo and ask for one change, down to the wording or hex color on its label. You can also start from a prompt, make a transparent PNG, or choose 8K for a close crop.",
+		"features": {
+			"title": "What you can control with Nano Banana 3",
+			"detail": {
+				"title": "Change one detail in a photo",
+				"body": "Upload one reference photo and name the part to edit. For the teacup, try “Change the glaze to cobalt blue (#2455A4). Keep the rim, window reflections and shadow.” Use the result as your reference for a second edit."
+			},
+			"lettering": {
+				"title": "Fix the lettering on a label",
+				"body": "Give the model the old and new wording in quotes. For example, ask it to replace “OAK SOAP” with “OAT SOAP” while keeping the type size, line breaks and curve of the label."
+			},
+			"cutout": {
+				"title": "Make a cutout with a transparent background",
+				"body": "Choose PNG and Transparent in the output settings. For a teapot sticker, ask for clear space around the spout and inside the handle. When you place the PNG on a colored card, the card shows through those areas."
+			},
+			"layers": {
+				"title": "Can I move the text and objects separately?",
+				"body": "In Google Flow, Nano Banana 3 can split a design into background, object and text layers and export an SVG with editable text. The generator on this page delivers one PNG or JPEG per edit. The text is part of that image."
+			}
+		},
+		"loading": "Loading the image editor…",
+		"cupAlt": "A pale green ceramic teacup on a cream tabletop, with a soft shadow cast by window light.",
+		"cupTitle": "Product photo in window light",
+		"original": "View original · 1024 × 1024",
+		"prompt": "Read the original prompt",
+		"usePrompt": "Use this prompt",
+		"prompts": "Nano Banana 3 prompts to try",
+		"sticker": {
+			"title": "Make a transparent PNG sticker",
+			"prompt": "Draw a blue enamel kettle with a curved wooden handle and an ivory die-cut border. Leave the handle opening and the area outside the border transparent."
+		},
+		"poster": {
+			"title": "Put a headline on a poster",
+			"prompt": "Design a portrait poster for a ceramics market. Set the exact words “CLAY DAY” on two lines above a cobalt vase. Use warm ivory paper, a single red accent and generous margins."
+		},
+		"edit": {
+			"title": "Edit a product photo",
+			"prompt": "In the uploaded product photo, change only the glaze on the cup to cobalt blue (#2455A4). Keep the rim, handle, reflections and cast shadow in their original positions."
+		},
+		"prices": "How much does Nano Banana 3 cost?",
+		"resolutionNote": "Use 1K to check the composition. Nano Banana 2 goes up to 4K here. With Nano Banana 3, a square 8K image is 8,192 × 8,192 pixels, giving you room to crop a small detail from a product shot.",
+		"credits": "{count} credits",
+		"funding": "Use subscription credits or purchased credits. An eligible $2.99 Image Pass covers three successful images, including 8K. Each image uses one of the three.",
+		"pass": "See Image Pass details",
+		"questions": "Working with Nano Banana 3",
+		"metaTitle": "Nano Banana 3 Image Generator, Prompts & Pricing",
+		"description": "Generate an image or edit a photo with Google’s Nano Banana 3. Try a product photography prompt, make a transparent PNG, and see the credit cost for 1K through 8K.",
+		"faq1": {
+			"q": "Can I generate a transparent background?",
+			"a": "Choose PNG and Transparent in the output settings. Describe the edges you want to keep. If you upload a reference for this setting, use a PNG or JPEG."
+		},
+		"faq2": {
+			"q": "How do I edit a photo without changing the whole shot?",
+			"a": "Upload one photo. Name the object and the change, then list what to keep, such as the camera angle, table and shadow. A WebP reference works with the Auto background setting."
+		},
+		"faq3": {
+			"q": "How does Nano Banana 3 compare with Nano Banana 2?",
+			"a": "Both can work from a prompt or a photo. At 1K, 2K and 4K they cost the same here. Choose Nano Banana 3 when you need a transparent cutout or want the extra room to crop an 8K image."
+		}
+	},
 	"portraitPacks": {
 		"name": "Portrait Packs",
 		"navigationDescription": "Open a pack of AI fashion portraits.",
@@ -1992,6 +2085,10 @@
 					"label": "MiniMax H3 Image",
 					"description": "Detailed images, typography and photo edits, up to 4K."
 				},
+				"image-nano-banana-3": {
+					"label": "Nano Banana 3",
+					"description": "Photo editing, transparent PNGs and image generation up to 8K."
+				},
 				"image-nano-banana-2-lite": {
 					"label": "Nano Banana 2 Lite",
 					"description": "Portraits and everyday retouching at 1K."
@@ -2062,6 +2159,18 @@
 				},
 				"minimax-h3-4k": {
 					"label": "4K"
+				},
+				"nano-banana-3-1k": {
+					"label": "1K"
+				},
+				"nano-banana-3-2k": {
+					"label": "2K"
+				},
+				"nano-banana-3-4k": {
+					"label": "4K"
+				},
+				"nano-banana-3-8k": {
+					"label": "8K"
 				},
 				"nano-banana-2-lite-1k": {
 					"label": "1K"
@@ -2268,6 +2377,7 @@
 			"errors": {
 				"insufficientCredits": "You do not have enough credits for this edit. No job or reservation was created.",
 				"qualityUnavailable": "This generation requires subscription credits, a purchased credit pack, or an eligible Image Pass.",
+				"referenceFormat": "For a transparent or solid background, upload your reference as PNG or JPEG. With WebP, choose Auto for the background.",
 				"assetNotReady": "The source image is not ready. Wait for its private safety check or choose another image.",
 				"quoteExpired": "This price has expired. Update your instruction or settings to request a fresh price before generating.",
 				"contentNotAllowed": "We cannot use this instruction under our content policy. Please revise it. No credits were charged.",

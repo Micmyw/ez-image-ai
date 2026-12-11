@@ -89,9 +89,9 @@ export function UserMenu({
 							/* Logout must still finish if local storage or its chunk is unavailable. */
 						}
 						try {
-							const { clearGtaEditorUpgradeDraftsForOwner } =
+							const { clearScopedEditorUpgradeDraftsForOwner } =
 								await import("@payments/lib/editor-upgrade");
-							clearGtaEditorUpgradeDraftsForOwner(window.sessionStorage, user.id);
+							clearScopedEditorUpgradeDraftsForOwner(window.sessionStorage, user.id);
 						} catch {
 							/* Expiring browser drafts cannot prevent logout. */
 						}

@@ -1,19 +1,11 @@
-import { getSession } from "@auth/lib/server";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { ToolPromptProvider } from "@media/lib/tool-prompt-context";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import { GlowSurface } from "@repo/ui/components/glow-surface";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
 import { StudioShell } from "@shared/components/studio/StudioShell";
 import { getBaseUrl } from "@shared/lib/base-url";
 import Link from "next/link";
 import { Suspense, type ComponentProps } from "react";
 
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
 import { InspirationPrompt } from "../../models/components/InspirationPrompt";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import {
@@ -23,6 +15,7 @@ import {
 	type ImageToolPageKey,
 } from "../lib/tool-pages";
 import { GptImageShowcase } from "./GptImageShowcase";
+import { ImageToolWorkspace } from "./ImageToolWorkspace";
 import { MiniMaxShowcase } from "./MiniMaxShowcase";
 import { ModelHero } from "./ModelHero";
 import { SeedreamShowcase } from "./SeedreamShowcase";
@@ -274,18 +267,5 @@ export function ImageToolPage({
 				</main>
 			</ToolPromptProvider>
 		</StudioShell>
-	);
-}
-
-async function ImageToolWorkspace({ searchParams }: { searchParams: Promise<CreatePageFilters> }) {
-	const session = await getSession();
-	return session && !isAnonymousUser(session.user) ? (
-		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
-				<RegisteredEditor searchParams={searchParams} />
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
-	) : (
-		<LandingGenerator />
 	);
 }

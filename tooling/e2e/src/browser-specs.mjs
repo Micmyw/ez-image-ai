@@ -15,6 +15,8 @@ export const accountAndPublicBrowserSpecs = [
 	"tests/payment-checkout-returns.spec.ts",
 	"tests/billing-auth.spec.ts",
 	"tests/credit-faq.public-routes.spec.ts",
+	"tests/figurine.public-routes.spec.ts",
+	"tests/nano-banana-3.public-routes.spec.ts",
 	"tests/attribution.public-seo.spec.ts",
 	"tests/portrait-packs.public-routes.spec.ts",
 	"tests/seo.spec.ts",

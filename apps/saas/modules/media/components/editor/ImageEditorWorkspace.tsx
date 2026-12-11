@@ -38,6 +38,7 @@ import type { GenerationFormValues } from "../../lib/form-schema";
 import { useGenerationMode } from "../../lib/generation-mode-context";
 import type { TemporaryReferenceReceipt } from "../../lib/temporary-reference-upload";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
+import { imageToolReturnHref } from "../../lib/tool-return-path";
 import { loadWorkspaceDraft, saveWorkspaceDraft } from "../../lib/workspace-draft";
 import { GenerationForm } from "../GenerationForm";
 import { RecentJobQueue } from "../RecentJobQueue";
@@ -79,12 +80,14 @@ export function ImageEditorWorkspace({
 		if (!isEffectEditor) clearBrowserGrowthActiveContentAttribution();
 	}, [isEffectEditor, pathname]);
 	const searchParams = useSearchParams();
-	const example = searchParams.get("example");
+	const example = toolPrompt?.presetOnly ? null : searchParams.get("example");
 	const draftPath = effectEditor
 		? effectWorkspacePath(pathname, effectEditor.selectedPreset.id)
 		: example
 			? `${pathname}?example=${encodeURIComponent(example)}`
-			: pathname;
+			: toolPrompt?.returnPath === pathname
+				? imageToolReturnHref(toolPrompt)
+				: pathname;
 	const jobId = searchParams.get("job");
 	const active = useGenerationMode()?.mode !== "video";
 	const [submittedJobId, setSubmittedJobId] = useState<string | null>(null);
@@ -333,7 +336,11 @@ export function ImageEditorWorkspace({
 		setFreshProductKey(undefined);
 		setSourceReady(false);
 		setUpgradeRestored(false);
-		window.history.replaceState(null, "", effectEditor ? draftPath : pathname);
+		window.history.replaceState(
+			null,
+			"",
+			effectEditor || toolPrompt?.returnLocale ? draftPath : pathname,
+		);
 	}
 	const result = jobId ? (
 		<div

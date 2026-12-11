@@ -58,7 +58,10 @@ const state = vi.hoisted(() => ({
 		suspendReference?: boolean;
 		allowReference?: boolean;
 		lockAspectRatio?: boolean;
-		returnPath?: "/gta-6-wallpaper" | "/gta-loading-screen-generator";
+		presetOnly?: boolean;
+		initialPrompt?: string;
+		initialAspectRatio?: "1:1";
+		returnPath?: "/gta-6-wallpaper" | "/gta-loading-screen-generator" | "/photo-to-figurine";
 		generationAccess?: "paid";
 	},
 	requestedOutputFormat: undefined as "svg" | "gif" | undefined,
@@ -450,6 +453,72 @@ describe("GenerationForm submission callbacks", () => {
 		selected?.();
 		expect(state.values.prompt).toBe("An editorial portrait");
 		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
+	it("prepares and submits the current figurine preset with the same owned photo, never the recovered prompt", async () => {
+		vi.useFakeTimers();
+		state.toolPrompt = {
+			presetOnly: true,
+			initialPrompt: "Camera figurine",
+			initialAspectRatio: "1:1",
+			lockAspectRatio: true,
+			requireReference: true,
+			returnPath: "/photo-to-figurine",
+		};
+		state.values.prompt = "Unrelated recovered instruction";
+		const empty = render(vi.fn(), null, undefined, { initialSourceReady: true });
+		submit(empty);
+		await flush();
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		state.values.sourceAssetId = "owned-personal-photo";
+		render();
+		await vi.advanceTimersByTimeAsync(900);
+		state.toolPrompt.initialPrompt = "Guitar figurine";
+		let changed = render();
+		expect(find(changed, PromptPanel).props.hidePrompt).toBe(true);
+		expect(
+			state.toolBinding.mock.calls.at(-1)![0].applyPrompt("Free text", { clearReference: true }),
+		).toBe(false);
+		await vi.advanceTimersByTimeAsync(1_200);
+		const expected = expect.objectContaining({
+			fundingSource: "CREDITS",
+			input: expect.objectContaining({
+				kind: "image-to-image",
+				sourceAssetId: "owned-personal-photo",
+				prompt: "Guitar figurine",
+				aspectRatio: "1:1",
+			}),
+		});
+		expect(state.prepareGeneration).toHaveBeenCalledExactlyOnceWith(expected);
+		submit(changed);
+		await flush();
+		expect(state.mutateAsync).toHaveBeenCalledExactlyOnceWith(expected);
+		state.passAvailable = 0;
+		state.hasPaidImageAccess = false;
+		state.values.productKey = "image-nano-banana-pro";
+		state.values.skuKey = "nano-banana-pro-4k";
+		changed = render(vi.fn(), null, ["image-nano-banana-2-lite"]);
+		submit(changed);
+		await flush();
+		expect(state.mutateAsync).toHaveBeenCalledTimes(1);
+	});
+	it("retains the original preset and request when a submission response is uncertain", async () => {
+		state.toolPrompt = {
+			presetOnly: true,
+			initialPrompt: "Camera figurine",
+			requireReference: true,
+		};
+		state.values.sourceAssetId = "personal-photo";
+		state.mutateAsync.mockRejectedValueOnce(new Error("Failed to fetch"));
+		submit(render(vi.fn(), null, undefined, { initialSourceReady: true }));
+		await flush();
+		state.toolPrompt.initialPrompt = "A different look";
+		submit(render());
+		await flush();
+		expect(state.mutateAsync.mock.calls.map(([request]) => request.input.prompt)).toEqual([
+			"Camera figurine",
+			"Camera figurine",
+		]);
+		expect(state.beginNewAction).toHaveBeenCalledTimes(1);
 	});
 	it("hides raw preset editing while preserving the complete submission prompt", async () => {
 		state.toolComposer = {

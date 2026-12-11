@@ -42,7 +42,7 @@ describe("expanded image model catalog", () => {
 			generationEnabled: true,
 			enabledProviders: new Set(["kie"]),
 		});
-		expect(catalog.products).toHaveLength(16);
+		expect(catalog.products).toHaveLength(17);
 		expect(catalog.products.some((product) => product.key === "image-seedream-5-5")).toBe(true);
 		for (const [key] of newModels)
 			expect(catalog.products.some((product) => product.key === key)).toBe(true);

@@ -2,6 +2,7 @@ import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
 import { z } from "zod";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
+import { FIGURINE_PATH } from "../../figurine/lib/presets";
 import {
 	PUBLIC_PHOTO_STYLES,
 	publicPhotoStylePath,
@@ -12,7 +13,11 @@ import {
 	temporaryReferenceReceiptSchema,
 	type TemporaryReferenceReceipt,
 } from "./temporary-reference-upload";
-import { GTA_IMAGE_TOOL_PATHS } from "./tool-return-path";
+import {
+	SCOPED_IMAGE_TOOL_PATHS,
+	scopedImageToolPath,
+	sanitizeToolReturnPath,
+} from "./tool-return-path";
 
 export interface WorkspaceDraft {
 	/** Browser-local capsule ID only; never a media authorization token. */
@@ -31,15 +36,16 @@ export const WORKSPACE_DRAFT_KEY = "ezpic.workspace-draft.v1";
 const WORKSPACE_DRAFT_RETURN_KEY = "ezpic.workspace-draft-return.v1";
 
 const isolatedPaths = [
-	...GTA_IMAGE_TOOL_PATHS,
+	...SCOPED_IMAGE_TOOL_PATHS,
 	...(Object.keys(PUBLIC_PHOTO_STYLES) as PublicPhotoStyle[]).map((style) =>
 		publicPhotoStylePath(style, true),
 	),
 ];
 
 function workspaceStorageKey(ownerId: string, pathname: string): string {
-	return isolatedPaths.includes(pathname)
-		? `${WORKSPACE_DRAFT_KEY}:${ownerId}:${pathname}`
+	const isolatedPath = scopedImageToolPath(pathname) ?? pathname;
+	return isolatedPaths.includes(isolatedPath)
+		? `${WORKSPACE_DRAFT_KEY}:${ownerId}:${isolatedPath}`
 		: WORKSPACE_DRAFT_KEY;
 }
 
@@ -129,6 +135,12 @@ export function loadWorkspaceDraft(
 		if (
 			parsed.data.pathname !== pathname &&
 			!(
+				scopedImageToolPath(pathname) === FIGURINE_PATH &&
+				scopedImageToolPath(parsed.data.pathname) === FIGURINE_PATH &&
+				safeWorkspaceReturnPath(pathname) &&
+				safeWorkspaceReturnPath(parsed.data.pathname)
+			) &&
+			!(
 				parsed.data.pathname.startsWith("/effects/") &&
 				pathname.startsWith("/blog/") &&
 				sanitizeEffectEditorReturnPath(parsed.data.pathname) === pathname
@@ -190,6 +202,12 @@ function safeWorkspaceReturnPath(value: string): string | null {
 	if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return null;
 	const url = new URL(value, "https://workspace-return.invalid");
 	if (url.origin !== "https://workspace-return.invalid" || url.hash) return null;
+	if (url.pathname === FIGURINE_PATH)
+		return [...url.searchParams.keys()].every((key) => key === "lang" || key === "look")
+			? sanitizeToolReturnPath(value)
+			: null;
+	if (url.searchParams.has("lang") && [...url.searchParams.keys()].every((key) => key === "lang"))
+		return sanitizeToolReturnPath(value);
 	if (
 		![
 			"/",
@@ -204,6 +222,7 @@ function safeWorkspaceReturnPath(value: string): string | null {
 			"/gpt-image-2-6-sunburst",
 			"/minimax-h3-image",
 			"/seedream-5-5",
+			"/nano-banana-3",
 			"/ai-svg-generator",
 			"/ai-gif-generator",
 		].includes(url.pathname) &&

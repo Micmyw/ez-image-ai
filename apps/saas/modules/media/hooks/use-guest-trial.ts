@@ -50,6 +50,7 @@ export type InlineGuestDraft = GuestDraft & {
 	capabilityVersion: string;
 	outputFormat?: ImageOutputFormat;
 };
+export type GuestToolPreset = { prompt: string; aspectRatio?: ImageAspectRatio };
 type GuestErrorKey =
 	| "regionExcluded"
 	| "regionUnverified"
@@ -77,14 +78,22 @@ export function useGuestTrial({
 	registered = false,
 	effectReturnPath,
 	inlineDraft,
-}: { registered?: boolean; effectReturnPath?: string; inlineDraft?: InlineGuestDraft } = {}) {
+	preset,
+}: {
+	registered?: boolean;
+	effectReturnPath?: string;
+	inlineDraft?: InlineGuestDraft;
+	preset?: GuestToolPreset;
+} = {}) {
 	const returnAfterDraftLink =
 		sanitizeToolReturnPath(effectReturnPath) ??
 		sanitizeEffectEditorReturnPath(effectReturnPath) ??
 		"/create";
+	const currentReturnPath = useRef(returnAfterDraftLink);
+	currentReturnPath.current = returnAfterDraftLink;
 	const [capabilityVersion, setCapabilityVersion] = useState<string>();
 	const [draft, setDraft] = useState<GuestDraft>();
-	const [prompt, setPrompt] = useState("");
+	const [editablePrompt, setPrompt] = useState("");
 	const [snapshot, setSnapshot] = useState<GuestTrialSnapshot | null>(null);
 	// Keep a remix of this accepted edit in this component only. Restored jobs
 	// have no private prompt or source available for reuse.
@@ -101,9 +110,12 @@ export function useGuestTrial({
 	const submissionAttempt = useRef<{
 		idempotencyKey: string;
 		fingerprint: string;
+		preset?: GuestToolPreset;
 		actionRef?: string;
 		startedAt: number;
 	} | null>(null);
+	const activePreset = submissionAttempt.current?.preset ?? preset;
+	const prompt = activePreset?.prompt ?? editablePrompt;
 	const [resultUrl, setResultUrl] = useState<string | null>(null);
 	const [accessRetryNonce, setAccessRetryNonce] = useState(0);
 	const [submitErrorNonce, setSubmitErrorNonce] = useState(0);
@@ -146,7 +158,7 @@ export function useGuestTrial({
 				if (!active) return;
 				setTrialAllowance(result.trialAllowance ?? null);
 				if (result.kind === "redirect") {
-					window.location.assign(returnAfterDraftLink);
+					window.location.assign(currentReturnPath.current);
 					return;
 				}
 				if (result.kind === "snapshot") {
@@ -175,7 +187,7 @@ export function useGuestTrial({
 		return () => {
 			active = false;
 		};
-	}, [pollJob, registered, returnAfterDraftLink, updateSnapshot, inlineDraft]);
+	}, [pollJob, registered, updateSnapshot, inlineDraft]);
 
 	const view = useMemo(() => resolveGuestTrialView(snapshot, clockNow), [clockNow, snapshot]);
 	const allowanceSpent =
@@ -276,29 +288,31 @@ export function useGuestTrial({
 		setAccessRetryNonce((value) => value + 1);
 	}
 
+	const canSubmit = Boolean(
+		draft?.sourceAssetId &&
+		capabilityVersion &&
+		!snapshot &&
+		!trialExhausted &&
+		!["regionExcluded", "regionUnverified", "eligibility"].includes(errorKey ?? "") &&
+		(trialAllowance?.remaining ?? 1) > 0,
+	);
 	async function submit(
 		turnstileToken: string,
 		originalClick?: { actionRef?: string; startedAt: number },
 	) {
-		if (
-			submitInFlight.current ||
-			trialExhausted ||
-			snapshot ||
-			!draft ||
-			!capabilityVersion ||
-			!prompt.trim()
-		)
+		if (submitInFlight.current || !canSubmit || !draft || !capabilityVersion || !prompt.trim())
 			return;
 		if (!turnstileToken) {
 			setErrorKey("turnstile");
 			setSubmitErrorNonce((value) => value + 1);
 			return;
 		}
+		const aspectRatio = activePreset?.aspectRatio ?? draft.aspectRatio;
 		const fingerprint = JSON.stringify([
 			draft.sourceAssetId,
 			draft.productKey,
 			draft.skuKey,
-			draft.aspectRatio,
+			aspectRatio,
 			draft.background,
 			prompt.trim(),
 		]);
@@ -306,6 +320,7 @@ export function useGuestTrial({
 		submissionAttempt.current ??= {
 			idempotencyKey: createIdempotencyKey("guest-submit"),
 			fingerprint,
+			preset,
 			actionRef: originalClick?.actionRef ?? createJourneyReference(),
 			startedAt: originalClick?.startedAt ?? performance.now(),
 		};
@@ -331,7 +346,7 @@ export function useGuestTrial({
 				skuKey: draft.skuKey,
 				sourceAssetId: draft.sourceAssetId,
 				prompt: prompt.trim(),
-				aspectRatio: draft.aspectRatio,
+				aspectRatio,
 				...(draft.background === undefined ? {} : { background: draft.background }),
 				idempotencyKey: submissionAttempt.current!.idempotencyKey,
 				deviceId: await getGuestDeviceId(),
@@ -452,11 +467,12 @@ export function useGuestTrial({
 				idempotencyKey: createIdempotencyKey("guest-link"),
 			});
 			void saasGrowthFunnel.guestSignInCtaStarted(view.jobId ?? "draft");
-			const returnTo =
-				nextPhotoDraftId && view.jobId && view.state === "ready"
-					? `/try?nextPhoto=${encodeURIComponent(nextPhotoDraftId)}`
-					: "/try";
-			window.location.assign(`/${destination}?redirectTo=${encodeURIComponent(returnTo)}`);
+			const query = new URLSearchParams();
+			if (preset && effectReturnPath) query.set("returnTo", returnAfterDraftLink);
+			else if (nextPhotoDraftId && view.jobId && view.state === "ready")
+				query.set("nextPhoto", nextPhotoDraftId);
+			const transferPath = query.size ? `/try?${query}` : "/try";
+			window.location.assign(`/${destination}?redirectTo=${encodeURIComponent(transferPath)}`);
 		} catch {
 			setErrorKey("link");
 		}
@@ -482,21 +498,14 @@ export function useGuestTrial({
 		draft,
 		prompt,
 		setPrompt: (nextPrompt: string) => {
-			if (submissionLocked || nextPrompt === prompt) return;
+			if (activePreset || submissionLocked || nextPrompt === prompt) return;
 			setPrompt(nextPrompt);
 			if (moderationError) {
 				setModerationError(null);
 				setErrorKey(undefined);
 			}
 		},
-		canSubmit: Boolean(
-			draft &&
-			capabilityVersion &&
-			!snapshot &&
-			!trialExhausted &&
-			!["regionExcluded", "regionUnverified", "eligibility"].includes(errorKey ?? "") &&
-			(trialAllowance?.remaining ?? 1) > 0,
-		),
+		canSubmit,
 		submissionLocked,
 		setModel(productKey: GuestTrialProductKey) {
 			const model = GUEST_TRIAL_MODELS.find((candidate) => candidate.productKey === productKey);

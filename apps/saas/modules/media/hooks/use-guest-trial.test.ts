@@ -156,12 +156,57 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("@shared/lib/orpc-client", () => ({ orpcClient: { media: api } }));
 vi.mock("../lib/guest-device", () => device);
 
-import { type InlineGuestDraft, useGuestTrial } from "./use-guest-trial";
+import { useGuestTrial, type GuestToolPreset, type InlineGuestDraft } from "./use-guest-trial";
 
 const locationAssign = vi.fn();
 let visibilityState: DocumentVisibilityState = "visible";
 
 describe("useGuestTrial", () => {
+	it("uses the selected preset for a restored photo and keeps that request on an uncertain retry", async () => {
+		api.getGuestEligibility.mockResolvedValue(eligibleDraft());
+		api.submitGuestGeneration
+			.mockRejectedValueOnce(new Error("network timeout"))
+			.mockResolvedValueOnce(waitingSnapshot());
+		const camera = { prompt: "Camera collectible", aspectRatio: "1:1" } as const;
+		const guitar = { prompt: "Guitar collectible", aspectRatio: "1:1" } as const;
+		let trial = await settleAndRender(false, "/photo-to-figurine?look=camera", { preset: camera });
+		trial.setPrompt("Unrelated text");
+		trial = renderHook(false, "/photo-to-figurine?look=guitar", { preset: guitar });
+		expect(trial.prompt).toBe(guitar.prompt);
+		await trial.actions.submit("first-token");
+		trial = renderHook(false, "/photo-to-figurine?look=camera", { preset: camera });
+		await trial.actions.submit("second-token");
+		const [first, second] = api.submitGuestGeneration.mock.calls;
+		expect(first![0]).toMatchObject({
+			prompt: guitar.prompt,
+			sourceAssetId: "source-1",
+			aspectRatio: "1:1",
+		});
+		expect(second![0]).toMatchObject({
+			prompt: guitar.prompt,
+			idempotencyKey: first![0].idempotencyKey,
+		});
+	});
+	it("keeps an ineligible figurine draft available for sign-in and never admits a guest edit", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			eligible: false,
+			reason: "REGION_EXCLUDED",
+		});
+		const path = "/photo-to-figurine?lang=fr&look=postcard";
+		const trial = await settleAndRender(false, path, {
+			preset: { prompt: "Postcard collectible", aspectRatio: "1:1" },
+		});
+		expect(trial.canSubmit).toBe(false);
+		await trial.actions.submit("token");
+		expect(api.submitGuestGeneration).not.toHaveBeenCalled();
+		api.beginGuestLinkIntent.mockResolvedValue({});
+		await trial.actions.beginLink("login");
+		const login = new URL(locationAssign.mock.calls.at(-1)![0], "https://local.test");
+		const transfer = new URL(login.searchParams.get("redirectTo")!, login.origin);
+		expect(transfer.pathname).toBe("/try");
+		expect(transfer.searchParams.get("returnTo")).toBe(path);
+	});
 	it("continues the original homepage click identity through automatic submission", async () => {
 		api.getGuestEligibility.mockResolvedValue(eligibleDraft());
 		api.submitGuestGeneration.mockResolvedValueOnce(waitingSnapshot());
@@ -507,9 +552,9 @@ describe("useGuestTrial", () => {
 		});
 		api.getGuestJob.mockResolvedValue(waitingSnapshot());
 
-		let trial = await settleAndRender(false, undefined, inlineDraft);
+		let trial = await settleAndRender(false, undefined, { inlineDraft });
 		await trial.actions.submit("token-one");
-		trial = renderHook(false, undefined, inlineDraft);
+		trial = renderHook(false, undefined, { inlineDraft });
 
 		expect(api.submitGuestGeneration).toHaveBeenCalledOnce();
 		expect(trial.canSubmit).toBe(false);
@@ -632,9 +677,13 @@ describe("useGuestTrial", () => {
 	});
 });
 
-function renderHook(registered = false, effectReturnPath?: string, inlineDraft?: InlineGuestDraft) {
+function renderHook(
+	registered = false,
+	effectReturnPath?: string,
+	options: { inlineDraft?: InlineGuestDraft; preset?: GuestToolPreset } = {},
+) {
 	hookRuntime.beginRender();
-	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft });
+	const trial = useGuestTrial({ registered, effectReturnPath, ...options });
 	hookRuntime.flushEffects();
 	return trial;
 }
@@ -642,12 +691,12 @@ function renderHook(registered = false, effectReturnPath?: string, inlineDraft?:
 async function settleAndRender(
 	registered = false,
 	effectReturnPath?: string,
-	inlineDraft?: InlineGuestDraft,
+	options: { inlineDraft?: InlineGuestDraft; preset?: GuestToolPreset } = {},
 ) {
-	let trial = renderHook(registered, effectReturnPath, inlineDraft);
+	let trial = renderHook(registered, effectReturnPath, options);
 	for (let cycle = 0; cycle < 3; cycle += 1) {
 		for (let index = 0; index < 8; index += 1) await Promise.resolve();
-		trial = renderHook(registered, effectReturnPath, inlineDraft);
+		trial = renderHook(registered, effectReturnPath, options);
 	}
 	return trial;
 }

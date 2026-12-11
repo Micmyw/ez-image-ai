@@ -1,3 +1,4 @@
+import { authDraftId } from "@auth/lib/auth-draft-storage";
 import { getSession } from "@auth/lib/server";
 import { AccountInputPreparation, CreatorWorkspace } from "@media/components/CreatorWorkspace";
 import {
@@ -35,6 +36,9 @@ import { resultVersionSelection } from "../../lib/result-version";
 export interface CreatePageFilters {
 	example?: string;
 	model?: string;
+	authDraft?: string;
+	resume?: string;
+	upgrade?: string;
 	reuseJob?: string;
 	asset?: string;
 	draftError?: string;
@@ -45,20 +49,28 @@ export interface CreatePageFilters {
 export async function RegisteredEditor({
 	searchParams,
 	requireReference = false,
+	preferExplicitBrowserDraft = false,
 	sourceOnlyPrompt = "",
 	sourceActions,
 }: {
 	searchParams: Promise<CreatePageFilters>;
 	requireReference?: boolean;
+	preferExplicitBrowserDraft?: boolean;
 	sourceOnlyPrompt?: string;
 	sourceActions?: ReactNode;
 }) {
 	const session = await getSession();
 	const filters = await searchParams;
 	const cookieStore = await cookies();
-	const draftId = sharedPhotoStyle(filters.example)
-		? undefined
-		: cookieStore.get("media_claimed_draft")?.value;
+	const restoringBrowserDraft =
+		preferExplicitBrowserDraft &&
+		(authDraftId(filters.authDraft) ||
+			filters.resume === "workspace" ||
+			filters.upgrade === "complete");
+	const draftId =
+		restoringBrowserDraft || sharedPhotoStyle(filters.example)
+			? undefined
+			: cookieStore.get("media_claimed_draft")?.value;
 	const requested = hasEditorRecoveryRequest(filters, draftId);
 	let candidate: { productKey: string | null; input: Record<string, unknown> } | null = null;
 	let sourceAsset: {

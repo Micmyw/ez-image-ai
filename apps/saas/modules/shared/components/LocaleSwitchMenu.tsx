@@ -80,6 +80,8 @@ export function LocaleSwitchMenu({
 							await updateLocale(value as Locale);
 							const publicPath =
 								pathname === "/" ||
+								pathname === "/nano-banana-3" ||
+								pathname === "/photo-to-figurine" ||
 								/^\/(create|pricing|models|blog|docs|privacy|terms|changelog|contact)(\/|$)/.test(
 									pathname,
 								);

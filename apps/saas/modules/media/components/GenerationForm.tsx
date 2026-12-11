@@ -3,6 +3,7 @@
 import { useSession } from "@auth/hooks/use-session";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useToolComposer } from "@media/lib/tool-composer-context";
+import { imageToolReturnHref } from "@media/lib/tool-return-path";
 import { CreditBalanceSummary } from "@payments/components/CreditBalanceSummary";
 import { EditorUpgradeDialog } from "@payments/components/EditorUpgradeDialog";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
@@ -190,6 +191,13 @@ export function GenerationForm({
 	const effectEditor = useEffectEditor();
 	const effectPreset = effectEditor?.selectedPreset;
 	const toolPrompt = useToolPrompt();
+	const presetOnly = toolPrompt?.presetOnly === true;
+	const submittedPreset = useRef<{ ownerId: string; prompt: string } | null>(null);
+	const presetPrompt = presetOnly
+		? submittedPreset.current && submittedPreset.current.ownerId === ownerId
+			? submittedPreset.current.prompt
+			: toolPrompt.initialPrompt
+		: undefined;
 	const paidTemplate =
 		effectEditor?.effect.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
 	const purchaseEffectId = effectEditor?.effect.id ?? toolPrompt?.returnPath;
@@ -198,6 +206,7 @@ export function GenerationForm({
 	const referenceSuspended = toolPrompt?.suspendReference === true;
 	const rasterOnly = toolPrompt?.rasterOnly === true;
 	const lockAspectRatio = toolPrompt?.lockAspectRatio === true;
+	const presetRatio = presetOnly && lockAspectRatio ? toolPrompt.initialAspectRatio : undefined;
 	const screenCopy = useTranslations("christmas");
 	// Restored local files use the ordinary upload path before they become usable inputs.
 	const requireReference =
@@ -370,12 +379,14 @@ export function GenerationForm({
 			productKey: resolvedInitialProductKey,
 			skuKey: initialSelection?.skuKey ?? initialDefaultSkuKey,
 			prompt:
+				presetPrompt ??
 				initialDraft?.input.prompt ??
 				effectPreset?.prompt ??
 				toolPrompt?.initialPrompt ??
 				examplePrompt,
 			sourceAssetId: initialDraft?.input.sourceAssetId ?? "",
 			aspectRatio:
+				presetRatio ??
 				initialSelection?.aspectRatio ??
 				toolPrompt?.initialAspectRatio ??
 				(requestedOutputFormat === "gif" && !initialDraft
@@ -388,7 +399,10 @@ export function GenerationForm({
 			background: initialSelection?.background,
 		},
 	});
-	const values = form.watch();
+	const watched = form.watch();
+	const values = presetOnly
+		? { ...watched, prompt: presetPrompt!, aspectRatio: presetRatio ?? watched.aspectRatio }
+		: watched;
 	useReferencePromptCapture({
 		ownerId,
 		assetId: values.sourceAssetId,
@@ -653,10 +667,22 @@ export function GenerationForm({
 
 	const invalidateGenerationAction = generation.beginNewAction;
 	const beginNewAction = useCallback(() => {
+		submittedPreset.current = null;
 		actionVersion.current += 1;
 		setDuplicateWarning(null);
 		invalidateGenerationAction();
 	}, [invalidateGenerationAction]);
+	// Keep the normal form, quote and draft persistence on the selected preset without remounting the upload.
+	const previousPreset = useRef(presetPrompt);
+	useEffect(() => {
+		if (presetPrompt === undefined) return;
+		if (form.getValues("prompt") !== presetPrompt)
+			form.setValue("prompt", presetPrompt, { shouldValidate: true });
+		if (presetRatio && form.getValues("aspectRatio") !== presetRatio)
+			form.setValue("aspectRatio", presetRatio, { shouldValidate: true });
+		if (previousPreset.current !== presetPrompt) beginNewAction();
+		previousPreset.current = presetPrompt;
+	}, [form, presetPrompt, presetRatio, beginNewAction]);
 	useEffectEditorBinding({
 		prompt: values.prompt,
 		busy: generation.createGeneration.isPending || sourcePending,
@@ -677,10 +703,11 @@ export function GenerationForm({
 	);
 	const updatePrompt = useCallback(
 		(prompt: string) => {
+			if (presetOnly) return;
 			form.setValue("prompt", prompt, { shouldDirty: true, shouldValidate: true });
 			beginNewAction();
 		},
-		[form, beginNewAction],
+		[form, beginNewAction, presetOnly],
 	);
 
 	const updateSourceAsset = useCallback(
@@ -700,8 +727,13 @@ export function GenerationForm({
 	);
 	useToolPromptBinding({
 		prompt: values.prompt,
-		busy: !ready || generation.createGeneration.isPending || sourcePending,
+		busy:
+			!ready ||
+			generation.createGeneration.isPending ||
+			sourcePending ||
+			(presetOnly && (checkingDuplicate || submittedPreset.current?.ownerId === ownerId)),
 		applyPrompt: (prompt, options) => {
+			if (presetOnly) return false;
 			if (
 				options?.aspectRatio &&
 				(selectedCell || !lockAspectRatio) &&
@@ -721,7 +753,7 @@ export function GenerationForm({
 
 	const applyEditorPrompt = useCallback(
 		(detail: LandingPromptSelectedDetail) => {
-			if (typeof detail?.prompt !== "string" || !detail.prompt.trim()) return false;
+			if (presetOnly || typeof detail?.prompt !== "string" || !detail.prompt.trim()) return false;
 			if (
 				detail.photo &&
 				(!ready || paidTemplate || toolPrompt || effectEditor || submittingRef.current)
@@ -763,7 +795,7 @@ export function GenerationForm({
 			}
 			return true;
 		},
-		[updatePrompt, form, paidTemplate, ready, toolPrompt, effectEditor, sourceReady],
+		[updatePrompt, form, paidTemplate, ready, toolPrompt, effectEditor, sourceReady, presetOnly],
 	);
 	useImperativeHandle(photoActionRef, () => applyEditorPrompt, [applyEditorPrompt]);
 
@@ -984,11 +1016,11 @@ export function GenerationForm({
 		router.push(
 			createChoosePlanPath(
 				effectEditor?.getReturnPath("upgrade") ??
-					`${toolPrompt?.returnPath ?? "/create"}?upgrade=complete`,
+					imageToolReturnHref(toolPrompt, { upgrade: "complete" }),
 			),
 		);
 		return true;
-	}, [saveDraftForPurchase, values.productKey, router, effectEditor, toolPrompt?.returnPath]);
+	}, [saveDraftForPurchase, values.productKey, router, effectEditor, toolPrompt]);
 
 	async function confirmGeneration(confirmedWarning?: typeof duplicateWarning) {
 		if (
@@ -1039,6 +1071,8 @@ export function GenerationForm({
 				}
 			}
 			setDuplicateWarning(null);
+			// A lost response must retry the submitted look under the original request identity.
+			if (presetOnly) submittedPreset.current = { ownerId, prompt: input.prompt };
 			const result = await generation.createGeneration.mutateAsync({
 				productKey: values.productKey,
 				...(paidTemplate ? { generationAccess: "paid" as const } : {}),
@@ -1064,7 +1098,13 @@ export function GenerationForm({
 			);
 			onCreated(result.job.id);
 			beginNewAction();
-		} catch {
+		} catch (error) {
+			if (
+				presetOnly &&
+				currentOwner.current === ownerId &&
+				getEditorErrorKey(error) !== "safeError"
+			)
+				submittedPreset.current = null;
 			// The mutation exposes only a stable, translated public error below.
 		} finally {
 			if (submittingRef.current === operation) {
@@ -1179,7 +1219,7 @@ export function GenerationForm({
 			{effectSelectionUnavailable && (
 				<output className="mb-3 text-sm text-amber-200 block">{effects("modelUnavailable")}</output>
 			)}
-			{!toolComposer && <ComposerHeader />}
+			{!toolComposer && !presetOnly && <ComposerHeader />}
 			<ImageFundingSelector
 				value={fundingSource}
 				available={passAvailable}
@@ -1223,7 +1263,7 @@ export function GenerationForm({
 			{toolComposer?.beforeReference}
 			<div className="studio-composer-inputs">
 				<PromptPanel
-					hidePrompt={Boolean(toolComposer)}
+					hidePrompt={Boolean(toolComposer) || presetOnly}
 					referenceFirst
 					disabled={generation.createGeneration.isPending}
 					referencePanel={
@@ -1451,23 +1491,29 @@ export function GenerationForm({
 								{duplicateWarning.jobId && (
 									<a
 										className="underline underline-offset-4"
-										href={`/create?job=${encodeURIComponent(duplicateWarning.jobId)}`}
+										href={
+											presetOnly
+												? imageToolReturnHref(toolPrompt, { job: duplicateWarning.jobId })
+												: `/create?job=${encodeURIComponent(duplicateWarning.jobId)}`
+										}
 									>
 										{t("duplicatePrompt.view")}
 									</a>
 								)}
-								<Button
-									type="button"
-									data-testid="duplicate-prompt-revise"
-									variant="secondary"
-									onClick={() => {
-										actionVersion.current += 1;
-										setDuplicateWarning(null);
-										document.getElementById("generation-prompt")?.focus();
-									}}
-								>
-									{t("duplicatePrompt.revise")}
-								</Button>
+								{!presetOnly && (
+									<Button
+										type="button"
+										data-testid="duplicate-prompt-revise"
+										variant="secondary"
+										onClick={() => {
+											actionVersion.current += 1;
+											setDuplicateWarning(null);
+											document.getElementById("generation-prompt")?.focus();
+										}}
+									>
+										{t("duplicatePrompt.revise")}
+									</Button>
+								)}
 								<Button
 									type="button"
 									data-testid="duplicate-prompt-confirm"
@@ -1537,7 +1583,9 @@ export function GenerationForm({
 							? updatePrompt
 							: undefined
 					}
-					onRevise={() => document.getElementById("generation-prompt")?.focus()}
+					onRevise={
+						presetOnly ? undefined : () => document.getElementById("generation-prompt")?.focus()
+					}
 				/>
 			) : error ? (
 				<Alert variant="error">
@@ -1588,7 +1636,9 @@ export function GenerationForm({
 					storageUnavailable={upgradeStorageUnavailable}
 				/>
 			)}
-			{!toolComposer && <RegisteredEditorDock prompt={values.prompt} jobId={jobId} />}
+			{!toolComposer && !presetOnly && (
+				<RegisteredEditorDock prompt={values.prompt} jobId={jobId} />
+			)}
 		</form>
 	);
 }

@@ -1,4 +1,97 @@
 {
+	"figurine": {
+		"name": "De foto a figura",
+		"title": "De foto a figura",
+		"navigationDescription": "Convierte un retrato en una imagen de una figura de colección.",
+		"meta": {
+			"title": "Generador de figuras de colección a partir de fotos",
+			"description": "Convierte tu retrato en una figura digital. Abre la caja de muestra, elige una cámara, una guitarra o una escena de cafetería y crea la tuya con una foto."
+		},
+		"studio": {
+			"title": "Descubre tu miniatura.",
+			"intro": "Abre la caja de muestra y elige un estilo para tu figura.",
+			"sourceCaption": "Foto de muestra",
+			"sourceAlt": "Retrato de muestra de una mujer con gafas y un gorro naranja",
+			"artAlt": {
+				"camera": "Figura de colección de muestra con una cámara en miniatura",
+				"guitar": "Figura de colección de muestra con una guitarra en miniatura",
+				"postcard": "Figura de muestra en una postal ambientada en una cafetería"
+			},
+			"choices": "Elige un estilo",
+			"presets": {
+				"camera": "Cámara",
+				"guitar": "Guitarra",
+				"postcard": "Postal de cafetería"
+			},
+			"reveal": "Tira para abrir",
+			"repack": "Cerrar la caja",
+			"usePhoto": "Usar mi foto",
+			"editorTitle": "Crea tu figura",
+			"editorIntro": "Añade un retrato para probar el estilo que elegiste."
+		}
+	},
+	"nanoBanana3": {
+		"title": "Crea imágenes y edita fotos con Nano Banana 3",
+		"intro": "Sube una foto antigua y pide que se atenúen los arañazos conservando el grano. También puedes crear una imagen desde cero, quitarle el fondo a un producto o elegir 8K si vas a recortar un detalle.",
+		"features": {
+			"title": "¿Qué puedes editar con Nano Banana 3?",
+			"detail": {
+				"title": "Restaurar una zona de una foto",
+				"body": "Sube una foto y señala el daño con palabras, por ejemplo «quita el arañazo junto al hombro y conserva la cara, la ropa y el tono sepia». Si después quieres retocar otra zona, usa el resultado como referencia."
+			},
+			"lettering": {
+				"title": "Cambiar el texto de un cartel",
+				"body": "Si el cartel dice «CERAMICA», pide que lo cambie por «CERÁMICA» respetando el tamaño de las letras y los saltos de línea. También puedes indicar un color concreto, como el azul #235A89."
+			},
+			"cutout": {
+				"title": "Quitar el fondo para usar la imagen en otro diseño",
+				"body": "Selecciona PNG y elige el fondo transparente. Si recortas una cámara, pide que también quede vacío el hueco de la correa. Al colocarla sobre una portada de color, ese color se verá por el hueco."
+			},
+			"layers": {
+				"title": "¿Se pueden descargar las capas por separado?",
+				"body": "En Google Flow, Nano Banana 3 puede separar el fondo, los objetos y los rótulos de una composición y exportar un SVG con capas y texto editable. Aquí recibes una sola imagen en PNG o JPEG, con el texto integrado."
+			}
+		},
+		"loading": "Cargando el editor…",
+		"cupAlt": "Taza de cerámica verde claro sobre una mesa color crema, iluminada por una ventana.",
+		"cupTitle": "Una taza a la luz de la ventana",
+		"original": "Ver el original · 1024 × 1024",
+		"prompt": "Ver la instrucción de esta foto",
+		"usePrompt": "Usar esta instrucción",
+		"prompts": "Prompts en español para editar fotos y crear imágenes",
+		"sticker": {
+			"title": "Crea una pegatina sin fondo",
+			"prompt": "Dibuja una pequeña cámara de fotos amarilla con un borde blanco de pegatina. Deja transparente todo lo que queda fuera del borde, incluido el hueco de la correa."
+		},
+		"poster": {
+			"title": "Diseña un cartel para una feria",
+			"prompt": "Diseña un cartel vertical para una feria de cerámica. Escribe exactamente «BARRO Y COLOR» en la parte superior. Debajo, coloca dos cuencos de barro sobre fondo crema. Deja espacio alrededor de las letras."
+		},
+		"edit": {
+			"title": "Restaura una foto antigua",
+			"prompt": "En la foto que he subido, atenúa los arañazos y las manchas del papel. Conserva los rasgos de las personas, la ropa y el encuadre. Mantén el tono original y el grano de la fotografía."
+		},
+		"prices": "Cuánto cuesta generar una imagen",
+		"resolutionNote": "Prueba el encuadre en 1K. Nano Banana 2 llega hasta 4K en este sitio. En Nano Banana 3, una imagen cuadrada en 8K tiene 8192 × 8192 píxeles. Elige ese tamaño si vas a recortar una parte para usarla por separado.",
+		"credits": "{count} créditos",
+		"funding": "Puedes usar créditos de una suscripción o créditos comprados. El Image Pass de 2,99 USD cubre tres imágenes generadas con éxito. Una imagen en 8K consume un uso del pase.",
+		"pass": "Ver cómo funciona el pase",
+		"questions": "Preguntas sobre Nano Banana 3",
+		"metaTitle": "Nano Banana 3 para crear imágenes con IA y editar fotos",
+		"description": "Edita una foto, restaura una imagen antigua o crea un cartel con Nano Banana 3. Usa instrucciones en español y consulta los créditos por imagen antes de generar.",
+		"faq1": {
+			"q": "¿Es gratis Nano Banana 3 en EzImageAI?",
+			"a": "Para generar con este modelo necesitas iniciar sesión y usar créditos de pago o un Image Pass válido. Una imagen en 1K cuesta {minCredits} créditos. Puedes leer y preparar los ejemplos antes de iniciar sesión."
+		},
+		"faq2": {
+			"q": "¿Cómo puedo restaurar una foto antigua con Nano Banana 3?",
+			"a": "Sube una sola foto y usa el ejemplo de restauración. Indica si quieres mantener el blanco y negro, el grano y las expresiones. Revisa los rostros y las letras en el resultado antes de guardarlo."
+		},
+		"faq3": {
+			"q": "¿Cómo descargo una imagen sin fondo?",
+			"a": "Elige PNG y selecciona un fondo transparente antes de generar. Si partes de una foto, súbela en PNG o JPEG. Para editar un archivo WebP, elige el fondo automático."
+		}
+	},
 	"portraitPacks": {
 		"name": "Packs de retratos",
 		"navigationDescription": "Abre un pack de retratos de moda con IA.",
@@ -1992,6 +2085,10 @@
 					"label": "MiniMax H3 Image",
 					"description": "Imágenes detalladas, tipografía y edición de fotos hasta 4K."
 				},
+				"image-nano-banana-3": {
+					"label": "Nano Banana 3",
+					"description": "Edita fotos, crea PNG transparentes y genera imágenes de hasta 8K."
+				},
 				"image-nano-banana-2-lite": {
 					"label": "Nano Banana 2 Lite",
 					"description": "Retratos y retoques cotidianos en 1K."
@@ -2062,6 +2159,18 @@
 				},
 				"minimax-h3-4k": {
 					"label": "4K"
+				},
+				"nano-banana-3-1k": {
+					"label": "1K"
+				},
+				"nano-banana-3-2k": {
+					"label": "2K"
+				},
+				"nano-banana-3-4k": {
+					"label": "4K"
+				},
+				"nano-banana-3-8k": {
+					"label": "8K"
 				},
 				"nano-banana-2-lite-1k": {
 					"label": "1K"
@@ -2268,6 +2377,7 @@
 			"errors": {
 				"insufficientCredits": "No tienes créditos suficientes para esta edición. No se creó ningún trabajo ni reserva.",
 				"qualityUnavailable": "Esta generación requiere créditos de suscripción, un paquete de créditos comprado o un Image Pass válido.",
+				"referenceFormat": "Para un fondo transparente u opaco, sube la referencia en PNG o JPEG. Con WebP, selecciona el fondo automático.",
 				"assetNotReady": "La imagen de origen no está lista. Espera la revisión privada o elige otra imagen.",
 				"quoteExpired": "Este precio ha caducado. Actualiza la instrucción o los ajustes para obtener un precio nuevo antes de generar.",
 				"contentNotAllowed": "No podemos utilizar esta instrucción según nuestra política de contenido. Modifícala. No se cobraron créditos.",

@@ -1,4 +1,6 @@
+import { FIGURINE_PATH, FIGURINE_PRESETS } from "../../figurine/lib/presets";
 import { MINIMAX_H3_EXAMPLES } from "../../image-tools/lib/minimax-h3-examples";
+import { NANO_BANANA_3_CUP } from "../../image-tools/lib/nano-banana-3";
 import { SEEDREAM_5_5_EXAMPLES } from "../../image-tools/lib/seedream-5-5-examples";
 import landingVariants from "../../landing/lib/landing-artwork-variants.json";
 import type { InspirationKey } from "../../models/lib/model-artwork";
@@ -23,8 +25,14 @@ export function getPublicImageSitemapEntries(baseUrl: string) {
 			images: [
 				...MODEL_PAGES.map((model) => modelImage(model.artwork)),
 				MINIMAX_H3_EXAMPLES[1].image.src,
+				NANO_BANANA_3_CUP.image.src,
 				SEEDREAM_5_5_EXAMPLES[0].image.src,
 			],
+		},
+		{ path: "/nano-banana-3", images: [NANO_BANANA_3_CUP.image.src] },
+		{
+			path: FIGURINE_PATH,
+			images: ["source", ...FIGURINE_PRESETS].map((key) => `/images/figurine/${key}.webp`),
 		},
 		{
 			path: "/minimax-h3-image",

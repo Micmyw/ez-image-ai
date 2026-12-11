@@ -1,3 +1,12 @@
+import { FIGURINE_PATH } from "../../../figurine/lib/presets";
+import { PUBLIC_PAGE_LANGUAGES, publicPagePath } from "../../../public-content/lib/indexing";
+
+export function localizedPublicHref(path: string, locale: string | null) {
+	return locale && PUBLIC_PAGE_LANGUAGES[path]?.includes(locale)
+		? publicPagePath(path, locale)
+		: path;
+}
+
 /** Public categories are shared by the editor, editorial pages, Docs, and footer. */
 export const PUBLIC_NAVIGATION_GROUPS = [
 	{
@@ -58,6 +67,13 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 		labelKey: "studio.tools.imageTools",
 		links: [
 			{
+				href: FIGURINE_PATH,
+				localized: true,
+				labelKey: "figurine.name",
+				descriptionKey: "figurine.navigationDescription",
+				icon: "image",
+			},
+			{
 				href: "/portrait-packs",
 				labelKey: "portraitPacks.name",
 				descriptionKey: "portraitPacks.navigationDescription",
@@ -105,6 +121,14 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 		id: "models",
 		labelKey: "studio.tools.models",
 		links: [
+			{
+				href: "/nano-banana-3",
+				localized: true,
+				catalogProductKey: "image-nano-banana-3",
+				labelKey: "media.create.products.image-nano-banana-3.label",
+				descriptionKey: "media.create.products.image-nano-banana-3.description",
+				icon: "models",
+			},
 			{
 				href: "/seedream-5-5",
 				labelKey: "studio.tools.seedream55",

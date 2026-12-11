@@ -478,6 +478,7 @@ describe("product configuration", () => {
 
 		expect(DEFAULT_PRODUCT_CONFIG.productKeys).toEqual([
 			"image-minimax-h3",
+			"image-nano-banana-3",
 			"image-nano-banana-2-lite",
 			"image-nano-banana",
 			"image-nano-banana-2",
@@ -494,8 +495,8 @@ describe("product configuration", () => {
 			"image-seedream-5-pro",
 			"image-seedream-5-5",
 		]);
-		expect(DEFAULT_PRODUCT_CONFIG.catalogVersion).toBe("2026-11-13.2");
-		expect(DEFAULT_PRODUCT_CONFIG.pricingVersion).toBe("2026-11-13.2");
+		expect(DEFAULT_PRODUCT_CONFIG.catalogVersion).toBe("2026-12-11.1");
+		expect(DEFAULT_PRODUCT_CONFIG.pricingVersion).toBe("2026-12-11.1");
 		expect(publicConfig.brand).toMatchObject({
 			siteName: "EzImageAI",
 			siteDescription: expect.stringMatching(/image edit/i),
@@ -529,6 +530,7 @@ describe("product configuration", () => {
 				maximumInputBytes: 20 * 1024 * 1024,
 				allowedProducts: [
 					"image-minimax-h3",
+					"image-nano-banana-3",
 					"image-nano-banana-2-lite",
 					"image-nano-banana",
 					"image-nano-banana-2",
@@ -556,6 +558,7 @@ describe("product configuration", () => {
 				maximumInputBytes: 20 * 1024 * 1024,
 				allowedProducts: [
 					"image-minimax-h3",
+					"image-nano-banana-3",
 					"image-nano-banana-2-lite",
 					"image-nano-banana",
 					"image-nano-banana-2",
@@ -583,6 +586,7 @@ describe("product configuration", () => {
 				maximumInputBytes: 20 * 1024 * 1024,
 				allowedProducts: [
 					"image-minimax-h3",
+					"image-nano-banana-3",
 					"image-nano-banana-2-lite",
 					"image-nano-banana",
 					"image-nano-banana-2",

@@ -1,4 +1,97 @@
 {
+	"figurine": {
+		"name": "Foto in Sammelfigur",
+		"title": "Vom Foto zur Sammelfigur",
+		"navigationDescription": "Verwandle ein Porträt in ein Bild einer Sammelfigur.",
+		"meta": {
+			"title": "Vom Foto zur digitalen Sammelfigur",
+			"description": "Verwandle dein Porträt in eine digitale Sammelfigur. Öffne die Beispielbox, wähle Kamera, Gitarre oder Café und gestalte deine Figur mit einem Foto."
+		},
+		"studio": {
+			"title": "Pack dein Mini-Ich aus.",
+			"intro": "Öffne die Beispielbox und wähle einen Look für deine Figur.",
+			"sourceCaption": "Beispielfoto",
+			"sourceAlt": "Beispielfoto einer Frau mit Brille und orangefarbener Strickmütze",
+			"artAlt": {
+				"camera": "Sammelfigur aus dem Beispiel mit einer Miniaturkamera",
+				"guitar": "Sammelfigur aus dem Beispiel mit einer Miniaturgitarre",
+				"postcard": "Beispielfigur in einem Café auf einer Postkarte"
+			},
+			"choices": "Look wählen",
+			"presets": {
+				"camera": "Kamera",
+				"guitar": "Gitarre",
+				"postcard": "Café-Postkarte"
+			},
+			"reveal": "Zum Öffnen ziehen",
+			"repack": "Wieder einpacken",
+			"usePhoto": "Mein Foto verwenden",
+			"editorTitle": "Gestalte deine Figur",
+			"editorIntro": "Lade ein Porträt für deinen gewählten Look hoch."
+		}
+	},
+	"nanoBanana3": {
+		"title": "KI-Bilder mit Nano Banana 3 erstellen",
+		"intro": "Tausche den Hintergrund eines Produktfotos aus und gib an, welche Farben und Schatten bleiben sollen. Du kannst auch mit einem Prompt beginnen, ein Motiv als transparentes PNG freistellen oder ein Bild in bis zu 8K erstellen.",
+		"features": {
+			"title": "Was lässt sich mit Nano Banana 3 gezielt bearbeiten?",
+			"detail": {
+				"title": "Den Hintergrund eines Produktfotos austauschen",
+				"body": "Lade ein Foto hoch und beschreibe den neuen Hintergrund, etwa eine hellgraue Atelierwand. Gib an, dass Etikett, Flaschenform und Schlagschatten erhalten bleiben sollen. Für eine zweite Änderung kannst du das Ergebnis wieder als Vorlage nehmen."
+			},
+			"lettering": {
+				"title": "Text im Bild ändern",
+				"body": "Steht auf dem Glas „WALDHONIGG“, bitte um „WALDHONIG“ in derselben Schriftgröße und an derselben Stelle. Für einen bestimmten Farbton kannst du einen Hexwert angeben, etwa #254E62 für die Schrift."
+			},
+			"cutout": {
+				"title": "Ein Motiv mit transparentem Hintergrund freistellen",
+				"body": "Wähle bei der Ausgabe PNG und einen transparenten Hintergrund. Bei einer Tasse kannst du auch die Öffnung im Henkel nennen. Legst du das Bild später auf einen farbigen Flyer, scheint dort das Papier durch."
+			},
+			"layers": {
+				"title": "Lassen sich einzelne Ebenen weiterbearbeiten?",
+				"body": "In Google Flow kann Nano Banana 3 Hintergrund, Schrift und Objekte auf einzelne Ebenen verteilen und als SVG mit bearbeitbarem Text ausgeben. Hier erhältst du pro Bearbeitung ein einzelnes Bild als PNG oder JPEG. Die Schrift ist darin Teil des Bildes."
+			}
+		},
+		"loading": "Bildeditor wird geladen…",
+		"cupAlt": "Hellgrüne Keramiktasse auf einem cremefarbenen Tisch. Das Fensterlicht wirft einen weichen Schatten.",
+		"cupTitle": "Produktfotografie mit Fensterlicht",
+		"original": "Original ansehen · 1024 × 1024",
+		"prompt": "Prompt zum Tassenfoto anzeigen",
+		"usePrompt": "Prompt übernehmen",
+		"prompts": "Prompts für eigene Bilder",
+		"sticker": {
+			"title": "Aufkleber mit transparentem Hintergrund",
+			"prompt": "Zeichne eine einzelne rote Siebträgermaschine als Aufkleber. Gib ihr einen schmalen weißen Rand. Die Fläche außerhalb des Randes und die Lücke unter dem Griff sollen durchsichtig bleiben."
+		},
+		"poster": {
+			"title": "Plakat mit lesbarer Schrift",
+			"prompt": "Gestalte ein Hochformat-Plakat für einen Töpfermarkt. Oben steht genau „OFFENE WERKSTATT“, darunter eine handgedrehte blaue Vase. Verwende warmweißes Papier und lass zwischen Schrift und Vase viel Platz."
+		},
+		"edit": {
+			"title": "Den Bildhintergrund ändern",
+			"prompt": "Ersetze den Hintergrund in meinem Produktfoto durch eine hellgraue Atelierwand. Behalte Form und Farbe des Produkts bei. Lass den Schatten auf dem Tisch in dieselbe Richtung fallen wie im Original."
+		},
+		"prices": "Was kostet ein Bild mit Nano Banana 3?",
+		"resolutionNote": "Für den ersten Entwurf reicht meist 1K. Nano Banana 2 bietet hier bis zu 4K. Bei Nano Banana 3 hat ein quadratisches 8K-Bild 8.192 × 8.192 Pixel. Das lohnt sich etwa, wenn du später nur das Etikett aus einem größeren Produktfoto ausschneidest.",
+		"credits": "{count} Credits",
+		"funding": "Du kannst Abo-Credits oder gekaufte Credits einsetzen. Mit dem Image Pass für 2,99 US-Dollar erhältst du drei fertige Bilder. Auch ein 8K-Bild zählt als ein Bild.",
+		"pass": "Details zum Image Pass",
+		"questions": "Fragen zu Kosten und Bildbearbeitung",
+		"metaTitle": "KI-Bilder mit Nano Banana 3 erstellen – Prompts und Kosten",
+		"description": "KI-Bilder mit Nano Banana 3 erstellen oder den Hintergrund eines eigenen Fotos ändern. Hier findest du Beispiel-Prompts und die Kosten pro Bild für 1K bis 8K.",
+		"faq1": {
+			"q": "Brauche ich für Nano Banana 3 ein Abo?",
+			"a": "Melde dich an. Du kannst auch gekaufte Credits oder einen gültigen Image Pass verwenden. Die günstigste Auflösung ist 1K mit {minCredits} Credits pro Bild."
+		},
+		"faq2": {
+			"q": "Wie ändere ich den Hintergrund in meinem eigenen Bild?",
+			"a": "Lade ein Foto hoch. Beschreibe zuerst den neuen Hintergrund und dann, welche Teile des Originals erhalten bleiben sollen. Für einen durchsichtigen Hintergrund wähle PNG und Transparent. Als Vorlage eignen sich dabei PNG und JPEG."
+		},
+		"faq3": {
+			"q": "Welche Auflösung lohnt sich für meinen Entwurf?",
+			"a": "Prüfe Motiv und Bildaufbau zunächst in 1K. Nutze 2K oder 4K, wenn feine Schrift und Oberflächen wichtig werden. Wähle 8K, wenn du später einen kleinen Ausschnitt brauchst."
+		}
+	},
 	"portraitPacks": {
 		"name": "Porträtpacks",
 		"navigationDescription": "Öffne ein Pack mit KI-Modeporträts.",
@@ -1992,6 +2085,10 @@
 					"label": "MiniMax H3 Image",
 					"description": "Detailreiche Bilder, Typografie und Fotobearbeitung bis 4K."
 				},
+				"image-nano-banana-3": {
+					"label": "Nano Banana 3",
+					"description": "Fotos bearbeiten, transparente PNGs erstellen und Bilder bis 8K generieren."
+				},
 				"image-nano-banana-2-lite": {
 					"label": "Nano Banana 2 Lite",
 					"description": "Porträts und alltägliche Retuschen in 1K."
@@ -2062,6 +2159,18 @@
 				},
 				"minimax-h3-4k": {
 					"label": "4K"
+				},
+				"nano-banana-3-1k": {
+					"label": "1K"
+				},
+				"nano-banana-3-2k": {
+					"label": "2K"
+				},
+				"nano-banana-3-4k": {
+					"label": "4K"
+				},
+				"nano-banana-3-8k": {
+					"label": "8K"
 				},
 				"nano-banana-2-lite-1k": {
 					"label": "1K"
@@ -2268,6 +2377,7 @@
 			"errors": {
 				"insufficientCredits": "Für diese Bearbeitung sind nicht genügend Credits vorhanden. Es wurden weder Auftrag noch Reservierung erstellt.",
 				"qualityUnavailable": "Diese Generierung erfordert Abo-Credits, ein gekauftes Credit-Paket oder einen gültigen Image Pass.",
+				"referenceFormat": "Lade das Referenzbild für einen transparenten oder deckenden Hintergrund als PNG oder JPEG hoch. Wähle für WebP den Hintergrundmodus „Auto“.",
 				"assetNotReady": "Das Quellbild ist noch nicht bereit. Warten Sie auf die private Sicherheitsprüfung oder wählen Sie ein anderes Bild.",
 				"quoteExpired": "Dieser Preis ist abgelaufen. Ändere die Anweisung oder Einstellungen, um vor der Generierung einen aktuellen Preis anzufordern.",
 				"contentNotAllowed": "Diese Anweisung verstößt gegen unsere Inhaltsrichtlinie. Bitte überarbeite sie. Es wurden keine Credits berechnet.",

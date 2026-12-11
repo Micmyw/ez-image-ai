@@ -205,7 +205,7 @@ describe("media product catalog", () => {
 		]);
 	});
 
-	it("publishes all sixteen current image products and their forty-one legal SKUs", () => {
+	it("publishes all seventeen current image products and their forty-five legal SKUs", () => {
 		const products = getPublicProductCatalog({
 			enabledProviders: new Set(["kie"]),
 			generationEnabled: true,
@@ -214,6 +214,7 @@ describe("media product catalog", () => {
 		expect(products.map((product) => product.key)).toEqual([
 			"image-seedream-5-5",
 			"image-minimax-h3",
+			"image-nano-banana-3",
 			"image-nano-banana-2-lite",
 			"image-nano-banana",
 			"image-nano-banana-2",
@@ -229,7 +230,7 @@ describe("media product catalog", () => {
 			"image-seedream-5-lite",
 			"image-seedream-5-pro",
 		]);
-		expect(products.flatMap((product) => product.skuMatrix?.cells ?? [])).toHaveLength(41);
+		expect(products.flatMap((product) => product.skuMatrix?.cells ?? [])).toHaveLength(45);
 		for (const product of products) {
 			expect(product).toEqual(
 				expect.objectContaining({
@@ -310,6 +311,7 @@ describe("media product catalog", () => {
 
 	it("layers each Kie image product switch onto the executable route graph", () => {
 		const options = configuredRouteGraphOptionsFromEnvironment({
+			MEDIA_NANO_BANANA_3_ENABLED: "true",
 			MEDIA_MINIMAX_H3_IMAGE_ENABLED: "true",
 			MEDIA_SEEDREAM_5_5_IMAGE_ENABLED: "true",
 			MEDIA_GENERATION_ENABLED: "true",
@@ -327,6 +329,7 @@ describe("media product catalog", () => {
 		expect(getPublicProductCatalog(options).products.map((product) => product.key)).toEqual([
 			"image-seedream-5-5",
 			"image-minimax-h3",
+			"image-nano-banana-3",
 			"image-nano-banana-2-lite",
 			"image-nano-banana",
 			"image-nano-banana-2",
@@ -343,7 +346,7 @@ describe("media product catalog", () => {
 		]);
 	});
 
-	it("fails closed when production omits all sixteen Kie product switches", () => {
+	it("fails closed when production omits all Kie product switches", () => {
 		const options = configuredRouteGraphOptionsFromEnvironment({
 			NODE_ENV: "production",
 			EZPIC_DEPLOYMENT_ENVIRONMENT: "production",
@@ -355,6 +358,7 @@ describe("media product catalog", () => {
 			new Set([
 				"image-seedream-5-5",
 				"image-minimax-h3",
+				"image-nano-banana-3",
 				"image-nano-banana-2-lite",
 				"image-nano-banana",
 				"image-nano-banana-2",
@@ -386,6 +390,7 @@ describe("media product catalog", () => {
 				new Set([
 					"image-seedream-5-5",
 					"image-minimax-h3",
+					"image-nano-banana-3",
 					"image-gpt-image-2-5-flare",
 					"image-gpt-image-2-5-sunburst",
 					"image-gpt-image-2-6-flare",

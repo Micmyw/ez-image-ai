@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 
 import { getEditorErrorKey, type EditorErrorKey } from "../lib/editor-error";
+import { useToolPrompt } from "../lib/tool-prompt-context";
+import { imageToolReturnHref } from "../lib/tool-return-path";
 
 export function RetryGenerationButton({
 	jobId,
@@ -19,6 +21,7 @@ export function RetryGenerationButton({
 	const t = useTranslations("media.detail");
 	const errors = useTranslations("media.create.errors");
 	const router = useRouter();
+	const tool = useToolPrompt();
 	const request = useRef<{
 		jobId: string;
 		key: string;
@@ -41,7 +44,7 @@ export function RetryGenerationButton({
 				idempotencyKey: current.key,
 				fundingSource,
 			});
-			router.push(`/create?job=${encodeURIComponent(result.jobId)}`);
+			router.push(imageToolReturnHref(tool?.presetOnly ? tool : null, { job: result.jobId }));
 		} catch (error) {
 			// Keep the same key after a lost response; a repeated click resumes the same retry.
 			setError(getEditorErrorKey(error));

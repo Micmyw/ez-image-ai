@@ -287,6 +287,38 @@ describe("EditorResultPanel", () => {
 		expect(markup).toContain("creditSummaryReturned");
 		expect(markup).not.toContain("failureHelp");
 	});
+	it.each([
+		["Other free text", "image-to-image", false],
+		["Guitar figurine", "text-to-image", false],
+		["Guitar figurine", "image-to-image", true],
+	])(
+		"only retries a historical request matching the active preset and photo (%s, %s)",
+		(prompt, kind, expected) => {
+			mocks.jobQuery = {
+				data: {
+					...imageJob({ aspectRatio: "1:1" }),
+					canRetry: true,
+					status: "FAILED",
+					assets: [],
+					input: { prompt, kind, sourceAssetId: kind === "image-to-image" ? "owned-input" : null },
+				},
+				isError: false,
+			};
+			const html = renderToStaticMarkup(
+				<ToolPromptProvider
+					initialPrompt="Guitar figurine"
+					initialAspectRatio="1:1"
+					requireReference
+					lockAspectRatio
+					rasterOnly
+					presetOnly
+				>
+					<EditorResultPanel jobId="job-1" onNew={vi.fn()} />
+				</ToolPromptProvider>,
+			);
+			expect(html.includes("<button>retry</button>")).toBe(expected);
+		},
+	);
 	it("keeps completed outputs available after the temporary input expires", () => {
 		mocks.jobQuery = {
 			data: { ...imageJob(), status: "SUCCEEDED", inputAssets: [], inputReferenceState: "EXPIRED" },

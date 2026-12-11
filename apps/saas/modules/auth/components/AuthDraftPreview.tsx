@@ -12,6 +12,8 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { FIGURINE_PATH } from "../../figurine/lib/presets";
+
 export function AuthDraftPreview({ returnPath }: { returnPath: string }) {
 	const t = useTranslations("auth.draft");
 	const { user } = useSession();
@@ -68,7 +70,7 @@ export function AuthDraftPreview({ returnPath }: { returnPath: string }) {
 				)}
 				<div className="min-w-0 text-sm">
 					<p className="font-medium text-white">{t("title")}</p>
-					{draft.values.prompt && (
+					{destination.pathname !== FIGURINE_PATH && draft.values.prompt && (
 						<p className="mt-1 text-xs line-clamp-2 break-words text-[#b7acbf]">
 							{draft.values.prompt}
 						</p>

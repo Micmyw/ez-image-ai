@@ -1,4 +1,97 @@
 {
+	"figurine": {
+		"name": "Photo en figurine",
+		"title": "De la photo à la figurine",
+		"navigationDescription": "Transformez un portrait en image de figurine de collection.",
+		"meta": {
+			"title": "Transformez votre photo en figurine de collection",
+			"description": "Transformez votre portrait en figurine numérique. Ouvrez la boîte de démonstration, choisissez un appareil photo, une guitare ou un décor de café, puis ajoutez votre photo."
+		},
+		"studio": {
+			"title": "Déballez votre figurine.",
+			"intro": "Ouvrez la boîte de démonstration et choisissez un style pour votre figurine.",
+			"sourceCaption": "Photo de démonstration",
+			"sourceAlt": "Portrait de démonstration d’une femme portant des lunettes et un bonnet orange",
+			"artAlt": {
+				"camera": "Figurine de démonstration tenant un appareil photo miniature",
+				"guitar": "Figurine de démonstration tenant une guitare miniature",
+				"postcard": "Figurine de démonstration sur une carte postale dans un café"
+			},
+			"choices": "Choisissez un style",
+			"presets": {
+				"camera": "Appareil photo",
+				"guitar": "Guitare",
+				"postcard": "Carte postale au café"
+			},
+			"reveal": "Tirez pour ouvrir",
+			"repack": "Refermer la boîte",
+			"usePhoto": "Utiliser ma photo",
+			"editorTitle": "Créez votre figurine",
+			"editorIntro": "Ajoutez un portrait pour essayer le style choisi."
+		}
+	},
+	"nanoBanana3": {
+		"title": "Créer et retoucher des images avec Nano Banana 3",
+		"intro": "Changez la couleur de l’émail d’une tasse en précisant les reflets à garder. Vous pouvez aussi partir d’une simple consigne, obtenir un PNG sur fond transparent ou choisir la 8K pour un recadrage serré.",
+		"features": {
+			"title": "Que peut-on retoucher avec Nano Banana 3 ?",
+			"detail": {
+				"title": "Recolorer un objet sur une photo",
+				"body": "Importez la photo d’une tasse. Demandez un émail bleu nuit (#203A5A) et précisez que le reflet de la fenêtre, le bord et l’ombre de l’anse doivent rester en place. Vous pouvez repartir du résultat pour la retouche suivante."
+			},
+			"lettering": {
+				"title": "Modifier le texte d’une image",
+				"body": "Sur une affiche d’atelier, demandez de remplacer « OPEN STUDIO » par « PORTES OUVERTES ». Précisez que le titre doit garder la même graisse et le même alignement, puis vérifiez que le français tient sur une ligne."
+			},
+			"cutout": {
+				"title": "Détourer un motif pour un montage",
+				"body": "Choisissez PNG et un fond transparent. Pour un brin de mimosa, précisez que les espaces entre les feuilles doivent rester transparents. Une fois le motif posé sur une affiche, la couleur de l’affiche apparaît entre les feuilles."
+			},
+			"layers": {
+				"title": "Peut-on récupérer des calques modifiables ?",
+				"body": "Dans Google Flow, Nano Banana 3 peut séparer le fond, les objets et le lettrage en calques, puis exporter un SVG dont le texte reste modifiable. Ici, chaque retouche donne une seule image PNG ou JPEG, avec le texte intégré aux pixels."
+			}
+		},
+		"loading": "Chargement de l’éditeur…",
+		"cupAlt": "Tasse en céramique vert pâle sur une table crème, éclairée de côté par une fenêtre.",
+		"cupTitle": "Nature morte à la lumière du jour",
+		"original": "Voir l’original · 1024 × 1024",
+		"prompt": "Lire la consigne de cette image",
+		"usePrompt": "Reprendre cette consigne",
+		"prompts": "Trois idées de retouche et de création",
+		"sticker": {
+			"title": "Créer un motif sur fond transparent",
+			"prompt": "Dessine un brin de mimosa en papier découpé, avec trois feuilles et des pompons jaunes bien distincts. Isole le motif sur fond transparent et conserve les petits espaces entre les feuilles."
+		},
+		"poster": {
+			"title": "Composer une affiche d’atelier",
+			"prompt": "Crée une affiche verticale pour un atelier de linogravure. Inscris exactement « À VOS GOUGES » en haut, puis un rouleau encreur rouge au centre. Garde des marges généreuses et une texture de papier ivoire."
+		},
+		"edit": {
+			"title": "Retoucher la couleur d’un objet",
+			"prompt": "Sur ma photo, remplace l’émail vert de la tasse par un bleu nuit (#203A5A). Conserve le grain de la céramique, les reflets de la fenêtre, le cadrage et l’ombre de l’anse."
+		},
+		"prices": "Prix en crédits par image",
+		"resolutionNote": "Vérifiez le cadrage en 1K. Ici, Nano Banana 2 monte jusqu’à 4K. Avec Nano Banana 3, une image carrée en 8K mesure 8 192 × 8 192 pixels. Ce format laisse de la marge pour recadrer sur un détail.",
+		"credits": "{count} crédits",
+		"funding": "Réglez en crédits d’abonnement ou en crédits achetés. Le pass à 2,99 $ US donne droit à trois images générées avec succès. Une image en 8K compte pour une utilisation.",
+		"pass": "Consulter les conditions du pass",
+		"questions": "Vos questions sur la retouche photo",
+		"metaTitle": "Nano Banana 3 pour la retouche photo et la création d’images",
+		"description": "Retouchez une photo avec Nano Banana 3, isolez un motif sur fond transparent ou créez une affiche. Consultez le prix en crédits de chaque format, de 1K à 8K.",
+		"faq1": {
+			"q": "Quel est le prix d’une retouche avec Nano Banana 3 ?",
+			"a": "Une retouche coûte autant qu’une création à la même résolution. Comptez {minCredits} crédits pour une image en 1K. Vous pouvez vérifier la composition à cette taille avant de choisir un format plus grand."
+		},
+		"faq2": {
+			"q": "Comment modifier une photo sans déplacer le sujet ?",
+			"a": "Importez une photo et décrivez le détail à modifier. Précisez ensuite ce qui doit rester à sa place, par exemple l’anse, son ombre et le bord de la table. Vous pouvez rédiger toute la consigne en français."
+		},
+		"faq3": {
+			"q": "Quel fichier utiliser pour un montage sur fond transparent ?",
+			"a": "Choisissez PNG et un fond transparent. Vous obtiendrez une image que vous pourrez superposer à un autre visuel. Pour partir d’une photo, importez un PNG ou un JPEG. Pour un WebP, laissez le fond en mode automatique."
+		}
+	},
 	"portraitPacks": {
 		"name": "Pochettes de portraits",
 		"navigationDescription": "Ouvrez une pochette de portraits de mode créés par IA.",
@@ -1992,6 +2085,10 @@
 					"label": "MiniMax H3 Image",
 					"description": "Images détaillées, typographie et retouche photo jusqu’en 4K."
 				},
+				"image-nano-banana-3": {
+					"label": "Nano Banana 3",
+					"description": "Retouchez une photo, créez des PNG transparents et générez des images jusqu’en 8K."
+				},
 				"image-nano-banana-2-lite": {
 					"label": "Nano Banana 2 Lite",
 					"description": "Portraits et retouches du quotidien en 1K."
@@ -2062,6 +2159,18 @@
 				},
 				"minimax-h3-4k": {
 					"label": "4K"
+				},
+				"nano-banana-3-1k": {
+					"label": "1K"
+				},
+				"nano-banana-3-2k": {
+					"label": "2K"
+				},
+				"nano-banana-3-4k": {
+					"label": "4K"
+				},
+				"nano-banana-3-8k": {
+					"label": "8K"
 				},
 				"nano-banana-2-lite-1k": {
 					"label": "1K"
@@ -2268,6 +2377,7 @@
 			"errors": {
 				"insufficientCredits": "Vous n’avez pas assez de crédits pour cette retouche. Aucune tâche ni réservation n’a été créée.",
 				"qualityUnavailable": "Cette génération nécessite des crédits d’abonnement, un pack de crédits acheté ou un Image Pass éligible.",
+				"referenceFormat": "Pour un fond transparent ou opaque, importez la référence au format PNG ou JPEG. Avec un fichier WebP, choisissez le mode de fond automatique.",
 				"assetNotReady": "L’image source n’est pas prête. Attendez son contrôle privé ou choisissez une autre image.",
 				"quoteExpired": "Ce prix a expiré. Modifiez l’instruction ou les réglages pour obtenir un nouveau prix avant de générer.",
 				"contentNotAllowed": "Cette instruction ne respecte pas notre politique de contenu. Veuillez la modifier. Aucun crédit n’a été facturé.",

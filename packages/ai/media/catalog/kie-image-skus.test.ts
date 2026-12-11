@@ -26,11 +26,16 @@ import {
 	SEEDREAM_5_PRO_MATRIX,
 } from "./image-spec-matrices";
 import { MINIMAX_H3_IMAGE_MATRIX } from "./minimax-h3-image";
+import { NANO_BANANA_3_MATRIX } from "./nano-banana-3";
 import { SEEDREAM_5_5_IMAGE_MATRIX } from "./seedream-5-5";
 
 const SOURCE_ASSET_ID = "asset_01J5ABCD1234EFGH5678JKLMNP";
 
 const expectedSkus = [
+	["image-nano-banana-3", "nano-banana-3-1k", 9],
+	["image-nano-banana-3", "nano-banana-3-2k", 13],
+	["image-nano-banana-3", "nano-banana-3-4k", 19],
+	["image-nano-banana-3", "nano-banana-3-8k", 38],
 	["image-seedream-5-5", "seedream-5-5-1k", 8],
 	["image-seedream-5-5", "seedream-5-5-1-5k", 12],
 	["image-seedream-5-5", "seedream-5-5-2k", 20],
@@ -64,6 +69,7 @@ const matricesByProduct: Record<EzPicProductKey, ImageSpecMatrix> = {
 	"image-minimax-h3": MINIMAX_H3_IMAGE_MATRIX,
 	"image-gpt-image-2-6-flare": gptImage26Matrix("flare"),
 	"image-gpt-image-2-6-sunburst": gptImage26Matrix("sunburst"),
+	"image-nano-banana-3": NANO_BANANA_3_MATRIX,
 	"image-nano-banana-2-lite": NANO_BANANA_2_LITE_MATRIX,
 	"image-nano-banana": NANO_BANANA_MATRIX,
 	"image-nano-banana-2": NANO_BANANA_2_MATRIX,
@@ -154,8 +160,8 @@ describe("Kie image SKU catalog", () => {
 				productKey,
 				skuKey,
 				credits,
-				catalogVersion: "2026-11-13.2",
-				pricingVersion: "2026-11-13.2",
+				catalogVersion: "2026-12-11.1",
+				pricingVersion: "2026-12-11.1",
 			});
 		}
 	});
@@ -356,6 +362,17 @@ describe("Kie image SKU catalog", () => {
 				],
 			},
 			{
+				key: "image-nano-banana-3",
+				defaultSkuKey: "nano-banana-3-1k",
+				dimensions: ["resolution"],
+				skus: [
+					["nano-banana-3-1k", 9],
+					["nano-banana-3-2k", 13],
+					["nano-banana-3-4k", 19],
+					["nano-banana-3-8k", 38],
+				],
+			},
+			{
 				key: "image-nano-banana-2-lite",
 				defaultSkuKey: "nano-banana-2-lite-1k",
 				dimensions: ["resolution"],
@@ -485,7 +502,7 @@ describe("Kie image SKU catalog", () => {
 				],
 			},
 		]);
-		expect(products.flatMap((product) => product.skuMatrix?.cells ?? [])).toHaveLength(41);
+		expect(products.flatMap((product) => product.skuMatrix?.cells ?? [])).toHaveLength(45);
 	});
 
 	it("publishes only the non-priced controls supported by each selected SKU", () => {

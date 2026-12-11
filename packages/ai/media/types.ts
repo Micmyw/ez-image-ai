@@ -18,6 +18,7 @@ export interface ResolvedMediaAsset {
 	/** Inspection metadata from the checksum-bound private asset, never browser input. */
 	width?: number | null;
 	height?: number | null;
+	mimeType?: string;
 }
 export type ProviderExecutionInput =
 	| Extract<MediaModelInput, { kind: "text-to-image" | "text-to-video" }>

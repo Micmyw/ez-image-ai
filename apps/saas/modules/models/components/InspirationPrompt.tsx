@@ -19,14 +19,18 @@ export function applyInspirationPrompt({ prompt, selection }: LandingPromptSelec
 	});
 }
 
-export function InspirationPrompt({ prompt, selection }: LandingPromptSelectedDetail) {
+export function InspirationPrompt({
+	prompt,
+	selection,
+	label = "Use this prompt",
+}: LandingPromptSelectedDetail & { label?: string }) {
 	return (
 		<button
 			type="button"
 			className="model-prompt-button"
 			onClick={() => applyInspirationPrompt({ prompt, selection })}
 		>
-			Use this prompt <span aria-hidden="true">↗</span>
+			{label} <span aria-hidden="true">↗</span>
 		</button>
 	);
 }

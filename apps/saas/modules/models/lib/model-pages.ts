@@ -5,7 +5,7 @@ import type { InspirationKey } from "./model-artwork";
 export type ModelProductKey = (typeof EZPIC_PRODUCT_KEYS)[number];
 export { INSPIRATION } from "./model-artwork";
 // Includes models with dedicated canonical tool pages outside the illustration collection.
-export const MODEL_DIRECTORY_UPDATED_AT = "2026-11-13";
+export const MODEL_DIRECTORY_UPDATED_AT = "2026-12-11";
 
 export interface ModelPageContent {
 	key: ModelProductKey;

@@ -12,6 +12,7 @@ describe("getEditorErrorKey", () => {
 		["GENERATION_FUNDING_CONFLICT", "fundingChanged"],
 		["ENTITLEMENT_REQUIRED", "qualityUnavailable"],
 		["ASSET_NOT_READY", "assetNotReady"],
+		["IMAGE_INPUT_TYPE_UNSUPPORTED", "referenceFormat"],
 		["QUOTE_EXPIRED", "quoteExpired"],
 		["PRICE_CHANGED", "priceChanged"],
 		["CONTENT_REVIEW_REQUIRED", "contentReviewRequired"],
@@ -27,6 +28,7 @@ describe("getEditorErrorKey", () => {
 		expect(getEditorErrorKey(new Error(code))).toBe(key);
 	});
 	it.each([
+		["IMAGE_INPUT_TYPE_UNSUPPORTED", "referenceFormat"],
 		["CONCURRENT_JOB_LIMIT_REACHED", "concurrentLimit"],
 		["PROVIDER_CONCURRENT_JOB_LIMIT_REACHED", "providerBusy"],
 		["RATE_LIMITED", "rateLimited"],

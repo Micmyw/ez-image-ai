@@ -5,6 +5,7 @@ export const PRODUCT_MODEL_KEYS = [
 	"image-fast",
 	"image-quality",
 	"image-minimax-h3",
+	"image-nano-banana-3",
 	"image-nano-banana-2-lite",
 	"image-nano-banana",
 	"image-nano-banana-2",
@@ -25,6 +26,7 @@ export const PRODUCT_MODEL_KEYS = [
 ] as const;
 export const EZPIC_PRODUCT_KEYS = [
 	"image-minimax-h3",
+	"image-nano-banana-3",
 	"image-nano-banana-2-lite",
 	"image-nano-banana",
 	"image-nano-banana-2",
@@ -46,6 +48,10 @@ export const IMAGE_SKU_KEYS = [
 	"minimax-h3-1k",
 	"minimax-h3-2k",
 	"minimax-h3-4k",
+	"nano-banana-3-1k",
+	"nano-banana-3-2k",
+	"nano-banana-3-4k",
+	"nano-banana-3-8k",
 	"nano-banana-2-lite-1k",
 	"nano-banana-default",
 	"nano-banana-2-1k",
@@ -117,6 +123,7 @@ export const PRODUCT_CREDIT_COSTS = {
 	"image-fast": 5,
 	"image-quality": 40,
 	"image-minimax-h3": 5,
+	"image-nano-banana-3": 9,
 	"image-nano-banana-2-lite": 5,
 	"image-nano-banana": 5,
 	"image-nano-banana-2": 9,
@@ -140,6 +147,10 @@ export const IMAGE_SKU_CREDIT_COSTS = {
 	"minimax-h3-1k": 5,
 	"minimax-h3-2k": 10,
 	"minimax-h3-4k": 20,
+	"nano-banana-3-1k": 9,
+	"nano-banana-3-2k": 13,
+	"nano-banana-3-4k": 19,
+	"nano-banana-3-8k": 38,
 	"nano-banana-2-lite-1k": 5,
 	"nano-banana-default": 5,
 	"nano-banana-2-1k": 9,
@@ -182,6 +193,12 @@ export const IMAGE_SKU_CREDIT_COSTS = {
 
 export const IMAGE_SKU_KEYS_BY_PRODUCT = {
 	"image-minimax-h3": ["minimax-h3-1k", "minimax-h3-2k", "minimax-h3-4k"],
+	"image-nano-banana-3": [
+		"nano-banana-3-1k",
+		"nano-banana-3-2k",
+		"nano-banana-3-4k",
+		"nano-banana-3-8k",
+	],
 	"image-nano-banana-2-lite": ["nano-banana-2-lite-1k"],
 	"image-nano-banana": ["nano-banana-default"],
 	"image-nano-banana-2": ["nano-banana-2-1k", "nano-banana-2-2k", "nano-banana-2-4k"],
@@ -282,8 +299,8 @@ export type PricingVersion = z.infer<typeof pricingVersionSchema>;
 export const DEFAULT_PRODUCT_CONFIG = productConfigSchema.parse({
 	planIds: PLAN_IDS,
 	productKeys: EZPIC_PRODUCT_KEYS,
-	catalogVersion: "2026-11-13.2",
-	pricingVersion: "2026-11-13.2",
+	catalogVersion: "2026-12-11.1",
+	pricingVersion: "2026-12-11.1",
 	brand: {
 		siteName: "EzImageAI",
 		siteDescription: "Private prompt-based AI image editing with transparent credits.",

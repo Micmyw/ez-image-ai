@@ -234,6 +234,26 @@ describe("selected-image tool recovery", () => {
 			}),
 		);
 	});
+	it.each([
+		{ authDraft: "10000000-0000-4000-8000-000000000001" },
+		{ resume: "workspace" },
+		{ upgrade: "complete" },
+	])(
+		"allows an explicit figurine return %j to restore its photo before a stale claim",
+		async (filters) => {
+			mocks.cookies.mockResolvedValue({ get: () => ({ value: "unrelated-claimed-draft" }) });
+			renderToStaticMarkup(
+				await RegisteredEditor({
+					preferExplicitBrowserDraft: true,
+					searchParams: Promise.resolve(filters),
+				}),
+			);
+			expect(mocks.draft).not.toHaveBeenCalled();
+			expect(mocks.workspace).toHaveBeenCalledWith(
+				expect.objectContaining({ initialDraft: null, restoreState: "idle" }),
+			);
+		},
+	);
 	it.each(["COPYING", "VERIFYING", "FAILED", "EXPIRED"])(
 		"keeps a %s claimed image outside the generator across page refreshes",
 		async (status) => {

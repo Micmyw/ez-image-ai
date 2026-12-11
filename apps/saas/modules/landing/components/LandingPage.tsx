@@ -12,6 +12,8 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { FigurineStudio } from "../../figurine/components/FigurineStudio";
+import { FigurineStudioMessages } from "../../figurine/components/FigurineStudioMessages";
 import { ExploreModels } from "../../models/components/ExploreModels";
 import { PhotoIdeaRecommendations } from "../../public-content/components/PhotoIdeaRecommendations";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
@@ -80,7 +82,14 @@ export async function LandingPage({
 					</div>
 				</section>
 
-				{!workspace && <QuickStartIdeas />}
+				{!workspace && (
+					<>
+						<FigurineStudioMessages studio={t.raw("figurine.studio")}>
+							<FigurineStudio variant="home" locale={locale} />
+						</FigurineStudioMessages>
+						<QuickStartIdeas />
+					</>
+				)}
 				<ExploreModels showFeaturedExample={!workspace} />
 				<ShowcaseSection />
 				<BeforeAfterDemo />

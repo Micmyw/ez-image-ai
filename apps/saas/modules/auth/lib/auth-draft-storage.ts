@@ -4,11 +4,14 @@ import { z } from "zod";
 import { AUTH_DRAFT_POINTER_KEY } from "./auth-draft-pointer";
 export { AUTH_DRAFT_POINTER_KEY } from "./auth-draft-pointer";
 
+import { FIGURINE_PATH, isFigurinePreset } from "../../figurine/lib/presets";
+import { isEditorProductKey } from "../../media/lib/editor-recovery";
 import { generationFormValuesSchema, type GenerationFormValues } from "../../media/lib/form-schema";
 import {
 	temporaryReferenceReceiptSchema,
 	type TemporaryReferenceReceipt,
 } from "../../media/lib/temporary-reference-upload";
+import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
 
 export const AUTH_DRAFT_TTL_MS = 60 * 60_000;
 export const AUTH_DRAFT_MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -93,8 +96,25 @@ export function safeAuthDraftReturnPath(value: string): string | null {
 	try {
 		const url = new URL(value, LOCAL_ORIGIN);
 		if (url.origin !== LOCAL_ORIGIN || url.pathname.startsWith("//")) return null;
+		if (url.pathname === FIGURINE_PATH) {
+			const query = new URLSearchParams();
+			const one = (key: string) =>
+				url.searchParams.getAll(key).length === 1 ? url.searchParams.get(key) : null;
+			const lang = one("lang");
+			const look = one("look");
+			const model = one("model");
+			if (lang && PUBLIC_PAGE_LANGUAGES[FIGURINE_PATH]?.includes(lang)) query.set("lang", lang);
+			if (isFigurinePreset(look)) query.set("look", look);
+			if (isEditorProductKey(model)) query.set("model", model);
+			const resume = one("resume");
+			if (!url.searchParams.has("upgrade") && (resume === "text" || resume === "workspace"))
+				query.set("resume", resume);
+			if (!url.searchParams.has("resume") && one("upgrade") === "complete")
+				query.set("upgrade", "complete");
+			return query.size ? `${FIGURINE_PATH}?${query}` : FIGURINE_PATH;
+		}
 		if (
-			!/^\/(?:$|create$|image-to-image$|photo-to-coloring-page$|christmas-wallpaper$|gta-6-wallpaper$|gta-loading-screen-generator$|gpt-image-2-6(?:-flare|-sunburst)?$|minimax-h3-image$|seedream-5-5$|ai-svg-generator$|ai-gif-generator$|models\/[a-z0-9-]+$|blog\/[a-z0-9-]+$|effects\/[a-z0-9-]+$)/.test(
+			!/^\/(?:$|create$|image-to-image$|photo-to-coloring-page$|christmas-wallpaper$|gta-6-wallpaper$|gta-loading-screen-generator$|gpt-image-2-6(?:-flare|-sunburst)?$|minimax-h3-image$|seedream-5-5$|nano-banana-3$|ai-svg-generator$|ai-gif-generator$|models\/[a-z0-9-]+$|blog\/[a-z0-9-]+$|effects\/[a-z0-9-]+$)/.test(
 				url.pathname,
 			)
 		)
@@ -190,13 +210,17 @@ export function createAuthDraftStorage(dependencies: {
 			if (!id) return null;
 			const record = validRecord(await dependencies.repository.get(id), now());
 			if (!record || (record.boundOwnerId && record.boundOwnerId !== input.ownerId)) return null;
-			if (
-				input.returnPath &&
-				![record.returnPath, record.originPath].includes(
-					safeAuthDraftReturnPath(input.returnPath) ?? "",
+			if (input.returnPath) {
+				const requested = safeAuthDraftReturnPath(input.returnPath);
+				const sameTool =
+					requested?.split("?")[0] === FIGURINE_PATH &&
+					record.originPath.split("?")[0] === FIGURINE_PATH;
+				if (
+					!requested ||
+					(!sameTool && ![record.returnPath, record.originPath].includes(requested))
 				)
-			)
-				return null;
+					return null;
+			}
 			if (bind && (!input.ownerId || !(await dependencies.repository.bindOwner(id, input.ownerId))))
 				return null;
 			const sameOwner = Boolean(input.ownerId && input.ownerId === record.sourceOwnerId);
