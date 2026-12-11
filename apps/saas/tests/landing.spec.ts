@@ -48,7 +48,9 @@ test("homepage previews open automatically, reopen on demand and return after re
 });
 
 for (const width of [1440, 390, 320]) {
-	test(`homepage quick starts keep photos and apply ideas at ${width}px`, async ({ page }) => {
+	test(`homepage quick starts keep photos and apply ideas at ${width}px`, async ({
+		page,
+	}, testInfo) => {
 		test.setTimeout(60_000);
 		await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 		await page.setViewportSize({ width, height: 1000 });
@@ -56,11 +58,8 @@ for (const width of [1440, 390, 320]) {
 		await page.addStyleTag({ content: "nextjs-portal { visibility: hidden; }" });
 		const ideas = page.locator("#quick-start");
 		await ideas.scrollIntoViewIfNeeded();
-		await expect(ideas.getByRole("link")).toHaveCount(6);
-		await expect(ideas.locator('[data-quick-start="sheru-bhai"]')).toHaveAttribute(
-			"href",
-			"/blog/sheru-bhai-ai-photo",
-		);
+		await expect(ideas.locator("[data-quick-start]")).toHaveCount(3);
+		await expect(ideas.locator('[data-quick-start="sheru-bhai"]')).toHaveCount(0);
 		await expect(ideas.locator("video")).toHaveCount(0);
 		await expect
 			.poll(() =>
@@ -81,10 +80,10 @@ for (const width of [1440, 390, 320]) {
 			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 		).toBe(true);
 		await page.screenshot({
-			path: path.resolve("../../output/playwright/homepage-quick-starts", `home-${width}.png`),
+			path: testInfo.outputPath(`home-${width}.png`),
 		});
 		await ideas.screenshot({
-			path: path.resolve("../../output/playwright/homepage-quick-starts", `cards-${width}.png`),
+			path: testInfo.outputPath(`quick-starts-${width}.png`),
 		});
 		await page.locator("#landing-source-image").setInputFiles(pngFile("my-old-photo.png"));
 		await ideas.getByRole("link", { name: /restore my photo/i }).click();
@@ -97,10 +96,12 @@ for (const width of [1440, 390, 320]) {
 		await expect(prompt).toHaveValue(/^Create a playful birthday photo card/);
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
 		await expect(page).toHaveURL(/\/$/);
-		await expect(ideas.locator('[data-quick-start="kung-fu-cat"]')).toHaveAttribute(
-			"href",
-			"/video-templates/kung-fu-cat",
-		);
+		await expect(ideas.locator('[data-quick-start="kung-fu-cat"]')).toHaveCount(0);
+		await expect(
+			page
+				.locator('section[aria-labelledby="video-template-heading"] a')
+				.filter({ hasText: "Kung Fu Cat" }),
+		).toHaveAttribute("href", "/video-templates/kung-fu-cat");
 		await expect(ideas.locator('[data-quick-start="christmas"]')).toHaveAttribute(
 			"href",
 			"/christmas-wallpaper",

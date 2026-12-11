@@ -553,14 +553,6 @@
 	outline: 2px solid #bea4ea;
 	outline-offset: 3px;
 }
-.quick-start-links {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 8px 20px;
-	flex-wrap: wrap;
-	flex-shrink: 0;
-}
 @media (max-width: 760px) {
 	.homepage-showcase {
 		width: calc(100vw - 24px);
@@ -613,9 +605,6 @@
 	}
 	.homepage-showcase-portrait-arrow {
 		width: 16px;
-	}
-	.quick-start-links {
-		justify-content: flex-start;
 	}
 }
 @media (prefers-reduced-motion: reduce) {

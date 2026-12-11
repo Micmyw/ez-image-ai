@@ -97,32 +97,15 @@ for (const width of [1440, 390, 320]) {
 			return route.abort();
 		});
 		await page.goto("/");
-		const feature = page.locator(".quick-start-feature");
-		const recommendation = feature.locator('[data-quick-start="sheru-bhai"]');
+		await page.addLocatorHandler(
+			page.getByRole("button", { name: "Close previews", exact: true }),
+			(close) => close.click(),
+		);
+		const recommendation = page
+			.locator("[data-photo-ideas-recommendations] h3")
+			.getByRole("link", { name: /Sheru Bhai/ });
 		await expect(recommendation).toHaveAttribute("href", "/blog/sheru-bhai-ai-photo");
-		await expect(recommendation).toContainText("Create your Sheru photo");
-		await feature.scrollIntoViewIfNeeded();
-		await expect
-			.poll(() =>
-				feature
-					.locator("img")
-					.evaluateAll(
-						(images) =>
-							images.length === 2 &&
-							images.every(
-								(img) =>
-									(img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0,
-							),
-					),
-			)
-			.toBe(true);
-		expect(
-			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-		).toBe(true);
-		await feature.screenshot({
-			path: testInfo.outputPath(`sheru-home-${width}.png`),
-			animations: "disabled",
-		});
+		await recommendation.scrollIntoViewIfNeeded();
 		if (width === 320) {
 			await recommendation.focus();
 			await recommendation.press("Enter");

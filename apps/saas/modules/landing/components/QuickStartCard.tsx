@@ -1,7 +1,7 @@
 "use client";
 
 import { HOMEPAGE_BIRTHDAY_VARIANTS } from "@repo/config/homepage-ideas";
-import { ArrowUpRightIcon, ImageIcon, PauseIcon, PlayIcon } from "lucide-react";
+import { ArrowUpRightIcon, PauseIcon, PlayIcon } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 
@@ -13,13 +13,11 @@ export type QuickStartCardData = {
 	href: string;
 	image: string;
 	prompt?: string;
-	video: boolean;
 	title: string;
 	description: string;
 	input: string;
 	action: string;
 	alt: string;
-	kind: string;
 	birthday?: {
 		portraitAlt: string;
 		portraitLabel: string;
@@ -109,7 +107,7 @@ export function QuickStartCard({ card }: { card: QuickStartCardData }) {
 									src={image.src}
 									alt={image.alt}
 									fill
-									sizes="(min-width: 1280px) 23vw, (min-width: 768px) 35vw, 46vw"
+									sizes="(max-width: 700px) 94vw, (min-width: 1280px) 384px, 32vw"
 									loading="lazy"
 									onLoad={() => setReady((current) => ({ ...current, [image.key]: true }))}
 								/>
@@ -120,19 +118,9 @@ export function QuickStartCard({ card }: { card: QuickStartCardData }) {
 							src={card.image}
 							alt={card.alt}
 							fill
-							sizes="(min-width: 1280px) 23vw, (min-width: 768px) 35vw, 46vw"
+							sizes="(max-width: 700px) 46vw, (min-width: 1280px) 384px, 32vw"
 							loading="lazy"
 						/>
-					)}
-					{!birthday && (
-						<span className="quick-start-kind">
-							{card.video ? (
-								<PlayIcon size={12} aria-hidden="true" />
-							) : (
-								<ImageIcon size={12} aria-hidden="true" />
-							)}
-							{card.kind}
-						</span>
 					)}
 					<span className="quick-start-input">{card.input}</span>
 				</div>
