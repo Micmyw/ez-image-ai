@@ -5,6 +5,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
 	GUEST_CAPABILITY_CATALOG_PRESENTATION,
 	GUEST_CAPABILITY_PRESENTATION_HEADER,
+	GUEST_TRIAL_ALLOWANCE_HEADER,
 } from "@repo/config/guest-trial";
 
 import { expectNoAdvertising, watchAdFreeBrowsing } from "./helpers/ad-free-browsing";
@@ -956,6 +957,7 @@ test("the homepage shares one model catalog request between navigation and both 
 }) => {
 	let catalogRequests = 0;
 	let capabilityRequests = 0;
+	let allowanceRequests = 0;
 	const revision = "a".repeat(64);
 	const { products, ...details } = capability;
 	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
@@ -975,11 +977,20 @@ test("the homepage shares one model catalog request between navigation and both 
 		}),
 	);
 	await page.route("**/api/media/guest-capability", (route) => {
-		capabilityRequests += 1;
-		expect(route.request().headers()[GUEST_CAPABILITY_PRESENTATION_HEADER]).toBe(
+		const headers = route.request().headers();
+		const checkingAllowance = headers[GUEST_TRIAL_ALLOWANCE_HEADER] === "1";
+		if (checkingAllowance) allowanceRequests += 1;
+		else capabilityRequests += 1;
+		expect(headers[GUEST_CAPABILITY_PRESENTATION_HEADER]).toBe(
 			GUEST_CAPABILITY_CATALOG_PRESENTATION,
 		);
-		return route.fulfill({ json: { ...details, catalogRevision: revision } });
+		return route.fulfill({
+			json: {
+				...details,
+				reason: checkingAllowance ? "TRIAL_AVAILABLE" : null,
+				catalogRevision: revision,
+			},
+		});
 	});
 	page.on("request", (request) => {
 		if (request.url().includes("/api/rpc/media/getPublicCatalog")) catalogRequests += 1;
@@ -989,11 +1000,16 @@ test("the homepage shares one model catalog request between navigation and both 
 	await page.locator('[data-test="studio-models-menu"]').click();
 	await expect(page.locator(".studio-navigation-popover")).toBeVisible();
 	await page.keyboard.press("Escape");
+	expect(allowanceRequests).toBe(0);
 	await page.locator("#landing-source-image").setInputFiles(pngFile("shared-catalog.png"));
 	await expect(stage(page, "ready")).toBeVisible();
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
+	await expect(page.locator('[data-test="landing-generate"]')).toHaveAccessibleName(
+		"Try one free edit",
+	);
 	expect(catalogRequests).toBe(1);
 	expect(capabilityRequests).toBe(1);
+	expect(allowanceRequests).toBe(1);
 });
 
 test("a guest text prompt is saved before sign-in navigation", async ({ page }) => {
@@ -1218,7 +1234,7 @@ test("an inconsistent enabled capability without products fails closed", async (
 	await expect(page.getByText(/generation is unavailable right now/i)).toBeVisible();
 	await expect(page.getByRole("group", { name: /image model/i })).toHaveCount(0);
 	await expect(page.getByRole("button", { name: /check availability/i })).toBeEnabled();
-	await expect(page.getByRole("button", { name: /try free/i })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Try one free edit", exact: true })).toHaveCount(0);
 });
 
 test("the public root exposes the image editor before authentication", async ({ page }) => {
@@ -1646,7 +1662,7 @@ test("a retryable failure preserves the image, prompt, and selected model", asyn
 	await page.locator("#landing-source-image").setInputFiles(pngFile("retry-source.png"));
 	await prompt.fill("Keep this prompt through the retry");
 	const trial = page.locator('[data-test="landing-generate"]');
-	await expect(trial).toHaveAccessibleName(/try free/i);
+	await expect(trial).toHaveAccessibleName("Continue with this photo");
 	await trial.click();
 
 	await expect(stage(page, "failed")).toBeVisible();
