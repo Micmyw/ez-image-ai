@@ -270,6 +270,39 @@ test("paints the original with the edited photo and Next.js still pending", asyn
 	}
 });
 
+test("the first photo click before hydration keeps the chosen file and prompt in the editor", async ({
+	page,
+}) => {
+	test.setTimeout(75_000);
+	const releaseChunks = await holdRequests(page, nextChunks);
+	try {
+		await page.goto("/", { waitUntil: "commit" });
+		const dialog = page.locator(showcaseSelector);
+		await expect(dialog).toBeVisible();
+		await expect(page.locator(enhancedShowcaseSelector)).toHaveCount(0);
+		const chooser = page.waitForEvent("filechooser");
+		await dialog.getByRole("link", { name: "Use my photo" }).click();
+		await (
+			await chooser
+		).setFiles({
+			name: "early-photo.png",
+			mimeType: "image/png",
+			buffer: Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+				"base64",
+			),
+		});
+		await expect(page).toHaveURL(/\/$/);
+		await expect(dialog).toBeHidden();
+	} finally {
+		releaseChunks();
+	}
+	await expect(page.getByRole("textbox", { name: "Edit instruction", exact: true })).toHaveValue(
+		/^Reinterpret this image as a soft watercolor/,
+	);
+	await expect(page.getByRole("img", { name: /preview of early-photo/i })).toBeVisible();
+});
+
 for (const action of ["close button", "Escape"] as const) {
 	test(`dismisses the early showcase with ${action} and stays closed through hydration`, async ({
 		page,

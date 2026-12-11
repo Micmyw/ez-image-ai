@@ -95,7 +95,7 @@ export function HomepageShowcaseDialogContent({
 							{slide.action}
 							<ArrowRightIcon size={17} aria-hidden="true" />
 						</a>
-						{isPublicPhotoStyle(slide.key) && (
+						{showPicker && isPublicPhotoStyle(slide.key) && (
 							<SharePhotoStyle key={slide.key} styleId={slide.key} />
 						)}
 					</div>

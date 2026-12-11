@@ -342,8 +342,12 @@ test("a confirmed reference rejection keeps the draft ready for a different phot
 	expect(fixture.unexpectedMutations).toEqual([]);
 });
 
-for (const reason of ["sexualContent", "minorSafety"] as const) {
-	test(`a confirmed ${reason} prompt rejection leads to an editable new request`, async ({
+for (const [reason, choice] of [
+	["sexualContent", "outfit"],
+	["sexualContent", "magazine"],
+	["minorSafety", "blank"],
+] as const) {
+	test(`a confirmed ${reason} prompt rejection leads to an editable new request (${choice})`, async ({
 		page,
 		context,
 		baseURL,
@@ -364,7 +368,10 @@ for (const reason of ["sexualContent", "minorSafety"] as const) {
 		const observations: string[] = [];
 		await page.route("**/api/analytics/events", (route) => {
 			const { event } = route.request().postDataJSON();
-			if (event.properties.experiment?.experimentId === "editor-outfit-v1")
+			if (
+				event.properties.experiment?.experimentId === "editor-outfit-v1" ||
+				event.name === "photo_style_recovery_selected"
+			)
 				observations.push(event.name);
 			return route.fulfill({ json: { accepted: true } });
 		});
@@ -393,11 +400,16 @@ for (const reason of ["sexualContent", "minorSafety"] as const) {
 		const prompt = page.locator("#guest-edit-prompt");
 		await expect(notice).toBeVisible();
 		await expect(page.getByRole("dialog", { name: /portrait pack/i })).toHaveCount(0);
-		if (reason === "sexualContent") {
+		if (choice === "magazine") {
+			await notice.getByRole("button", { name: "Try a magazine portrait" }).click();
+			await expect(prompt).toHaveValue(/fully dressed adult in a tailored jacket/);
+			await expect.poll(() => observations).toContain("photo_style_recovery_selected");
+		} else if (choice === "outfit") {
 			await notice.getByRole("button", { name: "Try an outfit portrait" }).click();
 			await expect(prompt).toHaveValue(/navy jacket/);
 			await expect.poll(() => observations).toContain("experiment_clicked");
 		} else {
+			await expect(notice.getByRole("button", { name: "Try a magazine portrait" })).toHaveCount(0);
 			await expect(notice.getByRole("button", { name: "Try an outfit portrait" })).toHaveCount(0);
 			await expect(notice.getByText("Portrait Packs")).toHaveCount(0);
 			await notice.getByRole("button", { name: "Start a new prompt" }).click();

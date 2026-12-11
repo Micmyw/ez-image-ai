@@ -5,16 +5,17 @@ import { ConsentBanner } from "@shared/components/ConsentBanner";
 import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import { SparklesIcon, XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
 	canAutoShowHomepageShowcase,
 	HOMEPAGE_SHOWCASE_COMPACT_COMPARISON,
 	HOMEPAGE_SHOWCASE_COMPACT_QUERY,
 	HOMEPAGE_SHOWCASE_DELAY_MS,
+	HOMEPAGE_SHOWCASE_MEDIA,
 	HOMEPAGE_SHOWCASE_PRELOAD_ID,
 	type HomepageShowcaseCopy,
-	type HomepageShowcaseSlide,
+	type HomepageShowcaseEntry,
 } from "../lib/homepage-showcase";
 import {
 	mountHomepageShowcase,
@@ -28,10 +29,10 @@ import { HomepageShowcaseDialogContent } from "./HomepageShowcaseDialog";
 import "./homepage-showcase.css";
 
 export function HomepageShowcase({
-	slides,
+	slides: entries,
 	copy,
 }: {
-	slides: HomepageShowcaseSlide[];
+	slides: HomepageShowcaseEntry[];
 	copy: HomepageShowcaseCopy;
 }) {
 	const dialogRef = useRef<ShowcaseDialogElement>(null);
@@ -42,6 +43,10 @@ export function HomepageShowcase({
 	const router = useRouter();
 	const applyPrompt = useLandingPromptSelection();
 	const { policyReady, showBanner } = useCookieConsent();
+	const slides = useMemo(
+		() => entries.map((entry) => ({ ...entry, ...HOMEPAGE_SHOWCASE_MEDIA[entry.key] })),
+		[entries],
+	);
 	const first = slides[0];
 	const slide = slides[index];
 
@@ -63,7 +68,12 @@ export function HomepageShowcase({
 				immediate: Boolean(slide.prompt),
 				restoreFocus: false,
 				afterClose: () => {
-					if (!slide.prompt || !applyPrompt(slide.prompt, "if-empty")) router.push(slide.href);
+					if (
+						!slide.prompt ||
+						(!applyPrompt(slide.prompt, "if-empty") &&
+							!dialogRef.current?.homepageShowcase?.pickInitialPhoto(slide.prompt))
+					)
+						router.push(slide.href);
 				},
 			});
 		};

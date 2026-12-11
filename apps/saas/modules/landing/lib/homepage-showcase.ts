@@ -45,21 +45,24 @@ export const HOMEPAGE_SHOWCASE_MEDIA = {
 	},
 } as const;
 
-export type HomepageShowcaseSlide = {
+export type HomepageShowcaseEntry = {
 	key: (typeof HOMEPAGE_SHOWCASE_KEYS)[number];
 	title: string;
 	label: string;
 	action: string;
 	description: string;
 	href: string;
+	prompt?: string;
+};
+
+export type HomepageShowcaseSlide = HomepageShowcaseEntry & {
 	poster: string;
 	thumbnail: string;
-	prompt?: string;
 } & (
-	| { kind: "comparison" | "portrait"; before: string }
-	| { kind: "gallery"; images: readonly string[] }
-	| { kind: "video"; video: string }
-);
+		| { kind: "comparison" | "portrait"; before: string }
+		| { kind: "gallery"; images: readonly string[] }
+		| { kind: "video"; video: string }
+	);
 
 export type HomepageShowcaseCopy = {
 	trigger: string;
