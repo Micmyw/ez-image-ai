@@ -38,17 +38,19 @@ describe("private panels on public editor routes", () => {
 				imagePass: full.imagePass,
 				media: {
 					assets: full.media.assets,
+					detail: full.media.detail,
+					durationEstimate: full.media.durationEstimate,
 					edits: full.media.edits,
+					failure: full.media.failure,
 					history: full.media.history,
+					status: full.media.status,
 				},
 				settings: full.settings,
 			});
-			const { assets: _assets, edits: _edits, history, create, ...otherMedia } = full.media;
-			const { preparation: _preparation, ...publicCreate } = create;
 			const publicMedia = {
-				...otherMedia,
-				create: publicCreate,
-				history: { title: history.title },
+				create: { errors: full.media.create.errors },
+				history: { title: full.media.history.title },
+				status: { queueWait: full.media.status.queueWait },
 			};
 			const publicMessages = {
 				common: full.common,
@@ -78,9 +80,7 @@ describe("private panels on public editor routes", () => {
 				settings: full.settings,
 				media: {
 					...publicMedia,
-					assets: full.media.assets,
-					edits: full.media.edits,
-					history: full.media.history,
+					...resource.messages.media,
 				},
 			});
 			expect(captured.props).toHaveBeenLastCalledWith({

@@ -334,24 +334,25 @@ describe("SaaS root layout", () => {
 				rewardDescription: fullMessages.feedback.rewardDescription,
 				dismissReward: fullMessages.feedback.dismissReward,
 			});
-			for (const [key, value] of Object.entries(fullMessages.media)) {
-				if (key === "history") {
-					// UserMenu also needs this navigation label on public pages.
-					expect(clientMessages.media.history).toEqual({ title: fullMessages.media.history.title });
-				} else if (["assets", "edits"].includes(key)) {
-					expect(clientMessages.media).not.toHaveProperty(key);
-				} else if (key === "create") {
-					expect(clientMessages.media.create).not.toHaveProperty("preparation");
-					expect(fullMessages.media.create.preparation.title).not.toBe("");
-					for (const [createKey, createValue] of Object.entries(fullMessages.media.create)) {
-						if (createKey !== "preparation") {
-							expect(clientMessages.media.create[createKey]).toEqual(createValue);
-						}
-					}
-				} else {
-					expect(clientMessages.media[key]).toEqual(value);
-				}
-			}
+			const { media } = fullMessages;
+			expect(clientMessages.media).toEqual({
+				guest: media.guest,
+				safety: media.safety,
+				uploader: media.uploader,
+				create: {
+					eyebrow: media.create.eyebrow,
+					products: media.create.products,
+					skus: media.create.skus,
+					fields: media.create.fields,
+					suggestions: media.create.suggestions,
+					modelMenu: media.create.modelMenu,
+					outputSettings: media.create.outputSettings,
+					errors: media.create.errors,
+				},
+				history: { title: media.history.title },
+				status: { queueWait: media.status.queueWait },
+			});
+			expect(media.create.preparation.title).not.toBe("");
 			for (const [namespace, messages] of Object.entries(fullMessages)) {
 				if (
 					![

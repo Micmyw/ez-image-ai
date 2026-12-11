@@ -9,6 +9,7 @@ import { text as readBodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { gzipSync } from "node:zlib";
 
 import { assertCompactWorker } from "./compact-worker.mjs";
 import { prerenderedMetadata, publicIcons, webManifestPaths } from "./public-metadata-paths.mjs";
@@ -491,6 +492,11 @@ try {
 	// Unlike /login and /api/health, these paths exercise OpenNext's compiled
 	// Node proxy adapter and its request-header forwarding into next-intl.
 	assert.match(home.body, /<html\b[^>]*\blang="en"/);
+	const homepageGzipBytes = gzipSync(home.body).length;
+	assert(
+		homepageGzipBytes < 75 * 1024,
+		`Homepage document exceeds 75 KiB gzip: ${homepageGzipBytes}`,
+	);
 	assert.match(create.body, /<html\b[^>]*\blang="es"/);
 	for (const [endpoint, page] of Object.entries({ "/": home, "/create?lang=es": create })) {
 		assert.match(page.response.headers.get("content-type"), /text\/html/);
