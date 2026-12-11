@@ -1186,7 +1186,10 @@
 				"outfit": "Offer an outfit portrait",
 				"imageSubmitters": "Accounts submitting an image job",
 				"imageCreators": "Accounts with a successful image",
-				"editor-outfit-v1": "Outfit portrait after a declined prompt (v1)"
+				"editor-outfit-v1": "Outfit portrait after a declined prompt (v1)",
+				"homepage-headline-v1": "Homepage headline (v1)",
+				"prompt": "Edit photos with a prompt",
+				"newCohortPaid": "First payers / new accounts with 7 full days"
 			},
 			"checkoutDiagnostics": {
 				"title": "Checkout diagnostics",
@@ -2669,13 +2672,6 @@
 			"inputUnavailable": "Sorry, we could not use your reference image or input for this generation. Check it and try again.",
 			"deliveryFailed": "Your image was generated but could not be delivered. Please try again."
 		},
-		"purposeShortcuts": {
-			"label": "Start with a purpose",
-			"everyday": "Everyday images",
-			"layouts": "Text and layouts",
-			"details": "Photo details",
-			"selection": "{model} · {credits} credits"
-		},
 		"durationEstimate": {
 			"processing": "Your image is processing.",
 			"range": "Recent completed tasks: {minimum}–{maximum} seconds (P50–P90).",
@@ -2763,7 +2759,12 @@
 			"another": "Try this look on another photo",
 			"anotherWatercolor": "Try watercolor on another photo",
 			"portrait": "Try a magazine portrait",
-			"portraitNewPhoto": "Choose a new photo for a magazine portrait"
+			"portraitNewPhoto": "Choose a new photo for a magazine portrait",
+			"newVersion": "Make another version",
+			"printVersion": "Make a 4K print version",
+			"variationPrompt": "Create a subtle variation of this image. Keep the subject and composition, and vary the lighting slightly.",
+			"printPrompt": "Prepare a detailed print version of this image. Preserve the subject, composition and colors.",
+			"versionFailed": "Couldn’t open this image for editing. Try again."
 		},
 		"dailyCheckIn": {
 			"title": "Daily check-in",

@@ -1186,7 +1186,10 @@
 				"outfit": "Proposer un portrait de mode",
 				"imageSubmitters": "Comptes ayant demandé une image",
 				"imageCreators": "Comptes ayant obtenu une image",
-				"editor-outfit-v1": "Portrait de mode après le refus d’une consigne (v1)"
+				"editor-outfit-v1": "Portrait de mode après le refus d’une consigne (v1)",
+				"homepage-headline-v1": "Titre de la page d’accueil (v1)",
+				"prompt": "Retouchez vos photos avec une consigne",
+				"newCohortPaid": "Premiers acheteurs / nouveaux comptes suivis 7 jours"
 			},
 			"checkoutDiagnostics": {
 				"title": "Diagnostic du paiement",
@@ -2669,13 +2672,6 @@
 			"inputUnavailable": "Nous n'avons pas pu utiliser votre image de référence ou votre saisie pour cette génération. Vérifiez-la et réessayez.",
 			"deliveryFailed": "Votre image a été générée mais n'a pas pu être livrée. Veuillez réessayer."
 		},
-		"purposeShortcuts": {
-			"label": "Choisissez un usage",
-			"everyday": "Images du quotidien",
-			"layouts": "Texte et mise en page",
-			"details": "Détails photo",
-			"selection": "{model} · {credits} crédits"
-		},
 		"durationEstimate": {
 			"processing": "Votre image est en cours de traitement.",
 			"range": "Tâches récemment terminées : {minimum}–{maximum} secondes (P50–P90).",
@@ -2763,7 +2759,12 @@
 			"another": "Essayer ce style avec une autre photo",
 			"anotherWatercolor": "Transformer une autre photo en aquarelle",
 			"portrait": "Essayer un portrait de magazine",
-			"portraitNewPhoto": "Choisir une autre photo pour un portrait de magazine"
+			"portraitNewPhoto": "Choisir une autre photo pour un portrait de magazine",
+			"newVersion": "Créer une autre version",
+			"printVersion": "Créer une version 4K pour l’impression",
+			"variationPrompt": "Créez une variante subtile de cette image. Gardez le sujet et la composition et modifiez légèrement l’éclairage.",
+			"printPrompt": "Préparez une version détaillée de cette image pour l’impression. Préservez le sujet, la composition et les couleurs.",
+			"versionFailed": "Impossible d’ouvrir cette image pour la retoucher. Réessayez."
 		},
 		"dailyCheckIn": {
 			"title": "Bonus quotidien",

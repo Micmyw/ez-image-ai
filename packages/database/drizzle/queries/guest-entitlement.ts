@@ -1,4 +1,4 @@
-import { inArray, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 
 import type { db } from "../client";
 import { guestTrialEntitlement } from "../schema/postgres";
@@ -34,6 +34,15 @@ export async function getGuestLifetimeAllowance(
 		existingJobId:
 			receipt?.reservedJobId ?? historical?.currentJobId ?? historical?.consumedJobId ?? null,
 	};
+}
+
+export async function guestBrowserHasTrialReceipt(browserSubjectHash: string, client: Client) {
+	const [receipt] = await client
+		.select({ trialId: guestTrialEntitlement.trialId })
+		.from(guestTrialEntitlement)
+		.where(eq(guestTrialEntitlement.subjectKey, `browser:${browserSubjectHash}`))
+		.limit(1);
+	return Boolean(receipt);
 }
 
 /** Same caller-owned sorted subject locks and atomic job/funding transaction as Prisma. */

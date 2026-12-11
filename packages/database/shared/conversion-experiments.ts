@@ -2,6 +2,7 @@ import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
 import {
 	EXPERIMENT_CONVERSION_WINDOW_MS,
 	GROWTH_EXPERIMENTS,
+	HOMEPAGE_HEADLINE_EXPERIMENT,
 	growthExperimentVariant,
 	type GrowthExperimentId,
 } from "@repo/config/growth-experiments";
@@ -42,6 +43,7 @@ export function buildConversionExperiments(
 	const events = allEvents.filter((e) => e.createdAt < to && !excluded.has(e.sessionHash));
 	const eventsByBrowser = groupBy(events, (e) => e.sessionHash);
 	const checkoutsByUser = groupBy(facts.checkouts, (c) => c.userId);
+	const registeredAt = new Map(facts.users.map((user) => [user.id, user.createdAt]));
 	const paymentsByCheckout = groupBy(facts.payments, (p) => p.checkoutIntentId);
 	const imageJobsByUser = groupBy(
 		jobs.filter((job) => Object.hasOwn(IMAGE_SKU_KEYS_BY_PRODUCT, job.productKey)),
@@ -91,6 +93,8 @@ export function buildConversionExperiments(
 					paid: 0,
 					mature: 0,
 					maturePaid: 0,
+					matureNewAccounts: 0,
+					matureNewPayers: 0,
 				};
 				for (const [hash, exposure] of exposures) {
 					if (
@@ -138,27 +142,38 @@ export function buildConversionExperiments(
 						row.imageCreators++;
 					const checkouts = (checkoutsByUser.get(userId) ?? []).filter((c) => after(c.createdAt));
 					if (checkouts.length) row.checkouts++;
-					const paid = checkouts.some((checkout) =>
-						(paymentsByCheckout.get(checkout.id) ?? []).some((p) => {
-							return (
-								checkout &&
-								p.userId === userId &&
-								p.ownerType === checkout.ownerType &&
-								p.ownerId === checkout.ownerId &&
-								p.environment === "production" &&
-								p.evidence === "verified" &&
-								p.renewal === false &&
-								p.amountMicros !== null &&
-								p.amountMicros > 0n &&
-								p.paidAt &&
-								after(p.paidAt) &&
-								p.paidAt >= checkout.createdAt
-							);
-						}),
-					);
-					if (paid) {
+					const paidInWindow = (start: Date, end: number) =>
+						(checkoutsByUser.get(userId) ?? []).some(
+							(checkout) =>
+								checkout.createdAt >= start &&
+								checkout.createdAt.getTime() < end &&
+								(paymentsByCheckout.get(checkout.id) ?? []).some((p) => {
+									return (
+										p.userId === userId &&
+										p.ownerType === checkout.ownerType &&
+										p.ownerId === checkout.ownerId &&
+										p.environment === "production" &&
+										p.evidence === "verified" &&
+										p.renewal === false &&
+										p.amountMicros !== null &&
+										p.amountMicros > 0n &&
+										p.paidAt &&
+										p.paidAt.getTime() < end &&
+										p.paidAt >= checkout.createdAt
+									);
+								}),
+						);
+					if (paidInWindow(exposure.createdAt, Math.min(until, to.getTime()))) {
 						row.paid++;
 						if (mature) row.maturePaid++;
+					}
+					const joined = registeredAt.get(userId);
+					if (experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && joined && after(joined)) {
+						const end = joined.getTime() + EXPERIMENT_CONVERSION_WINDOW_MS;
+						if (end <= to.getTime()) {
+							row.matureNewAccounts++;
+							if (paidInWindow(joined, end)) row.matureNewPayers++;
+						}
 					}
 				}
 				return row;

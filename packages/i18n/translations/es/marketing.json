@@ -84,7 +84,7 @@
 			"compare": "Comparar",
 			"drag": "Arrastra para comparar",
 			"promptAdded": "Prompt añadido al editor",
-			"ownImage": "Añade tu propia imagen de referencia y genera cuando estés listo.",
+			"ownImage": "Puedes cambiar la instrucción antes de generar la imagen.",
 			"note": "Ilustraciones de ideas de edición generadas con IA, no resultados verificados de EzImageAI. Los resultados varían según la imagen, el prompt y los ajustes.",
 			"background": {
 				"label": "Fondo de producto",
@@ -149,7 +149,7 @@
 			}
 		},
 		"promptLabel": "Prompt de ejemplo",
-		"usePrompt": "Usar este prompt",
+		"usePrompt": "Probar este efecto con mi foto",
 		"guide": {
 			"title": "Una buena referencia y un prompt concreto se complementan",
 			"body": "Empieza con un cambio claro. Describe los detalles que quieres conservar, evita instrucciones contradictorias y revisa textos pequeños, rostros y bordes. También puedes dejar la referencia vacía y generar una imagen con un prompt de texto en esta página después de iniciar sesión.",
@@ -404,12 +404,14 @@
 				"verification": "Completa la verificación para continuar."
 			},
 			"actions": {
-				"standard": "Probar gratis",
+				"standard": "Probar una edición gratis",
 				"quality": "Continuar",
 				"retry": "Reintentar",
 				"retrySubmission": "Reintentar envío",
 				"retryAvailability": "Ver disponibilidad",
-				"signInBonus": "Iniciar sesión · 8 créditos una vez por cuenta"
+				"signInBonus": "Iniciar sesión · 8 créditos una vez por cuenta",
+				"signInPhoto": "Inicia sesión para continuar con esta foto",
+				"continuePhoto": "Continuar con esta foto"
 			},
 			"errors": {
 				"rateLimit": "Has alcanzado el límite de subidas para invitados. Inténtalo de nuevo más tarde. Tu imagen y tu instrucción siguen aquí.",
@@ -552,7 +554,8 @@
 			"title": "Editor de imágenes con IA <accent>sin plantillas rígidas</accent>",
 			"subtitle": "Sube una imagen y describe el cambio que quieres.",
 			"private": "Imágenes de origen privadas",
-			"draftOnly": "Una edición Nano Banana 2 Lite de invitado"
+			"draftOnly": "Una edición Nano Banana 2 Lite de invitado",
+			"promptTitle": "Edita fotos <accent>con una instrucción</accent>"
 		},
 		"beforeAfter": {
 			"eyebrow": "Una fuente, un cambio claro",

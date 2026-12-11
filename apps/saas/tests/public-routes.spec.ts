@@ -1,7 +1,13 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { IMAGE_SKU_CREDIT_COSTS } from "@repo/config/client";
+import {
+	growthExperimentVariant,
+	HOMEPAGE_HEADLINE_EXPERIMENT,
+} from "@repo/config/growth-experiments";
 
 import { GPT_IMAGE_2_6_EXAMPLES } from "../modules/image-tools/lib/gpt-image-2-6-examples";
 import { buildChristmasResultPreview } from "./fixtures/christmas-result-preview.mjs";
@@ -816,7 +822,7 @@ async function mockPublicImageAvailability(
 			json: {
 				version: "image-to-image-e2e",
 				enabled: true,
-				reason: null,
+				reason: route.request().headers()["x-ezpic-check-trial"] === "1" ? "TRIAL_AVAILABLE" : null,
 				upload: {
 					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
 					maximumBytes: 10 * 1024 * 1024,
@@ -839,7 +845,7 @@ async function mockPublicImageAvailability(
 	);
 }
 
-test("a late catalog keeps narrow composer controls still and offers all shortcuts", async ({
+test("a late catalog keeps the composer still and exposes models through the picker", async ({
 	page,
 }) => {
 	await mockPublicImageAvailability(page);
@@ -849,15 +855,14 @@ test("a late catalog keeps narrow composer controls still and offers all shortcu
 	const ready = Promise.withResolvers<void>();
 	const products = (
 		[
-			["image-nano-banana-2-lite", "nano-banana-2-lite-1k", 5],
-			["image-gpt-image-2-6-flare", "gpt-image-2-6-flare-1k", 23],
-			["image-gpt-image-2-6-sunburst", "gpt-image-2-6-sunburst-1k", 31],
+			["image-gpt-image-2", "gpt-image-2-1k"],
+			["image-seedream-5-5", "seedream-5-5-1k"],
 		] as const
-	).map(([key, skuKey, credits]) => ({
+	).map(([key, skuKey]) => ({
 		key,
 		label: key,
 		description: key,
-		credits,
+		credits: IMAGE_SKU_CREDIT_COSTS[skuKey],
 		inputKinds: ["text-to-image"],
 		skuMatrix: {
 			defaultSkuKey: skuKey,
@@ -869,7 +874,7 @@ test("a late catalog keeps narrow composer controls still and offers all shortcu
 					skuKey,
 					label: "1K",
 					parameterValues: { resolution: "1k" },
-					credits,
+					credits: IMAGE_SKU_CREDIT_COSTS[skuKey],
 					aspectRatios: ["auto", "1:1"],
 					controls: [],
 				},
@@ -882,49 +887,50 @@ test("a late catalog keeps narrow composer controls still and offers all shortcu
 		return route.fulfill({
 			json: {
 				json: {
-					catalogVersion: "shortcuts",
-					pricingVersion: "shortcuts",
+					catalogVersion: "model-picker",
+					pricingVersion: "model-picker",
 					products: available ? products : [],
 				},
 			},
 		});
 	});
 	const editor = "/create?lang=fr";
-	const shortcuts = page.getByRole("group", { name: "Choisissez un usage" });
-	const track = shortcuts.locator('[data-test="image-purpose-shortcuts"]');
 	const controls = page.locator('[data-test="landing-controls-panel"]');
+	const model = controls.locator('[data-test="landing-model-trigger"]');
+	const prompt = page.locator('[data-test="landing-prompt-panel"] textarea');
+	const purposes = page.getByRole("group", { name: "Choisissez un usage" });
 	const top = () => controls.evaluate((node) => node.getBoundingClientRect().y + window.scrollY);
 	try {
 		await page.setViewportSize({ width: 320, height: 640 });
 		await page.goto(editor);
 		await page.evaluate(() => document.fonts.ready.then(() => undefined));
-		await expect(shortcuts).toHaveCount(0);
+		await expect(model).toBeDisabled();
+		await expect(prompt).toBeVisible();
 		const pendingY = await top();
 		ready.resolve();
-		await expect(shortcuts.getByRole("button")).toHaveCount(3);
-		await expect(
-			shortcuts.getByRole("button", { name: /Texte et mise en page/ }),
-		).toHaveAccessibleName(/GPT Image 2.6 Flare · 23 crédits/);
+		await expect(model).toBeEnabled();
+		await expect(model).toContainText("GPT Image 2");
+		await expect(purposes).toHaveCount(0);
 		expect(await top()).toBe(pendingY);
-		expect(await track.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeGreaterThan(0);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
-		await shortcuts.getByRole("button", { name: /Images du quotidien/ }).focus();
-		await page.keyboard.press("Tab");
-		await page.keyboard.press("Tab");
-		const details = shortcuts.getByRole("button", { name: /Détails photo/ });
-		await expect(details).toBeFocused();
-		await expect.poll(() => track.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
-		await page.keyboard.press("Enter");
-		await expect(details).toHaveAttribute("aria-pressed", "true");
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-			"GPT Image 2.6 Sunburst",
+		await prompt.fill("Une photo de mon jardin");
+		await model.press("Enter");
+		await page.getByRole("button", { name: "Seedream", exact: true }).press("Enter");
+		const seedream = page.locator('[data-test="landing-model-image-seedream-5-5"]');
+		const credits = IMAGE_SKU_CREDIT_COSTS["seedream-5-5-1k"];
+		await expect(seedream).toContainText(`${credits} crédits`);
+		await seedream.press("Enter");
+		await expect(model).toContainText("Seedream 5.5");
+		await expect(controls.locator('[data-test="generation-credit-amount"]')).toHaveText(
+			String(credits),
 		);
+		await expect(prompt).toHaveValue("Une photo de mon jardin");
 
 		await page.setViewportSize({ width: 1280, height: 960 });
-		await expect(shortcuts.getByRole("button")).toHaveCount(3);
-		await expect(track).toHaveCSS("flex-wrap", "wrap");
-		expect((await shortcuts.boundingBox())!.y).toBeLessThan((await controls.boundingBox())!.y);
+		await expect(purposes).toHaveCount(0);
+		await expect(model).toBeVisible();
+		await expect(prompt).toBeVisible();
 
 		available = false;
 		await page.setViewportSize({ width: 320, height: 640 });
@@ -933,8 +939,8 @@ test("a late catalog keeps narrow composer controls still and offers all shortcu
 			"data-stage",
 			"ready",
 		);
-		await expect(shortcuts).toHaveCount(0);
-		expect(await top()).toBeLessThan(pendingY);
+		await expect(model).toBeDisabled();
+		await expect(purposes).toHaveCount(0);
 	} finally {
 		ready.resolve();
 	}
@@ -1421,6 +1427,40 @@ test.describe("image-to-image landing page", () => {
 		await mockPublicImageAvailability(page);
 	});
 
+	test("uses a phone photo for the watercolor example and preserves it across style choices", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto("/image-to-image");
+		await page.locator("#image-example-tab-style").click();
+		const choose = page.getByRole("button", { name: "Try this edit with my photo" });
+		const picker = page.waitForEvent("filechooser");
+		await choose.click();
+		await (
+			await picker
+		).setFiles({
+			name: "my-photo.png",
+			mimeType: "image/png",
+			buffer: Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+				"base64",
+			),
+		});
+		const prompt = page.locator("#image-editor textarea").first();
+		await expect(prompt).toHaveValue(/soft watercolor/);
+		await expect(page.getByRole("button", { name: /Try one free edit/i })).toBeVisible();
+		await expect(page.getByRole("img", { name: /preview of my-photo/i })).toBeVisible();
+		await prompt.fill("Keep the watercolor brush strokes and soften the sky.");
+		let secondPicker = false;
+		page.once("filechooser", () => {
+			secondPicker = true;
+		});
+		await page.locator("#image-example-tab-background").click();
+		await choose.click();
+		await expect(prompt).toHaveValue(/Keep the product/);
+		expect(secondPicker).toBe(false);
+	});
+
 	for (const width of [1440, 390, 320]) {
 		test(`has focused metadata and preserves the shared composer at ${width}px`, async ({
 			page,
@@ -1469,7 +1509,9 @@ test.describe("image-to-image landing page", () => {
 			await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
 				"Nano Banana 2 Lite",
 			);
-			await page.getByRole("button", { name: "Use this prompt" }).first().click();
+			const chooser = page.waitForEvent("filechooser");
+			await page.getByRole("button", { name: "Try this edit with my photo" }).first().click();
+			await (await chooser).setFiles([]);
 			await expect(prompt).toHaveValue(/Keep the product, its shape/);
 			await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
 			await expect(action).toBeEnabled();
@@ -1480,13 +1522,15 @@ test.describe("image-to-image landing page", () => {
 			await expect(page.locator('[data-test="landing-source-panel"] button')).toHaveAccessibleName(
 				/optional/i,
 			);
-			const [sourceRect, promptRect, controlsRect] = await Promise.all([
+			const [sourceRect, ideasRect, promptRect, controlsRect] = await Promise.all([
 				box(generator.locator("[data-reference-upload]")),
+				box(generator.locator(".composer-prompt-ideas")),
 				box(prompt),
 				box(generator.locator('[data-test="landing-controls-panel"]')),
 			]);
 			expect(sourceRect.x + sourceRect.width).toBeLessThanOrEqual(promptRect.x);
-			expect(Math.abs(sourceRect.y - promptRect.y)).toBeLessThan(2);
+			expect(Math.abs(sourceRect.y - ideasRect.y)).toBeLessThan(2);
+			expect(promptRect.y).toBeGreaterThanOrEqual(ideasRect.y + ideasRect.height);
 			expect(controlsRect.y).toBeGreaterThan(
 				Math.max(sourceRect.y + sourceRect.height, promptRect.y + promptRect.height),
 			);
@@ -1546,6 +1590,54 @@ test.describe("image-to-image landing page", () => {
 			);
 		});
 	}
+});
+
+test("assigns the visible mobile homepage headline consistently to either arm", async ({
+	page,
+	context,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.route("**/api/analytics/policy", (route) =>
+		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
+	);
+	const logged: string[] = [];
+	await page.route("**/api/analytics/events", (route) => {
+		const event = route.request().postDataJSON()?.event;
+		if (
+			event?.name === "experiment_exposed" &&
+			event.properties.experiment?.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT
+		)
+			logged.push(event.properties.experiment.variant);
+		return route.fulfill({ json: { accepted: true } });
+	});
+	for (const arm of ["control", "prompt"]) {
+		let hash = "";
+		for (let i = 0; i < 100; i++) {
+			hash = "sha256:" + createHash("sha256").update(String(i)).digest("hex");
+			if (growthExperimentVariant(HOMEPAGE_HEADLINE_EXPERIMENT, hash) === arm) break;
+		}
+		await context.addCookies(
+			[
+				["ezpic_analytics_session", hash],
+				["consent", "true"],
+				["consent_version", "2"],
+			].map(([name, value]) => ({ name: name!, value: value!, url: baseUrl })),
+		);
+		await page.goto("/");
+		const title =
+			arm === "control" ? "AI Image Editor No Restrictions" : "Edit Photos With a Prompt";
+		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+		const showcase = page.locator("#homepage-showcase");
+		await expect(showcase).toBeVisible({ timeout: 15_000 });
+		await showcase.getByRole("button", { name: "Close previews" }).click();
+		await expect(showcase).toBeHidden();
+		await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
+		await expect.poll(() => logged.includes(arm), { timeout: 15_000 }).toBe(true);
+		await page.reload();
+		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+	}
+	await page.goto("/create");
+	await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Edit Photos With a Prompt");
 });
 
 test.describe("consolidated public routes", () => {

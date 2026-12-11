@@ -273,7 +273,6 @@ import { GenerationForm } from "./GenerationForm";
 import { ImageFundingSelector, type ImageFundingSource } from "./ImageFundingSelector";
 import { ImageModelSelector } from "./ImageModelSelector";
 import { ImageOutputSettings } from "./ImageOutputSettings";
-import { ImagePurposeShortcuts } from "./ImagePurposeShortcuts";
 
 const accepted = { job: { id: "accepted-job" }, replayed: false };
 function render(
@@ -638,12 +637,11 @@ describe("GenerationForm submission callbacks", () => {
 		expect(state.prepareGeneration).not.toHaveBeenCalled();
 		expect(state.checkDuplicatePrompt).not.toHaveBeenCalled();
 	});
-	it("uses the purpose shortcut without dropping the prompt or owned reference", () => {
+	it("keeps the prompt and owned reference when choosing a model from the menu", () => {
 		state.values.sourceAssetId = "owned-photo";
 		const before = state.values.prompt;
-		(find(render(), ImagePurposeShortcuts).props.onSelect as (key: string, sku: string) => void)(
+		(find(render(), ImageModelSelector).props.onChange as (key: string) => void)(
 			"image-gpt-image-2-6-flare",
-			"gpt-image-2-6-flare-1k",
 		);
 		expect(state.values).toMatchObject({
 			productKey: "image-gpt-image-2-6-flare",
@@ -678,6 +676,7 @@ describe("GenerationForm submission callbacks", () => {
 		find(element, SelectedImagePassOffer).props.onContinue();
 		expect(state.push).toHaveBeenCalledWith("/image-pass");
 		expect(loadWorkspaceDraft(window.sessionStorage, "owner-a")?.values).toEqual(state.values);
+		expect(loadWorkspaceDraft(window.sessionStorage, "owner-a")?.fundingSource).toBe("IMAGE_PASS");
 		expect(state.mutateAsync).not.toHaveBeenCalled();
 	});
 	it("keeps an in-flight reference in the editor instead of navigating to purchase before it can be saved", () => {

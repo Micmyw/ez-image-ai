@@ -84,7 +84,7 @@
 			"compare": "Comparer",
 			"drag": "Glissez pour comparer",
 			"promptAdded": "Prompt ajouté à l’éditeur",
-			"ownImage": "Ajoutez votre propre image de référence, puis lancez la création.",
+			"ownImage": "Vous pouvez modifier la consigne avant de générer l’image.",
 			"note": "Illustrations d’idées de retouche générées par IA, et non des résultats vérifiés d’EzImageAI. Les résultats varient selon l’image, le prompt et les réglages.",
 			"background": {
 				"label": "Fond de produit",
@@ -149,7 +149,7 @@
 			}
 		},
 		"promptLabel": "Exemple de prompt",
-		"usePrompt": "Utiliser ce prompt",
+		"usePrompt": "Essayer cet effet avec ma photo",
 		"guide": {
 			"title": "Une bonne référence et un prompt précis se complètent",
 			"body": "Commencez par un changement clair. Décrivez les détails à conserver, évitez les instructions contradictoires et vérifiez les petits textes, les visages et les contours. Vous pouvez aussi laisser la référence vide et générer une image à partir d’un prompt sur cette page après connexion.",
@@ -404,12 +404,14 @@
 				"verification": "Terminez la vérification pour continuer."
 			},
 			"actions": {
-				"standard": "Essayer gratuitement",
+				"standard": "Essayer une retouche gratuite",
 				"quality": "Continuer",
 				"retry": "Réessayer",
 				"retrySubmission": "Réessayer l’envoi",
 				"retryAvailability": "Vérifier la disponibilité",
-				"signInBonus": "Connexion · 8 crédits une seule fois par compte"
+				"signInBonus": "Connexion · 8 crédits une seule fois par compte",
+				"signInPhoto": "Se connecter pour continuer avec cette photo",
+				"continuePhoto": "Continuer avec cette photo"
 			},
 			"errors": {
 				"rateLimit": "La limite d’envoi pour les invités est atteinte. Réessayez plus tard. Votre image et votre instruction sont conservées.",
@@ -552,7 +554,8 @@
 			"title": "Éditeur d’images IA <accent>sans modèles imposés</accent>",
 			"subtitle": "Importez une image et décrivez le changement souhaité.",
 			"private": "Images source privées",
-			"draftOnly": "Une retouche Nano Banana 2 Lite invitée"
+			"draftOnly": "Une retouche Nano Banana 2 Lite invitée",
+			"promptTitle": "Retouchez vos photos <accent>avec une consigne</accent>"
 		},
 		"beforeAfter": {
 			"eyebrow": "Une source, un changement clair",

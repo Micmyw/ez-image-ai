@@ -473,6 +473,7 @@ export function useGuestTrial({
 	return {
 		view,
 		resultPrompt: snapshot?.toolPrompt,
+		resultSelection: snapshot?.versionSelection,
 		nextPhotoValues:
 			confirmedEdit.current && confirmedEdit.current.jobId === view.jobId
 				? confirmedEdit.current.values

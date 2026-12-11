@@ -24,10 +24,13 @@ import { db } from "@repo/database/client";
 import { hasSpendablePurchasedImageCredits } from "@repo/database/media-image-credit-access";
 import { getServerQueryClient } from "@shared/lib/server";
 import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
+import { getTranslations } from "next-intl/server";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 
 import { sharedPhotoStyle } from "../../../landing/lib/quick-start-ideas";
+import type { PublicMediaCatalog } from "../../lib/public-catalog-query";
+import { resultVersionSelection } from "../../lib/result-version";
 
 export interface CreatePageFilters {
 	example?: string;
@@ -36,6 +39,7 @@ export interface CreatePageFilters {
 	asset?: string;
 	draftError?: string;
 	parentJob?: string;
+	resultVersion?: string;
 }
 
 export async function RegisteredEditor({
@@ -185,6 +189,35 @@ export async function RegisteredEditor({
 		}
 	}
 
+	if (
+		candidate?.productKey &&
+		sourceAsset &&
+		filters.asset &&
+		(filters.parentJob || filters.reuseJob) &&
+		(filters.resultVersion === "print" || filters.resultVersion === "variation")
+	) {
+		const catalog = queryClient.getQueryData<PublicMediaCatalog>(["media-catalog"]);
+		const selection =
+			catalog &&
+			resultVersionSelection(
+				catalog.products,
+				candidate.productKey,
+				candidate.input,
+				filters.resultVersion,
+			);
+		if (selection) {
+			const t = await getTranslations("studio.photoStyles");
+			candidate = {
+				...candidate,
+				input: {
+					kind: "image-to-image",
+					sourceAssetId: sourceAsset.id,
+					...selection,
+					prompt: t(filters.resultVersion === "print" ? "printPrompt" : "variationPrompt"),
+				},
+			};
+		} else candidate = null;
+	}
 	const recovery = resolveEditorRecovery({
 		requested,
 		candidate,
@@ -196,6 +229,11 @@ export async function RegisteredEditor({
 	return (
 		<HydrationBoundary state={dehydrate(queryClient)}>
 			<CreatorWorkspace
+				key={
+					filters.resultVersion && filters.asset
+						? `${filters.asset}:${filters.resultVersion}`
+						: undefined
+				}
 				requireReference={requireReference}
 				claimedDraft={claimedDraft}
 				initialDraft={recovery.initialDraft}

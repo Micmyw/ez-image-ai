@@ -1,15 +1,23 @@
 "use client";
 
+import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { ArrowLeftRightIcon, ArrowUpRightIcon, CheckIcon, ImageIcon } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 
 import artwork from "../lib/image-to-image-artwork.json";
 import {
 	LANDING_PROMPT_SELECTED_EVENT,
+	hasPhotoEditor,
+	subscribePhotoEditor,
 	type LandingPromptSelectedDetail,
 } from "../lib/prompt-selection";
 
 export type ImageExampleKey = "background" | "portrait" | "style";
+const exampleGoals = {
+	background: "product_background",
+	portrait: "portrait_lighting",
+	style: "watercolor",
+} as const;
 export interface ImageExample {
 	key: ImageExampleKey;
 	label: string;
@@ -145,6 +153,7 @@ export function ImageToImageExamples({
 	const [selected, setSelected] = useState<ImageExampleKey>("background");
 	const [applied, setApplied] = useState<ImageExampleKey | null>(null);
 	const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+	const editorReady = useSyncExternalStore(subscribePhotoEditor, hasPhotoEditor, () => false);
 
 	function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
 		let next: number;
@@ -159,14 +168,20 @@ export function ImageToImageExamples({
 	}
 
 	function applyPrompt(item: ImageExample) {
-		window.dispatchEvent(
+		const handled = !window.dispatchEvent(
 			new CustomEvent<LandingPromptSelectedDetail>(LANDING_PROMPT_SELECTED_EVENT, {
-				detail: { prompt: item.prompt },
+				cancelable: true,
+				detail: { prompt: item.prompt, photo: "if-empty" },
 			}),
 		);
-		setApplied(item.key);
+		if (handled) {
+			setApplied(item.key);
+			void trackBrowserGrowthEvent({
+				name: "photo_example_selected",
+				properties: { photoExample: exampleGoals[item.key] },
+			});
+		}
 		const editor = document.getElementById("image-editor");
-		editor?.querySelector<HTMLTextAreaElement>("textarea")?.focus({ preventScroll: true });
 		editor?.scrollIntoView({
 			behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
 			block: "start",
@@ -235,6 +250,7 @@ export function ImageToImageExamples({
 						<button
 							type="button"
 							className="image-edit-use-prompt"
+							disabled={!editorReady}
 							onClick={() => applyPrompt(item)}
 						>
 							{labels.usePrompt}

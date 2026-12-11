@@ -1,8 +1,11 @@
+export const HOMEPAGE_HEADLINE_EXPERIMENT = "homepage-headline-v1";
+
 /** Public, versioned presentation experiments. Never changes prices or entitlements. */
 export const GROWTH_EXPERIMENTS = {
 	"pricing-default-v1": ["annual", "monthly"],
 	"result-purchase-v1": ["control", "guide"],
 	"editor-outfit-v1": ["edit", "outfit"],
+	[HOMEPAGE_HEADLINE_EXPERIMENT]: ["control", "prompt"],
 } as const;
 export type GrowthExperimentId = keyof typeof GROWTH_EXPERIMENTS;
 export const GROWTH_EXPERIMENT_IDS = Object.keys(GROWTH_EXPERIMENTS) as GrowthExperimentId[];

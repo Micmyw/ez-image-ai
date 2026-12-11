@@ -47,7 +47,7 @@ export default async function CreatePage({
 		);
 	return (
 		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
+			<MainAccountBoundary editor={{ path: "/create", params: filters }}>
 				{visit}
 				<LandingPage workspace editor={<RegisteredEditor searchParams={searchParams} />} />
 			</MainAccountBoundary>

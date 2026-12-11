@@ -18,6 +18,7 @@ import { PublicFooterLinks } from "../../public-content/components/PublicFooterL
 import { HOME_FAQ_KEYS } from "../lib/faq";
 import { BeforeAfterDemo } from "./BeforeAfterDemo";
 import { EditingUseCases } from "./EditingUseCases";
+import { HomepageHeadline } from "./HomepageHeadline";
 import { LandingGenerator } from "./LandingGenerator";
 import { QuickStartIdeas } from "./QuickStartIdeas";
 import { ShowcaseSection } from "./ShowcaseSection";
@@ -38,11 +39,18 @@ export async function LandingPage({
 					<div className="container">
 						<GenerationWorkspaceHeading
 							imageTitle={
-								workspace
-									? t("studio.tools.title")
-									: t.rich("home.imageEditorHero.title", {
+								workspace ? (
+									t("studio.tools.title")
+								) : (
+									<HomepageHeadline
+										original={t.rich("home.imageEditorHero.title", {
 											accent: (children) => <span className="text-[#b79cff]">{children}</span>,
-										})
+										})}
+										alternative={t.rich("home.imageEditorHero.promptTitle", {
+											accent: (children) => <span className="text-[#b79cff]">{children}</span>,
+										})}
+									/>
+								)
 							}
 							imageDescription={
 								editor || workspace ? t("studio.subtitle") : t("home.imageEditorHero.subtitle")
@@ -51,9 +59,7 @@ export async function LandingPage({
 							videoDescription={t("videoV1.description")}
 						/>
 
-						<GenerationWorkspace>
-							{editor ?? <LandingGenerator responsivePurposeShortcuts />}
-						</GenerationWorkspace>
+						<GenerationWorkspace>{editor ?? <LandingGenerator />}</GenerationWorkspace>
 						<div className="mt-4 flex justify-center">
 							<a
 								href="/terms#prohibited-content"

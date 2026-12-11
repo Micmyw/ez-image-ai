@@ -2,11 +2,22 @@ import { call } from "@orpc/server";
 import {
 	GUEST_CAPABILITY_CATALOG_PRESENTATION,
 	GUEST_CAPABILITY_PRESENTATION_HEADER,
+	GUEST_TRIAL_ALLOWANCE_HEADER,
 } from "@repo/config/guest-trial";
 import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const capabilityMocks = vi.hoisted(() => ({ loadGuestCapability: vi.fn() }));
+const capabilityMocks = vi.hoisted(() => ({
+	loadGuestCapability: vi.fn(),
+	session: vi.fn(),
+	browserUsed: vi.fn(),
+	allowance: vi.fn(),
+}));
+vi.mock("@repo/auth", () => ({ auth: { api: { getSession: capabilityMocks.session } } }));
+vi.mock("@repo/database", () => ({
+	guestBrowserHasTrialReceipt: capabilityMocks.browserUsed,
+	getGuestLifetimeAllowance: capabilityMocks.allowance,
+}));
 
 vi.mock("../lib/guest-capability", () => capabilityMocks);
 
@@ -152,6 +163,30 @@ describe("getGuestCapability", () => {
 		expect(JSON.stringify(result)).not.toMatch(/provider|modelId|costMicros/i);
 		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
 		expect(responseHeaders.get("set-cookie")).toContain("HttpOnly");
+	});
+
+	it("checks signed browser and anonymous owner receipts only for an explicit photo availability check", async () => {
+		const responseHeaders = new Headers();
+		const request = (headers: Headers) =>
+			runWithCloudflareFreeEligibility("US", () =>
+				call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
+			);
+		await request(new Headers());
+		expect(capabilityMocks.session).not.toHaveBeenCalled();
+		const headers = new Headers({
+			cookie: responseHeaders.get("set-cookie")!.split(";")[0]!,
+			[GUEST_TRIAL_ALLOWANCE_HEADER]: "1",
+		});
+		capabilityMocks.session.mockResolvedValue(null);
+		capabilityMocks.browserUsed.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		expect((await request(headers)).reason).toBe("TRIAL_AVAILABLE");
+		expect((await request(headers)).reason).toBe("TRIAL_USED");
+		capabilityMocks.session.mockResolvedValue({ user: { id: "guest", isAnonymous: true } });
+		capabilityMocks.allowance
+			.mockResolvedValueOnce({ remaining: 0 })
+			.mockRejectedValueOnce(new Error("unavailable"));
+		expect((await request(headers)).reason).toBe("TRIAL_USED");
+		expect((await request(headers)).reason).toBeNull();
 	});
 
 	it("advertises a catalog revision only to opted-in clients, with the same private handshake", async () => {

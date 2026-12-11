@@ -84,7 +84,7 @@
 			"compare": "Compare",
 			"drag": "Drag to compare",
 			"promptAdded": "Prompt added to your editor",
-			"ownImage": "Add your own reference image, then generate when you’re ready.",
+			"ownImage": "You can edit the prompt before generating.",
 			"note": "AI-generated illustrations of editing ideas, not verified EzImageAI outputs. Your results will vary with your image, prompt, and settings.",
 			"background": {
 				"label": "Product background",
@@ -149,7 +149,7 @@
 			}
 		},
 		"promptLabel": "Example prompt",
-		"usePrompt": "Use this prompt",
+		"usePrompt": "Try this edit with my photo",
 		"guide": {
 			"title": "A good reference and a specific prompt work together",
 			"body": "Start with one clear change. Describe important details to preserve, avoid conflicting instructions, and check small text, faces, and edges in the result. You can also leave the reference empty and create from a text prompt on this page after sign-in.",
@@ -404,12 +404,14 @@
 				"verification": "Complete the verification to continue."
 			},
 			"actions": {
-				"standard": "Try free",
+				"standard": "Try one free edit",
 				"quality": "Continue",
 				"retry": "Retry",
 				"retrySubmission": "Retry submission",
 				"retryAvailability": "Check availability",
-				"signInBonus": "Sign in · 8 credits once per account"
+				"signInBonus": "Sign in · 8 credits once per account",
+				"signInPhoto": "Sign in to continue with this photo",
+				"continuePhoto": "Continue with this photo"
 			},
 			"errors": {
 				"turnstile": "Complete the verification and try again.",
@@ -552,7 +554,8 @@
 			"title": "AI Image Editor <accent>No Restrictions</accent>",
 			"subtitle": "Upload an image and describe the change you want.",
 			"private": "Private source images",
-			"draftOnly": "Create from text or an image"
+			"draftOnly": "Create from text or an image",
+			"promptTitle": "Edit Photos <accent>With a Prompt</accent>"
 		},
 		"beforeAfter": {
 			"eyebrow": "One source, one clear change",

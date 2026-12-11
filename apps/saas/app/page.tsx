@@ -42,7 +42,8 @@ export default async function HomePage({
 	const registered = Boolean(session && !isAnonymousUser(session.user));
 	const locale = await getLocale();
 	const t = await getTranslations();
-	const preloadShowcase = allowsHomepageShowcaseQuery(Object.keys(await searchParams));
+	const filters = await searchParams;
+	const preloadShowcase = allowsHomepageShowcaseQuery(Object.keys(filters));
 	const homeUrl = new URL(publicPagePath("/", locale), getBaseUrl()).href;
 	const organizationUrl = new URL("/", getBaseUrl()).href;
 	const organizationId = `${organizationUrl}#organization`;
@@ -80,7 +81,7 @@ export default async function HomePage({
 			/>
 			{registered ? (
 				<RegisteredWorkspaceBoundary>
-					<MainAccountBoundary>
+					<MainAccountBoundary editor={{ path: "/", params: filters }}>
 						<LandingPage editor={<RegisteredEditor searchParams={searchParams} />} />
 					</MainAccountBoundary>
 				</RegisteredWorkspaceBoundary>

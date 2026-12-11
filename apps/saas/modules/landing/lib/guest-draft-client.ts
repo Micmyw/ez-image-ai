@@ -15,6 +15,7 @@ import {
 import {
 	GUEST_CAPABILITY_CATALOG_PRESENTATION,
 	GUEST_CAPABILITY_PRESENTATION_HEADER,
+	GUEST_TRIAL_ALLOWANCE_HEADER,
 } from "@repo/config/guest-trial";
 import {
 	hasGrowthAnalyticsConsent,
@@ -175,15 +176,18 @@ export async function getGuestCapability(
 
 export async function getGuestCapabilityPresentation(
 	fetcher: typeof fetch = fetch,
+	checkTrial = false,
 ): Promise<GuestCapabilityPresentation> {
-	return parseGuestCapability(await fetchGuestCapability(fetcher, true), true);
+	return parseGuestCapability(await fetchGuestCapability(fetcher, true, checkTrial), true);
 }
 
 async function fetchGuestCapability(
 	fetcher: typeof fetch,
 	acceptsCatalog = false,
+	checkTrial = false,
 ): Promise<unknown> {
 	const headers: Record<string, string> = { Accept: "application/json" };
+	if (checkTrial) headers[GUEST_TRIAL_ALLOWANCE_HEADER] = "1";
 	if (acceptsCatalog) {
 		headers[GUEST_CAPABILITY_PRESENTATION_HEADER] = GUEST_CAPABILITY_CATALOG_PRESENTATION;
 	}

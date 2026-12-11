@@ -36,6 +36,7 @@ import { GenerationFailureNotice } from "../GenerationFailureNotice";
 import { GenerationQueueNotice } from "../GenerationQueueNotice";
 import { ImagePrintButton } from "../ImagePrintButton";
 import { ModerationNotice } from "../ModerationNotice";
+import { ResultVersionActions } from "../ResultVersionActions";
 import { RetryGenerationButton } from "../RetryGenerationButton";
 import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { InlineOutputPreview } from "./InlineOutputPreview";
@@ -399,9 +400,20 @@ export function EditorResultPanel({
 					{t("details")}
 				</Button>
 			</div>
-			{seenJob === jobId && presentation.stage === "ready" && output && (
-				<ResultPurchaseGuide key={jobId} />
-			)}
+			{seenJob === jobId &&
+				presentation.stage === "ready" &&
+				output &&
+				(onPhotoAction && reusableRasterOutput ? (
+					<ResultVersionActions
+						key={output.id}
+						assetId={output.id}
+						jobId={jobId}
+						input={selection}
+						textResult={input?.kind === "text-to-image"}
+					/>
+				) : (
+					<ResultPurchaseGuide key={jobId} />
+				))}
 		</section>
 	);
 }

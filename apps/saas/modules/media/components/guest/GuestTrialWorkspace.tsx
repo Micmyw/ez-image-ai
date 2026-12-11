@@ -369,6 +369,12 @@ export function GuestTrialWorkspace({
 					{!outputSafety && (
 						<GuestResultCard
 							registered={registered}
+							versionInput={
+								active && !effectReturnPath
+									? (trial.nextPhotoValues ?? trial.resultSelection)
+									: undefined
+							}
+							onVersionSignIn={(id) => trial.actions.beginLink("login", id)}
 							prompt={trial.resultPrompt}
 							view={trial.view}
 							resultUrl={trial.resultUrl}

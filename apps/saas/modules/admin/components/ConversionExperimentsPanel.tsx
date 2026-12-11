@@ -1,6 +1,7 @@
 "use client";
 
 import type { ConversionFunnel } from "@repo/api/modules/admin-analytics/conversion-types";
+import { HOMEPAGE_HEADLINE_EXPERIMENT } from "@repo/config/growth-experiments";
 import { useTranslations } from "next-intl";
 
 const experimentColumns = [
@@ -85,6 +86,9 @@ export function ConversionExperimentsPanel({ data }: { data: ConversionFunnel })
 											{t(key)}
 										</th>
 									))}
+									{experiment.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && (
+										<th className="p-2">{t("newCohortPaid")}</th>
+									)}
 								</tr>
 							</thead>
 							<tbody>
@@ -102,6 +106,11 @@ export function ConversionExperimentsPanel({ data }: { data: ConversionFunnel })
 															: row[key]}
 											</td>
 										))}
+										{experiment.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && (
+											<td className="p-2">
+												{row.matureNewPayers ?? 0} / {row.matureNewAccounts ?? 0}
+											</td>
+										)}
 									</tr>
 								))}
 							</tbody>

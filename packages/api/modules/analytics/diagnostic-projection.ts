@@ -7,6 +7,10 @@ export function growthDiagnosticProjection(
 	event: GrowthAnalyticsEvent,
 ): Record<string, string | number | boolean> | null {
 	const properties = event.properties;
+	if (event.name === "photo_example_selected" && properties.photoExample)
+		return { example: properties.photoExample };
+	if (event.name === "result_version_selected" && properties.resultVersion)
+		return { version: properties.resultVersion };
 	if (event.name === GENERATION_JOURNEY_OBSERVED && properties.journey) {
 		return {
 			...properties.journey,

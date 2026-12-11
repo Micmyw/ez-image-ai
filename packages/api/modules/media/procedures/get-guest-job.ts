@@ -1,5 +1,11 @@
 import { ORPCError } from "@orpc/server";
-import { PUBLIC_MODERATION_REASONS } from "@repo/config";
+import {
+	PUBLIC_MODERATION_REASONS,
+	imageAspectRatioSchema,
+	imageBackgroundSchema,
+	imageOutputFormatSchema,
+} from "@repo/config";
+import { GUEST_TRIAL_PRODUCT_KEYS, GUEST_TRIAL_SKU_KEYS } from "@repo/config/guest-trial";
 import { getGuestJobSnapshot, getRegisteredGuestJobSnapshot } from "@repo/database";
 import { db } from "@repo/database/client";
 import { z } from "zod";
@@ -24,6 +30,15 @@ const guestJobOutputSchema = z
 		trialConsumed: z.boolean(),
 		linkReady: z.boolean(),
 		toolPrompt: z.string().max(256).optional(),
+		versionSelection: z
+			.object({
+				productKey: z.enum(GUEST_TRIAL_PRODUCT_KEYS),
+				skuKey: z.enum(GUEST_TRIAL_SKU_KEYS),
+				aspectRatio: imageAspectRatioSchema,
+				outputFormat: imageOutputFormatSchema.optional(),
+				background: imageBackgroundSchema.optional(),
+			})
+			.optional(),
 		safety: z
 			.object({
 				outcome: z.enum(["blocked", "unavailable"]),
@@ -129,6 +144,7 @@ function serializeGuestJob(snapshot: Awaited<ReturnType<typeof getGuestJobSnapsh
 		trialConsumed: snapshot.trialConsumed,
 		linkReady: snapshot.linkReady,
 		...(toolPrompt ? { toolPrompt } : {}),
+		...(snapshot.versionSelection ? { versionSelection: snapshot.versionSelection } : {}),
 		...(snapshot.stage === "FAILED" && snapshot.outputSafety
 			? { safety: { outcome: reason ? ("blocked" as const) : ("unavailable" as const), reason } }
 			: {}),
