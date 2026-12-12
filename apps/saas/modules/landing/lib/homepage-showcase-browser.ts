@@ -229,7 +229,6 @@ export function mountHomepageShowcase(
 		input.setAttribute("aria-valuetext", `${input.dataset.showcaseAfter} ${input.value}%`);
 	}
 
-	trigger.addEventListener("click", () => open(), events);
 	dialog.addEventListener(
 		"cancel",
 		(event) => {
@@ -238,20 +237,29 @@ export function mountHomepageShowcase(
 		},
 		events,
 	);
-	dialog.addEventListener(
+	// During partial hydration React can stop a click at document before it
+	// reaches the server-rendered dialog. Capture only this preview's controls.
+	const capture = { ...events, capture: true };
+	window.addEventListener(
 		"pointerdown",
 		(event) => {
+			if (!dialog.open || !(event.target instanceof Node) || !dialog.contains(event.target)) return;
 			outsidePointerDown = event.target === dialog && outside(event);
 			useSlider(event);
 		},
-		events,
+		capture,
 	);
 	dialog.addEventListener("keydown", useSlider, events);
 	dialog.addEventListener("input", useSlider, events);
-	dialog.addEventListener(
+	window.addEventListener(
 		"click",
 		(event) => {
 			if (!(event.target instanceof Element)) return;
+			if (trigger.contains(event.target)) {
+				open();
+				return;
+			}
+			if (!dialog.open || !dialog.contains(event.target)) return;
 			if (
 				event.target.closest("[data-showcase-close]") ||
 				(event.target === dialog && outsidePointerDown && outside(event))
@@ -291,7 +299,7 @@ export function mountHomepageShowcase(
 				editor?.scrollIntoView({ block: "start" });
 			}
 		},
-		events,
+		capture,
 	);
 	document.addEventListener("visibilitychange", reveal, events);
 	function cancelStaleEntry() {

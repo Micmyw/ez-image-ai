@@ -303,6 +303,31 @@ test("the first photo click before hydration keeps the chosen file and prompt in
 	await expect(page.getByRole("img", { name: /preview of early-photo/i })).toBeVisible();
 });
 
+test("the preview closes and reopens while the homepage bundle is still loading", async ({
+	page,
+}) => {
+	const releasePage = await holdRequests(
+		page,
+		/\/_next\/static\/chunks\/app\/page(?:-[^./]+)?\.js(?:\?.*)?$/,
+	);
+	const dialog = page.locator(showcaseSelector);
+	try {
+		await page.goto("/", { waitUntil: "commit" });
+		await expect(dialog).toBeVisible();
+		await page.waitForFunction(() => "next" in window);
+		await expect(page.locator(enhancedShowcaseSelector)).toHaveCount(0);
+		await dialog.getByRole("button", { name: "Close previews", exact: true }).click();
+		await expect(dialog).toBeHidden();
+		await page.getByRole("button", { name: "Explore new ideas", exact: true }).click();
+		await expect(dialog).toBeVisible();
+	} finally {
+		releasePage();
+	}
+	await expect(page.locator(enhancedShowcaseSelector)).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+});
+
 for (const action of ["close button", "Escape"] as const) {
 	test(`dismisses the early showcase with ${action} and stays closed through hydration`, async ({
 		page,
