@@ -1,6 +1,17 @@
 import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT, MOTION_LAYERS } from "@repo/config";
 import { describe, expect, it, vi } from "vitest";
 
+const timingLog = vi.hoisted(() => vi.fn());
+vi.mock("@repo/logs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@repo/logs")>();
+	return {
+		...actual,
+		logger: new Proxy(actual.logger, {
+			get: (target, key) => (key === "info" ? timingLog : Reflect.get(target, key)),
+		}),
+	};
+});
+
 const production = vi.hoisted(() => ({
 	freeCredits: vi.fn(),
 	planAccess: vi.fn(),
@@ -33,6 +44,7 @@ vi.mock("@repo/database/media-image-admin-test-access", () => ({
 }));
 vi.mock("./rate-limit", () => ({ enforceMediaRateLimit: production.rateLimit }));
 
+import { createFlowTiming } from "./flow-timing";
 import {
 	assertGenerationAllowed,
 	createGenerationRateLimitReceipt,
@@ -67,6 +79,77 @@ const BASE_SNAPSHOT = {
 	sourceAssetReady: true,
 	sourceAssetBytes: 1n,
 } satisfies GenerationAccessSnapshot;
+
+describe("eligibility timing diagnostics", () => {
+	const request = {
+		userId: "synthetic-user",
+		productKey: FREE_IMAGE_PRODUCT,
+		input: IMAGE_EDIT_INPUT,
+		credits: 5n,
+		costMicros: 10n,
+		routeGraphOptions: KIE_IMAGE_ROUTE_GRAPH,
+	};
+	const measure = (loadAccess: () => Promise<GenerationAccessSnapshot>, paid = false) =>
+		createFlowTiming({ requestId: "synthetic-request" }).measure("admission.eligibility", () =>
+			assertGenerationAllowed(
+				{ ...request, requiresPaidImageAccess: paid },
+				{
+					isEnvironmentGenerationEnabled: () => true,
+					enforceRateLimit: async () => {},
+					loadAccess,
+				},
+			),
+		);
+
+	it.each([
+		["ASSET_NOT_READY", { sourceAssetReady: false }, false],
+		["ENTITLEMENT_REQUIRED", { hasPaidImageAccess: false }, true],
+		["INSUFFICIENT_CREDITS", { spendableCredits: 0n }, false],
+	] as const)(
+		"records explicit %s without replacing the public error",
+		async (reason, overrides, paid) => {
+			await expect(measure(async () => ({ ...BASE_SNAPSHOT, ...overrides }), paid)).rejects.toThrow(
+				reason,
+			);
+			expect(timingLog).toHaveBeenLastCalledWith(
+				"media.flow.timing",
+				expect.objectContaining({
+					stage: "admission.eligibility",
+					requestId: "synthetic-request",
+					outcome: "error",
+					eligibilityReason: reason,
+				}),
+			);
+		},
+	);
+
+	it.each(["asset loader timed out", "credit loader timed out", "ASSET_NOT_READY"])(
+		"does not assign a domain reason to an unrelated failure: %s",
+		async (message) => {
+			const error = new Error(message);
+			await expect(
+				measure(async () => {
+					throw error;
+				}),
+			).rejects.toBe(error);
+			expect(timingLog).toHaveBeenLastCalledWith(
+				"media.flow.timing",
+				expect.objectContaining({
+					outcome: "error",
+					eligibilityReason: "unknown",
+				}),
+			);
+			expect(JSON.stringify(timingLog.mock.lastCall)).not.toContain(message);
+		},
+	);
+
+	it("does not attach a reason to an authorized generation", async () => {
+		await expect(measure(async () => BASE_SNAPSHOT)).resolves.toBeUndefined();
+		const fields = timingLog.mock.lastCall?.[1];
+		expect(fields).toMatchObject({ stage: "admission.eligibility", outcome: "ok" });
+		expect(fields).not.toHaveProperty("eligibilityReason");
+	});
+});
 
 describe("generation authorization", () => {
 	it.each([
