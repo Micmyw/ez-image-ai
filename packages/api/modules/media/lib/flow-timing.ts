@@ -1,5 +1,10 @@
 import { logger } from "@repo/logs";
 
+import {
+	generationEligibilityReason,
+	type GenerationEligibilityReason,
+} from "./generation-eligibility-reason";
+
 export interface FlowIds {
 	requestId?: string;
 	jobId?: string;
@@ -14,11 +19,17 @@ export interface FlowTiming {
 	measure<T>(stage: string, operation: () => Promise<T>, ids?: FlowIds): Promise<T>;
 }
 
-/** Request-local, monotonic, log-only timings. No payloads, errors or persistence. */
+/** Request-local, monotonic timings. Never log payloads or exception details. */
 export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now()): FlowTiming {
 	const started = now();
 	let bound = pickIds(ids);
-	function record(stage: string, stageMs: number, outcome: "ok" | "error", extra?: FlowIds) {
+	function record(
+		stage: string,
+		stageMs: number,
+		outcome: "ok" | "error",
+		extra?: FlowIds,
+		eligibilityReason?: GenerationEligibilityReason | "unknown",
+	) {
 		try {
 			logger.info("media.flow.timing", {
 				...bound,
@@ -27,6 +38,7 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 				stageMs: Math.max(0, stageMs),
 				elapsedMs: Math.max(0, now() - started),
 				outcome,
+				...(eligibilityReason === undefined ? {} : { eligibilityReason }),
 				// Wall time includes I/O. These cannot be inferred from a client-side timer.
 				connectionWaitMs: null,
 				sqlExecutionMs: null,
@@ -45,13 +57,16 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 		async measure(stage, operation, extra) {
 			const start = now();
 			let outcome: "ok" | "error" = "ok";
+			let eligibilityReason: GenerationEligibilityReason | "unknown" | undefined;
 			try {
 				return await operation();
 			} catch (error) {
 				outcome = "error";
+				if (stage === "admission.eligibility")
+					eligibilityReason = generationEligibilityReason(error);
 				throw error;
 			} finally {
-				record(stage, now() - start, outcome, extra);
+				record(stage, now() - start, outcome, extra, eligibilityReason);
 			}
 		},
 	};

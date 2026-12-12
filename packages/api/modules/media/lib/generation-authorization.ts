@@ -28,6 +28,7 @@ import {
 } from "@repo/database/media-image-passes";
 
 import { ensureFreePlanCreditsForGeneration } from "./free-plan-credits";
+import { generationEligibilityRejection } from "./generation-eligibility-reason";
 import { loadUserPlanAccess } from "./plan-entitlement";
 import { publicToolPrompt } from "./public-tool-prompt";
 import { enforceMediaRateLimit } from "./rate-limit";
@@ -265,7 +266,7 @@ export async function assertGenerationAllowed(
 		dependencies.isEnvironmentGenerationEnabled?.() ??
 		process.env.MEDIA_GENERATION_ENABLED === "true";
 	if (!generationEnabled) {
-		throw new Error("MODEL_DISABLED");
+		throw generationEligibilityRejection("MODEL_DISABLED");
 	}
 	const fundingSource = generationFundingSource({ fundingSource: input.fundingSource });
 	if (fundingSource === "IMAGE_PASS") {
@@ -286,7 +287,7 @@ export async function assertGenerationAllowed(
 			receipt?.userId !== input.userId ||
 			receipt.action !== (input.rateLimitAction ?? "media:generation")
 		)
-			throw new Error("NOT_FOUND");
+			throw generationEligibilityRejection("NOT_FOUND");
 	} else {
 		await dependencies.enforceRateLimit(input.userId, input.rateLimitAction ?? "media:generation");
 	}
@@ -294,7 +295,7 @@ export async function assertGenerationAllowed(
 		(input.catalogVersion && input.catalogVersion !== DEFAULT_PRODUCT_CONFIG.catalogVersion) ||
 		(input.pricingVersion && input.pricingVersion !== DEFAULT_PRODUCT_CONFIG.pricingVersion)
 	) {
-		throw new Error("PRICE_CHANGED");
+		throw generationEligibilityRejection("PRICE_CHANGED");
 	}
 	const paidTool = input.requiresPaidImageAccess || Boolean(publicToolPrompt(input.input.prompt));
 	let access = await dependencies.loadAccess(input);
@@ -314,7 +315,7 @@ export async function assertGenerationAllowed(
 		access.modelDisabled ||
 		!isCatalogModelEnabled(input.productKey, false, input.routeGraphOptions)
 	) {
-		throw new Error("MODEL_DISABLED");
+		throw generationEligibilityRejection("MODEL_DISABLED");
 	}
 	const entitlement = PLAN_ENTITLEMENTS.find((plan) => plan.id === access.planId);
 	const hasPaidImageAccess = access.hasPaidImageAccess ?? access.planId !== "free";
@@ -323,9 +324,9 @@ export async function assertGenerationAllowed(
 		!hasPaidImageAccess &&
 		!(fundingSource === "IMAGE_PASS" && access.imagePassIncludesModelAccess)
 	)
-		throw new Error("ENTITLEMENT_REQUIRED");
+		throw generationEligibilityRejection("ENTITLEMENT_REQUIRED");
 	if (fundingSource === "IMAGE_PASS" && !access.imagePassAvailable)
-		throw new Error("IMAGE_PASS_INSUFFICIENT");
+		throw generationEligibilityRejection("IMAGE_PASS_INSUFFICIENT");
 	// Only a verified new offer grants model access; historical passes retain
 	// their original subscription requirement. Transactional reservation repeats it.
 	if (
@@ -338,15 +339,15 @@ export async function assertGenerationAllowed(
 			!(fundingSource === "IMAGE_PASS" && access.imagePassIncludesModelAccess) &&
 			!(fundingSource === "CREDITS" && (hasPaidImageAccess || access.adminTestIncludesSelection)))
 	) {
-		throw new Error("ENTITLEMENT_REQUIRED");
+		throw generationEligibilityRejection("ENTITLEMENT_REQUIRED");
 	}
-	if (!access.sourceAssetReady) throw new Error("ASSET_NOT_READY");
+	if (!access.sourceAssetReady) throw generationEligibilityRejection("ASSET_NOT_READY");
 	if (
 		input.productKey === "image-nano-banana-3" &&
 		input.input.kind === "image-to-image" &&
 		!acceptsNanoBanana3Reference(access.sourceAssetMimeType, input.input)
 	)
-		throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
+		throw generationEligibilityRejection("IMAGE_INPUT_TYPE_UNSUPPORTED");
 	const maximumInputBytes = Math.min(
 		entitlement.maximumInputBytes,
 		getImageProductSelectionContract(input.productKey)?.maximumInputBytes ??
@@ -356,16 +357,16 @@ export async function assertGenerationAllowed(
 		"sourceAssetId" in input.input &&
 		(access.sourceAssetBytes === null || access.sourceAssetBytes > BigInt(maximumInputBytes))
 	) {
-		throw new Error("INPUT_TOO_LARGE");
+		throw generationEligibilityRejection("INPUT_TOO_LARGE");
 	}
-	if (access.creditDebt > 0n) throw new Error("CREDIT_DEBT_OUTSTANDING");
+	if (access.creditDebt > 0n) throw generationEligibilityRejection("CREDIT_DEBT_OUTSTANDING");
 	if (fundingSource === "CREDITS" && access.spendableCredits < input.credits)
-		throw new Error("INSUFFICIENT_CREDITS");
+		throw generationEligibilityRejection("INSUFFICIENT_CREDITS");
 	if (
 		access.maximumStorageBytes !== null &&
 		access.storageUsageBytes >= access.maximumStorageBytes
 	) {
-		throw new Error("STORAGE_QUOTA_EXCEEDED");
+		throw generationEligibilityRejection("STORAGE_QUOTA_EXCEEDED");
 	}
 	if (
 		input.costMicros > BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumJobCostMicros) ||
@@ -373,7 +374,7 @@ export async function assertGenerationAllowed(
 			access.dailyCostMicros + input.costMicros >
 				BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumDailyUserCostMicros))
 	) {
-		throw new Error("BUDGET_EXCEEDED");
+		throw generationEligibilityRejection("BUDGET_EXCEEDED");
 	}
 }
 
