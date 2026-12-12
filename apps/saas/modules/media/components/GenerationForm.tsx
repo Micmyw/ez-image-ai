@@ -1604,7 +1604,7 @@ export function GenerationForm({
 						{errorKey === "insufficientCredits" && product && (
 							<CreditBalanceSummary
 								requiredCredits={selectionCredits ?? product.credits}
-								availableCredits={generation.creditAccount.data?.spendableCredits ?? "0"}
+								availableCredits={paidCreditBalance}
 								onUpgrade={continueToUpgrade}
 							/>
 						)}

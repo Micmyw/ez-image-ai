@@ -7,7 +7,7 @@ export function CreditBalanceSummary({
 	onUpgrade,
 }: {
 	requiredCredits: number;
-	availableCredits: string;
+	availableCredits?: string;
 	onUpgrade: () => void;
 }) {
 	const t = useTranslations("media.create");
@@ -16,7 +16,9 @@ export function CreditBalanceSummary({
 		<div className="mt-3 gap-3 flex flex-wrap items-center justify-between">
 			<div className="text-sm">
 				<p>{t("requiredCredits", { credits: requiredCredits })}</p>
-				<p>{t("availableCredits", { credits: availableCredits })}</p>
+				{availableCredits !== undefined && (
+					<p>{t("availableCredits", { credits: availableCredits })}</p>
+				)}
 			</div>
 			<Button type="button" size="sm" variant="secondary" onClick={onUpgrade}>
 				{t("upgrade")}
