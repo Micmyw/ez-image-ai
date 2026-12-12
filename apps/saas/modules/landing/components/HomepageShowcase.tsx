@@ -3,7 +3,7 @@
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { ConsentBanner } from "@shared/components/ConsentBanner";
 import { useCookieConsent } from "@shared/hooks/cookie-consent";
-import { SparklesIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronsLeftRightIcon, XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -121,12 +121,36 @@ export function HomepageShowcase({
 		<>
 			<button
 				type="button"
-				className="homepage-showcase-trigger"
+				className="homepage-showcase-trigger quick-start-card"
+				aria-label={copy.trigger}
+				aria-describedby="quick-start-watercolor"
+				onClick={() => setIndex(0)}
 				aria-haspopup="dialog"
 				aria-controls="homepage-showcase"
 			>
-				<SparklesIcon size={15} aria-hidden="true" />
-				{copy.trigger}
+				<span className="quick-start-art quick-start-comparison" aria-hidden="true">
+					{(["poster", "before"] as const).map((side) => (
+						<picture key={side}>
+							<source
+								media={HOMEPAGE_SHOWCASE_COMPACT_QUERY}
+								srcSet={HOMEPAGE_SHOWCASE_COMPACT_COMPARISON[side]}
+							/>
+							<img
+								src={HOMEPAGE_SHOWCASE_MEDIA.watercolor[side]}
+								alt=""
+								loading="lazy"
+								decoding="async"
+							/>
+						</picture>
+					))}
+					<span>
+						<ChevronsLeftRightIcon size={24} />
+					</span>
+				</span>
+				<span className="quick-start-copy" id="quick-start-watercolor">
+					{first?.label}
+					<ArrowUpRightIcon size={17} aria-hidden="true" />
+				</span>
 			</button>
 			<dialog
 				ref={dialogRef}

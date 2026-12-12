@@ -245,24 +245,35 @@ describe("LandingPage hero hierarchy", () => {
 		expect(markup.match(/id="examples"/g)).toHaveLength(1);
 	});
 	it.each(["en", "de", "es", "fr"] as const)(
-		"renders the three current quick starts in %s",
+		"renders the motion preview, watercolor comparison and three preset cards in %s",
 		async (locale) => {
 			navigation.locale = locale;
 			const markup = await renderLandingPage();
 			const copy = marketingMessages[locale].home.quickStart;
+			const motion = marketingMessages[locale].home.motionPhoto;
+			expect(markup).toContain(renderToStaticMarkup(<em>{motion.accent}</em>));
+			expect(markup.indexOf('id="motion-photo"')).toBeGreaterThan(
+				markup.indexOf('id="quick-start"'),
+			);
+			expect(markup.indexOf('id="quick-start-watercolor"')).toBeGreaterThan(
+				markup.indexOf('id="motion-photo"'),
+			);
 			expect(markup).toContain(renderToStaticMarkup(<>{copy.title}</>));
 			expect(Array.from(markup.matchAll(/quick-start-art--([\w-]+)/g), (m) => m[1])).toEqual([
-				"christmas",
 				"restore-photo",
-				"birthday-card",
+				"gta-6-wallpaper",
+				"christmas",
 			]);
-			for (const item of [copy.items.christmas, copy.items.restorePhoto, copy.items.birthdayCard]) {
+			for (const item of [copy.items.christmas, copy.items.restorePhoto, copy.items.gtaWallpaper]) {
 				expect(markup).toContain(renderToStaticMarkup(<>{item.title}</>));
 				expect(markup).toContain(renderToStaticMarkup(<>{item.action}</>));
 			}
 			const query = locale === "en" ? "?" : `?lang=${locale}&amp;`;
 			expect(markup).toContain(`href="/create${query}example=restore-photo"`);
-			expect(markup).toContain(`href="/create${query}example=birthday-card"`);
+			expect(markup).toContain(
+				`href="/gta-6-wallpaper${locale === "en" ? "" : "?lang=" + locale}#scene=sports-car&amp;format=phone&amp;mode=photo"`,
+			);
+			expect(markup).not.toContain('data-quick-start="birthday-card"');
 			expect(markup).not.toContain("<video");
 			expect(markup).not.toContain("christmas-entry-link");
 		},
@@ -355,7 +366,10 @@ function createTranslator(namespace?: string) {
 	collect(saasMessages);
 	collect(videoMessages);
 	const translate = (key: string) => messages[namespace ? `${namespace}.${key}` : key] ?? key;
-	translate.raw = () => ({ first: "Feature" });
+	translate.raw = (key: string) =>
+		key === "home.motionPhoto"
+			? marketingMessages[navigation.locale].home.motionPhoto
+			: { first: "Feature" };
 	translate.rich = (key: string, values: { accent: (children: ReactNode) => ReactNode }) => {
 		const message = messages[key] ?? key;
 		const match = message.match(/^(.*?)<accent>(.*?)<\/accent>(.*)$/);

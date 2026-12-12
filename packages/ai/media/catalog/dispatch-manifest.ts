@@ -1,4 +1,5 @@
 import type { ProviderKey } from "../types";
+import { KIE_LAYER_MODEL } from "./nano-banana-3";
 
 export interface StaticDispatchRoute {
 	mediaKind: "image" | "video";
@@ -13,6 +14,13 @@ export interface StaticDispatchRoute {
  * outstanding jobs have drained; new submission never fabricates a task identifier.
  */
 export const STATIC_DISPATCH_ROUTE_MANIFEST = [
+	{
+		mediaKind: "image",
+		provider: "kie",
+		providerModelId: KIE_LAYER_MODEL,
+		taskId: "media-dispatch-image-kie-nano-banana-3-layer-decomposition",
+		queueName: "media-image-kie-nano-banana-3-layer-decomposition",
+	},
 	{
 		mediaKind: "image",
 		provider: "kie",

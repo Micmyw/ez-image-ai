@@ -1,4 +1,5 @@
 import { call, ORPCError } from "@orpc/server";
+import { MOTION_LAYERS } from "@repo/config";
 import { imageResultFixture } from "@repo/jobs/realtime/image-result.fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -103,6 +104,42 @@ const baseJob = {
 };
 
 describe("getJob", () => {
+	it.each([
+		["FINALIZING", false, 0],
+		["SUCCEEDED", true, 0],
+		["SUCCEEDED", false, 4],
+	] as const)(
+		"publishes only a complete approved layer stack (%s, hidden %s)",
+		async (status, hidden, count) => {
+			const assets = Array.from({ length: 4 }, (_, position) => ({
+				role: "OUTPUT",
+				position,
+				asset: asset("layer-" + position, hidden && position === 2 ? "VERIFYING" : "READY"),
+			}));
+			mocks.getStatus.mockResolvedValue({
+				...baseJob,
+				status,
+				assets,
+				productKey: MOTION_LAYERS.productKey,
+				inputSnapshot: {
+					...baseJob.inputSnapshot,
+					skuKey: MOTION_LAYERS.skuKey,
+					prompt: MOTION_LAYERS.prompt,
+					aspectRatio: "auto",
+				},
+			});
+			const result = await call(
+				getJob,
+				{ jobId: baseJob.id },
+				{ context: { headers: new Headers() } },
+			);
+			expect(result.assets.map(({ id }) => id)).toEqual(
+				assets.slice(0, count).map(({ asset }) => asset.id),
+			);
+			expect(mocks.sign).toHaveBeenCalledTimes(count);
+		},
+	);
+
 	it("shows approved callback output before asset import or settlement", async () => {
 		const receipt = imageResultFixture();
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");

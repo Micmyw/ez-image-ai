@@ -2,6 +2,9 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Animate a photo on the homepage, inspect the depth layers, adjust outlines and save a two-second video. Local previews stay on the device. Banana 3 fine layers shows the credit hold before upload and the final charge and returned credits after processing. You can save each layer as a PNG.
+- The homepage GTA 6 wallpaper shortcut opens the sports car preset with a portrait photo and phone layout. Birthday cards remain available in Examples.
+
 - Clarify on the homepage, Pricing and Image to Image that valid purchased credits can fund premium image models and higher resolutions without a subscription when the available balance covers the quote.
 
 - Use GPT Image 2 at 1K and 5 credits for new images and reference edits. Eligible guests can choose it for their existing one-time photo trial, and eligible signed-in users can use their existing sign-in credits. Saved model choices stay unchanged.

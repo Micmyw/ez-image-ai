@@ -72,6 +72,8 @@ export type ProviderSubmission =
 			uncertainty: SubmissionUncertainty;
 	  });
 export interface ProviderRetrieveInput {
+	/** Frozen on the server attempt, never supplied by the callback. */
+	providerModelId?: string;
 	providerTaskId: string;
 	statusUrl?: string;
 	resultUrl?: string;
@@ -100,6 +102,7 @@ export interface ProviderTaskSnapshot {
 	raw: unknown;
 	/** Attached by authenticated retrieval, never derived from provider callback JSON. */
 	retrieval?: {
+		providerModelId?: string;
 		source:
 			| "kie-record-info"
 			| "kie-veo-record-info"

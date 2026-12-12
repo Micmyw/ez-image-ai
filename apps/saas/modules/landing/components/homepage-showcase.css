@@ -1,18 +1,3 @@
-.homepage-showcase-trigger {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0.5rem;
-	min-height: 44px;
-	padding: 0.6rem 1rem;
-	border: 1px solid #c9b7ff55;
-	border-radius: 999px;
-	background: #c9b7ff12;
-	color: #e1d6ff;
-	font-size: 0.8rem;
-	font-weight: 600;
-	cursor: pointer;
-}
 :root:has(.homepage-showcase) {
 	scrollbar-gutter: stable;
 }

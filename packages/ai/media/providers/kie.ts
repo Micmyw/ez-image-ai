@@ -1,5 +1,6 @@
 import {
 	IMAGE_PRODUCT_SELECTION_CONTRACTS,
+	MOTION_LAYERS,
 	acceptsNanoBanana3Reference,
 	isKieRejectionWithoutOutput,
 	kieZeroCostRejectionEvidenceSchema,
@@ -13,6 +14,7 @@ import { KIE_CREDIT_COST_MICROS } from "@repo/config/kie-image-callback";
 import { z } from "zod";
 
 import { kieTextImageModel } from "../catalog/image-input-routes";
+import { KIE_LAYER_MODEL } from "../catalog/nano-banana-3";
 import { MediaProviderError } from "../errors";
 import type {
 	NormalizedResult,
@@ -157,12 +159,15 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 				false,
 			);
 		}
-		const retrievalUrl =
+		const imageStatusUrl =
 			input.statusUrl ??
+			(input.providerModelId === KIE_LAYER_MODEL ? expectedJobStatusUrl : undefined);
+		const retrievalUrl =
+			imageStatusUrl ??
 			`${this.baseUrl()}/api/v1/veo/record-info?taskId=${encodeURIComponent(input.providerTaskId)}`;
 		const { ok, data } = await fetchJson(retrievalUrl, { headers: this.headers() }, this.options);
 		if (!ok) return { providerTaskId: input.providerTaskId, status: "UNKNOWN", raw: data };
-		if (input.statusUrl !== undefined) {
+		if (imageStatusUrl !== undefined) {
 			const job = kieJobRecordSchema.safeParse(data);
 			if (!job.success || job.data.data.taskId !== input.providerTaskId) {
 				throw malformedKieResponse();
@@ -171,7 +176,13 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 				providerTaskId: job.data.data.taskId,
 				status: jobStatus(job.data.data.state),
 				raw: job.data,
-				retrieval: { source: "kie-record-info", observedAt: new Date().toISOString() },
+				retrieval: {
+					source: "kie-record-info",
+					observedAt: new Date().toISOString(),
+					...(input.providerModelId === KIE_LAYER_MODEL
+						? { providerModelId: KIE_LAYER_MODEL }
+						: {}),
+				},
 			};
 		}
 		const veo = kieVeoRecordSchema.safeParse(data);
@@ -203,9 +214,26 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 			)
 				throw malformedKieResponse();
 			const providerCostMicros = jobCostMicros(job.data.data.creditsConsumed);
+			const layers =
+				snapshot.retrieval?.source === "kie-record-info" &&
+				snapshot.retrieval.providerModelId === KIE_LAYER_MODEL;
+			if (
+				(layers && job.data.data.model != null && job.data.data.model !== KIE_LAYER_MODEL) ||
+				(!layers && job.data.data.model === KIE_LAYER_MODEL)
+			)
+				throw malformedKieResponse();
+			const urls = jobResultUrls(job.data.data.resultJson);
+			if (layers && snapshot.status === "SUCCEEDED") {
+				if (
+					urls.length < MOTION_LAYERS.minCount ||
+					urls.length > MOTION_LAYERS.count ||
+					!validLayerUrls(urls)
+				)
+					throw malformedKieResponse();
+			} else if (urls.length > 1) throw malformedKieResponse();
 			const result = normalizedResult(
 				snapshot,
-				remoteOutputs(jobResultUrls(job.data.data.resultJson)),
+				remoteOutputs(urls),
 				failureFrom(jobFailureMessage(job.data.data.failCode, job.data.data.failMsg), [
 					this.options.apiKey,
 				]),
@@ -296,6 +324,26 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 	if (!aspectRatio) throw unsupportedKieInput();
 	const skuKey = input.input.skuKey;
 	if (!skuKey) throw unsupportedKieInput();
+	if (skuKey === MOTION_LAYERS.skuKey) {
+		if (
+			input.providerModelId !== KIE_LAYER_MODEL ||
+			input.input.kind !== "image-to-image" ||
+			!parseImageSelection(MOTION_LAYERS.productKey, input.input) ||
+			!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, input.input)
+		)
+			throw unsupportedKieInput();
+		// Single-image callbacks cannot attest an ordered set. Retrieve this task via recordInfo.
+		return {
+			model: KIE_LAYER_MODEL,
+			input: {
+				image_url: input.input.sourceAsset.transferUrl,
+				prompt: MOTION_LAYERS.prompt,
+				resolution: "1K",
+				aspect_ratio: "auto",
+				num_layers: MOTION_LAYERS.count,
+			},
+		};
+	}
 	const spec: KieImageRequestSpec = KIE_IMAGE_REQUEST_SPECS[skuKey];
 	const isText = input.input.kind === "text-to-image";
 	if (
@@ -310,7 +358,7 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 	if (
 		selection.productKey === "image-nano-banana-3" &&
 		input.input.kind === "image-to-image" &&
-		!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, parsedSelection.background)
+		!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, parsedSelection)
 	)
 		throw unsupportedKieInput();
 	const maximumInputPixels = selection.contract.maximumInputPixels;
@@ -597,7 +645,7 @@ const KIE_IMAGE_REQUEST_SPECS = {
 		parameters: { quality: "high", output_format: "png", nsfw_checker: true },
 		outputFormats: { png: "png", jpeg: "jpeg" },
 	},
-} as const satisfies Record<ImageSkuKey, KieImageRequestSpec>;
+} as const satisfies Record<Exclude<ImageSkuKey, typeof MOTION_LAYERS.skuKey>, KieImageRequestSpec>;
 
 function nanoBanana3RequestSpec(resolution: "1K" | "2K" | "4K" | "8K"): KieImageRequestSpec {
 	return {
@@ -702,17 +750,29 @@ function jobStatus(value: string): ProviderTaskSnapshot["status"] {
 	}
 }
 
+function validLayerUrls(urls: string[]) {
+	const unique = new Set<string>();
+	for (const address of urls) {
+		if (address.length > 4096 || address.trim() !== address) return false;
+		let url: URL;
+		try {
+			url = new URL(address);
+		} catch {
+			return false;
+		}
+		if (url.protocol !== "https:" || url.username || url.password || url.hash || url.port)
+			return false;
+		unique.add(url.href);
+	}
+	return unique.size === urls.length;
+}
+
 function jobResultUrls(value: string | null | undefined): string[] {
 	if (!value) return [];
 	try {
 		const parsed = kieJobResultSchema.safeParse(JSON.parse(value) as unknown);
 		if (!parsed.success) throw malformedKieResponse();
-		const resultUrls = parsed.data.resultUrls ?? [];
-		// Every current EzPic image SKU freezes exactly one output. More URLs make
-		// the Provider result ambiguous, so retain the reservation for reconciliation
-		// instead of silently delivering additional images under one SKU charge.
-		if (resultUrls.length > 1) throw malformedKieResponse();
-		return resultUrls;
+		return parsed.data.resultUrls ?? [];
 	} catch (error) {
 		if (error instanceof MediaProviderError) throw error;
 		throw malformedKieResponse();

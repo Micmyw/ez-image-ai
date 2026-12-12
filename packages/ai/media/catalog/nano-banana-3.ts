@@ -1,10 +1,28 @@
 import {
 	IMAGE_PRODUCT_SELECTION_CONTRACTS,
 	IMAGE_SKU_CREDIT_COSTS,
+	MOTION_LAYERS,
 	type ImageSkuKey,
 } from "@repo/config";
 
-import type { ImageSpecMatrix } from "./image-spec-matrices";
+import type { ImageSpecCell, ImageSpecMatrix } from "./image-spec-matrices";
+
+export const KIE_LAYER_MODEL = "nano-banana-3-layer-decomposition";
+export const MOTION_LAYER_CELL: ImageSpecCell = {
+	skuKey: MOTION_LAYERS.skuKey,
+	label: "Nano Banana 3 Layers",
+	parameterValues: { resolution: "1k" },
+	aspectRatios: ["auto"],
+	credits: IMAGE_SKU_CREDIT_COSTS[MOTION_LAYERS.skuKey],
+	routes: [
+		{
+			provider: "kie",
+			providerModelId: KIE_LAYER_MODEL,
+			providerCostMicros: 20_000 * MOTION_LAYERS.count,
+			weight: 100,
+		},
+	],
+};
 
 // Kie's ordinary single-output image tariff, in USD micros per image.
 const tiers = [

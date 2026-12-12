@@ -296,26 +296,30 @@ describe("consented first-party ingestion", () => {
 			expect.objectContaining({ name, diagnostics: { photoStyle: "watercolor" } }),
 		);
 	});
-	it.each(["sheru-bhai", "christmas", "restore-photo", "birthday-card", "kung-fu-cat"])(
-		"keeps the selected homepage idea %s in stored click diagnostics",
-		async (homepageIdea) => {
-			await invoke({
-				...input,
+	it.each([
+		"sheru-bhai",
+		"christmas",
+		"restore-photo",
+		"birthday-card",
+		"gta-6-wallpaper",
+		"kung-fu-cat",
+	])("keeps the selected homepage idea %s in stored click diagnostics", async (homepageIdea) => {
+		await invoke({
+			...input,
+			path: "/",
+			event: {
+				name: "homepage_idea_selected",
+				properties: { anonymousSessionHash: hash, homepageIdea, status: "selected" },
+			},
+		});
+		expect(mocks.record).toHaveBeenCalledWith(
+			expect.objectContaining({
+				name: "homepage_idea_selected",
 				path: "/",
-				event: {
-					name: "homepage_idea_selected",
-					properties: { anonymousSessionHash: hash, homepageIdea, status: "selected" },
-				},
-			});
-			expect(mocks.record).toHaveBeenCalledWith(
-				expect.objectContaining({
-					name: "homepage_idea_selected",
-					path: "/",
-					diagnostics: { homepageIdea, homepagePlacement: "quick-start" },
-				}),
-			);
-		},
-	);
+				diagnostics: { homepageIdea, homepagePlacement: "quick-start" },
+			}),
+		);
+	});
 	it.each(["watercolor", "vintage-photo", "christmas", "green-booth-freestyle"])(
 		"stores separate preview and create clicks for showcase idea %s",
 		async (homepageIdea) => {

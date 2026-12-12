@@ -344,7 +344,7 @@ export async function assertGenerationAllowed(
 	if (
 		input.productKey === "image-nano-banana-3" &&
 		input.input.kind === "image-to-image" &&
-		!acceptsNanoBanana3Reference(access.sourceAssetMimeType, input.input.background)
+		!acceptsNanoBanana3Reference(access.sourceAssetMimeType, input.input)
 	)
 		throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
 	const maximumInputBytes = Math.min(

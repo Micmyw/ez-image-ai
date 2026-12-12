@@ -44,6 +44,16 @@ export const EZPIC_PRODUCT_KEYS = [
 	"image-seedream-5-5",
 ] as const;
 export const LEGACY_EZPIC_PRODUCT_KEYS = ["image-fast", "image-quality"] as const;
+// A multi-output tool, separate from the single-image picker and Image Pass grants.
+export const MOTION_LAYERS = {
+	productKey: "image-nano-banana-3",
+	skuKey: "nano-banana-3-layers-1k",
+	minCount: 3,
+	count: 4,
+	unitCredits: 9,
+	prompt:
+		"Separate this image into depth planes for parallax. Return the restored background first, then independent transparent elements from far to near, with the main subject last. Keep the original composition, positions, colors and edges.",
+} as const;
 export const IMAGE_SKU_KEYS = [
 	"minimax-h3-1k",
 	"minimax-h3-2k",
@@ -144,6 +154,7 @@ export const PRODUCT_CREDIT_COSTS = {
 } as const satisfies Record<(typeof PRODUCT_MODEL_KEYS)[number], number>;
 // Retail output tiers; provider route costs are tracked separately in the server catalog.
 export const IMAGE_SKU_CREDIT_COSTS = {
+	[MOTION_LAYERS.skuKey]: MOTION_LAYERS.count * MOTION_LAYERS.unitCredits,
 	"minimax-h3-1k": 5,
 	"minimax-h3-2k": 10,
 	"minimax-h3-4k": 20,
@@ -189,7 +200,7 @@ export const IMAGE_SKU_CREDIT_COSTS = {
 	"seedream-5-5-1k": 8,
 	"seedream-5-5-1-5k": 12,
 	"seedream-5-5-2k": 20,
-} as const satisfies Record<(typeof IMAGE_SKU_KEYS)[number], number>;
+} as const satisfies Record<ImageSkuKey, number>;
 
 export const IMAGE_SKU_KEYS_BY_PRODUCT = {
 	"image-minimax-h3": ["minimax-h3-1k", "minimax-h3-2k", "minimax-h3-4k"],
@@ -241,7 +252,7 @@ export const IMAGE_SKU_KEYS_BY_PRODUCT = {
 
 export const planIdSchema = z.enum(PLAN_IDS);
 export const productModelKeySchema = z.enum(PRODUCT_MODEL_KEYS);
-export const imageSkuKeySchema = z.enum(IMAGE_SKU_KEYS);
+export const imageSkuKeySchema = z.enum([...IMAGE_SKU_KEYS, MOTION_LAYERS.skuKey]);
 export const catalogVersionSchema = z
 	.string()
 	.regex(/^\d{4}-\d{2}-\d{2}(?:\.\d+)?$/, "Invalid catalog version");

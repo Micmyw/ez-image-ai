@@ -18,7 +18,7 @@ const ONE_PIXEL_PNG =
 async function dismissHomepagePreview(page: Page) {
 	const preview = page.locator('[data-test="homepage-showcase"]');
 	await page.addLocatorHandler(preview, async () => {
-		await preview.getByRole("button", { name: "Close previews", exact: true }).click();
+		await preview.locator("button[data-showcase-close]").click();
 	});
 }
 
@@ -68,7 +68,7 @@ for (const width of [1440, 390, 320]) {
 		await expect
 			.poll(() =>
 				ideas
-					.locator(".quick-start-grid img")
+					.locator(".quick-start-card img")
 					.evaluateAll((images) =>
 						images.every(
 							(image) =>
@@ -96,8 +96,11 @@ for (const width of [1440, 390, 320]) {
 		await expect(prompt).toBeFocused();
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
 		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
-		await ideas.getByRole("link", { name: /create a birthday card/i }).click();
-		await expect(prompt).toHaveValue(/^Create a playful birthday photo card/);
+		await expect(ideas.locator('[data-quick-start="gta-6-wallpaper"]')).toHaveAttribute(
+			"href",
+			"/gta-6-wallpaper#scene=sports-car&format=phone&mode=photo",
+		);
+		await expect(ideas.locator('[data-quick-start="birthday-card"]')).toHaveCount(0);
 		await expect(page.getByRole("img", { name: /preview of my-old-photo/i })).toBeVisible();
 		await expect(page).toHaveURL((url) => url.pathname === "/" && !url.search);
 		await expect(ideas.locator('[data-quick-start="kung-fu-cat"]')).toHaveCount(0);
@@ -122,7 +125,7 @@ test("homepage quick starts open translated presets directly in Create", async (
 	await expect(page.locator("#quick-start")).toHaveCount(0);
 	await page.goto("/?lang=de");
 	await page.addStyleTag({ content: "nextjs-portal { visibility: hidden; }" });
-	await expect(page.locator("#quick-start")).toContainText("Dein Foto. So viele Möglichkeiten.");
+	await expect(page.locator("#quick-start")).toContainText("Weitere Fotoideen");
 	await expect(page.locator('[data-quick-start="restore-photo"]')).toHaveAttribute(
 		"href",
 		"/create?lang=de&example=restore-photo",
@@ -148,12 +151,12 @@ test("homepage quick starts return from video mode without losing the image uplo
 	await page.locator('[data-generator-panel="image"] [data-generator-mode="video"]').click();
 	await expect(page.locator('[data-generator-panel="video"]')).toBeVisible();
 	await expect(page).toHaveURL(/mode=video/);
-	const card = page.locator('[data-quick-start="birthday-card"]');
+	const card = page.locator('[data-quick-start="restore-photo"]');
 	await card.focus();
 	await page.keyboard.press("Enter");
 	await expect(page.locator('[data-generator-panel="image"]')).toBeVisible();
 	await expect(page.getByRole("textbox", { name: "Edit instruction", exact: true })).toHaveValue(
-		/^Create a playful birthday photo card/,
+		/^Restore this old photograph/,
 	);
 	await expect(page.getByRole("textbox", { name: "Edit instruction", exact: true })).toBeFocused();
 	await expect(page.getByRole("img", { name: /preview of keep-my-photo/i })).toBeVisible();

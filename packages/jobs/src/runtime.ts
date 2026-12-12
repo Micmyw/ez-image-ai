@@ -9,6 +9,7 @@ import {
 	FalProviderAdapter,
 	GeminiProviderAdapter,
 	KieProviderAdapter,
+	KIE_LAYER_MODEL,
 	OpenRouterProviderAdapter,
 	MEDIA_VERIFICATION_POLICY_VERSION,
 	MEDIA_VERIFICATION_RULE_VERSION,
@@ -41,6 +42,7 @@ import {
 	KIE_ZERO_COST_REJECTION_CODE,
 	KIE_CHARGED_POLICY_REJECTION_CODE,
 	KIE_POLICY_REJECTION_BILLING_POLICY,
+	MOTION_LAYERS,
 	kieZeroCostRejectionEvidenceSchema,
 	isTemporaryReferenceObjectKey,
 	isRetryableModerationError,
@@ -951,6 +953,7 @@ export function createDatabaseDispatchStore(
 							requestSnapshot: {
 								...(preSend.requestSnapshot as Record<string, Prisma.InputJsonValue>),
 								...(route.provider === "kie" &&
+								route.providerModelId !== KIE_LAYER_MODEL &&
 								resolution.entry.mediaKind === "image" &&
 								environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED === "true" &&
 								environment.KIE_WEBHOOK_SECRET
@@ -1010,7 +1013,9 @@ export function createDatabaseDispatchStore(
 						webhookUrl:
 							route.provider === "replicate" && process.env.NEXT_PUBLIC_SAAS_URL
 								? `${process.env.NEXT_PUBLIC_SAAS_URL}/api/webhooks/ai/replicate`
-								: route.provider === "kie" && resolution.entry.mediaKind === "image"
+								: route.provider === "kie" &&
+									  route.providerModelId !== KIE_LAYER_MODEL &&
+									  resolution.entry.mediaKind === "image"
 									? kieCompletionCallbackUrl(
 											attempt.id,
 											environment,
@@ -4165,9 +4170,12 @@ function isDeterministicLegacyInspectionFailure(error: unknown): boolean {
 export const databaseVerifyUploadDependencies = createDatabaseVerifyUploadDependencies(db);
 
 interface SettlementOutputBindingSnapshot {
+	position: number;
 	assetChecksum: string;
 	asset: {
 		id: string;
+		width: number | null;
+		height: number | null;
 		verificationEngine?: string;
 		mimeType: string;
 		kind: "INPUT" | "OUTPUT";
@@ -4198,18 +4206,25 @@ interface SettlementOutputBindingSnapshot {
 	};
 }
 
-function evaluateSettlementOutputs(
-	bindings: SettlementOutputBindingSnapshot[],
+async function evaluateSettlementOutputs(
+	db: Pick<Prisma.TransactionClient, "generationAttempt">,
+	job: {
+		id: string;
+		assets: SettlementOutputBindingSnapshot[];
+		pricingSnapshot: unknown;
+		finalizationErrorCode: string | null;
+	},
 	now: Date,
 	moderationProvider: string,
-): {
+): Promise<{
 	readyOutputCount: number;
 	contentRejectedOutputCount: number;
 	waitingForVerification: boolean;
-} {
+}> {
 	let readyOutputCount = 0;
 	let contentRejectedOutputCount = 0;
 	let waitingForVerification = false;
+	const bindings = job.assets;
 	for (const binding of bindings) {
 		const asset = binding.asset;
 		if (asset.status === "UPLOADING" || asset.status === "VERIFYING") {
@@ -4261,6 +4276,43 @@ function evaluateSettlementOutputs(
 			});
 		if (authorized) readyOutputCount += 1;
 		else waitingForVerification = true;
+	}
+	// The background and cutouts form one ordered scene. Never bill a technical
+	// partial transfer as if the provider had successfully returned fewer layers.
+	if (objectRecord(job.pricingSnapshot)?.skuKey === MOTION_LAYERS.skuKey) {
+		const positions = new Set(bindings.map(({ position }) => position));
+		const sizes = new Set(
+			bindings
+				.filter(({ asset }) => asset.width && asset.height)
+				.map(({ asset }) => `${asset.width}x${asset.height}`),
+		);
+		if (
+			job.finalizationErrorCode ||
+			readyOutputCount !== bindings.length ||
+			readyOutputCount < MOTION_LAYERS.minCount ||
+			readyOutputCount > MOTION_LAYERS.count ||
+			sizes.size > 1 ||
+			positions.size !== readyOutputCount ||
+			bindings.some(
+				({ asset, position }) =>
+					asset.mimeType !== "image/png" || position < 0 || position >= readyOutputCount,
+			) ||
+			// Positions 0–2 can be a complete set or the first three files of four.
+			// Check the authenticated result recorded before transfer, under the settlement locks.
+			!(await db.generationAttempt.findFirst({
+				where: {
+					jobId: job.id,
+					provider: "kie",
+					providerModelId: KIE_LAYER_MODEL,
+					status: "SUCCEEDED",
+					uncertainSubmission: false,
+					providerTaskId: { not: null },
+					responseSnapshot: { path: ["outputCount"], equals: readyOutputCount },
+				},
+				select: { id: true },
+			}))
+		)
+			readyOutputCount = 0;
 	}
 	return { readyOutputCount, contentRejectedOutputCount, waitingForVerification };
 }
@@ -4485,7 +4537,7 @@ type SettlementCreditJob = Pick<
 async function settleLockedGenerationCredits(
 	tx: Prisma.TransactionClient,
 	job: SettlementCreditJob,
-	outputState: ReturnType<typeof evaluateSettlementOutputs>,
+	outputState: Awaited<ReturnType<typeof evaluateSettlementOutputs>>,
 ): Promise<string | undefined> {
 	if (!job.reservation) throw new Error("GENERATION_FUNDING_CONFLICT");
 	let chargeCredits = calculateSettlementCharge({
@@ -4649,8 +4701,9 @@ async function settleGenerationCreditsWithFreshReads(
 				const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
 				if (!(clock?.now instanceof Date) || !Number.isFinite(clock.now.getTime()))
 					throw new Error("SETTLEMENT_DATABASE_CLOCK_MISSING");
-				const outputState = evaluateSettlementOutputs(
-					job.assets,
+				const outputState = await evaluateSettlementOutputs(
+					tx,
+					job,
 					clock.now,
 					imageModerationProviderForEnvironment(process.env),
 				);
@@ -4721,8 +4774,9 @@ async function repairSettledGenerationWithSerializable(database: PrismaClient, j
 			);
 			if (!reservation || reservation.status === "ACTIVE") return;
 			assertGenerationFundingBinding(job, reservation);
-			const outputState = evaluateSettlementOutputs(
-				job.assets,
+			const outputState = await evaluateSettlementOutputs(
+				tx,
+				job,
 				new Date(),
 				imageModerationProviderForEnvironment(process.env),
 			);
@@ -4779,8 +4833,9 @@ export function createDatabaseSettlementStore(database: PrismaClient): Settlemen
 			);
 			if (!reservation) return null;
 			assertGenerationFundingBinding(job, reservation);
-			const outputState = evaluateSettlementOutputs(
-				job.assets,
+			const outputState = await evaluateSettlementOutputs(
+				database,
+				job,
 				new Date(),
 				imageModerationProviderForEnvironment(process.env),
 			);
@@ -4863,8 +4918,9 @@ export function createDatabaseSettlementStore(database: PrismaClient): Settlemen
 					);
 					if (!reservation || reservation.status !== "ACTIVE") return;
 					assertGenerationFundingBinding(job, reservation);
-					const outputState = evaluateSettlementOutputs(
-						job.assets,
+					const outputState = await evaluateSettlementOutputs(
+						tx,
+						job,
 						new Date(),
 						imageModerationProviderForEnvironment(process.env),
 					);
@@ -5934,7 +5990,9 @@ export function createFinalizationDependencies(
 			// JPEG/PNG behavior. Only the new products have an exact output contract.
 			let expectedFormat: "png" | "jpeg" | "svg" | "gif" | undefined;
 			let expectedGifFrameCount: number | undefined;
-			if (
+			if (managed.productKey === MOTION_LAYERS.productKey && claim.candidates.length > 1) {
+				expectedFormat = "png";
+			} else if (
 				managed.productKey === "image-gpt-image-2-6-flare" ||
 				managed.productKey === "image-gpt-image-2-6-sunburst"
 			) {
@@ -7074,6 +7132,7 @@ export function createDatabaseReconciliationStore(
 						const completion =
 							savedCompletion ??
 							(lease.provider === "kie" &&
+							providerModelId !== KIE_LAYER_MODEL &&
 							productKey?.startsWith("image-") &&
 							callback.success &&
 							callback.data.providerTaskId === lease.providerTaskId &&
@@ -7105,6 +7164,7 @@ export function createDatabaseReconciliationStore(
 								: undefined);
 						return {
 							...lease,
+							...(providerModelId === KIE_LAYER_MODEL ? { providerModelId } : {}),
 							...(phaseOwner ? { phaseOwner } : {}),
 							...(completion ? { completion } : {}),
 						};

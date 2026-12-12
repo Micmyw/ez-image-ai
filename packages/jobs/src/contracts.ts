@@ -465,6 +465,7 @@ export interface ProviderCancellationDependencies {
 }
 
 export interface ReconciliationLease {
+	providerModelId?: string;
 	phaseOwner?: import("@repo/database").ImagePhaseOwner;
 	/** A late synchronous response is consumed only after a current DB lease. */
 	completion?: { snapshot: ProviderTaskSnapshot; result: NormalizedResult };

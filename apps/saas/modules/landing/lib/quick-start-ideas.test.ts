@@ -85,6 +85,7 @@ describe("quick-start preset URLs", () => {
 			"christmas",
 			"restore-photo",
 			"birthday-card",
+			"gta-6-wallpaper",
 			"kung-fu-cat",
 		]) {
 			expect(

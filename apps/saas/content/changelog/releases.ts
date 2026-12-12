@@ -1,5 +1,14 @@
 export const publicChangelogEntries = [
 	{
+		date: "2026-12-12",
+		title: "Make a photo move",
+		changes: [
+			"Open a photo on the homepage, separate its layers, adjust the motion and save a two-second video on supported browsers. You can preview and trace objects on your device.",
+			"Banana 3 reserves 36 credits for up to four 1K layers. A three-layer result costs 27 credits and returns 9 to your balance.",
+			"The GTA 6 wallpaper shortcut opens the sports car scene in the phone layout. Birthday portraits are still in Examples.",
+		],
+	},
+	{
 		date: "2026-11-13",
 		title: "See GPT Image 2.6 in motion",
 		changes: [

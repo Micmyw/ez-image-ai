@@ -1,7 +1,11 @@
 import { db } from "@repo/database/client";
 
 import { protectedProcedure } from "../../../orpc/procedures";
-import { publicImageGenerationInput } from "../lib/public-generation-input";
+import {
+	completeMotionLayers,
+	isMotionLayerJob,
+	publicImageGenerationInput,
+} from "../lib/public-generation-input";
 import { decodeCursor, encodeCursor, jsonBigInt, listJobsInputSchema } from "../types";
 
 export const listJobs = protectedProcedure
@@ -34,8 +38,8 @@ export const listJobs = protectedProcedure
 			include: {
 				reservation: true,
 				assets: {
-					where: { role: "OUTPUT", asset: { status: "READY", deletedAt: null } },
-					select: { assetId: true },
+					where: { role: "OUTPUT" },
+					select: { asset: { select: { status: true, deletedAt: true } } },
 				},
 			},
 			take: input.limit + 1,
@@ -46,6 +50,9 @@ export const listJobs = protectedProcedure
 		return {
 			items: items.map((job) => {
 				const publicInput = publicImageGenerationInput(job.productKey, job.inputSnapshot);
+				const ready = job.assets.filter(
+					({ asset }) => asset.status === "READY" && asset.deletedAt === null,
+				).length;
 				return {
 					id: job.id,
 					status: job.status,
@@ -63,7 +70,11 @@ export const listJobs = protectedProcedure
 					creditsReleased: jsonBigInt(
 						job.reservation?.releasedAmount ?? job.archivedCreditsReleased ?? 0n,
 					),
-					outputCount: job.assets.length,
+					outputCount:
+						isMotionLayerJob(job.inputSnapshot) &&
+						!completeMotionLayers(job.status, ready, job.assets.length)
+							? 0
+							: ready,
 					createdAt: job.createdAt.toISOString(),
 				};
 			}),

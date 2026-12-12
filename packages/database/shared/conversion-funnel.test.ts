@@ -171,6 +171,9 @@ describe("customer conversion cohort", () => {
 			create("sheru-visitor", {
 				diagnostics: { homepageIdea: "sheru-bhai", homepagePlacement: "quick-start" },
 			}),
+			create("gta-visitor", {
+				diagnostics: { homepageIdea: "gta-6-wallpaper", homepagePlacement: "quick-start" },
+			}),
 			create("popup", {
 				diagnostics: { homepageIdea: "christmas", homepagePlacement: "showcase" },
 			}),
@@ -188,7 +191,14 @@ describe("customer conversion cohort", () => {
 				device: "mobile",
 			},
 		).homepageIdeas;
-		expect(report).toHaveLength(9);
+		expect(report).toHaveLength(10);
+		expect(report.find((row) => row.idea === "gta-6-wallpaper")).toMatchObject({
+			placement: "quick-start",
+			createClicks: 1,
+			createVisitors: 1,
+			previewClicks: 0,
+		});
+		expect(report.find((row) => row.idea === "birthday-card")?.createClicks).toBe(0);
 		expect(report.find((row) => row.idea === "sheru-bhai")).toMatchObject({
 			placement: "quick-start",
 			createClicks: 1,

@@ -1,5 +1,5 @@
 import { getCatalogEntry, getCatalogImageSpecCell } from "@repo/ai";
-import { EZPIC_PRODUCT_KEYS, IMAGE_ASPECT_RATIOS, IMAGE_SKU_KEYS } from "@repo/config";
+import { EZPIC_PRODUCT_KEYS, IMAGE_ASPECT_RATIOS, imageSkuKeySchema } from "@repo/config";
 import { getGuestRiskBudgetMicros } from "@repo/config/server";
 import {
 	type AdminSafeImageProductDefinition,
@@ -60,7 +60,7 @@ const jobStatusSchema = z.enum([
 ]);
 
 const operationsProductKeySchema = z.enum(EZPIC_PRODUCT_KEYS);
-const operationsSkuKeySchema = z.enum(IMAGE_SKU_KEYS);
+const operationsSkuKeySchema = imageSkuKeySchema;
 const operationsFilterSchema = z
 	.object({
 		productKey: operationsProductKeySchema.optional(),

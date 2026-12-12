@@ -7,6 +7,7 @@ import {
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
 	IMAGE_SKU_KEYS_BY_PRODUCT,
+	MOTION_LAYERS,
 	imageSkuKeySchema,
 	type ImageAspectRatio,
 	type ImageBackground,
@@ -538,6 +539,19 @@ export function parseImageSelection(
 	const skuKey = imageSkuKeySchema.safeParse(input.skuKey);
 	const aspectRatio = imageAspectRatioSchema.safeParse(input.aspectRatio);
 	if (!skuKey.success || !aspectRatio.success) return null;
+	if (skuKey.data === MOTION_LAYERS.skuKey) {
+		if (
+			productKey !== MOTION_LAYERS.productKey ||
+			input.kind !== "image-to-image" ||
+			input.prompt !== MOTION_LAYERS.prompt ||
+			aspectRatio.data !== "auto" ||
+			["background", "outputFormat", "strength", "frameCount", "frameDurationMs"].some(
+				(key) => input[key] !== undefined,
+			)
+		)
+			return null;
+		return { skuKey: skuKey.data, aspectRatio: "auto" };
+	}
 	const cell = getImageSkuSelectionContract(productKey, skuKey.data);
 	if (!cell?.aspectRatios.includes(aspectRatio.data)) return null;
 
@@ -584,15 +598,17 @@ export function parseImageSelection(
 	return selection;
 }
 
-/** A fixed Nano Banana 3 background requires a PNG or JPEG reference. */
+/** Only automatic backgrounds on ordinary single images can use WebP. */
 export function acceptsNanoBanana3Reference(
 	mimeType: string | undefined,
-	background?: ImageBackground,
+	selection: { skuKey?: ImageSkuKey; background?: ImageBackground },
 ): boolean {
 	return (
 		mimeType === "image/png" ||
 		mimeType === "image/jpeg" ||
-		(mimeType === "image/webp" && (background ?? "auto") === "auto")
+		(mimeType === "image/webp" &&
+			selection.skuKey !== MOTION_LAYERS.skuKey &&
+			(selection.background ?? "auto") === "auto")
 	);
 }
 

@@ -60,6 +60,7 @@ export async function reconcileGenerations(
 				lease.completion?.snapshot ??
 				(await adapter!.retrieve({
 					providerTaskId: lease.providerTaskId,
+					...(lease.providerModelId ? { providerModelId: lease.providerModelId } : {}),
 					statusUrl: lease.statusUrl,
 					resultUrl: lease.resultUrl,
 				}));

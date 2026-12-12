@@ -162,7 +162,7 @@ export function selectImageSkuForDimension(
 }
 
 export function isPublicImageSkuKey(value: string): value is ImageSkuKey {
-	return IMAGE_SKU_KEYS.includes(value as ImageSkuKey);
+	return IMAGE_SKU_KEYS.some((sku) => sku === value);
 }
 
 export function publicImageAspectRatios(cell: PublicImageSpecCell | null): ImageAspectRatio[] {

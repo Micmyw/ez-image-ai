@@ -1,97 +1,36 @@
 .quick-start {
-	--idea-ink: #f6f2fb;
-	--idea-muted: #b7acbf;
 	--idea-accent: #c9b7ff;
-	padding-block: 2.75rem 3.5rem;
+	container: ideas / inline-size;
+	padding-block: clamp(1.75rem, 3vw, 2.75rem) 3.5rem;
 	scroll-margin-top: 5rem;
-	color: var(--idea-ink);
+	color: #f6f2fb;
 }
 .quick-start-heading {
-	display: flex;
-	align-items: end;
-	justify-content: space-between;
-	gap: 1.25rem;
-	margin-bottom: 1.5rem;
-}
-.quick-start-eyebrow {
-	margin-bottom: 0.7rem;
-	color: var(--idea-accent);
-	font-size: 0.7rem;
-	font-weight: 700;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
-}
-.quick-start h2 {
-	font-size: clamp(1.6rem, 2.8vw, 2.5rem);
-	font-weight: 600;
-	line-height: 1.15;
-	letter-spacing: -0.045em;
-	text-wrap: balance;
+	margin-block: clamp(1.7rem, 3.3cqw, 2.5rem) 1rem;
+	font-size: clamp(1.25rem, 2.15cqw, 1.65rem);
+	font-weight: 650;
+	line-height: 1.2;
+	letter-spacing: -0.042em;
 }
 .quick-start-grid {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: 1rem;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: clamp(12px, 1.7cqw, 22px);
+	font-size: clamp(0.83rem, 1.35cqw, 1rem);
 }
 .quick-start-card {
 	display: flex;
 	min-width: 0;
+	width: 100%;
 	flex-direction: column;
-	overflow: hidden;
-	border: 1px solid #ffffff14;
-	border-radius: 1.1rem;
-	background: #1c1625;
-	transition:
-		border-color 180ms,
-		transform 180ms;
+	gap: 0.65rem;
+	border-radius: 12px;
+	text-align: start;
+	cursor: pointer;
 }
 .quick-start-card-wrap {
 	position: relative;
-	display: flex;
 	min-width: 0;
-}
-.quick-start-card-wrap > .quick-start-card {
-	width: 100%;
-}
-.birthday-preview-frame {
-	position: absolute;
-	inset: 0;
-	opacity: 0;
-	transition: opacity 700ms ease-in-out;
-}
-.birthday-preview-frame[data-active="true"] {
-	opacity: 1;
-}
-.birthday-preview-controls {
-	position: absolute;
-	z-index: 2;
-	top: 0.6rem;
-	right: 0.6rem;
-	display: flex;
-	border: 1px solid #ffffff30;
-	border-radius: 999px;
-	background: #1b142ce6;
-	color: white;
-}
-.birthday-preview-controls button {
-	display: grid;
-	width: 30px;
-	height: 34px;
-	place-items: center;
-	border-radius: 999px;
-}
-.birthday-preview-controls button:focus-visible {
-	outline: 2px solid var(--idea-accent);
-	outline-offset: 2px;
-}
-.birthday-preview-controls span {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: #ffffff65;
-}
-.birthday-preview-controls [aria-pressed="true"] span {
-	background: white;
 }
 .quick-start-card:focus-visible {
 	outline: 2px solid var(--idea-accent);
@@ -99,79 +38,87 @@
 }
 .quick-start-art {
 	position: relative;
-	aspect-ratio: 4 / 5;
+	aspect-ratio: 1.88;
+	min-height: 88px;
+	width: 100%;
+	border-radius: 0.75rem;
 	overflow: hidden;
 	background: #30273d;
 }
 .quick-start-art img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
 	object-fit: cover;
+	object-position: center 38%;
 	transition: transform 350ms;
 }
-.quick-start-art--restore-photo {
-	background: #bda482;
+/* Two details from one portrait file keep the face and car visible in a wide tile. */
+.quick-start-art--gta-6-wallpaper > img {
+	object-position: center 50%;
+	translate: -16% 0;
 }
-.quick-start-art--restore-photo img {
-	object-position: 48% center;
+.quick-start-art--gta-6-wallpaper span {
+	position: absolute;
+	inset: 0;
+	clip-path: polygon(57% 0, 100% 0, 100% 100%, 44% 100%);
+	background: #ffd89d;
 }
-.quick-start-art--birthday-card img {
+.quick-start-art--gta-6-wallpaper span img {
+	object-position: center 84%;
+	width: 128% !important;
+	max-width: none;
+	translate: -22% 0;
+	clip-path: polygon(67.5% 0, 100% 0, 100% 100%, 57.4% 100%);
+}
+.quick-start-art--gta-6-wallpaper:hover span img {
+	transform: none;
+}
+.quick-start-art--christmas img {
+	object-position: center 54%;
+}
+.quick-start-comparison img {
 	object-position: center;
 }
-.quick-start-art::after {
-	position: absolute;
-	inset: 55% 0 0;
-	background: linear-gradient(transparent, #100b197d);
-	content: "";
+.quick-start-comparison picture + picture img {
+	clip-path: inset(0 55% 0 0);
 }
-.quick-start-input {
+.quick-start-comparison span {
 	position: absolute;
-	z-index: 1;
-	right: 0.85rem;
-	bottom: 0.85rem;
-	left: 0.85rem;
-	color: #fff;
-	font-size: 0.72rem;
-	font-weight: 600;
-	text-shadow: 0 1px 8px #0008;
+	inset: 0 auto 0 45%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 1px;
+	background: white;
+}
+.quick-start-comparison svg {
+	flex: none;
+	padding: 5px;
+	border-radius: 50%;
+	background: white;
+	color: #211c25;
 }
 .quick-start-copy {
 	display: flex;
-	flex: 1;
-	flex-direction: column;
-	padding: 1.1rem 1rem 0.55rem;
+	width: 100%;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.25rem;
+	font-weight: 600;
+	line-height: 1.35;
+	letter-spacing: -0.025em;
 }
 .quick-start-copy h3 {
 	overflow-wrap: anywhere;
 	hyphens: auto;
-	font-size: 1rem;
-	font-weight: 650;
-	line-height: 1.35;
-	letter-spacing: -0.025em;
 }
-.quick-start-copy p {
-	margin-block: 0.5rem 0.7rem;
-	color: var(--idea-muted);
-	font-size: 0.78rem;
-	line-height: 1.6;
+.quick-start-copy svg {
+	flex: none;
+	color: #b9aecb;
 }
-.quick-start-cta {
-	display: flex;
-	min-height: 44px;
-	align-items: center;
-	justify-content: space-between;
-	gap: 0.45rem;
-	margin-top: auto;
-	color: var(--idea-accent);
-	font-size: 0.78rem;
-	font-weight: 650;
-}
-.quick-start-cta svg {
-	flex-shrink: 0;
-}
-@media (hover: hover) {
-	.quick-start-card:hover {
-		transform: translateY(-4px);
-		border-color: #c9b7ff80;
-	}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
 	.quick-start-card:hover img {
 		transform: scale(1.035);
 	}
@@ -179,58 +126,18 @@
 @media (max-width: 700px) {
 	.quick-start-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.2rem 0.8rem;
 	}
-	.quick-start-card-wrap:last-child:nth-child(odd) {
-		grid-column: 1 / -1;
-	}
-	.quick-start-card-wrap:last-child:nth-child(odd) .quick-start-art {
-		aspect-ratio: 2 / 1;
-	}
-}
-@media (max-width: 600px) {
-	.quick-start {
-		padding-block: 1.75rem 2.5rem;
-	}
-	.quick-start-heading {
-		display: block;
-		margin-bottom: 1rem;
-	}
-	.quick-start-heading .homepage-showcase-trigger {
-		margin-top: 0.75rem;
-	}
-	.quick-start-grid {
-		gap: 0.75rem;
+	.quick-start-art {
+		aspect-ratio: 1.72;
+		border-radius: 0.55rem;
 	}
 	.quick-start-card {
-		border-radius: 0.8rem;
-	}
-	.quick-start-copy {
-		padding: 0.8rem 0.7rem 0.35rem;
-	}
-	.quick-start-copy h3 {
-		font-size: 0.9rem;
-	}
-	.quick-start-copy p {
-		font-size: 0.73rem;
-	}
-	.quick-start-cta {
-		font-size: 0.72rem;
-	}
-	.quick-start-input {
-		right: 0.6rem;
-		bottom: 0.6rem;
-		left: 0.6rem;
-		font-size: 0.65rem;
+		gap: 0.5rem;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.birthday-preview-frame,
-	.quick-start-card,
 	.quick-start-art img {
 		transition: none;
-	}
-	.quick-start-card:hover,
-	.quick-start-card:hover img {
-		transform: none;
 	}
 }

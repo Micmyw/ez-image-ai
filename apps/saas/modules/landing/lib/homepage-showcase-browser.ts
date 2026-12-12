@@ -189,6 +189,12 @@ export function mountHomepageShowcase(
 			timer = window.setTimeout(reveal, wait);
 			return;
 		}
+		// A visitor who already scrolled to the motion demo has picked an idea.
+		const demo = document.getElementById("motion-photo")?.getBoundingClientRect();
+		if (window.scrollY > 0 && demo && demo.top < innerHeight * 0.8 && demo.bottom > 0) {
+			autoPending = false;
+			return;
+		}
 		if (hasActiveInteraction() || !canOpen()) {
 			timer = window.setTimeout(reveal, 500);
 			return;

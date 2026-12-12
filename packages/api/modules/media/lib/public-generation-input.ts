@@ -1,6 +1,7 @@
 import { mediaModelInputSchema } from "@repo/ai";
 import {
 	EZPIC_PRODUCT_KEYS,
+	MOTION_LAYERS,
 	isEzPicProductKey,
 	parseImageSelection,
 	type ImageAspectRatio,
@@ -12,6 +13,24 @@ import {
 export type CurrentEzPicProductKey = (typeof EZPIC_PRODUCT_KEYS)[number];
 
 const currentEzPicProductKeys = new Set<string>(EZPIC_PRODUCT_KEYS);
+
+// Use the immutable SKU even if an old preset prompt no longer parses in the editor.
+export function isMotionLayerJob(input: unknown) {
+	return (
+		input !== null &&
+		typeof input === "object" &&
+		"skuKey" in input &&
+		input.skuKey === MOTION_LAYERS.skuKey
+	);
+}
+export function completeMotionLayers(status: string, ready: number, total: number) {
+	return (
+		status === "SUCCEEDED" &&
+		ready === total &&
+		ready >= MOTION_LAYERS.minCount &&
+		ready <= MOTION_LAYERS.count
+	);
+}
 
 export interface PublicImageGenerationInput {
 	kind: "image-to-image" | "text-to-image";

@@ -1,12 +1,28 @@
 import { getVideoTemplate } from "@repo/config/video-template-library";
 import { getLocale, getTranslations } from "next-intl/server";
 
+import artwork from "../../models/lib/model-artwork-variants.json";
 import { publicPagePath } from "../../public-content/lib/indexing";
 import { HOMEPAGE_SHOWCASE_KEYS, type HomepageShowcaseEntry } from "../lib/homepage-showcase";
 import { HomepageShowcase } from "./HomepageShowcase";
+import { MotionPhoto } from "./MotionPhoto";
 import { QuickStartCard, type QuickStartCardData } from "./QuickStartCard";
 
 import "./quick-start-ideas.css";
+
+// Resolve these here to keep the model catalog out of the preview bundle.
+function scene(image: (typeof artwork)["gpt-15-paper-balloon"]) {
+	return {
+		thumbnail: image.variants[0]!.src,
+		src: image.variants.filter(({ width }) => width <= 960).at(-1)!.src,
+	};
+}
+
+const scenes = {
+	balloons: scene(artwork["gpt-15-paper-balloon"]),
+	bird: scene(artwork["seedream-lite-hummingbird"]),
+	lighthouse: scene(artwork["gpt-15-paper-lighthouse"]),
+};
 
 export async function QuickStartIdeas() {
 	const locale = await getLocale();
@@ -59,12 +75,6 @@ export async function QuickStartIdeas() {
 	};
 	const cards = [
 		{
-			key: "christmas",
-			copy: "christmas",
-			href: publicPagePath("/christmas-wallpaper", locale),
-			image: "/images/christmas/globe.webp",
-		},
-		{
 			key: "restore-photo",
 			copy: "restorePhoto",
 			href: examplePath("restore-photo"),
@@ -72,47 +82,37 @@ export async function QuickStartIdeas() {
 			prompt: t("home.quickStartPrompts.restorePhoto"),
 		},
 		{
-			key: "birthday-card",
-			copy: "birthdayCard",
-			href: examplePath("birthday-card"),
-			image: "/images/quick-start/birthday-card.webp",
-			prompt: t("home.quickStartPrompts.birthdayCard"),
+			key: "gta-6-wallpaper",
+			copy: "gtaWallpaper",
+			href: `${publicPagePath("/gta-6-wallpaper", locale)}#scene=sports-car&format=phone&mode=photo`,
+			image: "/images/quick-start/wallpaper-car-photo.webp",
+		},
+		{
+			key: "christmas",
+			copy: "christmas",
+			href: publicPagePath("/christmas-wallpaper", locale),
+			image: "/images/christmas/globe.webp",
 		},
 	] as const;
 	const localizedCards: QuickStartCardData[] = cards.map((card) => ({
 		...card,
 		title: t(`home.quickStart.items.${card.copy}.title`),
-		description: t(`home.quickStart.items.${card.copy}.description`),
-		input: t(`home.quickStart.items.${card.copy}.input`),
 		action: t(`home.quickStart.items.${card.copy}.action`),
 		alt: t(`home.quickStart.items.${card.copy}.alt`),
-		...(card.key === "birthday-card"
-			? {
-					birthday: {
-						portraitAlt: t("home.showcase.items.birthdayPortrait.alt"),
-						portraitLabel: t("home.quickStart.birthdayPreview.portrait"),
-						dogLabel: t("home.quickStart.birthdayPreview.dog"),
-						pause: t("home.quickStart.birthdayPreview.pause"),
-						play: t("home.quickStart.birthdayPreview.play"),
-					},
-				}
-			: {}),
 	}));
 	return (
 		<section
 			id="quick-start"
 			className="quick-start container"
-			aria-labelledby="quick-start-title"
+			aria-labelledby="motion-title"
 			data-editor-dock-clear=""
 		>
-			<div className="quick-start-heading">
-				<div>
-					<p className="quick-start-eyebrow">{t("home.quickStart.eyebrow")}</p>
-					<h2 id="quick-start-title">{t("home.quickStart.title")}</h2>
-				</div>
-				<HomepageShowcase slides={previewSlides} copy={previewCopy} />
-			</div>
+			<MotionPhoto scenes={scenes} copy={t.raw("home.motionPhoto")} />
+			<h2 className="quick-start-heading" id="quick-start-title">
+				{t("home.quickStart.title")}
+			</h2>
 			<div className="quick-start-grid">
+				<HomepageShowcase slides={previewSlides} copy={previewCopy} />
 				{localizedCards.map((card) => (
 					<QuickStartCard key={card.key} card={card} />
 				))}

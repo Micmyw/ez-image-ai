@@ -1,4 +1,5 @@
 import { call } from "@orpc/server";
+import { MOTION_LAYERS } from "@repo/config";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ getSession: vi.fn(), findMany: vi.fn() }));
@@ -17,7 +18,7 @@ function job(input: { id: string; productKey: string; inputSnapshot: Record<stri
 		version: 2,
 		creditsReserved: 17n,
 		reservation: { settledAmount: 17n, releasedAmount: 0n },
-		assets: [{ assetId: `${input.id}-output` }],
+		assets: [{ asset: { status: "READY", deletedAt: null } }],
 		createdAt: new Date("2026-09-07T08:00:00.000Z"),
 	};
 }
@@ -29,6 +30,26 @@ describe("listJobs", () => {
 			user: { id: "user-1" },
 			session: { id: "session-1" },
 		} as never);
+	});
+
+	it("counts a set only after all its layers are ready", async () => {
+		const base = job({
+			id: "layers",
+			productKey: MOTION_LAYERS.productKey,
+			inputSnapshot: { skuKey: MOTION_LAYERS.skuKey },
+		});
+		const assets = Array.from({ length: 3 }, () => base.assets[0]);
+		mocks.findMany.mockResolvedValue([
+			{ ...base, assets },
+			{ ...base, id: "pending", assets, status: "FINALIZING" },
+			{
+				...base,
+				id: "hidden",
+				assets: [...assets, { asset: { status: "VERIFYING", deletedAt: null } }],
+			},
+		]);
+		const result = await call(listJobs, {}, { context: { headers: new Headers() } });
+		expect(result.items.map((item) => item.outputCount)).toEqual([3, 0, 0]);
 	});
 
 	it("keeps archived settlement amounts in history without replacing current settlements", async () => {

@@ -1,5 +1,6 @@
 import {
 	DEFAULT_PRODUCT_CONFIG,
+	MOTION_LAYERS,
 	getImageProductSelectionContract,
 	parseImageSelection,
 	getImageGenerationCredits,
@@ -33,7 +34,7 @@ import {
 	SEEDREAM_5_PRO_MATRIX,
 } from "./image-spec-matrices";
 import { MINIMAX_H3_IMAGE_MATRIX } from "./minimax-h3-image";
-import { NANO_BANANA_3_MATRIX } from "./nano-banana-3";
+import { MOTION_LAYER_CELL, NANO_BANANA_3_MATRIX } from "./nano-banana-3";
 import {
 	executableRouteGraph,
 	type CatalogRoute,
@@ -341,7 +342,14 @@ export function createExecutableRouteGraph(options: ExecutableRouteGraphOptions)
 	const entries = executableRouteGraph(
 		Object.values(CATALOG).map((entry) =>
 			entry.inputKinds.includes("text-to-image") && entry.imageSpecMatrix
-				? { ...entry, routes: withTextImageRoutes(entry.routes) }
+				? {
+						...entry,
+						routes: [
+							...withTextImageRoutes(entry.routes),
+							// This tool is not a text generation option or a legacy fallback.
+							...(entry.key === MOTION_LAYERS.productKey ? MOTION_LAYER_CELL.routes : []),
+						],
+					}
 				: entry,
 		),
 		options,
@@ -407,9 +415,11 @@ export function quoteCatalogInput(input: unknown): {
 }
 
 export function getCatalogImageSpecCell(
-	entry: Pick<CatalogEntry, "imageSpecMatrix">,
+	entry: Pick<CatalogEntry, "imageSpecMatrix" | "key">,
 	skuKey: string | undefined,
 ): ImageSpecCell | undefined {
+	if (entry.key === MOTION_LAYERS.productKey && skuKey === MOTION_LAYERS.skuKey)
+		return MOTION_LAYER_CELL;
 	return entry.imageSpecMatrix ? getImageSpecCell(entry.imageSpecMatrix, skuKey) : undefined;
 }
 
@@ -419,7 +429,7 @@ function selectedImageSpecCell(
 ): ImageSpecCell | undefined {
 	if (!entry.imageSpecMatrix || (input.kind !== "image-to-image" && input.kind !== "text-to-image"))
 		return undefined;
-	return getImageSpecCell(entry.imageSpecMatrix, input.skuKey);
+	return getCatalogImageSpecCell(entry, input.skuKey);
 }
 
 function assertImageSpecAspectRatio(cell: ImageSpecCell, input: MediaModelInput): void {

@@ -7,6 +7,7 @@ import {
 
 import { createExecutableRouteGraph, type CatalogEntry } from "./catalog";
 import type { ImageSpecControlKey, ImageSpecDimensionKey } from "./image-spec-matrices";
+import { KIE_LAYER_MODEL, MOTION_LAYER_CELL } from "./nano-banana-3";
 import {
 	executableRouteGraphOptionsFromEnvironment,
 	type ExecutableRouteGraphOptions,
@@ -19,6 +20,7 @@ export interface PublicCatalogEntry {
 	mediaKind: "image" | "video";
 	inputKinds: string[];
 	credits: number;
+	motionLayerCredits?: number;
 	skuMatrix?: {
 		defaultSkuKey: ImageSkuKey;
 		dimensions: Array<{
@@ -70,6 +72,9 @@ export function getPublicProductCatalog(
 				mediaKind: entry.mediaKind,
 				inputKinds: [...entry.inputKinds],
 				credits: entry.credits,
+				...(entry.routes.some((route) => route.providerModelId === KIE_LAYER_MODEL)
+					? { motionLayerCredits: MOTION_LAYER_CELL.credits }
+					: {}),
 				...(entry.imageSpecMatrix
 					? {
 							skuMatrix: {

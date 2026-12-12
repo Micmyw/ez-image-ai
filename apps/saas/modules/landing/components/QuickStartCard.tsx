@@ -1,9 +1,7 @@
 "use client";
 
-import { HOMEPAGE_BIRTHDAY_VARIANTS } from "@repo/config/homepage-ideas";
-import { ArrowUpRightIcon, PauseIcon, PlayIcon } from "lucide-react";
+import { ArrowUpRightIcon } from "lucide-react";
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
 
 import type { QuickStartIdea } from "../lib/quick-start-ideas";
 import { QuickStartAction } from "./QuickStartAction";
@@ -14,154 +12,34 @@ export type QuickStartCardData = {
 	image: string;
 	prompt?: string;
 	title: string;
-	description: string;
-	input: string;
 	action: string;
 	alt: string;
-	birthday?: {
-		portraitAlt: string;
-		portraitLabel: string;
-		dogLabel: string;
-		pause: string;
-		play: string;
-	};
 };
 
-/** Compact data props avoid serializing each card's entire element tree into the document. */
 export function QuickStartCard({ card }: { card: QuickStartCardData }) {
-	const root = useRef<HTMLDivElement>(null);
-	const [index, setIndex] = useState(0);
-	const [visible, setVisible] = useState(false);
-	const [hovered, setHovered] = useState(false);
-	const [focused, setFocused] = useState(false);
-	const interacting = hovered || focused;
-	const [paused, setPaused] = useState(false);
-	const [ready, setReady] = useState<Record<string, boolean>>({});
-	const birthday = card.birthday;
-	const bothReady = ready.portrait && ready.dog;
-
-	useEffect(() => {
-		if (!birthday || !root.current) return;
-		const observer = new IntersectionObserver(
-			([entry]) => setVisible(Boolean(entry && entry.intersectionRatio >= 0.5)),
-			{ threshold: 0.5 },
-		);
-		observer.observe(root.current);
-		return () => observer.disconnect();
-	}, [birthday]);
-
-	useEffect(() => {
-		if (!birthday || !visible || interacting || paused || !bothReady) return;
-		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-		let timer: ReturnType<typeof setInterval> | undefined;
-		const schedule = () => {
-			clearInterval(timer);
-			if (!motion.matches && document.visibilityState === "visible") {
-				timer = setInterval(() => setIndex((current) => 1 - current), 8000);
-			}
-		};
-		schedule();
-		document.addEventListener("visibilitychange", schedule);
-		motion.addEventListener("change", schedule);
-		return () => {
-			clearInterval(timer);
-			document.removeEventListener("visibilitychange", schedule);
-			motion.removeEventListener("change", schedule);
-		};
-	}, [birthday, visible, interacting, paused, bothReady]);
-
+	const artwork = {
+		src: card.image,
+		fill: true,
+		sizes: "(max-width: 700px) 46vw, (min-width: 1280px) 288px, 23vw",
+		loading: "lazy" as const,
+	};
 	return (
-		<div
-			ref={root}
-			className="quick-start-card-wrap"
-			onPointerEnter={() => setHovered(true)}
-			onPointerLeave={() => setHovered(false)}
-			onFocusCapture={() => setFocused(true)}
-			onBlurCapture={(event) => {
-				if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-			}}
-		>
-			<QuickStartAction
-				idea={card.key}
-				href={card.href}
-				prompt={card.prompt}
-				variant={birthday ? HOMEPAGE_BIRTHDAY_VARIANTS[index] : undefined}
-			>
+		<div className="quick-start-card-wrap">
+			<QuickStartAction idea={card.key} href={card.href} prompt={card.prompt}>
 				<div className={`quick-start-art quick-start-art--${card.key}`}>
-					{birthday ? (
-						[
-							{
-								key: "portrait",
-								src: "/examples/case-birthday-portrait.webp",
-								alt: birthday.portraitAlt,
-							},
-							{ key: "dog", src: card.image, alt: card.alt },
-						].map((image, position) => (
-							<span
-								key={image.key}
-								className="birthday-preview-frame"
-								data-active={position === index}
-								aria-hidden={position !== index}
-							>
-								<Image
-									src={image.src}
-									alt={image.alt}
-									fill
-									sizes="(max-width: 700px) 94vw, (min-width: 1280px) 384px, 32vw"
-									loading="lazy"
-									onLoad={() => setReady((current) => ({ ...current, [image.key]: true }))}
-								/>
-							</span>
-						))
-					) : (
-						<Image
-							src={card.image}
-							alt={card.alt}
-							fill
-							sizes="(max-width: 700px) 46vw, (min-width: 1280px) 384px, 32vw"
-							loading="lazy"
-						/>
+					<Image {...artwork} alt={card.alt} />
+					{card.key === "gta-6-wallpaper" && (
+						<span aria-hidden="true">
+							<Image {...artwork} alt="" />
+						</span>
 					)}
-					<span className="quick-start-input">{card.input}</span>
 				</div>
 				<div className="quick-start-copy">
 					<h3>{card.title}</h3>
-					<p>{card.description}</p>
-					<span className="quick-start-cta">
-						{card.action}
-						<ArrowUpRightIcon size={17} aria-hidden="true" />
-					</span>
+					<span className="sr-only">{card.action}</span>
+					<ArrowUpRightIcon size={17} aria-hidden="true" />
 				</div>
 			</QuickStartAction>
-			{birthday && (
-				<div className="birthday-preview-controls">
-					{[birthday.portraitLabel, birthday.dogLabel].map((label, position) => (
-						<button
-							key={label}
-							type="button"
-							aria-label={label}
-							aria-pressed={index === position}
-							onClick={() => {
-								setIndex(position);
-								setPaused(true);
-							}}
-						>
-							<span />
-						</button>
-					))}
-					<button
-						type="button"
-						aria-label={paused ? birthday.play : birthday.pause}
-						onClick={() => setPaused(!paused)}
-					>
-						{paused ? (
-							<PlayIcon size={13} aria-hidden="true" />
-						) : (
-							<PauseIcon size={13} aria-hidden="true" />
-						)}
-					</button>
-				</div>
-			)}
 		</div>
 	);
 }

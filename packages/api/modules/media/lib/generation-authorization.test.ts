@@ -1,4 +1,4 @@
-import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config";
+import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT, MOTION_LAYERS } from "@repo/config";
 import { describe, expect, it, vi } from "vitest";
 
 const production = vi.hoisted(() => ({
@@ -69,6 +69,42 @@ const BASE_SNAPSHOT = {
 } satisfies GenerationAccessSnapshot;
 
 describe("generation authorization", () => {
+	it.each([
+		["image/png", true, null],
+		["image/jpeg", true, null],
+		["image/webp", true, "IMAGE_INPUT_TYPE_UNSUPPORTED"],
+		["image/png", false, "ENTITLEMENT_REQUIRED"],
+	] as const)(
+		"checks fine layer input %s and paid credit access %s",
+		async (sourceAssetMimeType, hasPaidImageAccess, error) => {
+			const { productKey, skuKey, prompt } = MOTION_LAYERS;
+			const input = { ...IMAGE_EDIT_INPUT, skuKey, prompt, aspectRatio: "auto" } as const;
+			const quote = buildMediaQuote({ productKey, input }, KIE_IMAGE_ROUTE_GRAPH);
+			const check = assertGenerationAllowed(
+				{
+					userId: "pack-owner",
+					productKey,
+					input,
+					credits: quote.credits,
+					costMicros: quote.costMicros,
+					requiresPaidImageAccess: quote.pricingSnapshot.requiresPaidImageAccess === true,
+					routeGraphOptions: KIE_IMAGE_ROUTE_GRAPH,
+				},
+				{
+					isEnvironmentGenerationEnabled: () => true,
+					enforceRateLimit: async () => {},
+					loadAccess: async () => ({
+						...BASE_SNAPSHOT,
+						planId: "free",
+						hasPaidImageAccess,
+						sourceAssetMimeType,
+					}),
+				},
+			);
+			if (error) await expect(check).rejects.toThrow(error);
+			else await expect(check).resolves.toBeUndefined();
+		},
+	);
 	it.each([
 		["image/webp", "auto", true],
 		["image/webp", "transparent", false],

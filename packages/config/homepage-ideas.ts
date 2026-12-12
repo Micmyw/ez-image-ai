@@ -10,6 +10,7 @@ export const HOMEPAGE_QUICK_START_IDEAS = [
 	"christmas",
 	"restore-photo",
 	"birthday-card",
+	"gta-6-wallpaper",
 	"kung-fu-cat",
 ] as const;
 export const HOMEPAGE_IDEA_KEYS = [
@@ -17,6 +18,7 @@ export const HOMEPAGE_IDEA_KEYS = [
 	"sheru-bhai",
 	"restore-photo",
 	"birthday-card",
+	"gta-6-wallpaper",
 	"kung-fu-cat",
 ] as const;
 export const HOMEPAGE_IDEA_PLACEMENTS = ["showcase", "quick-start"] as const;

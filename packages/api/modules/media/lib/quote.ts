@@ -13,6 +13,7 @@ import {
 } from "@repo/ai";
 import {
 	DEFAULT_PRODUCT_CONFIG,
+	MOTION_LAYERS,
 	KIE_POLICY_REJECTION_BILLING_POLICY,
 	OUTPUT_MODERATION_BILLING_POLICY,
 	isGptImage26Sku,
@@ -42,6 +43,8 @@ export function buildMediaQuote(
 ) {
 	if (!DEFAULT_PRODUCT_CONFIG.features.mediaGeneration) throw new Error("MODEL_DISABLED");
 	const quote = quoteCatalogInput(input);
+	const layered = quote.skuKey === MOTION_LAYERS.skuKey;
+	const count = layered ? MOTION_LAYERS.count : 1;
 	const fundingSource = generationFundingSource({ fundingSource: input.fundingSource });
 	const imagePassBenefitPolicy = Object.hasOwn(input, "imagePassBenefitPolicy")
 		? input.imagePassBenefitPolicy
@@ -55,12 +58,22 @@ export function buildMediaQuote(
 		assertImagePassSelection({
 			productKey: input.productKey,
 			skuKey: quote.skuKey,
-			requestedOutputCount: 1,
+			requestedOutputCount: count,
 		});
 	}
 	const entry = createExecutableRouteGraph(routeGraphOptions).getEntry(input.productKey);
 	if (!entry) throw new Error("PROVIDER_UNAVAILABLE");
 	const selectedCell = getCatalogImageSpecCell(entry, quote.skuKey);
+	if (
+		layered &&
+		!selectedCell?.routes.some((route) =>
+			entry.routes.some(
+				(allowed) =>
+					allowed.provider === route.provider && allowed.providerModelId === route.providerModelId,
+			),
+		)
+	)
+		throw new Error("PROVIDER_UNAVAILABLE");
 	const selectedRoutes = (selectedCell?.routes ?? entry.routes).map((route) => ({
 		...route,
 		providerCostMicros: imageFormatCostAllowance(route.providerCostMicros, input.input),
@@ -98,7 +111,7 @@ export function buildMediaQuote(
 		maximumRouteCostMicros: routeGraph.maximumRouteCostMicros,
 	};
 	const pricingSnapshot: Prisma.InputJsonObject = {
-		...(input.generationAccess === "paid" || publicToolPrompt(input.input.prompt)
+		...(layered || input.generationAccess === "paid" || publicToolPrompt(input.input.prompt)
 			? { requiresPaidImageAccess: true }
 			: {}),
 		...(quote.skuKey && isGptImage26Sku(quote.skuKey)
@@ -125,8 +138,8 @@ export function buildMediaQuote(
 		maximumJobCostMicros: DEFAULT_PRODUCT_CONFIG.budgets.maximumJobCostMicros,
 		routeGraph: routeGraphSnapshot,
 		settlementPolicy: {
-			unitCredits: quote.credits.toString(),
-			requestedOutputCount: 1,
+			unitCredits: (layered ? MOTION_LAYERS.unitCredits : quote.credits).toString(),
+			requestedOutputCount: count,
 			maxCharge: quote.credits.toString(),
 		},
 	};

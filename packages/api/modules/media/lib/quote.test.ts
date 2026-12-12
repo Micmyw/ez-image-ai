@@ -1,5 +1,5 @@
 import { getCatalogEntry } from "@repo/ai";
-import type { ProductModelKey } from "@repo/config";
+import { MOTION_LAYERS, type ProductModelKey } from "@repo/config";
 import { IMAGE_PASS_NOV_17_BENEFIT_POLICY } from "@repo/config/image-pass";
 import { describe, expect, it } from "vitest";
 
@@ -23,6 +23,46 @@ const KIE_ROUTE_OPTIONS = {
 };
 
 describe("buildMediaQuote", () => {
+	it("freezes a single paid layer request with a per-output cap and no single-image passes", () => {
+		const request = {
+			productKey: MOTION_LAYERS.productKey,
+			input: {
+				kind: "image-to-image",
+				prompt: MOTION_LAYERS.prompt,
+				aspectRatio: "auto",
+				skuKey: MOTION_LAYERS.skuKey,
+				sourceAssetId: SOURCE_ASSET_ID,
+			},
+		} as const;
+		const quote = buildMediaQuote(request, KIE_ROUTE_OPTIONS);
+		expect(quote).toMatchObject({
+			credits: 36n,
+			costMicros: 80000n,
+			pricingSnapshot: {
+				requiresPaidImageAccess: true,
+				settlementPolicy: { unitCredits: "9", requestedOutputCount: 4, maxCharge: "36" },
+				routeGraph: {
+					allowedRoutes: [
+						{
+							provider: "kie",
+							providerModelId: "nano-banana-3-layer-decomposition",
+							providerCostMicros: 80000,
+						},
+					],
+				},
+			},
+		});
+		assertFrozenQuoteRouteGraphIsCurrent(quote, KIE_ROUTE_OPTIONS);
+		expect(() =>
+			buildMediaQuote({ ...request, fundingSource: "IMAGE_PASS" }, KIE_ROUTE_OPTIONS),
+		).toThrow();
+		expect(() =>
+			buildMediaQuote(request, {
+				...KIE_ROUTE_OPTIONS,
+				disabledProductKeys: new Set([request.productKey]),
+			}),
+		).toThrow();
+	});
 	it.each([
 		["nano-banana-3-1k", 9n, 20_000n],
 		["nano-banana-3-2k", 13n, 30_000n],

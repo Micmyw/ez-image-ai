@@ -541,7 +541,7 @@ function isGuestProductKey(value: unknown): value is GuestProductKey {
 }
 
 function isImageSkuKey(value: unknown): value is ImageSkuKey {
-	return typeof value === "string" && IMAGE_SKU_KEYS.includes(value as ImageSkuKey);
+	return IMAGE_SKU_KEYS.some((sku) => sku === value);
 }
 
 function isProductSkuKey(productKey: GuestProductKey, value: unknown): value is ImageSkuKey {

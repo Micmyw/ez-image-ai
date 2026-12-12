@@ -1,6 +1,5 @@
 "use client";
 
-import type { HomepageBirthdayVariant } from "@repo/config/homepage-ideas";
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import Link from "next/link";
 import { type MouseEvent, type ReactNode } from "react";
@@ -12,13 +11,11 @@ export function QuickStartAction({
 	idea,
 	href,
 	prompt,
-	variant,
 	children,
 }: {
 	idea: QuickStartIdea;
 	href: string;
 	prompt?: string;
-	variant?: HomepageBirthdayVariant;
 	children: ReactNode;
 }) {
 	const applyPrompt = useLandingPromptSelection();
@@ -28,7 +25,6 @@ export function QuickStartAction({
 			properties: {
 				homepageIdea: idea,
 				homepagePlacement: "quick-start",
-				...(variant ? { homepageVariant: variant } : {}),
 				status: "selected",
 			},
 		});
@@ -42,7 +38,6 @@ export function QuickStartAction({
 			prefetch={false}
 			className="quick-start-card"
 			data-quick-start={idea}
-			data-homepage-variant={variant}
 			onClick={select}
 		>
 			{children}

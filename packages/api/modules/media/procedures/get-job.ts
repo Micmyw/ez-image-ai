@@ -17,7 +17,11 @@ import { currentMediaAssetVerificationBoundary } from "../lib/asset-authorizatio
 import { signAuthorizedAssetReadUrl } from "../lib/asset-read-url";
 import { createFlowTiming } from "../lib/flow-timing";
 import { isCurrentImageResult, imageResultDto } from "../lib/image-result";
-import { publicImageGenerationInput } from "../lib/public-generation-input";
+import {
+	completeMotionLayers,
+	isMotionLayerJob,
+	publicImageGenerationInput,
+} from "../lib/public-generation-input";
 import { publicImageModerationReason } from "../lib/public-moderation-reason";
 import { jobIdInputSchema, jsonBigInt } from "../types";
 
@@ -118,6 +122,16 @@ export const getJob = protectedProcedure
 			attempt?.status !== "SUBMISSION_UNCERTAIN" &&
 			attempt?.status !== "NEEDS_RECONCILIATION";
 		const publicInput = publicImageGenerationInput(job.productKey, job.inputSnapshot);
+		const layered = isMotionLayerJob(job.inputSnapshot);
+		if (
+			layered &&
+			!completeMotionLayers(
+				job.status,
+				outputAssets.length,
+				job.assets.filter(({ role }) => role === "OUTPUT").length,
+			)
+		)
+			outputAssets.length = 0;
 		const creditsCharged = job.reservation?.settledAmount ?? job.archivedCreditsCharged ?? 0n;
 		const creditsReleased = job.reservation?.releasedAmount ?? job.archivedCreditsReleased ?? 0n;
 		const fundingSource =
@@ -159,7 +173,7 @@ export const getJob = protectedProcedure
 			),
 		);
 		const receipt = await earlyResult;
-		if (receipt) {
+		if (receipt && !layered) {
 			const existing = job.assets.find(({ asset }) => asset.id === receipt.assetId)?.asset;
 			if (
 				isCurrentImageResult(receipt, {

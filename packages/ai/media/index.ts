@@ -1,4 +1,5 @@
 export * from "./catalog/catalog";
+export { KIE_LAYER_MODEL } from "./catalog/nano-banana-3";
 export * from "./catalog/public";
 export * from "./catalog/routing";
 export * from "./catalog/schemas";
