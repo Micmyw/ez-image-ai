@@ -2,6 +2,8 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Show an available credit balance after a rejected edit only when the balance was read successfully. The required credits and next step remain visible.
+
 - Animate a photo on the homepage, inspect the depth layers, adjust outlines and save a two-second video. Local previews stay on the device. Banana 3 fine layers shows the credit hold before upload and the final charge and returned credits after processing. You can save each layer as a PNG.
 - The homepage GTA 6 wallpaper shortcut opens the sports car preset with a portrait photo and phone layout. Birthday cards remain available in Examples.
 

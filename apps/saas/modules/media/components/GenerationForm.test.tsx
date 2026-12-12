@@ -1094,6 +1094,24 @@ describe("GenerationForm product copy", () => {
 		expect(markup).not.toContain('data-test="editor-model-access-notice"');
 	});
 
+	it.each(["not loaded", "refresh failed"])(
+		"does not show zero available when the balance is %s",
+		(balanceState) => {
+			const state = generationState();
+			state.createGeneration.error = new Error("INSUFFICIENT_CREDITS");
+			if (balanceState === "not loaded") Object.assign(state.creditAccount, { data: undefined });
+			else Object.assign(state.creditAccount, { isError: true });
+			mocks.useGeneration.mockReturnValue(state);
+
+			const markup = renderToStaticMarkup(<GenerationForm onCreated={vi.fn()} />);
+
+			expect(markup).toContain("Not enough credits");
+			expect(markup).toContain("credits needed");
+			expect(markup).toContain("Upgrade");
+			expect(markup).not.toContain("credits available");
+		},
+	);
+
 	it("keeps a legacy concurrency error readable without presenting an account task quota", () => {
 		const state = generationState();
 		state.createGeneration.error = new Error("CONCURRENT_JOB_LIMIT_REACHED");
