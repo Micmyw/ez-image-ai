@@ -2,6 +2,7 @@
 	--scene: #122222;
 	--tone: #ffda9c;
 	--crop: 45% 44%;
+	scroll-margin-top: 5rem;
 	position: relative;
 	isolation: isolate;
 	display: grid;

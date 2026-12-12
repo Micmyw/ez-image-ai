@@ -99,7 +99,7 @@ describe("consolidated SaaS sitemap", () => {
 			entries.map((entry) => [new URL(entry.url).pathname, entry.lastModified]),
 		);
 		expect(dates).toMatchObject({
-			"/": "2026-12-11",
+			"/": "2026-12-12",
 			"/image-to-image": "2026-09-21",
 			"/photo-to-coloring-page": "2026-10-04",
 			"/photo-to-figurine": "2026-12-11",
@@ -113,7 +113,7 @@ describe("consolidated SaaS sitemap", () => {
 			"/ai-svg-generator": "2026-11-11",
 			"/ai-gif-generator": "2026-11-11",
 			"/pricing": "2026-09-16",
-			"/changelog": "2026-11-13",
+			"/changelog": "2026-12-12",
 			"/privacy": "2026-12-01",
 			"/terms": "2026-10-24",
 			"/blog": "2026-11-14",

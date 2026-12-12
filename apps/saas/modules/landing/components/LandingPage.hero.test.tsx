@@ -26,6 +26,7 @@ vi.mock("@shared/components/FeedbackRewardEntry", () => ({
 	FeedbackRewardEntry: () => <aside data-feedback-reward-entry="" />,
 }));
 vi.mock("next/navigation", () => ({
+	useServerInsertedHTML: () => {},
 	useSearchParams: () => new URLSearchParams(navigation.search),
 	useRouter: () => ({ push: vi.fn() }),
 }));

@@ -1,7 +1,7 @@
 // Editorial dates for pages without a content document. Advance these only when
 // the page's main content changes, never just because the site was rebuilt.
 export const publicPageUpdates = [
-	{ path: "/", lastModified: "2026-12-11" },
+	{ path: "/", lastModified: "2026-12-12" },
 	{ path: "/image-to-image", lastModified: "2026-09-21" },
 	{ path: "/photo-to-coloring-page", lastModified: "2026-10-04" },
 	{ path: "/photo-to-figurine", lastModified: "2026-12-11" },

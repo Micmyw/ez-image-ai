@@ -3,7 +3,8 @@
 import type { MarketingMessages } from "@repo/i18n";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@repo/ui/components/dialog";
 import { CheckIcon, ImagePlusIcon, LayersIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useServerInsertedHTML } from "next/navigation";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { playLoop, prefersStill } from "../lib/motion-playback";
 import type { PreparedScene, Scene } from "../lib/motion-scenes";
@@ -15,6 +16,25 @@ const PhotoEditor = lazy(() => import("./MotionPhotoEditor"));
 type Copy = MarketingMessages["home"]["motionPhoto"];
 type Artwork = { src: string; thumbnail: string };
 const sceneOrder = ["balloons", "bird", "lighthouse"] as const;
+
+// A direct link can expose the controls before the client bundle arrives.
+// Keep only the latest button, never a file, and hand it to React exactly once.
+const motionStartup = `(() => {
+	const script = document.currentScript;
+	let pending;
+	function remember(event) {
+		const button = event.target.closest?.("#motion-photo button");
+		if (!button) return;
+		event.stopPropagation();
+		pending = button;
+	}
+	window.addEventListener("click", remember, true);
+	script.takeButton = () => {
+		window.removeEventListener("click", remember, true);
+		delete script.takeButton;
+		return pending;
+	};
+})();`;
 
 export function MotionPhoto({ scenes, copy }: { scenes: Record<Scene, Artwork>; copy: Copy }) {
 	const [scene, setScene] = useState<Scene>("balloons");
@@ -36,6 +56,23 @@ export function MotionPhoto({ scenes, copy }: { scenes: Record<Scene, Artwork>; 
 	const current = scenes[scene];
 	const interacted = useRef(false);
 	const intro = playing === "intro" && !!art;
+
+	const inserted = useRef(false);
+	useServerInsertedHTML(() => {
+		if (inserted.current) return null;
+		inserted.current = true;
+		return <script id="motion-start" dangerouslySetInnerHTML={{ __html: motionStartup }} />;
+	});
+	useLayoutEffect(() => {
+		const script = document.getElementById("motion-start") as
+			| (HTMLElement & { takeButton?: () => HTMLButtonElement | undefined })
+			| null;
+		const pending = script?.takeButton?.();
+		if (pending && hero.current?.contains(pending)) {
+			interacted.current = true;
+			pending.click();
+		}
+	}, []);
 
 	useEffect(() => {
 		const motion = matchMedia("(prefers-reduced-motion: reduce)");

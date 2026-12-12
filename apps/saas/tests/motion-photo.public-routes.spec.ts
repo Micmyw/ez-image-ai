@@ -8,6 +8,38 @@ test.beforeEach(async ({ baseURL, context, page }) => {
 	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 });
 
+for (const action of ["See layers", "Try sample", "Use my photo"] as const) {
+	test(`a first mobile tap on ${action} survives delayed hydration`, async ({ page }) => {
+		await page.setViewportSize({ width: 360, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		const scripts = Promise.withResolvers<void>();
+		await page.route(/\/_next\/static\/[^?]+\.js(?:\?.*)?$/, async (route) => {
+			await scripts.promise;
+			await route.continue();
+		});
+		const preview = page.locator("#motion-photo");
+		try {
+			await page.goto("/#motion-photo", { waitUntil: "commit" });
+			await preview.getByRole("button", { name: action, exact: true }).click();
+			await expect(preview.locator("img[src]")).toHaveCount(0);
+		} finally {
+			scripts.resolve();
+		}
+		if (action === "See layers") {
+			await expect(preview.getByRole("slider", { name: "Layer spacing" })).toBeVisible();
+			await expect(preview.locator(".motion-labels span")).toHaveCount(4);
+			await preview.getByRole("button", { name: "See photo", exact: true }).click();
+			await expect(preview.getByRole("slider", { name: "Preview position" })).toBeVisible();
+		} else {
+			const dialog = page.getByRole("dialog", { name: "Animate a photo" });
+			await expect(dialog).toBeVisible();
+			await expect(
+				dialog.locator(action === "Try sample" ? "canvas" : ".motion-drop"),
+			).toBeVisible();
+		}
+	});
+}
+
 test("homepage samples load on demand, scrub, separate and pause off screen", async ({
 	page,
 }, testInfo) => {

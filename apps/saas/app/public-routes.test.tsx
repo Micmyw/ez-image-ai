@@ -3,6 +3,8 @@ import type { ReactElement, ReactNode } from "react";
 import { renderToReadableStream as renderStream } from "react-dom/server";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
+import marketing from "../../../packages/i18n/translations/en/marketing.json";
+
 const sessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const registeredFilters = vi.hoisted(() => vi.fn());
 vi.mock("@auth/lib/server", () => ({ getSession: sessionMock }));
@@ -882,7 +884,8 @@ function createTranslator() {
 			"common.footer.privacyPolicy": "Privacy",
 			"common.footer.termsAndConditions": "Terms",
 		})[key] ?? key;
-	translate.raw = () => ({ first: "Feature" });
+	translate.raw = (key: string) =>
+		key === "home.motionPhoto" ? marketing.home.motionPhoto : { first: "Feature" };
 	translate.rich = (key: string) => translate(key);
 	return translate;
 }
