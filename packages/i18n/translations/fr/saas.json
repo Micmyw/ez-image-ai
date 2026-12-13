@@ -2421,7 +2421,7 @@
 			"startEditWithCredits": "Lancer la retouche · {credits} crédits",
 			"checking": "Vérification…",
 			"starting": "Démarrage…",
-			"creditPolicy": "Crédits et politique de contenu",
+			"creditPolicy": "Un refus du contenu par le fournisseur après l’envoi peut quand même coûter des crédits.",
 			"duplicatePrompt": {
 				"message": "Vous avez déjà envoyé cette instruction récemment. Consultez la tâche existante avant de générer à nouveau. Une nouvelle génération utilise les crédits ou l’Image Pass affichés selon la politique choisie ; les résultats peuvent varier.",
 				"unavailable": "Nous n’avons pas pu vérifier vos tâches récentes. Consultez l’historique pour éviter une répétition accidentelle ou confirmez que vous souhaitez continuer au coût affiché.",
@@ -2735,7 +2735,8 @@
 				"violence": "La vérification de sécurité a signalé de la violence graphique, des blessures ou une menace avec une arme.",
 				"selfHarm": "La vérification de sécurité a signalé du contenu d’automutilation.",
 				"hate": "La vérification de sécurité a signalé du contenu haineux ou discriminatoire.",
-				"restrictedContent": "La vérification de sécurité a signalé du contenu restreint par notre politique. Aucun motif plus précis n’est disponible."
+				"restrictedContent": "La vérification de sécurité a signalé du contenu restreint par notre politique. Aucun motif plus précis n’est disponible.",
+				"providerRestrictedContent": "Le fournisseur n’a pas donné de raison plus précise."
 			},
 			"reviewUncertain": "Il ne s’agit pas d’une infraction confirmée. La vérification automatique de sécurité n’a pas donné de résultat concluant. Réessayez plus tard.",
 			"billing": {

@@ -41,6 +41,12 @@ describe("customer moderation feedback", () => {
 				locale === "en" ? "The generation provider rejected" : "Der Generierungsanbieter hat",
 			);
 			expect(markup).toContain("17");
+			expect(markup).toContain(
+				locale === "en"
+					? "The provider did not give a more specific reason."
+					: "Der Anbieter hat keinen genaueren Grund angegeben.",
+			);
+			expect(markup).not.toMatch(/restricted by our policy|laut unserer Richtlinie/i);
 			expect(markup).not.toContain("The image was generated");
 			expect(markup).not.toContain("waiver had already been used");
 			expect(markup).not.toContain("{credits}");
