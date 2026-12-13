@@ -2421,7 +2421,7 @@
 			"startEditWithCredits": "Bearbeitung starten · {credits} Credits",
 			"checking": "Wird geprüft…",
 			"starting": "Wird gestartet…",
-			"creditPolicy": "Credits und Inhaltsrichtlinie",
+			"creditPolicy": "Lehnt der Anbieter Inhalte nach dem Absenden ab, können trotzdem Credits anfallen.",
 			"duplicatePrompt": {
 				"message": "Du hast diesen Prompt kürzlich bereits gesendet. Prüfe die vorhandene Aufgabe, bevor du erneut generierst. Eine weitere Generierung nutzt die angezeigten Credits oder den Image Pass gemäß der gewählten Abrechnungsregel; die Ergebnisse können abweichen.",
 				"unavailable": "Deine letzten Aufgaben konnten nicht geprüft werden. Sieh im Verlauf nach, um eine versehentliche Wiederholung zu vermeiden, oder bestätige die angezeigten Kosten.",
@@ -2735,7 +2735,8 @@
 				"violence": "Die Sicherheitsprüfung hat drastische Gewalt, Verletzungen oder eine Bedrohung mit Waffen erkannt.",
 				"selfHarm": "Die Sicherheitsprüfung hat Inhalte zu Selbstverletzung erkannt.",
 				"hate": "Die Sicherheitsprüfung hat hasserfüllte oder diskriminierende Inhalte erkannt.",
-				"restrictedContent": "Die Sicherheitsprüfung hat Inhalte erkannt, die laut unserer Richtlinie eingeschränkt sind. Ein genauerer Grund ist nicht verfügbar."
+				"restrictedContent": "Die Sicherheitsprüfung hat Inhalte erkannt, die laut unserer Richtlinie eingeschränkt sind. Ein genauerer Grund ist nicht verfügbar.",
+				"providerRestrictedContent": "Der Anbieter hat keinen genaueren Grund angegeben."
 			},
 			"reviewUncertain": "Dies ist kein bestätigter Richtlinienverstoß. Die automatische Sicherheitsprüfung hat kein eindeutiges Ergebnis geliefert. Bitte versuche es später erneut.",
 			"billing": {

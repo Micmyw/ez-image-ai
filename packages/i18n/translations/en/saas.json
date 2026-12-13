@@ -2421,7 +2421,7 @@
 			"startEditWithCredits": "Start edit · {credits} credits",
 			"checking": "Checking…",
 			"starting": "Starting…",
-			"creditPolicy": "Credits and content policy",
+			"creditPolicy": "Provider content rejections after submission can still cost credits.",
 			"duplicatePrompt": {
 				"message": "You have already submitted this prompt recently. Check the existing task before generating again. Another generation uses the displayed credits or Image Pass under the selected billing policy; results may differ.",
 				"unavailable": "We could not check your recent tasks. Review your history to avoid an accidental repeat, or confirm that you want to continue with the displayed cost.",
@@ -2735,7 +2735,8 @@
 				"violence": "The safety check flagged graphic violence, injury or a weapon threat.",
 				"selfHarm": "The safety check flagged self-harm content.",
 				"hate": "The safety check flagged hateful or discriminatory content.",
-				"restrictedContent": "The safety check flagged content restricted by our policy. A more specific reason is not available."
+				"restrictedContent": "The safety check flagged content restricted by our policy. A more specific reason is not available.",
+				"providerRestrictedContent": "The provider did not give a more specific reason."
 			},
 			"reviewUncertain": "This is not a confirmed content violation. The automated safety check did not return a clear result. Please try again later.",
 			"billing": {

@@ -2421,7 +2421,7 @@
 			"startEditWithCredits": "Iniciar edición · {credits} créditos",
 			"checking": "Comprobando…",
 			"starting": "Iniciando…",
-			"creditPolicy": "Créditos y política de contenido",
+			"creditPolicy": "Si el proveedor rechaza el contenido después del envío, se pueden cobrar créditos.",
 			"duplicatePrompt": {
 				"message": "Ya has enviado esta instrucción recientemente. Revisa la tarea existente antes de volver a generar. Otra generación utiliza los créditos o el Image Pass mostrados según la política de cobro seleccionada; los resultados pueden variar.",
 				"unavailable": "No pudimos revisar tus tareas recientes. Consulta el historial para evitar una repetición accidental o confirma que deseas continuar con el coste mostrado.",
@@ -2735,7 +2735,8 @@
 				"violence": "La revisión de seguridad detectó violencia gráfica, lesiones o una amenaza con armas.",
 				"selfHarm": "La revisión de seguridad detectó contenido de autolesión.",
 				"hate": "La revisión de seguridad detectó contenido de odio o discriminación.",
-				"restrictedContent": "La revisión de seguridad detectó contenido restringido por nuestra política. No hay un motivo más específico disponible."
+				"restrictedContent": "La revisión de seguridad detectó contenido restringido por nuestra política. No hay un motivo más específico disponible.",
+				"providerRestrictedContent": "El proveedor no dio un motivo más específico."
 			},
 			"reviewUncertain": "No se ha confirmado una infracción de contenido. La comprobación automática de seguridad no produjo un resultado concluyente. Inténtalo de nuevo más tarde.",
 			"billing": {

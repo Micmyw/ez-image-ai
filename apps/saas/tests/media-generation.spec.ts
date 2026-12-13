@@ -18,6 +18,27 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 	test.describe.configure({ timeout: 90_000 });
 	test.afterAll(async () => pool.end());
 
+	test("shows provider rejection credit policy before a mobile credit submission", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto("/create?model=image-nano-banana-2-lite");
+		const submit = page.locator('[data-test="generation-submit"]');
+		await expect(submit).toContainText("5 credits", { timeout: 30_000 });
+		const disclosure = page.locator("details").filter({
+			has: page.getByText("Provider content rejections after submission can still cost credits.", {
+				exact: true,
+			}),
+		});
+		const summary = disclosure.locator("summary");
+		await expect(summary).toBeVisible();
+		const details = disclosure.getByText(/technical safety-check failures cost no credits/i);
+		await expect(details).toBeHidden();
+		await summary.focus();
+		await summary.press("Enter");
+		await expect(details).toBeVisible();
+	});
+
 	test("translated button text survives generation and download loading states", async ({
 		page,
 	}, testInfo) => {

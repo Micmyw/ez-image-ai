@@ -128,15 +128,19 @@ export function ContentSafetyNotice({
 						<dt className="font-medium">{t("reasonLabel")}</dt>
 						<dd className="mt-0.5 text-muted-foreground">
 							{t(
-								blocked
-									? stage === "output" && billing === "sponsored" && safeReason === "sexualContent"
-										? "reasons.outputAdultContent"
-										: `reasons.${safeReason}`
-									: outcome === "review"
-										? "reviewRequired"
-										: outcome === "unsupportedLanguage"
-											? "unsupportedLanguage"
-											: "reviewUncertain",
+								providerRejection
+									? "reasons.providerRestrictedContent"
+									: blocked
+										? stage === "output" &&
+											billing === "sponsored" &&
+											safeReason === "sexualContent"
+											? "reasons.outputAdultContent"
+											: `reasons.${safeReason}`
+										: outcome === "review"
+											? "reviewRequired"
+											: outcome === "unsupportedLanguage"
+												? "unsupportedLanguage"
+												: "reviewUncertain",
 							)}
 						</dd>
 					</div>
