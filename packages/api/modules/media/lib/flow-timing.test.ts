@@ -61,6 +61,22 @@ describe("flow timing", () => {
 		timing.mark("status.authorization", 0, { assetId: "a", url: "private" } as never);
 		expect(JSON.stringify(log.mock.lastCall)).not.toMatch(/secret|private|prompt|token/);
 	});
+	it("does not turn an untyped quote failure into a policy refusal", async () => {
+		const error = new Error("CONTENT_NOT_ALLOWED: private provider text");
+		await expect(
+			createFlowTiming({ requestId: "request-untagged" }).measure(
+				"admission.text-policy-result",
+				async () => {
+					throw error;
+				},
+			),
+		).rejects.toBe(error);
+		expect(log).toHaveBeenLastCalledWith(
+			"media.flow.timing",
+			expect.objectContaining({ outcome: "error", textPolicyReason: "unknown" }),
+		);
+		expect(JSON.stringify(log.mock.lastCall)).not.toContain("private provider text");
+	});
 	it("keeps a successful operation successful even if the logging sink fails", async () => {
 		log.mockImplementationOnce(() => {
 			throw new Error("sink unavailable");

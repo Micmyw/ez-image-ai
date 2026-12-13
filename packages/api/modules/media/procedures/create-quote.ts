@@ -18,7 +18,7 @@ import { z } from "zod";
 import { protectedProcedure } from "../../../orpc/procedures";
 import { toMediaOrpcError } from "../lib/errors";
 import { getCurrentExecutableRouteGraphOptions } from "../lib/executable-route-graph";
-import { createFlowTiming, type FlowTiming } from "../lib/flow-timing";
+import { createFlowTiming, type FlowTiming, TEXT_POLICY_RESULT_STAGE } from "../lib/flow-timing";
 import {
 	assertGenerationAllowed,
 	createGenerationRateLimitReceipt,
@@ -195,29 +195,32 @@ export async function createQuoteForUser(
 		expiresAt: new Date(dependencies.now().getTime() + 10 * 60_000),
 	};
 	let preparedQuote: CreateModeratedGenerationQuoteInput | undefined;
-	const moderated = moderateQuoteInput(quoteInput, {
-		provider: selection.provider,
-		findRecentRejection: dependencies.findRecentRejection,
-		moderateText: (moderationInput) =>
-			timing.measure("admission.waffo", () => selection.adapter.moderateText(moderationInput)),
-		persistApproved: async (moderation) => {
-			await eligibility;
-			if (submission?.deferPersistence && routeGraphOptions) {
-				preparedQuote = { ...quoteInput, moderation };
-				return Promise.resolve({ ...quoteInput, id: submission.quoteId });
-			}
-			return timing.measure("admission.quote.transaction", () =>
-				dependencies.persistApproved({ ...quoteInput, moderation }),
-			);
-		},
-		recordDenied: (evidence) =>
-			dependencies.recordDenied(evidence, {
-				userId,
-				prompt: input.input.prompt,
-				productKey: input.productKey,
-				sourceAssetId: imageEditSourceAssetId(input.input),
-			}),
-	});
+	// Capture the outcome even when an existing rejection avoids the external scan.
+	const moderated = timing.measure(TEXT_POLICY_RESULT_STAGE, () =>
+		moderateQuoteInput(quoteInput, {
+			provider: selection.provider,
+			findRecentRejection: dependencies.findRecentRejection,
+			moderateText: (moderationInput) =>
+				timing.measure("admission.waffo", () => selection.adapter.moderateText(moderationInput)),
+			persistApproved: async (moderation) => {
+				await eligibility;
+				if (submission?.deferPersistence && routeGraphOptions) {
+					preparedQuote = { ...quoteInput, moderation };
+					return Promise.resolve({ ...quoteInput, id: submission.quoteId });
+				}
+				return timing.measure("admission.quote.transaction", () =>
+					dependencies.persistApproved({ ...quoteInput, moderation }),
+				);
+			},
+			recordDenied: (evidence) =>
+				dependencies.recordDenied(evidence, {
+					userId,
+					prompt: input.input.prompt,
+					productKey: input.productKey,
+					sourceAssetId: imageEditSourceAssetId(input.input),
+				}),
+		}),
+	);
 	// Drain both branches before the request-owned database client is released.
 	const [eligibilityResult, moderationResult] = await Promise.allSettled([eligibility, moderated]);
 	if (eligibilityResult.status === "rejected") throw eligibilityResult.reason;
