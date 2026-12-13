@@ -2,6 +2,9 @@ import { IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY } from "@repo/config/image-pass";
 import { fingerprintGenerationQuoteSecurityPayload } from "@repo/database/media-quotes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const timingLog = vi.hoisted(() => vi.fn());
+vi.mock("@repo/logs", () => ({ logger: { info: timingLog } }));
+
 vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock("@repo/database", () => ({
@@ -13,6 +16,7 @@ vi.mock("@repo/database", () => ({
 }));
 
 import { toMediaOrpcError } from "../lib/errors";
+import { createFlowTiming } from "../lib/flow-timing";
 import { createGenerationRateLimitReceipt } from "../lib/generation-authorization";
 import { signTemporaryReference } from "../lib/temporary-reference-token";
 import { TEXT_MODERATION_RULE_VERSION } from "../lib/text-moderation";
@@ -94,15 +98,27 @@ describe("createQuoteForUser", () => {
 				idempotencyKey: index < 2 ? "original-draft" : `changed-draft-${index}`,
 				expectedCredits: "5",
 			};
+			const requestId = `policy-${index}`;
+			const timing = createFlowTiming({ requestId });
 			const attempt =
 				index === 1
-					? submitGenerationForUser("owner", { ...request, ...preparation }, admission)
-					: prepareGenerationQuoteForUser("owner", { ...request, preparation }, admission);
+					? submitGenerationForUser("owner", { ...request, ...preparation }, admission, timing)
+					: prepareGenerationQuoteForUser("owner", { ...request, preparation }, admission, timing);
 			const error = await attempt.catch((cause: unknown) => cause);
 			expect(toMediaOrpcError(error).data).toEqual({
 				code: "CONTENT_NOT_ALLOWED",
 				moderationReason: "violence",
 			});
+			const spans = timingLog.mock.calls.filter(
+				([, row]) => row.requestId === requestId && row.stage === "admission.text-policy-result",
+			);
+			expect(spans).toEqual([
+				[
+					"media.flow.timing",
+					expect.objectContaining({ outcome: "error", textPolicyReason: "CONTENT_NOT_ALLOWED" }),
+				],
+			]);
+			expect(JSON.stringify(spans)).not.toMatch(/violence|private prompt|detector-1|SEEAPI_TEXT/);
 		}
 		expect(moderateText).toHaveBeenCalledOnce();
 		expect(findRecentRejection).toHaveBeenCalledWith({

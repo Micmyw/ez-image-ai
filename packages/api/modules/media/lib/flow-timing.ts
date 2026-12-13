@@ -4,6 +4,10 @@ import {
 	generationEligibilityReason,
 	type GenerationEligibilityReason,
 } from "./generation-eligibility-reason";
+import { TextModerationError } from "./public-moderation-reason";
+
+export const TEXT_POLICY_RESULT_STAGE = "admission.text-policy-result";
+type TextPolicyReason = TextModerationError["publicCode"] | "unknown";
 
 export interface FlowIds {
 	requestId?: string;
@@ -29,6 +33,7 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 		outcome: "ok" | "error",
 		extra?: FlowIds,
 		eligibilityReason?: GenerationEligibilityReason | "unknown",
+		textPolicyReason?: TextPolicyReason,
 	) {
 		try {
 			logger.info("media.flow.timing", {
@@ -39,6 +44,7 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 				elapsedMs: Math.max(0, now() - started),
 				outcome,
 				...(eligibilityReason === undefined ? {} : { eligibilityReason }),
+				...(textPolicyReason === undefined ? {} : { textPolicyReason }),
 				// Wall time includes I/O. These cannot be inferred from a client-side timer.
 				connectionWaitMs: null,
 				sqlExecutionMs: null,
@@ -58,15 +64,18 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 			const start = now();
 			let outcome: "ok" | "error" = "ok";
 			let eligibilityReason: GenerationEligibilityReason | "unknown" | undefined;
+			let textPolicyReason: TextPolicyReason | undefined;
 			try {
 				return await operation();
 			} catch (error) {
 				outcome = "error";
 				if (stage === "admission.eligibility")
 					eligibilityReason = generationEligibilityReason(error);
+				if (stage === TEXT_POLICY_RESULT_STAGE)
+					textPolicyReason = error instanceof TextModerationError ? error.publicCode : "unknown";
 				throw error;
 			} finally {
-				record(stage, now() - start, outcome, extra, eligibilityReason);
+				record(stage, now() - start, outcome, extra, eligibilityReason, textPolicyReason);
 			}
 		},
 	};
