@@ -7,7 +7,7 @@ export const promptEditingDocuments = [
 		description:
 			"Write a clear edit instruction: name the change, protect the details that matter, and review the result. Includes product, portrait, and background examples.",
 		publishedAt: "2026-09-12",
-		updatedAt: "2026-10-23",
+		updatedAt: "2026-12-13",
 		articleType: "prompt-guides",
 		categoryId: "prompt-writing",
 		authorId: "ezimageai-editorial",
@@ -39,7 +39,7 @@ Start with one clear subject against a background you want to replace. In the [i
 
 "Replace only the background with a light gray studio wall and a matte white tabletop. Keep the subject's shape, color, position and visible text unchanged. Add a soft contact shadow consistent with the original lighting. Keep the original framing."
 
-Choose an available model, check its quote, and generate once. The [Free account allowance](/docs/credits#before-you-generate) supports Nano Banana 2 Lite 1K when the balance covers the quote. Other image models and HD options require an active paid subscription when paying with credits. The [USD 2.99 image pack](/image-pass) includes 3 successful images with all currently available image models and sizes, including Pro and 4K, without a subscription.
+Choose a model in the editor and check the quoted cost before you generate. If you have enough valid purchased credits, you can use eligible premium image models and higher resolutions without a subscription. See [current pricing](/pricing) for credit options and the [Image Pass page](/image-pass) for the models and sizes the pass covers.
 
 Compare the original and result at full size. Check the outline, fine hair, glass or transparent edges, printed text and contact shadow. If only the background is wrong, revise that part of the instruction and start again from the original. Each new generation has its own charge. This prompt is a starting instruction; it has not been validated as a product-output example.
 
@@ -75,7 +75,7 @@ Higher resolution changes the output size; it does not guarantee a more accurate
 
 ## Prepare an edit in EzImageAI
 
-Open the [AI image editor](/#image-editor), choose a JPEG, PNG, or WebP source, and enter your instruction. The page checks current availability before you can continue. When the guest trial is available, it offers up to two sponsored edits per day, with one private, watermarked result per run; account access is required for the other editing options shown in the product.
+Open the [AI image editor](/#image-editor), choose a JPEG, PNG, or WebP source, and enter your instruction. When the sponsored queue is available, eligible guests can try one edit and get a private, watermarked result. The editor shows whether you can start a trial and which other options need an account.
 
 If editing is unavailable, you can still refine a prompt and inspect the published [Photo Ideas](/blog?category=photo-ideas). Check availability again later or [contact support](/contact). Signing in does not by itself restore an unavailable service.
 
