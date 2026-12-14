@@ -66,7 +66,7 @@ async function withBuild(verify) {
 	}
 }
 
-await test("ships only the exact metadata filenames through the website Worker", async () => {
+await test("routes only metadata and the four HappyWan samples through the website Worker before static assets", async () => {
 	assert.deepEqual(Object.keys(prerenderedMetadata), [
 		"/sitemap.xml",
 		"/sitemap-images.xml",
@@ -74,7 +74,14 @@ await test("ships only the exact metadata filenames through the website Worker",
 		"/icon.png",
 	]);
 	const wrangler = JSON.parse(await readFile(new URL("wrangler.jsonc", app), "utf8"));
-	assert.deepEqual(wrangler.assets.run_worker_first, workerFirstMetadataPaths);
+	const files = (await readdir(new URL("public/videos/happywan/", app)))
+		.filter((name) => name.endsWith(".mp4"))
+		.sort();
+	assert.equal(files.length, 4);
+	assert.deepEqual(wrangler.assets.run_worker_first, [
+		...workerFirstMetadataPaths,
+		...files.map((name) => "/videos/happywan/" + name),
+	]);
 });
 
 await test("stages byte-identical metadata from the current build and keeps identical assets", async () => {

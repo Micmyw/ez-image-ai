@@ -29,6 +29,7 @@ import {
 	type AnalyticsPolicyEnvironment,
 } from "./cloudflare/analytics-policy";
 import { databasePoolSizeForRequest } from "./cloudflare/database-pool";
+import { serveHappyWanSample } from "./cloudflare/happywan-samples";
 import { createImageCallbackIngress } from "./cloudflare/image-callback";
 import {
 	publicHealthResponse,
@@ -82,6 +83,12 @@ export default {
 						environment.CANONICAL_ORIGIN,
 					);
 					if (policy) return policy;
+					const sample = serveHappyWanSample(
+						forwardedRequest,
+						environment.ASSETS,
+						executionContext,
+					);
+					if (sample) return sample;
 					const metadata = servePublicMetadata(forwardedRequest, environment.ASSETS);
 					if (metadata) {
 						const response = await metadata;
