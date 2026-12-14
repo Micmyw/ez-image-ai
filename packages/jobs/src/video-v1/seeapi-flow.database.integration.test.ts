@@ -2,8 +2,14 @@ import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto
 import { Readable } from "node:stream";
 
 import { PrismaPg } from "@prisma/adapter-pg";
+import { HAPPYWAN_MODEL_CONTRACT_VERSION, type HappyWanVideoKey } from "@repo/config/video-models";
 import { createVideoAudioSafetyPolicy } from "@repo/config/video-output";
+import {
+	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	resolveVideoModelPrice,
+} from "@repo/config/video-pricing.server";
 import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
+import { applyVideoSharedFunding } from "@repo/config/video-shared-funding";
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import {
 	createCreditGrant,
@@ -13,6 +19,7 @@ import {
 } from "@repo/database";
 import { runWithDatabaseClient } from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
+import { resolveVideoRetailEligibility } from "@repo/database/video-retail-eligibility";
 import { createVideoJobRecord, createVideoQuoteRecord } from "@repo/database/video-v1";
 import { authorizeVideoPlayback } from "@repo/database/video-v1-fulfillment";
 import {
@@ -317,10 +324,23 @@ const mockHttp: typeof fetch = async (input, init) => {
 	if (url.hostname === "api.kie.ai" && url.pathname.endsWith("createTask")) {
 		external.providerCalls++;
 		const payload = jsonRequestBody(init) as {
-			input: { duration: string; sound: boolean };
+			model: string;
+			input: { duration: string | number; sound?: boolean; audio?: boolean };
 		};
-		expect(payload.input.duration).toBe("5");
-		expect(payload.input.sound).toBe(external.requestedSound);
+		if (payload.model === "happywan/video" || payload.model === "happywan/video-prime") {
+			expect(payload.input).toEqual({
+				prompt: "A peaceful lake landscape",
+				duration: 5,
+				resolution: "720P",
+				aspect_ratio: "16:9",
+				audio: external.requestedSound,
+				output_format: "mp4",
+				nsfw_checker: true,
+			});
+		} else {
+			expect(payload.input.duration).toBe("5");
+			expect(payload.input.sound).toBe(external.requestedSound);
+		}
 		const taskId = `kie_mock_${crypto.randomUUID().replaceAll("-", "")}`;
 		external.providerTasks.add(taskId);
 		return Response.json({ code: 200, data: { taskId } });
@@ -486,6 +506,7 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 		sound: boolean,
 		provider: "seeapi" | "sightengine" = "seeapi",
 		historicalAudio?: "required" | "missing",
+		happyWan?: HappyWanVideoKey,
 	) {
 		const ownerId = `seeapi-flow-test-${crypto.randomUUID()}`;
 		owners.push(ownerId);
@@ -519,23 +540,51 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 			{ accountId: account.id, amount: 100n, referenceKey: grantReferenceKey },
 			client,
 		);
+		if (happyWan) {
+			// Prime requires more than the 100-credit subscription fixture. Use shared credits.
+			await createCreditGrant(
+				{ accountId: account.id, amount: 20n, referenceKey: "happywan-test:" + ownerId },
+				client,
+			);
+		}
 		const request: VideoRequestInput = {
-			productKey: "video-kling-2-6-v1",
+			productKey: happyWan ?? "video-kling-2-6-v1",
 			mode: "text-to-video",
 			prompt: "A peaceful lake landscape",
 			duration: 5,
 			sound,
 			aspectRatio: "16:9",
-			resolution: "default",
+			resolution: happyWan ? "720p" : "default",
 		};
 		const visualSafetyProfile = createVideoVisualSafetyProfile(provider, request.duration);
-		const quotedPrice = {
-			...price,
-			pricingDetails: {
-				visualPolicyVersion: visualSafetyProfile.policyVersion,
-				validUntil: new Date(Date.now() + 3600_000).toISOString(),
-			},
-		};
+		const quotedPrice = happyWan
+			? applyVideoSharedFunding(
+					resolveVideoModelPrice(
+						request,
+						{
+							...env,
+							HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+							VIDEO_PRICE_BASIS: "isolated-workflow-test",
+							VIDEO_COST_VISUAL_POLICY_VERSION: visualSafetyProfile.policyVersion,
+							VIDEO_COST_TEXT_RULE_VERSION: createVideoTextSafetyProfile().ruleVersion,
+							VIDEO_COST_MODERATION_BASE_MICROS: "10000",
+							VIDEO_COST_MODERATION_PER_SECOND_MICROS: "5000",
+							VIDEO_COST_RUNTIME_MICROS: "5000",
+							VIDEO_COST_STORAGE_MICROS: "5000",
+							VIDEO_COST_PAYMENT_FIXED_MICROS: "2000",
+							VIDEO_COST_PAYMENT_FEE_BPS: "500",
+							VIDEO_COST_NONBILLABLE_FAILURE_BPS: "1000",
+						},
+						{ eligibility: await resolveVideoRetailEligibility(ownerId, client) },
+					),
+				)
+			: {
+					...price,
+					pricingDetails: {
+						visualPolicyVersion: visualSafetyProfile.policyVersion,
+						validUntil: new Date(Date.now() + 3600_000).toISOString(),
+					},
+				};
 		const quote = await createVideoQuoteRecord(
 			{
 				ownerId,
@@ -640,7 +689,7 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 						visualSafetyProfile,
 						textSafetyProfile: createVideoTextSafetyProfile(),
 						audioSafetyPolicy: createVideoAudioSafetyPolicy(),
-						paidFundingPolicy: { minimumUsdMicrosPerCredit: 21_944n },
+						paidFundingPolicy: happyWan ? undefined : { minimumUsdMicrosPerCredit: 21_944n },
 						limits: {
 							ownerConcurrency: 1,
 							globalConcurrency: 5,
@@ -686,6 +735,42 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 			},
 		});
 	}
+	it.each([
+		["video-happywan", "happywan/video", 82n],
+		["video-happywan-prime", "happywan/video-prime", 110n],
+	] as const)(
+		"settles the original 720p %s quote once and only releases reviewed video to the owner",
+		async (productKey, providerModelId, credits) => {
+			await runWithDatabaseClient(client, async () => {
+				const f = await fixture(true, "seeapi", undefined, productKey);
+				expect(await authorizeVideoPlayback(f.ownerId, f.jobId)).toBeNull();
+				await ensureVideoWorkflowStarted(f.jobId, binding);
+				// The worker has no current price approval. The admitted price stays frozen.
+				for (let run = 0; run < 2; run++) {
+					await runVideoGenerationV1({ jobId: f.jobId, schemaVersion: 1 }, steps, services(env));
+				}
+				const job = await stored(f.jobId);
+				expect(job.videoExecution?.stage).toBe("READY");
+				expect(job.inputSnapshot).toMatchObject({
+					productKey,
+					modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+				});
+				expect(job.attempts).toMatchObject([{ provider: "kie", providerModelId }]);
+				expect(job.reservation).toMatchObject({ status: "SETTLED", settledAmount: credits });
+				expect(external.providerCalls).toBe(1);
+				expect(external.waffoPosts).toBe(1);
+				expect(external.visualPosts).toBe(1);
+				expect(external.visualGets).toBe(1);
+				expect(await authorizeVideoPlayback(f.ownerId, f.jobId)).not.toBeNull();
+				expect(await authorizeVideoPlayback("other-owner", f.jobId)).toBeNull();
+				expect(
+					await client.creditLedgerEntry.count({
+						where: { accountId: f.accountId, type: "SETTLE" },
+					}),
+				).toBe(1);
+			});
+		},
+	);
 	it.each([false, true])(
 		"completes SeeAPI visual review with native sound=%s and immutable private evidence",
 		async (sound) => {

@@ -1,7 +1,9 @@
 import type { MediaSafetyAdapter, ModerationDecision } from "@repo/ai/media/moderation/types";
 import { createConfiguredVideoSafetyAdapter } from "@repo/ai/media/moderation/video-configured";
+import { refreshSandVideoOutput } from "@repo/ai/media/providers/sand-video";
 import { moderationServiceErrorCode } from "@repo/config";
 import { maximumMediaStorageBytes } from "@repo/config/server";
+import { MAGI_VIDEO_KEY } from "@repo/config/video-models";
 import { videoOutputConstraints } from "@repo/config/video-output";
 import { readVideoV1Config } from "@repo/config/video-v1";
 import { mediaJobNotification } from "@repo/database/media-job-notifications";
@@ -81,16 +83,33 @@ export async function storeVideoOutput(
 				byteSize: String(existing.bytes),
 			};
 		}
+		const magi = claim.constraints.productKey === MAGI_VIDEO_KEY;
+		let sourceUrl = claim.sourceUrl;
+		if (magi && !existing) {
+			const ticket = claim.sandOutput;
+			const { durationSeconds, aspectRatio, resolution } = claim.constraints;
+			if (!ticket || !durationSeconds || !config.sandOutputAllowedHosts.length)
+				throw new Error("VIDEO_AUTHORITY_RESULT_REQUIRED");
+			// Sand download links are short lived. Allow the whole transfer timeout.
+			// An already persisted object wins, including after interrupted DB commits.
+			if (Date.parse(ticket.expiresAt) <= Date.now() + 120_000)
+				sourceUrl = await refreshSandVideoOutput({
+					taskId: ticket.taskId,
+					expected: { duration: durationSeconds, aspectRatio, resolution },
+					apiKey: env.SAND_API_KEY ?? "",
+					outputAllowedHosts: config.sandOutputAllowedHosts,
+				});
+		}
 		const stored =
 			existing ??
 			(await transferVideoOutput({
 				key: claim.asset.objectKey,
 				freshTransfer: claim.freshTransfer,
-				url: claim.sourceUrl,
+				url: sourceUrl,
 				maxBytes: claim.maxBytes,
 				constraints: claim.constraints,
 				requestOptions: {
-					allowedHosts: config.outputAllowedHosts,
+					allowedHosts: magi ? config.sandOutputAllowedHosts : config.outputAllowedHosts,
 					maxRedirects: 3,
 					connectTimeoutMs: 10_000,
 					firstByteTimeoutMs: 30_000,

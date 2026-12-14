@@ -31,20 +31,22 @@ export function PublicFooterLinks({ className }: { className?: string }) {
 					<nav key={group.id} aria-label={t(group.labelKey)} data-footer-group={group.id}>
 						<h2>{t(group.labelKey)}</h2>
 						<ul>
-							{group.links.map((link) => (
-								<li key={link.href}>
-									<Link
-										href={
-											group.id === "models" || "localized" in link
-												? localizedPublicHref(link.href, locale)
-												: link.href
-										}
-										prefetch={false}
-									>
-										{t(link.labelKey)}
-									</Link>
-								</li>
-							))}
+							{group.links
+								.filter((link) => !("englishLabel" in link) || locale === "en")
+								.map((link) => (
+									<li key={link.href}>
+										<Link
+											href={
+												group.id === "models" || "localized" in link
+													? localizedPublicHref(link.href, locale)
+													: link.href
+											}
+											prefetch={false}
+										>
+											{"englishLabel" in link ? link.englishLabel : t(link.labelKey)}
+										</Link>
+									</li>
+								))}
 							{group.id === "resources" &&
 								featuredPhotoIdeas.map((post) => (
 									<li key={post.slug}>

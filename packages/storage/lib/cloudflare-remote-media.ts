@@ -1,7 +1,11 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
-import { runWithRemoteMediaTransport, type RemoteMediaTransport } from "./remote-media-runtime";
+import {
+	runWithRemoteMediaTransport,
+	type PrivateMediaBucket,
+	type RemoteMediaTransport,
+} from "./remote-media-runtime";
 import type { ResolvedAddress, ValidatedRemoteUrl } from "./remote-url-policy";
 import type { RemoteMediaRequestOptions, RemoteStreamResponse } from "./stream-copy";
 
@@ -17,12 +21,19 @@ const transport: RemoteMediaTransport = {
 	request: requestCloudflareRemoteHttps,
 };
 
-export function runWithCloudflareRemoteMedia<T>(operation: () => T): T {
+export function runWithCloudflareRemoteMedia<T>(operation: () => T, bucket?: unknown): T {
 	const navigator = (globalThis as { navigator?: { userAgent?: string } }).navigator;
 	if (navigator?.userAgent !== "Cloudflare-Workers") {
 		throw new Error("Public Internet media transport requires the Cloudflare Workers runtime");
 	}
-	return runWithRemoteMediaTransport(transport, operation);
+	const binding = bucket as PrivateMediaBucket | undefined;
+	if (typeof binding?.get !== "function" || typeof binding.head !== "function")
+		return runWithRemoteMediaTransport(transport, operation);
+	const privateBucket: PrivateMediaBucket = {
+		get: (key, options) => binding.get(key, options),
+		head: (key) => binding.head(key),
+	};
+	return runWithRemoteMediaTransport({ ...transport, privateBucket }, operation);
 }
 
 async function resolveCloudflareRemoteHostname(hostname: string): Promise<ResolvedAddress[]> {

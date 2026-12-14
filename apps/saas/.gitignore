@@ -30,6 +30,9 @@ yarn-error.log*
 # local env files
 .env*.local
 
+# Local copies of the R2 showcase videos
+/.cache/magi-2/
+
 # vercel
 .vercel
 

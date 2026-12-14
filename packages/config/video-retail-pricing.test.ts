@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import approved from "./fixtures/video-retail-approved-2026-10-08.json";
-import { getVideoModelOptions, VIDEO_MODEL_CATALOG } from "./video-models";
+import {
+	getVideoModelOptions,
+	isHappyWanVideo,
+	MAGI_VIDEO_KEY,
+	VIDEO_MODEL_CATALOG,
+} from "./video-models";
 import {
 	calculateVideoRetailPrice,
+	HAPPYWAN_RETAIL_PRICE_VERSION,
+	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	needsVideoRetailEligibility,
+	resolveHappyWanRetailCredits,
+	MAGI_RETAIL_PRICE_VERSION,
+	MAGI_SUPPLIER_PRICE_VERSION,
+	readVideoRetailDisplay,
 	resolveVideoModelPrice,
 	resolveVideoRetailTarget,
 	videoPaidCreditFloorMicros,
@@ -79,9 +91,175 @@ describe("approved family video retail and annual upgrade prices", () => {
 			});
 		}
 	});
-	it("covers the complete current legal price catalogue without aspect-ratio duplicates", () => {
+	it("prices every independently approved MAGI-2 duration, mode and sound choice", () => {
+		const approvedSand = {
+			...environment,
+			SAND_PRICE_ACCEPTED_VERSION: MAGI_SUPPLIER_PRICE_VERSION,
+			SAND_PRICE_BASIS: "LOCAL_TEST_ONLY",
+		};
+		for (const mode of ["text-to-video", "image-to-video"] as const) {
+			const options = getVideoModelOptions(MAGI_VIDEO_KEY, mode).filter(
+				(value) => value.aspectRatio === "16:9",
+			);
+			expect(options).toHaveLength(54);
+			for (const option of options) {
+				const selection = { ...option, mode, productKey: MAGI_VIDEO_KEY };
+				expect(() => resolveVideoModelPrice(selection, environment)).toThrow(
+					"VIDEO_PRICE_NOT_APPROVED",
+				);
+				const price = resolveVideoModelPrice(selection, approvedSand);
+				const annual = resolveVideoModelPrice(selection, approvedSand, { audience: "annual" });
+				expect(price.providerCostMicros).toBe(BigInt(option.duration) * 80_000n);
+				const seconds = BigInt(option.duration - 4);
+				expect(price.credits).toBe(54n + 11n * seconds);
+				expect(annual.credits).toBe(54n + 10n * seconds);
+				for (const [audience, quote] of [
+					["standard", price],
+					["annual", annual],
+				] as const) {
+					expect(quote.pricingVersion).toBe(
+						[MAGI_SUPPLIER_PRICE_VERSION, MAGI_RETAIL_PRICE_VERSION, audience].join("/"),
+					);
+					expect(readVideoRetailDisplay(quote.pricingDetails)).toEqual({
+						policyVersion: MAGI_RETAIL_PRICE_VERSION,
+						audience,
+						credits: quote.credits.toString(),
+						standardCredits: price.credits.toString(),
+						annualCredits: annual.credits.toString(),
+						savedCredits: (price.credits - quote.credits).toString(),
+						annualSavingsCredits: seconds.toString(),
+					});
+					expect(
+						readVideoRetailDisplay(quote.pricingDetails, VIDEO_RETAIL_PRICE_VERSION),
+					).toBeNull();
+				}
+			}
+		}
+	});
+	it("keeps MAGI-2 rates fixed without a Kie retail approval and recalculates cost references", () => {
+		const env = {
+			...environment,
+			VIDEO_RETAIL_PRICE_ACCEPTED_VERSION: undefined,
+			VIDEO_PRICE_ACCEPTED_VERSION: undefined,
+			SAND_PRICE_ACCEPTED_VERSION: MAGI_SUPPLIER_PRICE_VERSION,
+			SAND_PRICE_BASIS: "LOCAL_TEST_ONLY",
+			VIDEO_COST_PAYMENT_FIXED_MICROS: "2000",
+		};
+		const selection = {
+			productKey: MAGI_VIDEO_KEY,
+			mode: "text-to-video" as const,
+			sound: true,
+			resolution: "1080p",
+			duration: 30,
+		};
+		const annual = applyVideoSharedFunding(
+			resolveVideoModelPrice(selection, env, { audience: "annual" }),
+		);
+		expect(annual.credits).toBe(314n);
+		expect(annual.providerCostMicros).toBe(2_400_000n);
+		expect(annual.moderationCostMicros).toBe(11_100n);
+		const gross = 314n * 21_944n;
+		const fee = (gross * 654n + 9999n) / 10000n + 2000n;
+		const cost = 2_801_223n + fee;
+		expect(annual.pricingDetails).toMatchObject({
+			paidRevenueQualified: false,
+			funding: { mode: "shared-media-credits-v1" },
+			retail: {
+				version: MAGI_RETAIL_PRICE_VERSION,
+				display: { standardCredits: "340", annualCredits: "314" },
+			},
+			retailReference: {
+				minimumGrossRevenueMicros: gross.toString(),
+				paymentFeeMicros: fee.toString(),
+				completeCostMicros: cost.toString(),
+				profitMicros: (gross - cost).toString(),
+				markupBps: (((gross - cost) * 10_000n) / cost).toString(),
+			},
+		});
+		expect(annual.pricingDetails.costPolicy).not.toHaveProperty("markupBps");
+		expect(annual.pricingDetails.retail).not.toHaveProperty("standardMarkupBps");
+		expect(() =>
+			resolveVideoModelPrice(selection, { ...env, VIDEO_COST_PAYMENT_FEE_BPS: "10000" }),
+		).toThrow("VIDEO_PRICE_INVALID");
+		expect(() =>
+			resolveVideoModelPrice(selection, { ...env, VIDEO_RETAIL_PRICE_ACCEPTED_VERSION: "unknown" }),
+		).toThrow("VIDEO_RETAIL_PRICE_NOT_APPROVED");
+		for (const invalid of [
+			{ duration: 3 },
+			{ duration: 31 },
+			{ duration: 4.5 },
+			{ resolution: "720p" },
+			{ veoTier: "lite" as const },
+		]) {
+			expect(() => resolveVideoModelPrice({ ...selection, ...invalid }, env)).toThrow(
+				"VIDEO_MODEL_PRICE_UNAVAILABLE",
+			);
+		}
+	});
+	it.each([
+		["video-happywan", "480p", 50000n, 27, 8, 7],
+		["video-happywan", "720p", 100000n, 40, 14, 13],
+		["video-happywan", "1080p", 200000n, 65, 28, 25],
+		["video-happywan-prime", "480p", 68000n, 32, 10, 9],
+		["video-happywan-prime", "720p", 140000n, 50, 20, 18],
+		["video-happywan-prime", "1080p", 280000n, 84, 39, 35],
+	] as const)(
+		"prices %s at %s by the second across both modes and sound choices",
+		(productKey, resolution, micros, base, standard, annual) => {
+			const env = {
+				...environment,
+				VIDEO_RETAIL_PRICE_ACCEPTED_VERSION: undefined,
+				HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+			};
+			expect(needsVideoRetailEligibility(env)).toBe(true);
+			expect(needsVideoRetailEligibility(env, productKey)).toBe(true);
+			expect(needsVideoRetailEligibility(env, "video-seedance-2-mini")).toBe(false);
+			const selection = {
+				productKey,
+				resolution,
+				duration: 5,
+				mode: "text-to-video" as const,
+				sound: true,
+			};
+			expect(() => resolveVideoModelPrice(selection, environment)).toThrow(
+				"VIDEO_PRICE_NOT_APPROVED",
+			);
+			expect(() =>
+				resolveVideoModelPrice(selection, { ...env, VIDEO_COST_RUNTIME_MICROS: "100000000" }),
+			).toThrow("VIDEO_PROFIT_FLOOR_NOT_MET");
+			for (const mode of ["text-to-video", "image-to-video"] as const) {
+				const options = getVideoModelOptions(productKey, mode).filter(
+					(option) => option.resolution === resolution && option.aspectRatio === "16:9",
+				);
+				expect(options).toHaveLength(58);
+				for (const option of options) {
+					const request = { ...option, productKey, mode };
+					const estimate = resolveHappyWanRetailCredits(request);
+					const standardCredits = BigInt(base + (option.duration - 2) * standard);
+					const annualCredits = BigInt(base + (option.duration - 2) * annual);
+					expect(estimate).toMatchObject({ standardCredits, annualCredits });
+					for (const audience of ["standard", "annual"] as const) {
+						const price = resolveVideoModelPrice(request, env, { audience });
+						expect(price.providerCostMicros).toBe(micros * BigInt(option.duration));
+						expect(price.credits).toBe(audience === "annual" ? annualCredits : standardCredits);
+						expect(price.pricingVersion).toBe(
+							[HAPPYWAN_SUPPLIER_PRICE_VERSION, HAPPYWAN_RETAIL_PRICE_VERSION, audience].join("/"),
+						);
+						expect(readVideoRetailDisplay(price.pricingDetails)).toMatchObject({
+							standardCredits: standardCredits.toString(),
+							annualCredits: annualCredits.toString(),
+							audience,
+						});
+					}
+				}
+			}
+		},
+	);
+	it("covers the October Kie price catalogue without aspect-ratio duplicates", () => {
 		const actual = new Set(
-			VIDEO_MODEL_CATALOG.flatMap((model) =>
+			VIDEO_MODEL_CATALOG.filter(
+				(model) => model.productKey !== MAGI_VIDEO_KEY && !isHappyWanVideo(model.productKey),
+			).flatMap((model) =>
 				model.modes.flatMap((mode) =>
 					getVideoModelOptions(model.productKey, mode).map((option) =>
 						JSON.stringify([

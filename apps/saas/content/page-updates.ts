@@ -11,6 +11,8 @@ export const publicPageUpdates = [
 	{ path: "/gpt-image-2-6-flare", lastModified: "2026-11-14" },
 	{ path: "/gpt-image-2-6-sunburst", lastModified: "2026-11-14" },
 	{ path: "/minimax-h3-image", lastModified: "2026-11-14" },
+	{ path: "/magi-2", lastModified: "2026-12-13" },
+	{ path: "/happywan", lastModified: "2026-12-13" },
 	{ path: "/nano-banana-3", lastModified: "2026-12-11" },
 	{ path: "/seedream-5-5", lastModified: "2026-11-13" },
 	{ path: "/ai-svg-generator", lastModified: "2026-11-11" },

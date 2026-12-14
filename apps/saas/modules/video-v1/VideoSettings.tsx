@@ -19,8 +19,9 @@ import {
 	SlidersHorizontalIcon,
 	Volume2Icon,
 } from "lucide-react";
-import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 
 import {
 	changeVideoDraft,
@@ -58,6 +59,7 @@ export function VideoSettings({
 	preview?: boolean;
 }) {
 	const t = useTranslations("videoV1");
+	const locale = useLocale();
 	const model = getVideoModel(draft.productKey)!;
 	const variantControls = videoVariantControls(draft, { accessAllowed: !preview, models });
 	const modelLabel =
@@ -73,7 +75,13 @@ export function VideoSettings({
 		}
 	}, [active]);
 	const [family, setFamily] = useState(model.family);
-	const options = getVideoModelOptions(draft.productKey, draft.mode);
+	const options = useMemo(
+		() => getVideoModelOptions(draft.productKey, draft.mode),
+		[draft.productKey, draft.mode],
+	);
+	// A restored English draft stays readable when the visitor changes language.
+	// The picker itself only offers this family in English.
+	const visibleFamily = family === "HappyWan" && locale !== "en" ? "Kling" : family;
 	const availability = models.find((entry) => entry.productKey === draft.productKey);
 	const resolutionOptions = options.filter((option) => option.duration === draft.duration);
 	const ratioOptions = resolutionOptions.filter((option) => option.resolution === draft.resolution);
@@ -125,23 +133,25 @@ export function VideoSettings({
 				>
 					<fieldset className="video-model-families" aria-label={t("modelFamilies")}>
 						<p className="video-menu-label">{t("model")}</p>
-						{families.map((name) => (
-							<button
-								type="button"
-								key={name}
-								aria-pressed={family === name}
-								className="video-family"
-								onClick={() => setFamily(name)}
-							>
-								<VideoModelIcon family={name} size={22} />
-								{name}
-							</button>
-						))}
+						{families
+							.filter((name) => name !== "HappyWan" || locale === "en")
+							.map((name) => (
+								<button
+									type="button"
+									key={name}
+									aria-pressed={visibleFamily === name}
+									className="video-family"
+									onClick={() => setFamily(name)}
+								>
+									<VideoModelIcon family={name} size={22} />
+									{name}
+								</button>
+							))}
 					</fieldset>
-					<fieldset className="video-model-list" aria-label={family}>
+					<fieldset className="video-model-list" aria-label={visibleFamily}>
 						{VIDEO_MODEL_CATALOG.filter(
 							(entry) =>
-								entry.family === family &&
+								entry.family === visibleFamily &&
 								!isVideoModelRetired(entry.productKey) &&
 								(!getVideoVariantGroup(entry.productKey) ||
 									getVideoVariantGroup(entry.productKey)!.productKey === entry.productKey),
@@ -173,6 +183,7 @@ export function VideoSettings({
 								!blocked && available && keys.includes(candidate.productKey)
 									? videoSelectionPricing(candidate, { accessAllowed: !preview, models })
 									: null;
+							const happyWan = entry.family === "HappyWan" && locale === "en";
 							return (
 								<button
 									key={entry.productKey}
@@ -218,6 +229,10 @@ export function VideoSettings({
 															.join(" / ")}
 											</span>
 											<span className="video-model-capability">
+												{happyWan &&
+													(entry.productKey === "video-happywan-prime"
+														? "Faster generation · "
+														: "Lower cost · ")}
 												{t(
 													entry.audio === "provider-native"
 														? "nativeSound"
@@ -225,12 +240,18 @@ export function VideoSettings({
 															? "soundOff"
 															: "soundOptional",
 												)}
+												{happyWan && pricing && ` · ${pricing.credits} credits`}
 											</span>
 										</>
 									)}
 								</button>
 							);
 						})}
+						{visibleFamily === "HappyWan" && (
+							<Link className="video-happywan-examples" href="/happywan" prefetch={false}>
+								Watch HappyWan examples →
+							</Link>
+						)}
 						<p className="video-menu-hint">{t("modelAvailabilityHint")}</p>
 					</fieldset>
 				</PopoverContent>

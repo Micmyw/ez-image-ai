@@ -53,6 +53,8 @@ export const config = {
 			"manifest.webmanifest",
 			"models",
 			"nano-banana-3",
+			"magi-2",
+			"happywan",
 			"new-organization",
 			"og",
 			"onboarding",

@@ -3,9 +3,9 @@
 import { useSession } from "@auth/hooks/use-session";
 import { useGenerationMode, useGeneratorSignInDraft } from "@media/lib/generation-mode-context";
 import { videoJobUrl, validVideoJobId } from "@media/lib/generator-navigation";
-import { getVideoModel } from "@repo/config/video-models";
+import { getVideoModel, isHappyWanVideo, validHappyWanFrame } from "@repo/config/video-models";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 
 import { videoApi, type VideoQuote, type VideoRequest } from "./api";
 import {
@@ -37,7 +37,27 @@ import { VideoComposer } from "./VideoComposer";
 
 type VideoOperation = { epoch: number };
 
+type VideoTool = {
+	scope: "magi-2" | "happywan";
+	resolvingOwner: boolean;
+	locale: string;
+	initialDraft: VideoDraft;
+	accepts: (draft: VideoDraft) => boolean;
+};
+
 export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }) {
+	const composer = useVideoWorkspace(initialJobId);
+	return <VideoComposer {...composer} />;
+}
+
+/** Dedicated tools reuse submission, upload, receipt and owner fences with separate tab storage. */
+export function useVideoWorkspace(
+	initialJobId: string | null,
+	tool?: VideoTool,
+): ComponentProps<typeof VideoComposer> {
+	const defaultDraft = tool?.initialDraft ?? initialVideoDraft;
+	const prefix = tool ? `${tool.scope}:` : "";
+	const handoffKey = prefix + VIDEO_GUEST_HANDOFF_KEY;
 	const { user } = useSession();
 	const registered = Boolean(user && !user.isAnonymous);
 	const owner = registered ? user!.id : "guest";
@@ -46,7 +66,9 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 	const catalog = useVideoCatalog();
 	const maximumBytes = catalog.data?.maxInputBytes ?? 10 * 1024 * 1024;
 	const { upload, select, clear } = useVideoUpload(maximumBytes);
-	const [draft, setDraft] = useState<VideoDraft>(initialVideoDraft);
+	// Keep an untouched tool default out of account and guest draft storage.
+	const [editedDraft, setDraft] = useState<VideoDraft | null>(null);
+	const draft = editedDraft ?? defaultDraft;
 	const [quote, setQuote] = useState<VideoQuote | null>(null);
 	const [quoteExpired, setQuoteExpired] = useState(false);
 	const [confirmation, setConfirmation] = useState<VideoConfirmation | null>(null);
@@ -71,7 +93,9 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 	const revision = useRef(0);
 	const quotedRequest = useRef<{ request: VideoRequest; revision: number } | null>(null);
 	const restoredOwner = useRef<string | null>(null);
-	const storageKey = registered ? `video-v1:confirmation:${owner}` : null;
+	const storageKey = registered ? `${prefix}video-v1:confirmation:${owner}` : null;
+	const lastJobKey = `${prefix}video-v1:last-job:${owner}`;
+	const draftKey = prefix + videoDraftKey(owner);
 	function saveConfirmation(value: VideoConfirmation | null) {
 		setConfirmation(value);
 		if (!storageKey) return;
@@ -83,14 +107,14 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 		}
 	}
 	useEffect(() => {
-		if (restoredOwner.current === owner) return;
+		if (tool?.resolvingOwner || restoredOwner.current === owner) return;
 		ownerEpoch.current++;
 		operation.current = null;
 		if (restoredOwner.current !== null) {
 			revision.current++;
 			clear();
 			setReady(false);
-			setDraft(initialVideoDraft);
+			setDraft(null);
 			setQuote(null);
 			setConfirmation(null);
 			setBusy(null);
@@ -100,15 +124,19 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 		}
 		restoredOwner.current = owner;
 		try {
-			const saved = storageKey
+			const pending = storageKey
 				? parseVideoConfirmation(sessionStorage.getItem(storageKey), owner)
 				: null;
-			let restored = parseVideoDraft(sessionStorage.getItem(videoDraftKey(owner)), owner);
+			const saved =
+				pending && (!tool || tool.accepts(restoreVideoDraft(pending.input.request)))
+					? pending
+					: null;
+			let restored = parseVideoDraft(sessionStorage.getItem(draftKey), owner);
 			if (registered && new URLSearchParams(window.location.search).get("videoResume") === "1") {
-				const handoff = parseVideoDraft(sessionStorage.getItem(VIDEO_GUEST_HANDOFF_KEY), "guest");
+				const handoff = parseVideoDraft(sessionStorage.getItem(handoffKey), "guest");
 				if (handoff) restored = handoff;
-				sessionStorage.removeItem(VIDEO_GUEST_HANDOFF_KEY);
-				sessionStorage.removeItem(videoDraftKey("guest"));
+				sessionStorage.removeItem(handoffKey);
+				sessionStorage.removeItem(prefix + videoDraftKey("guest"));
 			}
 			if (saved) {
 				setDraft({
@@ -123,9 +151,9 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 				setQuote(saved.version === 1 ? saved.quote : null);
 				if (storageKey && saved.version === 2)
 					sessionStorage.setItem(storageKey, JSON.stringify(restoredConfirmation));
-			} else if (restored) setDraft(restored);
+			} else if (restored && (!tool || tool.accepts(restored))) setDraft(restored);
 			if (!initialJobId && registered) {
-				const latest = validVideoJobId(sessionStorage.getItem(`video-v1:last-job:${owner}`));
+				const latest = validVideoJobId(sessionStorage.getItem(lastJobKey));
 				if (latest) {
 					setJobId(latest);
 					window.history.replaceState(null, "", videoJobUrl(window.location.href, latest));
@@ -136,17 +164,28 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 		}
 		setDraftOwner(owner);
 		setReady(true);
-	}, [owner, registered, storageKey, initialJobId, clear]);
+	}, [
+		owner,
+		registered,
+		storageKey,
+		initialJobId,
+		clear,
+		prefix,
+		lastJobKey,
+		handoffKey,
+		draftKey,
+		tool,
+	]);
 	useEffect(() => {
 		// The restore effect schedules state updates. Do not persist the previous
 		// owner's render under a new owner's storage key before those updates commit.
-		if (!ready || draftOwner !== owner) return;
+		if (!ready || draftOwner !== owner || (tool && !editedDraft)) return;
 		try {
-			sessionStorage.setItem(videoDraftKey(owner), serializeVideoDraft(draft, owner));
+			sessionStorage.setItem(draftKey, serializeVideoDraft(draft, owner));
 		} catch {
 			setStorageUnavailable(true);
 		}
-	}, [draft, draftOwner, owner, ready]);
+	}, [draft, draftOwner, owner, ready, draftKey, tool, editedDraft]);
 	useEffect(() => {
 		if (previousRouteJob.current === initialJobId) return;
 		previousRouteJob.current = initialJobId;
@@ -166,14 +205,17 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 	useEffect(() => {
 		if (!upload.assetId) return;
 		revision.current++;
-		setDraft((current) => changeVideoDraft(current, { inputAssetId: upload.assetId }));
+		setDraft((current) => current && changeVideoDraft(current, { inputAssetId: upload.assetId }));
 		setQuote(null);
 		quotedRequest.current = null;
 	}, [upload.assetId]);
 	function change(patch: Partial<VideoDraft>) {
 		if (operation.current || confirmation || busy === "create") return;
 		revision.current++;
-		setDraft((current) => changeVideoDraft(current, patch, catalog.data));
+		setDraft((current) => {
+			const next = changeVideoDraft(current ?? defaultDraft, patch, catalog.data);
+			return !tool || tool.accepts(next) ? next : current;
+		});
 		setQuote(null);
 		quotedRequest.current = null;
 		setError(null);
@@ -196,15 +238,16 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 			// Admission definitively rejected this request. Only now may its editable
 			// settings follow current capabilities; a restored reference needs re-selection.
 			revision.current++;
-			setDraft((current) =>
-				changeVideoDraft(current, {
-					mode: current.mode,
+			setDraft((current) => {
+				const source = current ?? defaultDraft;
+				return changeVideoDraft(source, {
+					mode: source.mode,
 					inputAssetId:
-						upload.status === "sealed" && upload.assetId === current.inputAssetId
-							? current.inputAssetId
+						upload.status === "sealed" && upload.assetId === source.inputAssetId
+							? source.inputAssetId
 							: null,
-				}),
-			);
+				});
+			});
 		}
 		if (recovery.refreshCatalog)
 			void queryClient.invalidateQueries({ queryKey: ["video-v1", "catalog", owner], exact: true });
@@ -222,6 +265,7 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 		if (
 			operation.current ||
 			!enabled ||
+			invalidFrame ||
 			confirmation ||
 			uploading ||
 			!ready ||
@@ -303,7 +347,7 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 			const state = result.state;
 			// Save the receipt before displaying it; an immediate refresh may beat router.replace.
 			try {
-				if (user?.id) sessionStorage.setItem(`video-v1:last-job:${user.id}`, state.jobId);
+				if (user?.id) sessionStorage.setItem(lastJobKey, state.jobId);
 			} catch {
 				/* History is the durable recovery path. */
 			}
@@ -321,6 +365,16 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 	}
 	const uploading = upload.status === "uploading" || upload.status === "sealing";
 	const selectedModel = getVideoModel(draft.productKey)!;
+	// A frame sealed for another model may be outside HappyWan's dimensions.
+	// Only new requests are affected. Never block recovery of a saved confirmation.
+	const invalidFrame = Boolean(
+		!confirmation &&
+		isHappyWanVideo(draft.productKey) &&
+		upload.assetId &&
+		upload.assetId === draft.inputAssetId &&
+		upload.dimensions &&
+		!validHappyWanFrame(upload.dimensions.width, upload.dimensions.height),
+	);
 	const previewCredits =
 		registered && !catalog.isError ? videoSelectionCredits(draft, catalog.data) : null;
 	const enabled = registered && !catalog.isError && videoSelectionAvailable(draft, catalog.data);
@@ -362,12 +416,24 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 	}, [workspace?.mode, confirmation]);
 	useGeneratorSignInDraft((destination) => {
 		if (!registered) {
-			sessionStorage.setItem(VIDEO_GUEST_HANDOFF_KEY, serializeVideoDraft(draft, "guest"));
+			sessionStorage.setItem(handoffKey, serializeVideoDraft(draft, "guest"));
 			destination.searchParams.set("videoResume", "1");
 		}
 	});
 	async function signIn() {
 		try {
+			if (tool) {
+				const query = new URLSearchParams();
+				if (["de", "es", "fr"].includes(tool.locale)) query.set("lang", tool.locale);
+				if (jobId) query.set("videoJob", jobId);
+				if (!registered) {
+					sessionStorage.setItem(handoffKey, serializeVideoDraft(draft, "guest"));
+					query.set("videoResume", "1");
+				}
+				const target = `/${tool.scope}${query.size ? `?${query}` : ""}`;
+				window.location.assign(`/login?redirectTo=${encodeURIComponent(target)}`);
+				return;
+			}
 			const target = registered
 				? `/create?mode=video${jobId ? `&videoJob=${encodeURIComponent(jobId)}` : ""}`
 				: "/create?mode=video&videoResume=1";
@@ -377,62 +443,58 @@ export function VideoWorkspace({ initialJobId }: { initialJobId: string | null }
 			setStorageUnavailable(true);
 		}
 	}
-	return (
-		<VideoComposer
-			draft={draft}
-			upload={upload}
-			models={catalog.data?.models ?? []}
-			registered={registered}
-			locked={!ready || draftOwner !== owner || Boolean(busy) || Boolean(confirmation)}
-			uploading={uploading}
-			ready={ready}
-			enabled={enabled}
-			busy={busy}
-			quote={quote}
-			pendingPrice={
-				confirmation?.version === 2
-					? {
-							credits: confirmation.input.expectedCredits,
-							pricing: confirmation.input.expectedPricing ?? undefined,
-						}
-					: undefined
+	return {
+		draft,
+		upload,
+		invalidFrame,
+		registered,
+		uploading,
+		ready,
+		enabled,
+		busy,
+		quote,
+		previewCredits,
+		previewPricing,
+		quoteExpired,
+		error,
+		maximumBytes,
+		storageUnavailable,
+		models: catalog.data?.models ?? [],
+		locked: !ready || draftOwner !== owner || Boolean(busy) || Boolean(confirmation),
+		pendingPrice:
+			confirmation?.version === 2
+				? {
+						credits: confirmation.input.expectedCredits,
+						pricing: confirmation.input.expectedPricing ?? undefined,
+					}
+				: undefined,
+		confirmation: Boolean(confirmation),
+		jobId: registered ? jobId : null,
+		catalogPending: registered && catalog.isPending,
+		catalogError: registered && catalog.isError,
+		catalogUnavailable:
+			registered && !catalog.isPending && !catalog.isError && !catalog.data?.available,
+		selectionUnavailable:
+			registered && !catalog.isPending && catalog.data?.accessAllowed === true && !enabled,
+		onChange: change,
+		onGenerate: generate,
+		onConfirm: confirm,
+		onSignIn: signIn,
+		onRetryCatalog: () => {
+			void catalog.refetch();
+		},
+		onSelectFile: (file) => {
+			if (confirmation || busy || !selectedModel.modes.includes("image-to-video")) return;
+			if (!registered) {
+				void signIn();
+				return;
 			}
-			previewCredits={previewCredits}
-			previewPricing={previewPricing}
-			quoteExpired={quoteExpired}
-			confirmation={Boolean(confirmation)}
-			error={error}
-			jobId={registered ? jobId : null}
-			maximumBytes={maximumBytes}
-			storageUnavailable={storageUnavailable}
-			catalogPending={registered && catalog.isPending}
-			catalogError={registered && catalog.isError}
-			catalogUnavailable={
-				registered && !catalog.isPending && !catalog.isError && !catalog.data?.available
-			}
-			selectionUnavailable={
-				registered && !catalog.isPending && catalog.data?.accessAllowed === true && !enabled
-			}
-			onChange={change}
-			onGenerate={generate}
-			onConfirm={confirm}
-			onSignIn={signIn}
-			onRetryCatalog={() => {
-				void catalog.refetch();
-			}}
-			onSelectFile={(file) => {
-				if (confirmation || busy || !selectedModel.modes.includes("image-to-video")) return;
-				if (!registered) {
-					void signIn();
-					return;
-				}
-				change({ mode: "image-to-video", inputAssetId: null });
-				void select(file);
-			}}
-			onRemoveFile={() => {
-				clear();
-				change({ inputAssetId: null });
-			}}
-		/>
-	);
+			change({ mode: "image-to-video", inputAssetId: null });
+			void select(file);
+		},
+		onRemoveFile: () => {
+			clear();
+			change({ inputAssetId: null });
+		},
+	};
 }

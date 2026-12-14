@@ -1,5 +1,6 @@
 import {
 	getVideoModel,
+	MAGI_VIDEO_KEY,
 	videoModelReceiptInputSchema,
 	videoVeoTierSchema,
 	VIDEO_VEO_TIER_CONTRACT_VERSION,
@@ -43,6 +44,10 @@ export function resolveKieVideoModelId(productKey: string, mode: VideoMode): str
 	if (entry?.status !== "implemented" || !entry.modes.includes(mode))
 		throw new Error("VIDEO_MODEL_CONTRACT_UNAVAILABLE");
 	switch (productKey) {
+		case "video-happywan":
+			return "happywan/video";
+		case "video-happywan-prime":
+			return "happywan/video-prime";
 		case "video-kling-2-6-v1":
 			return `kling-2.6/${mode}`;
 		case "video-kling-3":
@@ -92,6 +97,19 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 	let parameters: Record<string, unknown> = { prompt: input.prompt };
 	const image = input.mode === "image-to-video";
 	switch (input.productKey) {
+		case "video-happywan":
+		case "video-happywan-prime":
+			parameters = {
+				...parameters,
+				duration: input.duration,
+				resolution: input.resolution.toUpperCase(),
+				aspect_ratio: input.aspectRatio,
+				audio: input.sound,
+				output_format: "mp4",
+				nsfw_checker: true,
+				...(image ? { first_frame_url: imageUrl } : {}),
+			};
+			break;
 		case "video-kling-2-6-v1":
 			parameters = {
 				...parameters,
@@ -232,7 +250,10 @@ export class KieVideoModelsAdapter {
 		productKey?: string,
 		context?: KieVideoResultContext,
 	): Promise<KieVideoV1Result> {
-		if (productKey && getVideoModel(productKey)?.status !== "implemented")
+		if (
+			productKey &&
+			(productKey === MAGI_VIDEO_KEY || getVideoModel(productKey)?.status !== "implemented")
+		)
 			throw new Error("VIDEO_MODEL_CONTRACT_UNAVAILABLE");
 		if (context?.veoTier !== undefined) {
 			// A frozen known contract remains readable when the live catalog changes.

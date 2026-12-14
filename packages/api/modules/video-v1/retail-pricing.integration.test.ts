@@ -11,8 +11,17 @@ import {
 	RAINDANCE_TEMPLATE_VERSION,
 	HOTEL_LOBBY_SAFETY_POLICY_VERSION,
 } from "@repo/config/video-effects.server";
-import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
 import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	HAPPYWAN_VIDEO_KEYS,
+	MAGI_MODEL_CONTRACT_VERSION,
+	MAGI_VIDEO_KEY,
+	VIDEO_MODEL_CATALOG_VERSION,
+} from "@repo/config/video-models";
+import {
+	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	MAGI_RETAIL_PRICE_VERSION,
+	MAGI_SUPPLIER_PRICE_VERSION,
 	VIDEO_RETAIL_PRICE_VERSION,
 	VIDEO_SUPPLIER_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
@@ -192,6 +201,15 @@ afterAll(async () => {
 	await client?.$disconnect();
 });
 const scoped = <T>(action: () => Promise<T>) => runWithDatabaseClient(client, action);
+function magiRequest() {
+	vi.stubEnv("SAND_PRICE_ACCEPTED_VERSION", MAGI_SUPPLIER_PRICE_VERSION);
+	vi.stubEnv("SAND_PRICE_BASIS", "TEST_ONLY");
+	vi.stubEnv("SAND_API_KEY", "fixture-only");
+	vi.stubEnv("SAND_MODEL_CONTRACT_VERSION", MAGI_MODEL_CONTRACT_VERSION);
+	vi.stubEnv("SAND_OUTPUT_ALLOWED_HOSTS", "output.example.test");
+	vi.stubEnv("VIDEO_RETAIL_PRICE_ACCEPTED_VERSION", undefined);
+	return { ...request, productKey: MAGI_VIDEO_KEY, duration: 30, resolution: "1080p", sound: true };
+}
 const quote = () => scoped(() => call(videoV1Router.quote, request, ctx));
 async function create(quoteId: string, idempotencyKey = crypto.randomUUID()) {
 	return scoped(() => call(videoV1Router.jobs.create, { request, quoteId, idempotencyKey }, ctx));
@@ -263,6 +281,192 @@ async function addPaidPackBalance() {
 }
 
 describe("ordinary and annual video pricing through protected RPC and PostgreSQL", () => {
+	it.each(HAPPYWAN_VIDEO_KEYS)(
+		"quotes and reserves %s once, retaining its receipt after closing the tariff",
+		async (productKey) => {
+			vi.stubEnv("HAPPYWAN_PRICE_ACCEPTED_VERSION", HAPPYWAN_SUPPLIER_PRICE_VERSION);
+			vi.stubEnv("VIDEO_RETAIL_PRICE_ACCEPTED_VERSION", undefined);
+			const selection = { ...request, productKey, sound: true };
+			const catalog = await scoped(() => call(videoV1Router.catalog, undefined, ctx));
+			const item = catalog.models
+				.find((model) => model.productKey === productKey)!
+				.options.find(
+					(option) =>
+						option.mode === selection.mode &&
+						option.resolution === selection.resolution &&
+						option.duration === selection.duration &&
+						option.sound,
+				)!;
+			expect(item.available).toBe(true);
+			expect(item.credits).toBe(productKey === "video-happywan" ? "79" : "104");
+			const input = {
+				idempotencyKey: crypto.randomUUID(),
+				request: selection,
+				expectedCredits: "1",
+				expectedPricing: null,
+			};
+			const submit = () => scoped(() => call(videoV1Router.jobs.submit, input, ctx));
+			const result = await submit();
+			if (result.kind !== "quote_only") throw new Error("Expected an updated quote");
+			expect(result.quote).toMatchObject({ credits: item.credits, pricing: item.pricing });
+			expect(await submit()).toEqual(result);
+			expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+			const confirmation = {
+				request: selection,
+				quoteId: result.quote.quoteId,
+				idempotencyKey: crypto.randomUUID(),
+			};
+			const confirm = () => scoped(() => call(videoV1Router.jobs.create, confirmation, ctx));
+			const job = await confirm();
+			const saved = await client.generationJob.findUniqueOrThrow({ where: { id: job.jobId } });
+			expect(saved).toMatchObject({
+				productKey,
+				creditsReserved: BigInt(item.credits!),
+				inputSnapshot: {
+					productKey,
+					modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+					resolution: "720p",
+					duration: 5,
+					sound: true,
+				},
+				pricingSnapshot: {
+					providerCostMicros: productKey === "video-happywan" ? "500000" : "700000",
+					pricingDetails: {
+						funding: { mode: "shared-media-credits-v1" },
+						paidRevenueQualified: false,
+					},
+				},
+			});
+			vi.stubEnv("HAPPYWAN_PRICE_ACCEPTED_VERSION", undefined);
+			expect(await confirm()).toMatchObject({ jobId: job.jobId, credits: item.credits });
+			expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(
+				1,
+			);
+		},
+	);
+	it("requotes an old MAGI-2 annual price without a hold, then reserves 314 once on confirmation", async () => {
+		const selection = magiRequest();
+		const catalog = await scoped(() => call(videoV1Router.catalog, undefined, ctx));
+		const option = catalog.models
+			.find((model) => model.productKey === MAGI_VIDEO_KEY)!
+			.options.find((item) => item.mode === selection.mode && item.duration === 30 && item.sound)!;
+		expect(option).toMatchObject({
+			available: true,
+			credits: "314",
+			pricing: {
+				policyVersion: MAGI_RETAIL_PRICE_VERSION,
+				audience: "annual",
+				standardCredits: "340",
+				annualCredits: "314",
+				savedCredits: "26",
+			},
+		});
+		const stale = {
+			idempotencyKey: crypto.randomUUID(),
+			request: selection,
+			expectedCredits: "704",
+			expectedPricing: {
+				policyVersion: VIDEO_RETAIL_PRICE_VERSION,
+				audience: "annual" as const,
+				standardCredits: "1261",
+				annualCredits: "704",
+				credits: "704",
+				savedCredits: "557",
+				annualSavingsCredits: "557",
+			},
+		};
+		const submitStale = () => scoped(() => call(videoV1Router.jobs.submit, stale, ctx));
+		const result = await submitStale();
+		if (result.kind !== "quote_only") throw new Error("Expected a changed price");
+		expect(result.quote.pricing).toEqual(option.pricing);
+		expect(result.quote.credits).toBe("314");
+		expect(await submitStale()).toEqual(result);
+		expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+		expect(await client.generationJob.count({ where: { ownerId } })).toBe(0);
+		const confirmation = {
+			request: selection,
+			quoteId: result.quote.quoteId,
+			idempotencyKey: crypto.randomUUID(),
+		};
+		const confirm = () => scoped(() => call(videoV1Router.jobs.create, confirmation, ctx));
+		const job = await confirm();
+		expect(job).toMatchObject({ credits: "314", pricing: option.pricing, creditState: "RESERVED" });
+		const saved = await client.generationJob.findUniqueOrThrow({ where: { id: job.jobId } });
+		expect(saved.creditsReserved).toBe(314n);
+		expect(saved.pricingSnapshot).toMatchObject({
+			pricingDetails: {
+				funding: { mode: "shared-media-credits-v1" },
+				paidRevenueQualified: false,
+				retail: {
+					version: MAGI_RETAIL_PRICE_VERSION,
+					eligibility: { ownerId, subscriptionId, audience: "annual" },
+					display: option.pricing,
+				},
+			},
+		});
+		await client.subscription.update({
+			where: { id: subscriptionId },
+			data: { status: "EXPIRED" },
+		});
+		vi.stubEnv("SAND_PRICE_ACCEPTED_VERSION", undefined);
+		expect(await confirm()).toMatchObject({
+			jobId: job.jobId,
+			credits: "314",
+			pricing: option.pricing,
+		});
+		expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(1);
+	});
+	it("rejects expired MAGI-2 annual eligibility and accepts a fresh 340-credit standard submission only once", async () => {
+		const selection = magiRequest();
+		const getQuote = () => scoped(() => call(videoV1Router.quote, selection, ctx));
+		const annual = await getQuote();
+		expect(annual.credits).toBe("314");
+		await client.subscription.update({
+			where: { id: subscriptionId },
+			data: { status: "EXPIRED" },
+		});
+		await expect(
+			scoped(() =>
+				call(
+					videoV1Router.jobs.create,
+					{
+						quoteId: annual.quoteId,
+						request: selection,
+						idempotencyKey: crypto.randomUUID(),
+					},
+					ctx,
+				),
+			),
+		).rejects.toThrow("PRICE_CHANGED");
+		expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+		const standard = await getQuote();
+		expect(standard).toMatchObject({
+			credits: "340",
+			pricing: { audience: "standard", savedCredits: "0" },
+		});
+		const input = {
+			request: selection,
+			idempotencyKey: crypto.randomUUID(),
+			expectedCredits: standard.credits,
+			expectedPricing: standard.pricing!,
+		};
+		const submit = () => scoped(() => call(videoV1Router.jobs.submit, input, ctx));
+		const result = await submit();
+		if (result.kind !== "created") throw new Error("Expected a reserved job");
+		expect(result.state).toMatchObject({
+			credits: "340",
+			pricing: standard.pricing,
+			creditState: "RESERVED",
+		});
+		expect(await submit()).toMatchObject({ kind: "created", state: { jobId: result.state.jobId } });
+		expect(
+			await client.creditAccount.findUniqueOrThrow({ where: { id: accountId } }),
+		).toMatchObject({
+			spendableCredits: 660n,
+			reservedCredits: 340n,
+		});
+		expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(1);
+	});
 	it("quotes and creates ordinary video from the same valid gift balance used by images", async () => {
 		await client.subscription.update({
 			where: { id: subscriptionId },

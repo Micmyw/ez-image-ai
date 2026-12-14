@@ -9,7 +9,7 @@ import {
 import { createVideoAudioSafetyPolicy } from "@repo/config/video-output";
 import { readVideoOutputReport } from "@repo/config/video-output-report";
 import {
-	isVideoRetailPricingApproved,
+	needsVideoRetailEligibility,
 	readVideoRetailDisplay,
 	resolveVideoModelPrice,
 	type VideoRetailPricingContext,
@@ -92,6 +92,7 @@ export function requireVideoModelReadiness(
 		throw new Error("VIDEO_MODEL_OPTION_UNAVAILABLE");
 	const readiness = videoV1Readiness(environment, bindings, {
 		multiModel: true,
+		productKey: selection.productKey,
 		sound: selection.sound,
 	});
 	if (!readiness.ready) throw new Error(readiness.reasons[0] ?? "VIDEO_NOT_READY");
@@ -145,7 +146,10 @@ export async function createVideoJob(
 		return getVideoPublicState(context, replay.id);
 	}
 	const environment = options.environment ?? process.env;
-	const eligibility = isVideoRetailPricingApproved(environment)
+	const eligibility = needsVideoRetailEligibility(
+		environment,
+		videoRequestSelection(input.request).productKey,
+	)
 		? await resolveVideoRetailEligibility(context.userId, db)
 		: undefined;
 	const { config, price, visualSafetyProfile, textSafetyProfile, audioSafetyPolicy } =
@@ -204,7 +208,7 @@ export async function submitVideoJob(
 	try {
 		const environment = options.environment ?? process.env;
 		const [eligibility, limits] = await Promise.all([
-			isVideoRetailPricingApproved(environment)
+			needsVideoRetailEligibility(environment, videoRequestSelection(input.request).productKey)
 				? resolveVideoRetailEligibility(context.userId, db)
 				: undefined,
 			options.loadLimits(),

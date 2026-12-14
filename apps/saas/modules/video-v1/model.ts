@@ -83,6 +83,8 @@ function normalizeVideoDraft(current: VideoDraft, patch: Partial<VideoDraft>): V
 	if (next.productKey !== "video-veo-3-1") delete next.veoTier;
 	else if (next.veoTier === undefined)
 		next.veoTier = current.productKey === next.productKey ? "fast" : "lite";
+	// Editing a prompt or retaining a compatible setting needs no Cartesian expansion.
+	if (validateVideoModelSelection(next)) return next;
 	let options = getVideoModelOptions(next.productKey, next.mode);
 	if (
 		next.productKey !== current.productKey &&

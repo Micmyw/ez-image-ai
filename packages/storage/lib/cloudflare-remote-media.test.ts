@@ -16,6 +16,7 @@ vi.mock("node:https", () => ({
 }));
 
 import { runWithCloudflareRemoteMedia } from "./cloudflare-remote-media";
+import { currentRemoteMediaTransport } from "./remote-media-runtime";
 import { copyRemoteStreamToMultipart, requestRemoteMediaStream } from "./stream-copy";
 
 const image = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
@@ -39,6 +40,26 @@ afterEach(() => {
 });
 
 describe("Cloudflare public Internet media transport", () => {
+	it("limits showcase access to a read-only bucket on the owning request", async () => {
+		const binding = { get: vi.fn(), head: vi.fn(), put: vi.fn() };
+		await runWithCloudflareRemoteMedia(async () => {
+			await Promise.resolve();
+			const reader = currentRemoteMediaTransport()?.privateBucket;
+			expect(reader).toBeDefined();
+			expect(reader).not.toHaveProperty("put");
+			await reader?.head("showcases/clip.mp4");
+			await reader?.get("showcases/clip.mp4", { range: { offset: 0, length: 4 } });
+			expect(binding.head).toHaveBeenCalledWith("showcases/clip.mp4");
+			expect(binding.get).toHaveBeenCalledWith("showcases/clip.mp4", {
+				range: { offset: 0, length: 4 },
+			});
+			expect(binding.put).not.toHaveBeenCalled();
+			runWithCloudflareRemoteMedia(() => {
+				expect(currentRemoteMediaTransport()?.privateBucket).toBeUndefined();
+			});
+		}, binding);
+		expect(currentRemoteMediaTransport()).toBeUndefined();
+	});
 	it("refuses to use the public-Internet adapter in a Node runtime", () => {
 		vi.stubGlobal("navigator", { userAgent: "Node.js/24" });
 		const operation = vi.fn();

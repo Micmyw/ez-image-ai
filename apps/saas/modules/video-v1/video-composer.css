@@ -457,6 +457,27 @@
 .video-model-list .video-menu-hint {
 	padding-inline: 12px;
 }
+.video-model-list[aria-label="HappyWan"] .video-model-name {
+	justify-content: flex-start;
+	flex-wrap: wrap;
+	gap: 6px 9px;
+}
+.video-model-list[aria-label="HappyWan"] .video-model-name > svg:first-child {
+	color: #ffbf80;
+}
+.video-model-list[aria-label="HappyWan"] .video-model-name > svg:last-child:not(:first-child) {
+	margin-left: auto;
+}
+.video-happywan-examples {
+	display: inline-flex;
+	color: #d6beff;
+	font-weight: 540;
+	font-size: 12px;
+	padding: 10px 12px;
+}
+.video-happywan-examples:hover {
+	text-decoration: underline;
+}
 .video-settings-menu {
 	width: min(440px, calc(100vw - 24px));
 	max-height: min(75dvh, var(--available-height));

@@ -1,10 +1,12 @@
 import {
 	VIDEO_MODEL_CATALOG,
+	MAGI_VIDEO_KEY,
 	getVideoModelOptions,
 	type VideoMode,
 } from "@repo/config/video-models";
 import { describe, expect, it, vi } from "vitest";
 
+import happyWanFixture from "../catalog/fixtures/kie-happywan-2026-12-13.json";
 import officialFixture from "../catalog/fixtures/kie-video-model-contracts-2026-10-08.json";
 import currentOutputParameters from "../catalog/fixtures/kie-video-output-parameters-2026-10-09.json";
 import {
@@ -13,6 +15,8 @@ import {
 	type KieVideoModelInput,
 } from "./kie-video-models";
 
+const kieModels = VIDEO_MODEL_CATALOG.filter((model) => model.productKey !== MAGI_VIDEO_KEY);
+const outputContracts = [...currentOutputParameters.contracts, ...happyWanFixture.contracts];
 const callbackUrl = "https://example.test/api/webhooks/video/kie/token";
 const imageUrl = "https://media.example.test/immutable-input.png";
 function inputFor(productKey: string, mode: VideoMode = "text-to-video"): KieVideoModelInput {
@@ -32,6 +36,35 @@ function requestParameters(
 	return "input" in request ? request.input : request;
 }
 describe("Kie multi-model video boundary", () => {
+	it.each([
+		["video-happywan", "happywan/video"],
+		["video-happywan-prime", "happywan/video-prime"],
+	] as const)("sends exactly the supported text and first-frame inputs for %s", (key, model) => {
+		for (const mode of ["text-to-video", "image-to-video"] as const) {
+			const firstFrame = mode === "image-to-video";
+			const input = {
+				...inputFor(key, mode),
+				aspectRatio: firstFrame ? "adaptive" : "21:9",
+				resolution: firstFrame ? "1080p" : "480p",
+				duration: firstFrame ? 30 : 2,
+				sound: firstFrame,
+			};
+			expect(buildKieVideoModelRequest(input)).toStrictEqual({
+				model,
+				callBackUrl: callbackUrl,
+				input: {
+					prompt: "A quiet landscape",
+					aspect_ratio: firstFrame ? "adaptive" : "21:9",
+					resolution: firstFrame ? "1080P" : "480P",
+					duration: firstFrame ? 30 : 2,
+					audio: firstFrame,
+					output_format: "mp4",
+					nsfw_checker: true,
+					...(firstFrame ? { first_frame_url: imageUrl } : {}),
+				},
+			});
+		}
+	});
 	it.each([5, 10] as const)(
 		"serializes Mini's silent %ss first-frame contract without old or reference fields",
 		(duration) => {
@@ -65,9 +98,9 @@ describe("Kie multi-model video boundary", () => {
 		},
 	);
 	it.each(
-		VIDEO_MODEL_CATALOG.filter((model) => model.status === "implemented").flatMap((model) =>
-			model.modes.map((mode) => ({ productKey: model.productKey, mode })),
-		),
+		kieModels
+			.filter((model) => model.status === "implemented")
+			.flatMap((model) => model.modes.map((mode) => ({ productKey: model.productKey, mode }))),
 	)(
 		"serializes the documented duration, resolution and audio fields for $productKey / $mode",
 		async ({ productKey, mode }) => {
@@ -83,7 +116,7 @@ describe("Kie multi-model video boundary", () => {
 			expect(fetch).toHaveBeenCalledTimes(1);
 			const body = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
 			const parameters = body.input ?? body;
-			const contract = currentOutputParameters.contracts.find((entry) =>
+			const contract = outputContracts.find((entry) =>
 				entry.request.properties.model.enum?.includes(body.model as never),
 			)!;
 			const schema = contract.request.properties as Record<string, any>;
@@ -97,7 +130,13 @@ describe("Kie multi-model video boundary", () => {
 					);
 				if (fields[field].enum) expect(fields[field].enum).toContain(value);
 			}
-			const audioField = fields.generate_audio ? "generate_audio" : fields.sound ? "sound" : null;
+			const audioField = fields.audio
+				? "audio"
+				: fields.generate_audio
+					? "generate_audio"
+					: fields.sound
+						? "sound"
+						: null;
 			if (audioField) {
 				expect(Object.prototype.hasOwnProperty.call(parameters, audioField)).toBe(true);
 				expect(parameters[audioField]).toBe(input.sound);
@@ -143,18 +182,23 @@ describe("Kie multi-model video boundary", () => {
 	});
 	it("matches each model and input mode to independent official fixed-second evidence including prose-only bounds", () => {
 		expect(officialFixture).toHaveProperty("durationEvidence");
-		const evidence = Reflect.get(officialFixture, "durationEvidence") as Array<{
+		const evidence = [
+			...officialFixture.durationEvidence,
+			...happyWanFixture.durationEvidence,
+		] as Array<{
 			source: string;
 			providerModel: string;
 			modes: VideoMode[];
 			fixedSeconds: number[];
 			integerStep: number | null;
 		}>;
-		expect(evidence).toHaveLength(16);
+		expect(evidence).toHaveLength(18);
 		expect(new Set(evidence.map((entry) => entry.source))).toEqual(
-			new Set(officialFixture.contracts.map((entry) => entry.source)),
+			new Set(
+				[...officialFixture.contracts, ...happyWanFixture.contracts].map((entry) => entry.source),
+			),
 		);
-		for (const model of VIDEO_MODEL_CATALOG.filter((entry) => entry.status === "implemented")) {
+		for (const model of kieModels.filter((entry) => entry.status === "implemented")) {
 			for (const mode of model.modes) {
 				const input = inputFor(model.productKey, mode);
 				const providerModel = buildKieVideoModelRequest(input).model;
@@ -208,14 +252,14 @@ describe("Kie multi-model video boundary", () => {
 			).toBe(1000);
 	});
 	it("validates every advertised tuple against current official parameter enums and bounds, including legacy Veo Fast", () => {
-		for (const model of VIDEO_MODEL_CATALOG.filter((entry) => entry.status === "implemented")) {
+		for (const model of kieModels.filter((entry) => entry.status === "implemented")) {
 			for (const mode of model.modes) {
 				for (const option of getVideoModelOptions(model.productKey, mode)) {
 					const request = buildKieVideoModelRequest({
 						...inputFor(model.productKey, mode),
 						...option,
 					});
-					const contract = currentOutputParameters.contracts.find((entry) =>
+					const contract = outputContracts.find((entry) =>
 						entry.request.properties.model.enum?.includes(request.model as never),
 					)!;
 					expect(contract, request.model).toBeDefined();
@@ -244,7 +288,10 @@ describe("Kie multi-model video boundary", () => {
 		expect(requestParameters(frozen).aspect_ratio).toBe("9:16");
 	});
 	it("matches saved official request properties and enums for every implemented mode", () => {
-		const contracts = officialFixture.contracts as unknown as Array<{
+		const contracts = [
+			...officialFixture.contracts,
+			...happyWanFixture.contracts,
+		] as unknown as Array<{
 			request: {
 				properties: {
 					model: { enum?: string[]; default?: string };
@@ -255,7 +302,7 @@ describe("Kie multi-model video boundary", () => {
 				};
 			};
 		}>;
-		for (const model of VIDEO_MODEL_CATALOG.filter(
+		for (const model of kieModels.filter(
 			(entry) => entry.status === "implemented" && entry.productKey !== "video-veo-3-1-fast",
 		)) {
 			for (const mode of model.modes) {
@@ -297,6 +344,8 @@ describe("Kie multi-model video boundary", () => {
 		["video-kling-3", "kling-3.0/video", "5"],
 		["video-kling-3-turbo", "kling/v3-turbo-text-to-video", "5"],
 		["video-minimax-h3", "minimax-h3/text-to-video", 5],
+		["video-happywan", "happywan/video", 5],
+		["video-happywan-prime", "happywan/video-prime", 5],
 		["video-seedance-1-5-pro", "bytedance/seedance-1.5-pro", 5],
 		["video-seedance-2", "bytedance/seedance-2", 5],
 		["video-seedance-2-5", "bytedance/seedance-2-5", 5],
@@ -314,9 +363,7 @@ describe("Kie multi-model video boundary", () => {
 		expect(parameters).not.toHaveProperty("productKey");
 	});
 	it("builds only the approved single first-frame binding for every supported image mode", () => {
-		for (const model of VIDEO_MODEL_CATALOG.filter((entry) =>
-			entry.modes.includes("image-to-video"),
-		)) {
+		for (const model of kieModels.filter((entry) => entry.modes.includes("image-to-video"))) {
 			const request = buildKieVideoModelRequest(inputFor(model.productKey, "image-to-video"));
 			const parameters = requestParameters(request);
 			const serialized = JSON.stringify(parameters);
@@ -348,7 +395,7 @@ describe("Kie multi-model video boundary", () => {
 		}
 	});
 	it("disables prompt transformation and leaves all reference/edit/fallback features out", () => {
-		for (const model of VIDEO_MODEL_CATALOG.filter((entry) => entry.status === "implemented")) {
+		for (const model of kieModels.filter((entry) => entry.status === "implemented")) {
 			const request = buildKieVideoModelRequest(inputFor(model.productKey, model.modes[0]));
 			const parameters = requestParameters(request);
 			expect(parameters).not.toHaveProperty("enable_fallback");

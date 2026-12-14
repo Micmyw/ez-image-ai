@@ -2,6 +2,19 @@ import { z } from "zod";
 
 /** Public capabilities only. Provider routes, costs and account readiness are server-owned. */
 export const VIDEO_MODEL_CATALOG_VERSION = "video-models-2026-10-08.1";
+export const MAGI_VIDEO_KEY = "video-magi-2";
+export const MAGI_MODEL_CONTRACT_VERSION = "magi-2-v2-2026-12-12.1";
+export const HAPPYWAN_VIDEO_KEYS = ["video-happywan", "video-happywan-prime"] as const;
+export type HappyWanVideoKey = (typeof HAPPYWAN_VIDEO_KEYS)[number];
+export const HAPPYWAN_MODEL_CONTRACT_VERSION = "happywan-video-2026-12-13.1";
+export function isHappyWanVideo(key: unknown): key is HappyWanVideoKey {
+	return HAPPYWAN_VIDEO_KEYS.some((value) => value === key);
+}
+export function validHappyWanFrame(width: number, height: number) {
+	const short = Math.min(width, height);
+	const long = Math.max(width, height);
+	return short >= 240 && long <= 8000 && long <= 8 * short;
+}
 /** Frozen consumer contract: independent of future active catalog revisions. */
 export const VIDEO_VEO_TIER_CONTRACT_VERSION = "video-models-2026-10-08.1";
 export const videoVeoTierSchema = z.enum(["lite", "fast", "quality"]);
@@ -83,7 +96,7 @@ export type VideoModelCapabilityGroup = {
 export type VideoModelDefinition = {
 	productKey: string;
 	label: string;
-	family: "MiniMax" | "Seedance" | "Gemini" | "Kling" | "Veo";
+	family: "HappyWan" | "MAGI" | "MiniMax" | "Seedance" | "Gemini" | "Kling" | "Veo";
 	status: "implemented" | "blocked";
 	blockedReason?: string;
 	modes: readonly VideoMode[];
@@ -142,7 +155,7 @@ function model(
 					duration: productKey === "video-veo-3-1" ? 8 : durations.includes(5) ? 5 : durations[0]!,
 					resolution: resolutions[0]!,
 					aspectRatio: group.aspectRatios[0]!,
-					sound: sounds[0]!,
+					sound: productKey === MAGI_VIDEO_KEY || isHappyWanVideo(productKey) || sounds[0]!,
 					...(productKey === "video-veo-3-1" ? { veoTier: "lite" as const } : {}),
 				},
 			]),
@@ -200,6 +213,31 @@ export const VIDEO_MODEL_CATALOG: readonly VideoModelDefinition[] = [
 		"MiniMax H3 Max",
 		"MiniMax",
 		"OFFICIAL_MODEL_CONTRACT_UNAVAILABLE",
+	),
+	model(
+		MAGI_VIDEO_KEY,
+		"MAGI-2",
+		"MAGI",
+		range(4, 30),
+		["1080p"],
+		extendedRatios,
+		extendedRatios,
+		"toggle",
+		15000,
+	),
+	// The provider supports 45 seconds. Full-output review currently accepts up to 30.
+	...HAPPYWAN_VIDEO_KEYS.map((key) =>
+		model(
+			key,
+			key === "video-happywan" ? "HappyWan" : "HappyWan Prime",
+			"HappyWan",
+			range(2, 30),
+			["720p", "480p", "1080p"],
+			[...extendedRatios, "adaptive"],
+			["adaptive", ...extendedRatios],
+			"toggle",
+			20000,
+		),
 	),
 	model(
 		"video-seedance-2-5",

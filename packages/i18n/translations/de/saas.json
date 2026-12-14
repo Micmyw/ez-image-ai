@@ -2948,6 +2948,8 @@
 			"modelUnavailable": "Das angeforderte Modell ist nicht verfügbar. Wähle ein verfügbares Modell aus.",
 			"title": "KI-Bildgenerator und Editor",
 			"videos": "KI-Video",
+			"magi2": "MAGI-2",
+			"magi2Description": "KI-Videos aus Text oder Foto mit Ton erstellen.",
 			"videoGenerator": "KI-Videogenerator",
 			"videoGeneratorDescription": "Animiere einen Prompt oder ein Referenzbild.",
 			"videoGuide": "Anleitung zur Videoerstellung",

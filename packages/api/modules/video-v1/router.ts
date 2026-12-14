@@ -1,5 +1,5 @@
 import { VIDEO_MODEL_CATALOG } from "@repo/config/video-models";
-import { isVideoRetailPricingApproved } from "@repo/config/video-pricing.server";
+import { needsVideoRetailEligibility } from "@repo/config/video-pricing.server";
 import {
 	canAccessVideoV1,
 	readVideoV1Config,
@@ -15,6 +15,7 @@ import {
 	getVideoPublicState,
 	listVideoPublicStates,
 	requireVideoAdmission,
+	videoRequestSelection,
 } from "@repo/jobs/video-v1/admission";
 import { videoStageDurations, type VideoStageTiming } from "@repo/jobs/video-v1/telemetry";
 import { getVideoWorkflowReadinessBindings } from "@repo/jobs/video-v1/workflow-binding";
@@ -36,7 +37,7 @@ async function readCatalogPolicy(user: NonNullable<Parameters<typeof canAccessVi
 	const config = readVideoV1Config(process.env);
 	const accessAllowed = canAccessVideoV1(config, user);
 	const bindings = getVideoWorkflowReadinessBindings();
-	const eligibility = isVideoRetailPricingApproved(process.env)
+	const eligibility = needsVideoRetailEligibility(process.env)
 		? await resolveVideoRetailEligibility(user.id, db)
 		: undefined;
 	const blocked = accessAllowed
@@ -118,7 +119,10 @@ const quote = protectedProcedure
 	.input(videoV1InputSchema)
 	.handler(({ context: { user }, input }) =>
 		videoAction(async () => {
-			const eligibility = isVideoRetailPricingApproved(process.env)
+			const eligibility = needsVideoRetailEligibility(
+				process.env,
+				videoRequestSelection(input).productKey,
+			)
 				? await resolveVideoRetailEligibility(user.id, db)
 				: undefined;
 			const { config, price, visualSafetyProfile, textSafetyProfile, audioSafetyPolicy } =

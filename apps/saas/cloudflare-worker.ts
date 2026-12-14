@@ -112,25 +112,27 @@ export default {
 								run: (callback) =>
 									runWithDatabaseClient(client, () =>
 										runWithImageProcessor(processor, () =>
-											runWithCloudflareRemoteMedia(() =>
-												runWithJobDispatchBinding(runtimeEnvironment.JOBS_DISPATCH, () =>
-													runWithMediaJobEvents(runtimeEnvironment.MEDIA_JOB_EVENTS, () =>
-														runtimeEnvironment.VIDEO_WORKFLOW
-															? runWithVideoWorkflowBinding(
-																	runtimeEnvironment.VIDEO_WORKFLOW,
-																	callback,
-																	{
-																		r2: Boolean(runtimeEnvironment.VIDEO_MEDIA_BUCKET),
-																		hyperdrive: Boolean(
-																			runtimeEnvironment.HYPERDRIVE?.connectionString,
-																		),
-																		uploadCors:
-																			runtimeEnvironment.VIDEO_V1_UPLOAD_CORS_READY === "true",
-																	},
-																)
-															: callback(),
+											runWithCloudflareRemoteMedia(
+												() =>
+													runWithJobDispatchBinding(runtimeEnvironment.JOBS_DISPATCH, () =>
+														runWithMediaJobEvents(runtimeEnvironment.MEDIA_JOB_EVENTS, () =>
+															runtimeEnvironment.VIDEO_WORKFLOW
+																? runWithVideoWorkflowBinding(
+																		runtimeEnvironment.VIDEO_WORKFLOW,
+																		callback,
+																		{
+																			r2: Boolean(runtimeEnvironment.VIDEO_MEDIA_BUCKET),
+																			hyperdrive: Boolean(
+																				runtimeEnvironment.HYPERDRIVE?.connectionString,
+																			),
+																			uploadCors:
+																				runtimeEnvironment.VIDEO_V1_UPLOAD_CORS_READY === "true",
+																		},
+																	)
+																: callback(),
+														),
 													),
-												),
+												runtimeEnvironment.VIDEO_MEDIA_BUCKET,
 											),
 										),
 									),

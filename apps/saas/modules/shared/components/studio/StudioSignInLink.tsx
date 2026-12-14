@@ -15,6 +15,13 @@ function studioSignInHref(
 	pathname: string,
 	search: Pick<URLSearchParams, "getAll"> = new URLSearchParams(),
 ) {
+	if (pathname === "/happywan") return "/login?redirectTo=%2Fhappywan";
+	if (pathname === "/magi-2") {
+		const [language] = search.getAll("lang");
+		const href =
+			language && ["de", "es", "fr"].includes(language) ? `/magi-2?lang=${language}` : "/magi-2";
+		return `/login?redirectTo=${encodeURIComponent(href)}`;
+	}
 	if (pathname !== FIGURINE_PATH) return videoEffectSignInHref(pathname, search);
 	const languages = search.getAll("lang");
 	const looks = search.getAll("look");
@@ -28,13 +35,15 @@ function studioSignInHref(
 
 export function StudioSignInLink({ children, className }: Props) {
 	const pathname = usePathname();
-	const onClick = pathname === FIGURINE_PATH ? saveFigurineDraft : undefined;
+	const draftTool =
+		pathname === FIGURINE_PATH || pathname === "/magi-2" || pathname === "/happywan";
+	const onClick = draftTool ? saveToolDraft : undefined;
 	const fallback = (
 		<a className={className} href={studioSignInHref(pathname)} onClick={onClick}>
 			{children}
 		</a>
 	);
-	if (pathname !== FIGURINE_PATH && !isVideoEffectPath(pathname)) return fallback;
+	if (!draftTool && !isVideoEffectPath(pathname)) return fallback;
 	return (
 		<Suspense fallback={fallback}>
 			<ReturnSignInLink className={className} pathname={pathname} onClick={onClick}>
@@ -44,7 +53,7 @@ export function StudioSignInLink({ children, className }: Props) {
 	);
 }
 
-function saveFigurineDraft(event: MouseEvent<HTMLAnchorElement>) {
+function saveToolDraft(event: MouseEvent<HTMLAnchorElement>) {
 	if (
 		event.defaultPrevented ||
 		event.button !== 0 ||

@@ -24,6 +24,19 @@ function inspect(path: string, query = "") {
 }
 
 describe("public HTML and HTTP indexing agree", () => {
+	it("only indexes the English public HappyWan tool and keeps private returns out of search", () => {
+		const path = "/happywan";
+		expect(proxyConfig.matcher).toContain(path);
+		expect(inspect(path).metadata.alternates?.languages).toBeUndefined();
+		expect(inspect(path).metadata.robots).toEqual({ index: true, follow: true });
+		for (const query of ["lang=de", "lang=fr", "lang=es", "videoJob=private", "videoResume=1"]) {
+			const { metadata, header } = inspect(path, query);
+			const follow = query.startsWith("lang=");
+			expect(metadata.alternates).toEqual({ canonical: "https://example.com/happywan" });
+			expect(metadata.robots).toEqual({ index: false, follow });
+			expect(header).toBe(follow ? "noindex, follow" : "noindex, nofollow");
+		}
+	});
 	it("serves the selected figurine look with a clean localized canonical", () => {
 		const path = "/photo-to-figurine";
 		expect(proxyConfig.matcher).toContain(path);
@@ -89,6 +102,7 @@ describe("public HTML and HTTP indexing agree", () => {
 	});
 	it.each([
 		"/docs/video-beta",
+		"/happywan",
 		"/blog/raindance-ai-trend",
 		"/models",
 		"/models/gpt-image-2",
