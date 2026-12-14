@@ -13,6 +13,7 @@ import {
 const policy = {
 	VIDEO_V1_ACCESS: "internal",
 	VIDEO_MODEL_CONTRACT_VERSION: "fixture-model-contract",
+	HAPPYWAN_PRICE_ACCEPTED_VERSION: "fixture-happywan-tariff",
 	VIDEO_V1_OUTPUT_ALLOWED_HOSTS: "cdn.example.test",
 	VIDEO_V1_UPLOAD_CORS_READY: "true",
 	VIDEO_COST_STORAGE_MICROS: "100",
@@ -161,6 +162,7 @@ describe("private video runtime environment transport", () => {
 	});
 	it.each([
 		"KIE_API_KEY",
+		"SAND_API_KEY",
 		"KIE_WEBHOOK_SECRET",
 		"SEEAPI_API_KEY",
 		"SEEAPI_WEBHOOK_SIGNING_KEYS",

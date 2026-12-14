@@ -951,7 +951,9 @@ test("UI Mock: all model settings invalidate the quote and restore the exact pen
 		.getByLabel("Describe your video", { exact: true })
 		.fill("UI mock: a gentle camera over a quiet lake.");
 	await page.getByRole("button", { name: "Video model", exact: true }).click();
-	await expect(page.locator(".video-model-families button")).toHaveCount(5);
+	await expect(page.locator(".video-model-families button")).toHaveText([
+		...new Set(VIDEO_MODEL_CATALOG.map((model) => model.family)),
+	]);
 	await page.getByRole("button", { name: "MiniMax", exact: true }).click();
 	await expect(page.getByRole("button", { name: "MiniMax H3 Max", exact: true })).toBeDisabled();
 	await page.screenshot({

@@ -1,14 +1,11 @@
 import "server-only";
 import { config } from "@config";
 import { FeedbackButton } from "@shared/components/FeedbackButton";
-import {
-	localizedPublicHref,
-	PUBLIC_FOOTER_GROUPS,
-} from "@shared/components/studio/public-navigation";
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 
 import { getFeaturedPhotoIdeas } from "../lib/content";
+import { PublicFooterGroups } from "./PublicFooterGroups";
 
 import "./public-footer.css";
 
@@ -26,37 +23,15 @@ export function PublicFooterLinks({ className }: { className?: string }) {
 
 	return (
 		<div className={`public-footer-navigation ${className ?? ""}`} data-footer-navigation>
-			<div className="public-footer-groups">
-				{PUBLIC_FOOTER_GROUPS.map((group) => (
-					<nav key={group.id} aria-label={t(group.labelKey)} data-footer-group={group.id}>
-						<h2>{t(group.labelKey)}</h2>
-						<ul>
-							{group.links.map((link) => (
-								<li key={link.href}>
-									<Link
-										href={
-											group.id === "models" || "localized" in link
-												? localizedPublicHref(link.href, locale)
-												: link.href
-										}
-										prefetch={false}
-									>
-										{t(link.labelKey)}
-									</Link>
-								</li>
-							))}
-							{group.id === "resources" &&
-								featuredPhotoIdeas.map((post) => (
-									<li key={post.slug}>
-										<Link href={`/blog/${post.slug}`} prefetch={false}>
-											{post.title}
-										</Link>
-									</li>
-								))}
-						</ul>
-					</nav>
+			<PublicFooterGroups>
+				{featuredPhotoIdeas.map((post) => (
+					<li key={post.slug}>
+						<Link href={`/blog/${post.slug}`} prefetch={false}>
+							{post.title}
+						</Link>
+					</li>
 				))}
-			</div>
+			</PublicFooterGroups>
 			<div className="public-footer-bottom">
 				<div className="public-footer-legal">
 					{legalLinks.map(({ href, labelKey }) => (

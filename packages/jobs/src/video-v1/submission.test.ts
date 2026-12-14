@@ -3,7 +3,14 @@ import {
 	type KieVideoModelInput,
 } from "@repo/ai/media/providers/kie-video-models";
 import { buildKieVideoV1Request } from "@repo/ai/media/providers/kie-video-v1";
-import { getVideoModelOptions } from "@repo/config/video-models";
+import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	HAPPYWAN_VIDEO_KEYS,
+	isHappyWanVideo,
+	MAGI_MODEL_CONTRACT_VERSION,
+	MAGI_VIDEO_KEY,
+	getVideoModelOptions,
+} from "@repo/config/video-models";
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { VIDEO_V1_RULE_VERSION } from "@repo/config/video-v1";
 import { describe, expect, it, vi } from "vitest";
@@ -164,6 +171,147 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
+describe("HappyWan dispatch", () => {
+	it.each([
+		["video-happywan", "happywan/video", "happywan/video-prime"],
+		["video-happywan-prime", "happywan/video-prime", "happywan/video"],
+	] as const)(
+		"only retrieves the frozen %s task from its original Kie model",
+		async (productKey, model, other) => {
+			const f = fixture();
+			Object.assign(f.job.inputSnapshot, {
+				productKey,
+				resolution: "720p",
+				modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+			});
+			await submitVideoAttempt(f.job.id, f.deps);
+			const attempt = f.attempt[0]!;
+			expect(attempt.providerModelId).toBe(model);
+			Object.assign(attempt, { provider: "sand" });
+			await expect(confirmVideoProviderResult(f.job.id, f.deps)).rejects.toThrow(
+				"VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH",
+			);
+			Object.assign(attempt, { provider: "kie", providerModelId: other });
+			await expect(confirmVideoProviderResult(f.job.id, f.deps)).rejects.toThrow(
+				"VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH",
+			);
+			expect(f.provider.retrieve).not.toHaveBeenCalled();
+			attempt.providerModelId = model;
+			expect(await confirmVideoProviderResult(f.job.id, f.deps)).toMatchObject({
+				status: "PENDING",
+			});
+			expect(f.provider.retrieve).toHaveBeenCalledExactlyOnceWith("task-1", productKey);
+		},
+	);
+	it.each(HAPPYWAN_VIDEO_KEYS)(
+		"rejects mismatched %s orders before signing or attempting submission",
+		async (productKey) => {
+			const f = fixture("image-to-video");
+			Object.assign(f.job.inputSnapshot, {
+				productKey,
+				resolution: "720p",
+				inputAssetId: "input-1",
+				modelContractVersion: "legacy",
+			});
+			await expect(submitVideoAttempt(f.job.id, f.deps)).rejects.toThrow(
+				"VIDEO_MODEL_CONTRACT_UNAVAILABLE",
+			);
+			expect(f.deps.signRead).not.toHaveBeenCalled();
+			expect(f.store.claimVideoProviderSubmission).not.toHaveBeenCalled();
+		},
+	);
+});
+
+describe("native MAGI-2 dispatch", () => {
+	function magi() {
+		const f = fixture("image-to-video");
+		Object.assign(f.job.inputSnapshot, {
+			productKey: MAGI_VIDEO_KEY,
+			modelContractVersion: MAGI_MODEL_CONTRACT_VERSION,
+			resolution: "1080p",
+			inputAssetId: "input-1",
+		});
+		const sandProvider = {
+			submit: vi.fn<VideoSubmissionDependencies["sandProvider"]["submit"]>(async () => ({
+				status: "ACCEPTED",
+				providerTaskId: "987654321",
+			})),
+			retrieve: vi.fn<VideoSubmissionDependencies["sandProvider"]["retrieve"]>(async () => ({
+				status: "PENDING",
+			})),
+		};
+		return { ...f, sandProvider, deps: { ...f.deps, env: {}, sandProvider } };
+	}
+	it("signs the sealed asset, submits once, polls without Kie callbacks and reuses the receipt", async () => {
+		const f = magi();
+		expect(await submitVideoAttempt(f.job.id, f.deps)).toMatchObject({
+			status: "ACCEPTED",
+			providerTaskId: "987654321",
+		});
+		expect(f.sandProvider.submit).toHaveBeenCalledWith({
+			model: "magi-2",
+			parts: [
+				{ type: "text", text: "A red balloon" },
+				{ type: "reference_image", image: { url: "https://private.example/sealed-input" } },
+			],
+			duration: 5,
+			aspectRatio: "16:9",
+			resolution: "1080p",
+			generateAudio: false,
+			enhancePrompt: false,
+		});
+		expect(f.store.claimVideoProviderSubmission).toHaveBeenCalledWith(
+			expect.objectContaining({ providerModelId: "magi-2" }),
+		);
+		expect(await submitVideoAttempt(f.job.id, f.deps)).toMatchObject({ status: "ACCEPTED" });
+		expect(f.sandProvider.submit).toHaveBeenCalledOnce();
+		await expect(confirmVideoProviderResult(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH",
+		);
+		Object.assign(f.attempt[0]!, { provider: "sand" });
+		expect(await confirmVideoProviderResult(f.job.id, f.deps)).toMatchObject({
+			status: "PENDING",
+			retryAfterSeconds: 30,
+		});
+		expect(f.sandProvider.retrieve).toHaveBeenCalledWith("987654321", f.job.inputSnapshot);
+		const outputUrlExpiresAt = new Date(Date.now() + 3600_000).toISOString();
+		f.sandProvider.retrieve.mockResolvedValueOnce({
+			status: "SUCCEEDED",
+			outputUrl: "https://output.example.test/movie.mp4",
+			outputUrlExpiresAt,
+			providerCompletedAt: null,
+			providerCostMicros: null,
+			providerCreditsConsumed: null,
+		});
+		expect(await confirmVideoProviderResult(f.job.id, f.deps)).toMatchObject({
+			status: "SUCCEEDED",
+		});
+		expect(f.store.recordVideoProviderSuccess).toHaveBeenCalledWith(
+			expect.objectContaining({ providerTaskId: "987654321", outputUrlExpiresAt }),
+		);
+		expect(f.provider.submit).not.toHaveBeenCalled();
+		expect(f.provider.retrieve).not.toHaveBeenCalled();
+		expect(f.store.consumeVideoProviderEvents).not.toHaveBeenCalled();
+	});
+	it("keeps the existing attempt on a lost response and never reroutes it", async () => {
+		const f = magi();
+		f.sandProvider.submit.mockRejectedValueOnce(new Error("timeout"));
+		for (let i = 0; i < 2; i++)
+			expect(await submitVideoAttempt(f.job.id, f.deps)).toMatchObject({ status: "UNCERTAIN" });
+		expect(f.sandProvider.submit).toHaveBeenCalledOnce();
+		expect(f.provider.submit).not.toHaveBeenCalled();
+		expect(f.store.failVideoExecution).not.toHaveBeenCalled();
+	});
+	it("does not claim an order with a mismatched contract", async () => {
+		const f = magi();
+		Object.assign(f.job.inputSnapshot, { modelContractVersion: "legacy" });
+		await expect(submitVideoAttempt(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_MODEL_CONTRACT_UNAVAILABLE",
+		);
+		expect(f.store.claimVideoProviderSubmission).not.toHaveBeenCalled();
+	});
+});
+
 describe("video V1 paid submission fence", () => {
 	it("prepares image review bytes before claiming a SeeAPI 2.0 submission", async () => {
 		const f = fixture("image-to-video");
@@ -245,6 +393,7 @@ describe("video V1 paid submission fence", () => {
 		"video-seedance-1-5-pro",
 		"video-seedance-2",
 		"video-seedance-2-5",
+		...HAPPYWAN_VIDEO_KEYS,
 		"video-seedance-2-mini",
 		"video-seedance-2-fast",
 	])(
@@ -261,6 +410,9 @@ describe("video V1 paid submission fence", () => {
 						JSON.parse(
 							JSON.stringify({
 								productKey,
+								...(isHappyWanVideo(productKey)
+									? { modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION }
+									: {}),
 								...selection,
 								...(mode === "image-to-video" ? { inputAssetId: "input-1" } : {}),
 							}),
@@ -280,7 +432,11 @@ describe("video V1 paid submission fence", () => {
 						expect(fetch).toHaveBeenCalledTimes(1);
 						const body = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
 						expect(body.input).toHaveProperty(
-							productKey.startsWith("video-kling") ? "sound" : "generate_audio",
+							isHappyWanVideo(productKey)
+								? "audio"
+								: productKey.startsWith("video-kling")
+									? "sound"
+									: "generate_audio",
 							false,
 						);
 						expect(Number(body.input.duration)).toBe(selection.duration);

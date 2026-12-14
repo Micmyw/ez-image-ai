@@ -2,6 +2,7 @@ import { videoV1PromptSchema } from "@repo/config/video-v1";
 import { z } from "zod";
 
 import { fetchJson, type HttpClientOptions } from "./http";
+import type { VideoProviderResult, VideoProviderSubmission } from "./video-task";
 
 const httpsUrl = z
 	.string()
@@ -28,24 +29,8 @@ const inputSchema = z.discriminatedUnion("mode", [
 	z.object({ ...common, mode: z.literal("image-to-video"), imageUrl: httpsUrl }).strict(),
 ]);
 export type KieVideoV1Input = z.input<typeof inputSchema>;
-export type KieVideoV1Submission =
-	| { status: "ACCEPTED"; providerTaskId: string }
-	| { status: "UNCERTAIN" | "DEFINITELY_REJECTED"; reasonCode: string };
-export type KieVideoV1Result =
-	| { status: "PENDING" }
-	| {
-			status: "SUCCEEDED";
-			outputUrl: string;
-			providerCostMicros: null;
-			providerCreditsConsumed: number | null;
-			providerCompletedAt: string | null;
-	  }
-	| {
-			status: "FAILED";
-			reasonCode: string;
-			providerCostMicros: null;
-			providerCreditsConsumed: number | null;
-	  };
+export type KieVideoV1Submission = VideoProviderSubmission;
+export type KieVideoV1Result = VideoProviderResult;
 const taskIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 export function buildKieVideoV1Request(value: unknown) {
 	const input = inputSchema.parse(value);

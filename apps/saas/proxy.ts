@@ -60,6 +60,8 @@ export const config = {
 		"/minimax-h3-image",
 		"/seedream-5-5",
 		"/nano-banana-3",
+		"/magi-2",
+		"/happywan",
 		"/ai-svg-generator",
 		"/ai-gif-generator",
 		"/models/:path*",

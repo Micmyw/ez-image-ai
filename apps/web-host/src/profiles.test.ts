@@ -13,8 +13,14 @@ import {
 	HOTEL_LOBBY_SAFETY_POLICY_VERSION,
 	RAINDANCE_TEMPLATE_VERSION,
 } from "@repo/config/video-effects.server";
-import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
-import { VIDEO_SUPPLIER_PRICE_VERSION } from "@repo/config/video-pricing.server";
+import {
+	MAGI_MODEL_CONTRACT_VERSION,
+	VIDEO_MODEL_CATALOG_VERSION,
+} from "@repo/config/video-models";
+import {
+	MAGI_SUPPLIER_PRICE_VERSION,
+	VIDEO_SUPPLIER_PRICE_VERSION,
+} from "@repo/config/video-pricing.server";
 import {
 	expandVideoRuntimeEnvironment,
 	packVideoRuntimeEnvironment,
@@ -27,7 +33,7 @@ import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { describe, expect, it } from "vitest";
 
 import { rumpelstiltskinEnvironmentFixture } from "../test-support/rumpelstiltskin-fixture";
-import { readCloudflareBuildEnvironment } from "./build-secrets";
+import { readCloudflareBuildEnvironment, withoutCloudflareBuildSecrets } from "./build-secrets";
 import { deploymentEnvironment, publicBuildVariables } from "./deployment";
 import { assessOptionalVideoEffectOptions } from "./optional-video-effect-readiness";
 import {
@@ -83,6 +89,32 @@ describe("deployment profiles", () => {
 		expect(workers.jobsConfig).toBe("wrangler.workers.jsonc");
 		expect(hybrid.jobsConfig).toBe("wrangler.jsonc");
 	});
+	it.each(["workers", "hybrid"] as const)(
+		"keeps MAGI-2 credentials apart from the policy and browser build in %s",
+		(profile) => {
+			const policy = {
+				SAND_MODEL_CONTRACT_VERSION: MAGI_MODEL_CONTRACT_VERSION,
+				SAND_PRICE_ACCEPTED_VERSION: MAGI_SUPPLIER_PRICE_VERSION,
+				SAND_PRICE_BASIS: "local-test-only",
+				SAND_OUTPUT_ALLOWED_HOSTS: "media.example.test",
+			};
+			const input = { ...policy, SAND_API_KEY: "private-sand-test-only" };
+			const result = artifacts(profile, input);
+			for (const target of ["website", "workflows"] as const) {
+				const bindings = result[`${target}.secrets`];
+				expect(bindings.SAND_API_KEY).toBe(input.SAND_API_KEY);
+				const packed = JSON.parse(bindings.VIDEO_RUNTIME_CONFIG ?? "{}");
+				expect(packed).toMatchObject(policy);
+				expect(packed).not.toHaveProperty("SAND_API_KEY");
+				expect(JSON.stringify(result[target])).not.toContain("SAND_");
+			}
+			expect(withoutCloudflareBuildSecrets(input)).toEqual({});
+			expect(publicBuildVariables(input)).toEqual({});
+			expect(() => publicBuildVariables({ NEXT_PUBLIC_SAND_API_KEY: "unsafe" })).toThrow(
+				"UNRECOGNIZED_PUBLIC_VARIABLE",
+			);
+		},
+	);
 	it("uses Hyperdrive instead of embedding database origin credentials in Workers", () => {
 		expect(
 			workersRuntimeEnvironment({

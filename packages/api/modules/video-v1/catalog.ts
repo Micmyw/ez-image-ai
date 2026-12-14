@@ -13,21 +13,29 @@ import { videoV1Readiness, type VideoV1Bindings } from "@repo/config/video-v1";
 
 // Aspect ratio has no separate retail rate/readiness. Keep legal ratio tuples in
 // the public static catalogue; send each priced combination only once over HTTP.
-const publicOptions = new Map(
-	VIDEO_MODEL_CATALOG.map((model) => [
-		model.productKey,
-		[
-			...new Map(
-				model.modes.flatMap((mode) =>
-					getVideoModelOptions(model.productKey, mode).map(({ aspectRatio: _ratio, ...option }) => {
-						const value = { mode, ...option };
-						return [JSON.stringify(value), value] as const;
-					}),
-				),
-			).values(),
-		],
-	]),
-);
+type CatalogModel = (typeof VIDEO_MODEL_CATALOG)[number];
+const options = new Map<CatalogModel["productKey"], ReturnType<typeof distinctOptions>>();
+function distinctOptions(model: CatalogModel) {
+	return [
+		...new Map(
+			model.modes.flatMap((mode) =>
+				getVideoModelOptions(model.productKey, mode).map(({ aspectRatio: _ratio, ...option }) => {
+					const value = { mode, ...option };
+					return [JSON.stringify(value), value] as const;
+				}),
+			),
+		).values(),
+	];
+}
+// A navigation check normally stops at the first usable model.
+function publicOptions(model: CatalogModel) {
+	let result = options.get(model.productKey);
+	if (!result) {
+		result = distinctOptions(model);
+		options.set(model.productKey, result);
+	}
+	return result;
+}
 
 /** Navigation needs one usable option, not the complete personalized price table. */
 export function hasAvailableVideoModel(
@@ -38,9 +46,6 @@ export function hasAvailableVideoModel(
 	pricingContext?: VideoRetailPricingContext,
 ): boolean {
 	if (!accessAllowed || disabledKeys.has("media.generation.enabled")) return false;
-	if (videoV1Readiness(environment, bindings, { multiModel: true, sound: false }).reasons.length)
-		return false;
-	let soundReady: boolean | undefined;
 	for (const model of VIDEO_MODEL_CATALOG) {
 		if (
 			model.status !== "implemented" ||
@@ -48,13 +53,10 @@ export function hasAvailableVideoModel(
 			disabledKeys.has(`media.model.${model.productKey}.enabled`)
 		)
 			continue;
-		for (const option of publicOptions.get(model.productKey)!) {
-			if (option.sound) {
-				soundReady ??=
-					videoV1Readiness(environment, bindings, { multiModel: true, sound: true }).reasons
-						.length === 0;
-				if (!soundReady) continue;
-			}
+		const ready = modelReadiness(environment, bindings, model.productKey);
+		if (!ready(false).ready) continue;
+		for (const option of publicOptions(model)) {
+			if (!ready(option.sound).ready) continue;
 			try {
 				// Reuse every existing approval, expiry, audience and cost guard.
 				resolveVideoModelPrice(
@@ -71,6 +73,22 @@ export function hasAvailableVideoModel(
 	return false;
 }
 
+function modelReadiness(
+	environment: Record<string, string | undefined>,
+	bindings: VideoV1Bindings,
+	productKey: string,
+) {
+	const readiness = new Map<boolean, ReturnType<typeof videoV1Readiness>>();
+	return (sound: boolean) => {
+		let ready = readiness.get(sound);
+		if (!ready) {
+			ready = videoV1Readiness(environment, bindings, { multiModel: true, productKey, sound });
+			readiness.set(sound, ready);
+		}
+		return ready;
+	};
+}
+
 export function buildVideoCatalogModels(
 	environment: Record<string, string | undefined>,
 	bindings: VideoV1Bindings,
@@ -78,16 +96,8 @@ export function buildVideoCatalogModels(
 	disabledKeys: ReadonlySet<string>,
 	pricingContext?: VideoRetailPricingContext,
 ) {
-	const readiness = new Map<boolean, ReturnType<typeof videoV1Readiness>>();
-	const readReady = (sound: boolean) => {
-		let ready = readiness.get(sound);
-		if (!ready) {
-			ready = videoV1Readiness(environment, bindings, { multiModel: true, sound });
-			readiness.set(sound, ready);
-		}
-		return ready;
-	};
 	return VIDEO_MODEL_CATALOG.map((model) => {
+		const readReady = modelReadiness(environment, bindings, model.productKey);
 		const commonReasons = accessAllowed ? [...readReady(false).reasons] : ["VIDEO_ACCESS_DENIED"];
 		const retired = isVideoModelRetired(model.productKey);
 		if (accessAllowed && retired) commonReasons.push("VIDEO_MODEL_RETIRED");
@@ -99,7 +109,7 @@ export function buildVideoCatalogModels(
 		const options =
 			!accessAllowed || retired
 				? []
-				: publicOptions.get(model.productKey)!.map((option) => {
+				: publicOptions(model).map((option) => {
 						// Model-wide gate reasons travel once; options carry only additional
 						// sound/price reasons. `available` always reflects BOTH sets.
 						const reasons = readReady(option.sound).reasons.filter(

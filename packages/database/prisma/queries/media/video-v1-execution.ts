@@ -1,4 +1,5 @@
 import { readVideoInternalFundingSnapshot } from "@repo/config/video-internal-funding";
+import { isSandVideoOrder, SAND_MAGI_MODEL } from "@repo/config/video-sand.server";
 import { readVideoSharedFundingSnapshot } from "@repo/config/video-shared-funding";
 import {
 	isApprovedVideoTextDecision,
@@ -452,11 +453,21 @@ export async function claimVideoProviderSubmission(input: {
 				pricingDetails.paidRevenueQualified !== false)
 		)
 			throw new Error("VIDEO_FUNDING_POLICY_CHANGED");
+		const sand = isSandVideoOrder(effectiveSnapshot);
+		if (
+			sand !== (input.providerModelId === SAND_MAGI_MODEL) ||
+			(sand && (sourceTemplate || effectiveSnapshot.productKey !== job.productKey))
+		)
+			throw new Error("VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH");
 		const attempt = await tx.generationAttempt.create({
 			data: {
 				jobId: job.id,
 				attemptNumber: 1,
-				provider: sourceTemplate ? String(object(sourceTemplate.transport).provider) : "kie",
+				provider: sourceTemplate
+					? String(object(sourceTemplate.transport).provider)
+					: sand
+						? "sand"
+						: "kie",
 				providerModelId: input.providerModelId,
 				callbackTokenHash: input.callbackTokenHash,
 				requestSnapshot: effectiveSnapshot as Prisma.InputJsonValue,
@@ -615,6 +626,7 @@ export async function recordVideoProviderSuccess(input: {
 	attemptId: string;
 	providerTaskId: string;
 	outputUrl: string;
+	outputUrlExpiresAt?: string;
 	providerCostMicros: bigint | null;
 	providerCreditsConsumed?: number | null;
 	providerCompletedAt: string | null;
@@ -630,6 +642,23 @@ export async function recordVideoProviderSuccess(input: {
 			attempt.status === "SUCCEEDED"
 		)
 			return;
+		const sand = isSandVideoOrder(object(job.inputSnapshot));
+		if (
+			sand !== (attempt.provider === "sand") ||
+			(sand && attempt.providerModelId !== SAND_MAGI_MODEL)
+		)
+			throw new Error("VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH");
+		if (
+			sand &&
+			(!input.outputUrlExpiresAt || !Number.isFinite(Date.parse(input.outputUrlExpiresAt)))
+		)
+			throw new Error("VIDEO_PROVIDER_INVALID_RESPONSE");
+		const payload = {
+			schemaVersion: 1,
+			authority: "authenticated-query",
+			outputUrl: input.outputUrl,
+			...(sand ? { outputUrlExpiresAt: input.outputUrlExpiresAt! } : {}),
+		};
 		await tx.generationAttempt.update({
 			where: { id: attempt.id },
 			data: {
@@ -648,10 +677,10 @@ export async function recordVideoProviderSuccess(input: {
 			where: { attemptId: attempt.id },
 			create: {
 				attemptId: attempt.id,
-				payload: { schemaVersion: 1, authority: "authenticated-query", outputUrl: input.outputUrl },
+				payload,
 			},
 			update: {
-				payload: { schemaVersion: 1, authority: "authenticated-query", outputUrl: input.outputUrl },
+				payload,
 			},
 		});
 		await tx.generationJob.update({

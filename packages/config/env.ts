@@ -92,6 +92,7 @@ const rawServerEnvironmentSchema = z.object({
 	REPLICATE_API_TOKEN: optionalSecretSchema,
 	FAL_API_KEY: optionalSecretSchema,
 	KIE_API_KEY: optionalSecretSchema,
+	SAND_API_KEY: optionalSecretSchema,
 	GEMINI_API_KEY: optionalSecretSchema,
 	OPENROUTER_API_KEY: optionalSecretSchema,
 	MEDIA_PROVIDER_ADAPTER: mediaProviderAdapterSchema.default("mock"),

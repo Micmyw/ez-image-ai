@@ -14,7 +14,7 @@ import {
 	LayoutGridIcon,
 	SparklesIcon,
 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type MouseEvent, useState } from "react";
@@ -45,6 +45,7 @@ export function StudioToolNavigation({
 	onNavigate?: () => void;
 }) {
 	const t = useTranslations();
+	const locale = useLocale();
 	const vertical = sidebar || drawer;
 	const pathname = usePathname();
 	const search = useSearchParams();
@@ -82,6 +83,7 @@ export function StudioToolNavigation({
 		navigate();
 	};
 	const navigationLink = (link: PublicNavigationLink) => {
+		if ("englishLabel" in link && locale !== "en") return null;
 		if (
 			"catalogProductKey" in link &&
 			products.some((product) => product.key === link.catalogProductKey)
@@ -109,7 +111,8 @@ export function StudioToolNavigation({
 			>
 				<Icon aria-hidden />
 				<span>
-					<strong>{t(link.labelKey)}</strong>
+					<strong>{"englishLabel" in link ? link.englishLabel : t(link.labelKey)}</strong>
+					{!vertical && "englishDescription" in link && <small>{link.englishDescription}</small>}
 					{!vertical && "descriptionKey" in link && <small>{t(link.descriptionKey)}</small>}
 				</span>
 			</Link>

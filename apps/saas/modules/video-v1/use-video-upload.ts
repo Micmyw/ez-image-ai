@@ -10,6 +10,7 @@ export type VideoUpload = {
 	progress: number;
 	preview: string | null;
 	assetId: string | null;
+	dimensions?: { width: number; height: number };
 	error: VideoErrorKey | null;
 };
 const empty: VideoUpload = {
@@ -82,7 +83,12 @@ export function useVideoUpload(maxBytes: number) {
 			setUpload((current) => ({ ...current, status: "sealing", progress: 100 }));
 			const sealed = await videoApi.uploads.complete({ sessionId: session.sessionId });
 			if (active.current !== revision) return;
-			setUpload((current) => ({ ...current, status: "sealed", assetId: sealed.assetId }));
+			setUpload((current) => ({
+				...current,
+				status: "sealed",
+				assetId: sealed.assetId,
+				dimensions: { width: sealed.width, height: sealed.height },
+			}));
 		} catch {
 			if (active.current === revision)
 				setUpload((current) => ({ ...current, status: "error", error: "upload" }));

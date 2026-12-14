@@ -2,6 +2,8 @@ import { parseEnv } from "node:util";
 
 import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
 import {
+	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	resolveVideoModelPrice,
 	VIDEO_RETAIL_PRICE_VERSION,
 	VIDEO_SUPPLIER_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
@@ -73,6 +75,69 @@ describe("production retail release preflight", () => {
 				VIDEO_V1_BUILD_RETAIL_PRICE_VERSION: "future-unapproved",
 			}),
 		).toThrow("VIDEO_BUILD_RETAIL_POLICY_REQUIRED");
+	});
+	it("adds the HappyWan tariff only after explicit approval without changing other prices or access", () => {
+		const prior = {
+			CLOUDFLARE_PRODUCTION_ENV: "VIDEO_V1_ENABLED=false\nUNRELATED=kept",
+			VIDEO_RUNTIME_CONFIG: JSON.stringify(policy),
+		};
+		const base = parseEnv(readCloudflareBuildEnvironment(prior));
+		expect(JSON.parse(base.VIDEO_RUNTIME_CONFIG!)).toEqual(policy);
+		const input = { ...prior, HAPPYWAN_BUILD_PRICE_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION };
+		const output = parseEnv(readCloudflareBuildEnvironment(input));
+		expect(output.VIDEO_V1_ENABLED).toBe("false");
+		expect(output.UNRELATED).toBe("kept");
+		expect(JSON.parse(output.VIDEO_RUNTIME_CONFIG!)).toEqual({
+			...policy,
+			HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+		});
+		expect(withoutCloudflareBuildSecrets(input)).not.toHaveProperty("HAPPYWAN_BUILD_PRICE_VERSION");
+		expect(verifyApprovedVideoRetailPrices(output)).toMatchObject({
+			checked: 1188,
+			differences: 0,
+		});
+		for (const [productKey, standard, annual] of [
+			["video-happywan", 82n, 79n],
+			["video-happywan-prime", 110n, 104n],
+		] as const) {
+			const selection = {
+				productKey,
+				mode: "text-to-video",
+				resolution: "720p",
+				duration: 5,
+				sound: true,
+			} as const;
+			expect(() =>
+				resolveVideoModelPrice(selection, JSON.parse(base.VIDEO_RUNTIME_CONFIG!)),
+			).toThrow("VIDEO_PRICE_NOT_APPROVED");
+			const environment = JSON.parse(output.VIDEO_RUNTIME_CONFIG!);
+			expect(resolveVideoModelPrice(selection, environment).credits).toBe(standard);
+			expect(resolveVideoModelPrice(selection, environment, { audience: "annual" }).credits).toBe(
+				annual,
+			);
+			for (const resolution of ["480p", "720p", "1080p"]) {
+				for (const duration of [2, 30]) {
+					expect(
+						resolveVideoModelPrice({ ...selection, resolution, duration }, environment).credits,
+					).toBeGreaterThan(0n);
+				}
+			}
+		}
+		for (const patch of [
+			{ HAPPYWAN_BUILD_PRICE_VERSION: "unknown" },
+			{ VIDEO_RUNTIME_CONFIG: undefined },
+			{ VIDEO_RUNTIME_CONFIG: JSON.stringify({ ...policy, VIDEO_PRICE_BASIS: undefined }) },
+			{
+				VIDEO_RUNTIME_CONFIG: JSON.stringify({
+					...policy,
+					VIDEO_MODEL_CONTRACT_VERSION: "unknown",
+				}),
+			},
+		]) {
+			expect(() => readCloudflareBuildEnvironment({ ...input, ...patch })).toThrow(
+				"HAPPYWAN_BUILD_PRICE_POLICY_REQUIRED",
+			);
+		}
 	});
 	it("keeps compatibility when retail approval is absent", () => {
 		expect(verifyApprovedVideoRetailPrices({})).toEqual({ enabled: false, checked: 0 });

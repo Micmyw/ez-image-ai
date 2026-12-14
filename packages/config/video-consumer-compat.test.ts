@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+	MAGI_VIDEO_KEY,
+	isHappyWanVideo,
 	VIDEO_MODEL_CATALOG,
 	VIDEO_MODEL_CATALOG_VERSION,
 	videoModelInputSchema,
@@ -38,12 +40,18 @@ describe("Veo activation after consumer compatibility", () => {
 	it("activates the approved versions while preserving every other model's groups/defaults", () => {
 		expect(VIDEO_MODEL_CATALOG_VERSION).toBe("video-models-2026-10-08.1");
 		expect(VIDEO_SUPPLIER_PRICE_VERSION).toBe("kie-public-2026-10-08.1");
-		// Independently read from the released 7c29ff8c bridge; only generic Veo changes.
+		// Preserve the exact 7c29ff8c bridge hash. Later, separately versioned products
+		// were absent from this release and are covered by their own contract tests.
 		expect(
 			createHash("sha256")
 				.update(
 					JSON.stringify(
-						VIDEO_MODEL_CATALOG.filter((model) => model.productKey !== "video-veo-3-1"),
+						VIDEO_MODEL_CATALOG.filter(
+							({ productKey }) =>
+								productKey !== "video-veo-3-1" &&
+								productKey !== MAGI_VIDEO_KEY &&
+								!isHappyWanVideo(productKey),
+						),
 					),
 				)
 				.digest("hex"),

@@ -1,6 +1,6 @@
 import { PUBLIC_CREDIT_PACKS } from "./credit-packs";
 import { PLAN_ENTITLEMENTS } from "./plans";
-import { getVideoModel, type VideoVeoTier } from "./video-models";
+import { getVideoModel, isHappyWanVideo, MAGI_VIDEO_KEY, type VideoVeoTier } from "./video-models";
 import { createVideoAudioSafetyPolicy } from "./video-output";
 import {
 	HISTORICAL_VIDEO_RETAIL_REFERENCE_MICROS_PER_CREDIT,
@@ -17,6 +17,11 @@ export { HISTORICAL_VIDEO_RETAIL_REFERENCE_MICROS_PER_CREDIT };
  * Not an account-specific bill. See docs/operations/video-v1-price-basis-2026-10-08.md.
  */
 export const VIDEO_SUPPLIER_PRICE_VERSION = "kie-public-2026-10-08.1";
+// This additive tariff was not in the October matrix. Never treat the old approval as its price.
+export const HAPPYWAN_SUPPLIER_PRICE_VERSION = "kie-happywan-2026-12-13.1";
+export const HAPPYWAN_RETAIL_PRICE_VERSION = "happywan-retail-2026-12-13.1";
+export const MAGI_SUPPLIER_PRICE_VERSION = "sand-realtime-2026-12-12.1";
+export const MAGI_RETAIL_PRICE_VERSION = "magi-2-retail-2026-12-13.1";
 export const VIDEO_RETAIL_PRICE_VERSION = VIDEO_RETAIL_REFERENCE_PRICE_VERSION;
 export const VIDEO_ANNUAL_ELIGIBILITY_VERSION = "video-annual-eligibility-2026-10-08.1";
 export type VideoRetailAudience = "standard" | "annual";
@@ -85,11 +90,9 @@ const retailBaselines: Record<
 	"video-veo-3-1-fast": { seconds: 4, resolutions: ["720p", "1080p", "4k"] },
 };
 
-export function resolveVideoRetailTarget(request: VideoPricingSelection) {
-	const baseline = retailBaselines[request.productKey];
+function assertRetailSelection(request: VideoPricingSelection) {
 	const model = getVideoModel(request.productKey);
 	if (
-		!baseline ||
 		model?.status !== "implemented" ||
 		!model.groups.some(
 			(group) =>
@@ -103,6 +106,83 @@ export function resolveVideoRetailTarget(request: VideoPricingSelection) {
 		)
 	)
 		throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+}
+
+const magiRates = {
+	baselineSeconds: 4,
+	baselineCredits: 54,
+	standardCreditsPerExtraSecond: 11,
+	annualCreditsPerExtraSecond: 10,
+} as const;
+
+// [supplier micro-USD/second, credits for 2s, standard extra second, annual extra second].
+// Only the first-frame and text workflows have these output-only rates.
+const happyWanRates = {
+	"video-happywan": {
+		"480p": [50_000n, 27, 8, 7],
+		"720p": [100_000n, 40, 14, 13],
+		"1080p": [200_000n, 65, 28, 25],
+	},
+	"video-happywan-prime": {
+		"480p": [68_000n, 32, 10, 9],
+		"720p": [140_000n, 50, 20, 18],
+		"1080p": [280_000n, 84, 39, 35],
+	},
+} as const;
+
+function happyWanRate(request: VideoPricingSelection) {
+	const { productKey, resolution } = request;
+	if (
+		!isHappyWanVideo(productKey) ||
+		(resolution !== "480p" && resolution !== "720p" && resolution !== "1080p")
+	)
+		throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+	assertRetailSelection(request);
+	return happyWanRates[productKey][resolution];
+}
+
+export function resolveHappyWanRetailCredits(request: VideoPricingSelection) {
+	const [, baselineCredits, standardCreditsPerExtraSecond, annualCreditsPerExtraSecond] =
+		happyWanRate(request);
+	const extraSeconds = request.duration - 2;
+	return {
+		rateCard: {
+			version: HAPPYWAN_RETAIL_PRICE_VERSION,
+			baselineProductKey: request.productKey,
+			resolution: request.resolution,
+			baselineSeconds: 2,
+			baselineCredits,
+			standardCreditsPerExtraSecond,
+			annualCreditsPerExtraSecond,
+			extraSeconds,
+		},
+		standardCredits: BigInt(baselineCredits + extraSeconds * standardCreditsPerExtraSecond),
+		annualCredits: BigInt(baselineCredits + extraSeconds * annualCreditsPerExtraSecond),
+	};
+}
+
+/** Public estimates and authenticated quotes share this rate card. Only the latter authorize jobs. */
+export function resolveMagiRetailCredits(request: VideoPricingSelection) {
+	if (request.productKey !== MAGI_VIDEO_KEY || request.resolution !== "1080p")
+		throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+	assertRetailSelection(request);
+	const extraSeconds = request.duration - magiRates.baselineSeconds;
+	if (extraSeconds < 0 || request.duration > 30) throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+	return {
+		extraSeconds,
+		standardCredits: BigInt(
+			magiRates.baselineCredits + extraSeconds * magiRates.standardCreditsPerExtraSecond,
+		),
+		annualCredits: BigInt(
+			magiRates.baselineCredits + extraSeconds * magiRates.annualCreditsPerExtraSecond,
+		),
+	};
+}
+
+export function resolveVideoRetailTarget(request: VideoPricingSelection) {
+	const baseline = retailBaselines[request.productKey];
+	if (!baseline) throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+	assertRetailSelection(request);
 	const extraSeconds = request.duration - baseline.seconds;
 	const resolutionSteps = baseline.resolutions.indexOf(request.resolution);
 	if (extraSeconds < 0 || resolutionSteps < 0) throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
@@ -134,10 +214,24 @@ export function isVideoRetailPricingApproved(environment: Record<string, string 
 	return version === VIDEO_RETAIL_PRICE_VERSION;
 }
 
+/** The full catalog omits productKey. Additive rate cards have independent approvals. */
+export function needsVideoRetailEligibility(
+	environment: Record<string, string | undefined>,
+	productKey?: string,
+) {
+	return (
+		isVideoRetailPricingApproved(environment) ||
+		((productKey === undefined || isHappyWanVideo(productKey)) &&
+			environment.HAPPYWAN_PRICE_ACCEPTED_VERSION === HAPPYWAN_SUPPLIER_PRICE_VERSION) ||
+		((productKey === undefined || productKey === MAGI_VIDEO_KEY) &&
+			environment.SAND_PRICE_ACCEPTED_VERSION === MAGI_SUPPLIER_PRICE_VERSION)
+	);
+}
+
 /** Whitelisted customer projection. Costs, markup and membership evidence stay server-side. */
 export function readVideoRetailDisplay(
 	details: unknown,
-	policyVersion = VIDEO_RETAIL_PRICE_VERSION,
+	expectedVersion?: string,
 ): VideoRetailDisplay | null {
 	if (!details || typeof details !== "object" || !("retail" in details)) return null;
 	const retail = details.retail;
@@ -145,8 +239,15 @@ export function readVideoRetailDisplay(
 	const value = retail.display;
 	if (!value || typeof value !== "object") return null;
 	const display = value as Record<string, unknown>;
+	const policyVersion = display.policyVersion;
 	if (
-		display.policyVersion !== policyVersion ||
+		typeof policyVersion !== "string" ||
+		(expectedVersion !== undefined
+			? policyVersion !== expectedVersion
+			: policyVersion !== VIDEO_RETAIL_PRICE_VERSION &&
+				policyVersion !== HAPPYWAN_RETAIL_PRICE_VERSION &&
+				policyVersion !== MAGI_RETAIL_PRICE_VERSION) ||
+		("version" in retail && retail.version !== policyVersion) ||
 		!["standard", "annual"].includes(String(display.audience))
 	)
 		return null;
@@ -215,6 +316,12 @@ export function videoSupplierCostMicros(input: VideoPricingSelection): bigint {
 	const resolution = input.resolution.toLowerCase();
 	let rate: number | undefined;
 	switch (input.productKey) {
+		case "video-happywan":
+		case "video-happywan-prime":
+			return seconds * happyWanRate(input)[0];
+		case MAGI_VIDEO_KEY:
+			if (input.duration < 4 || input.resolution !== "1080p") break;
+			return seconds * 80_000n;
 		case "video-veo-3-1": {
 			// Observed 2026-10-08 USD REGION PRICE, per video. High-resolution
 			// creation includes the upgrade once; no recharge bonus is assumed.
@@ -322,14 +429,22 @@ export type VideoCostPolicy = {
 	markupBps: bigint;
 };
 
-/** Profit / complete variable cost, including revenue-proportional payment fees. */
-export function calculateVideoRetailPrice(input: {
+type VideoRetailPriceInput = {
 	providerCostMicros: bigint;
 	duration: number;
 	sound: boolean;
 	policy: VideoCostPolicy;
 	creditFloorMicros?: bigint;
-}) {
+};
+
+/** Profit / complete variable cost, including revenue-proportional payment fees. */
+export function calculateVideoRetailPrice(input: VideoRetailPriceInput) {
+	return calculateVideoPrice(input);
+}
+
+// Fixed prices still carry the same cost and payment references as calculated prices.
+// Only the server rate card can supply the fixed credit amount.
+function calculateVideoPrice(input: VideoRetailPriceInput, fixedCredits?: bigint) {
 	const p = input.policy;
 	const creditFloorMicros =
 		input.creditFloorMicros ?? HISTORICAL_VIDEO_RETAIL_REFERENCE_MICROS_PER_CREDIT;
@@ -346,9 +461,6 @@ export function calculateVideoRetailPrice(input: {
 		creditFloorMicros <= 0n
 	)
 		throw new Error("VIDEO_PRICE_INVALID");
-	const multiplier = BPS + p.markupBps;
-	const denominator = BPS * BPS - multiplier * p.paymentFeeBps;
-	if (denominator <= 0n) throw new Error("VIDEO_PRICE_INVALID");
 	const moderationCostMicros =
 		p.moderationBaseMicros +
 		BigInt(input.duration) *
@@ -356,16 +468,25 @@ export function calculateVideoRetailPrice(input: {
 	const directCostMicros =
 		input.providerCostMicros + moderationCostMicros + p.runtimeMicros + p.storageMicros;
 	const riskAdjustedCostMicros = ceil(directCostMicros * BPS, BPS - p.nonBillableFailureBps);
-	const nonPercentageCost = riskAdjustedCostMicros + p.paymentFixedAllocationMicros;
-	// Extra one-micro payment-rounding reserve maintains the bound after fee ceil.
-	const minimumRevenueMicros = ceil((nonPercentageCost + 1n) * multiplier * BPS, denominator);
-	const credits = ceil(minimumRevenueMicros, creditFloorMicros);
+	let credits = fixedCredits;
+	if (credits === undefined) {
+		const multiplier = BPS + p.markupBps;
+		const denominator = BPS * BPS - multiplier * p.paymentFeeBps;
+		const nonPercentageCost = riskAdjustedCostMicros + p.paymentFixedAllocationMicros;
+		// Extra one-micro payment-rounding reserve maintains the bound after fee ceil.
+		const minimumRevenueMicros = ceil((nonPercentageCost + 1n) * multiplier * BPS, denominator);
+		credits = ceil(minimumRevenueMicros, creditFloorMicros);
+	}
+	if (credits <= 0n) throw new Error("VIDEO_PRICE_INVALID");
 	const minimumGrossRevenueMicros = credits * creditFloorMicros;
 	const paymentFeeMicros =
 		ceil(minimumGrossRevenueMicros * p.paymentFeeBps, BPS) + p.paymentFixedAllocationMicros;
 	const completeCostMicros = riskAdjustedCostMicros + paymentFeeMicros;
 	const profitMicros = minimumGrossRevenueMicros - completeCostMicros;
-	if (profitMicros * BPS < completeCostMicros * p.markupBps)
+	if (
+		profitMicros < 0n ||
+		(fixedCredits === undefined && profitMicros * BPS < completeCostMicros * p.markupBps)
+	)
 		throw new Error("VIDEO_PROFIT_FLOOR_NOT_MET");
 	return {
 		credits,
@@ -393,10 +514,20 @@ export function resolveVideoModelCostBasis(
 	request: VideoPricingSelection,
 	env: Record<string, string | undefined>,
 ) {
-	if (
-		env.VIDEO_PRICE_ACCEPTED_VERSION !== VIDEO_SUPPLIER_PRICE_VERSION ||
-		!env.VIDEO_PRICE_BASIS?.trim()
-	)
+	const magi = request.productKey === MAGI_VIDEO_KEY;
+	const happyWan = isHappyWanVideo(request.productKey);
+	const pricingVersion = magi
+		? MAGI_SUPPLIER_PRICE_VERSION
+		: happyWan
+			? HAPPYWAN_SUPPLIER_PRICE_VERSION
+			: VIDEO_SUPPLIER_PRICE_VERSION;
+	const acceptedVersion = magi
+		? env.SAND_PRICE_ACCEPTED_VERSION
+		: happyWan
+			? env.HAPPYWAN_PRICE_ACCEPTED_VERSION
+			: env.VIDEO_PRICE_ACCEPTED_VERSION;
+	const pricingBasis = (magi ? env.SAND_PRICE_BASIS : env.VIDEO_PRICE_BASIS)?.trim();
+	if (acceptedVersion !== pricingVersion || !pricingBasis)
 		throw new Error("VIDEO_PRICE_NOT_APPROVED");
 	// Price approval no longer has a deadline. Keep the snapshot shape compatible
 	// while ignoring the retired VIDEO_PRICE_VALID_UNTIL setting entirely.
@@ -421,8 +552,8 @@ export function resolveVideoModelCostBasis(
 		markupBps: env.VIDEO_PRICE_MARKUP_BPS ? setting(env, "VIDEO_PRICE_MARKUP_BPS") : 11_000n,
 	};
 	return {
-		pricingVersion: VIDEO_SUPPLIER_PRICE_VERSION,
-		pricingBasis: env.VIDEO_PRICE_BASIS.trim(),
+		pricingVersion,
+		pricingBasis,
 		providerCostMicros,
 		policy,
 		validUntil,
@@ -437,6 +568,12 @@ export function resolveVideoModelPrice(
 	env: Record<string, string | undefined>,
 	context: VideoRetailPricingContext = {},
 ) {
+	const magi =
+		request.productKey === MAGI_VIDEO_KEY ? resolveMagiRetailCredits(request) : undefined;
+	const happyWan = isHappyWanVideo(request.productKey)
+		? resolveHappyWanRetailCredits(request)
+		: undefined;
+	const fixed = happyWan ?? magi;
 	const {
 		providerCostMicros,
 		policy,
@@ -448,46 +585,52 @@ export function resolveVideoModelPrice(
 		pricingBasis,
 	} = resolveVideoModelCostBasis(request, env);
 	const upgraded = isVideoRetailPricingApproved(env);
-	const target = upgraded ? resolveVideoRetailTarget(request) : undefined;
+	const target = upgraded && !fixed ? resolveVideoRetailTarget(request) : undefined;
 	const audience = context.audience ?? "standard";
 	if (audience !== "standard" && audience !== "annual")
 		throw new Error("VIDEO_RETAIL_AUDIENCE_INVALID");
-	const standard = calculateVideoRetailPrice({
-		providerCostMicros,
-		duration: request.duration,
-		sound: request.sound,
-		policy: target ? { ...policy, markupBps: target.standardMarkupBps } : policy,
-	});
-	const annual = target
-		? calculateVideoRetailPrice({
-				providerCostMicros,
-				duration: request.duration,
-				sound: request.sound,
-				policy: { ...policy, markupBps: target.annualMarkupBps },
-			})
-		: standard;
-	const result = target && audience === "annual" ? annual : standard;
-	const effectivePolicy = target
+	const costs = { providerCostMicros, duration: request.duration, sound: request.sound };
+	const standardPolicy = target ? { ...policy, markupBps: target.standardMarkupBps } : policy;
+	const annualPolicy = target ? { ...policy, markupBps: target.annualMarkupBps } : policy;
+	const standard = calculateVideoPrice(
+		{ ...costs, policy: standardPolicy },
+		fixed?.standardCredits,
+	);
+	const annual =
+		fixed || target
+			? calculateVideoPrice({ ...costs, policy: annualPolicy }, fixed?.annualCredits)
+			: standard;
+	const result = audience === "annual" ? annual : standard;
+	const effectivePolicy = audience === "annual" ? annualPolicy : standardPolicy;
+	const rateCard = happyWan
+		? happyWan.rateCard
+		: magi
+			? {
+					version: MAGI_RETAIL_PRICE_VERSION,
+					baselineProductKey: MAGI_VIDEO_KEY,
+					...magiRates,
+					extraSeconds: magi.extraSeconds,
+				}
+			: target
+				? {
+						version: VIDEO_RETAIL_PRICE_VERSION,
+						baselineProductKey: target.baselineProductKey,
+						baselineSeconds: target.baselineSeconds,
+						extraSeconds: target.extraSeconds,
+						resolutionSteps: target.resolutionSteps,
+						nonBaseMode: target.nonBaseMode,
+						rawMarkupBps: target.rawMarkupBps.toString(),
+						standardMarkupBps: target.standardMarkupBps.toString(),
+						annualMarkupBps: target.annualMarkupBps.toString(),
+						capOrder: "standard_then_annual_extra_half",
+					}
+				: undefined;
+	const retail = rateCard
 		? {
-				...policy,
-				markupBps: audience === "annual" ? target.annualMarkupBps : target.standardMarkupBps,
-			}
-		: policy;
-	const retail = target
-		? {
-				version: VIDEO_RETAIL_PRICE_VERSION,
-				baselineProductKey: target.baselineProductKey,
-				baselineSeconds: target.baselineSeconds,
-				extraSeconds: target.extraSeconds,
-				resolutionSteps: target.resolutionSteps,
-				nonBaseMode: target.nonBaseMode,
-				rawMarkupBps: target.rawMarkupBps.toString(),
-				standardMarkupBps: target.standardMarkupBps.toString(),
-				annualMarkupBps: target.annualMarkupBps.toString(),
-				capOrder: "standard_then_annual_extra_half",
+				...rateCard,
 				...(context.eligibility ? { eligibility: context.eligibility } : {}),
 				display: {
-					policyVersion: VIDEO_RETAIL_PRICE_VERSION,
+					policyVersion: rateCard.version,
 					audience,
 					credits: result.credits.toString(),
 					standardCredits: standard.credits.toString(),
@@ -499,9 +642,7 @@ export function resolveVideoModelPrice(
 		: undefined;
 	return {
 		credits: result.credits,
-		pricingVersion: target
-			? `${pricingVersion}/${VIDEO_RETAIL_PRICE_VERSION}/${audience}`
-			: pricingVersion,
+		pricingVersion: retail ? `${pricingVersion}/${retail.version}/${audience}` : pricingVersion,
 		pricingBasis,
 		providerCostMicros,
 		moderationCostMicros: result.moderationCostMicros,
@@ -514,7 +655,9 @@ export function resolveVideoModelPrice(
 			priceApprovalExpiryMode,
 			validUntil,
 			costPolicy: Object.fromEntries(
-				Object.entries(effectivePolicy).map(([key, value]) => [key, value.toString()]),
+				Object.entries(effectivePolicy)
+					.filter(([key]) => !fixed || key !== "markupBps")
+					.map(([key, value]) => [key, value.toString()]),
 			),
 			...Object.fromEntries(Object.entries(result).map(([key, value]) => [key, value.toString()])),
 		},
