@@ -69,7 +69,7 @@ describe("public navigation taxonomy", () => {
 		]);
 	});
 	it.each(["en", "de", "es", "fr"])(
-		"opens the %s figurine tool from the menu and footer",
+		"preserves the %s tool and video links in the menu and footer",
 		async (locale) => {
 			publicLocale.locale = locale;
 			const href = `/photo-to-figurine${locale === "en" ? "" : `?lang=${locale}`}`;
@@ -78,6 +78,9 @@ describe("public navigation taxonomy", () => {
 			expect(drawer).toContain(`href="${href}"`);
 			expect(footer).toContain(`href="${href}"`);
 			for (const markup of [drawer, footer]) {
+				expect(markup).toContain(
+					'href="/magi-2' + (locale === "en" ? "" : "?lang=" + locale) + '"',
+				);
 				expect(markup.includes('href="/happywan"')).toBe(locale === "en");
 				expect(markup).not.toContain("/happywan?lang=");
 			}
