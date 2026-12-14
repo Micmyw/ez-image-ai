@@ -509,6 +509,23 @@ try {
 		);
 	}
 	await verifyAnonymousDocumentCache(publicHeaders);
+	// Workers Assets returns the full file for a Range request without the sample handler.
+	for (const clip of configuration.assets.run_worker_first.filter((p) =>
+		p.startsWith("/videos/happywan/"),
+	)) {
+		const raw = await readFile(path.join(assets, clip));
+		const start = raw.byteLength - 32;
+		const response = await artifactFetch(clip, { headers: { range: "bytes=-32" } });
+		assert.equal(response.status, 206, clip);
+		assert.equal(
+			response.headers.get("content-range"),
+			"bytes " + start + "-" + (raw.byteLength - 1) + "/" + raw.byteLength,
+			clip,
+		);
+		assert.equal(response.headers.get("content-length"), "32", clip);
+		assert.deepEqual(Buffer.from(await response.arrayBuffer()), raw.subarray(start), clip);
+	}
+
 	// Inspect the original response: following redirects could hide a lost auth
 	// boundary or the private route's proxy headers behind a successful login page.
 	const videoLocation = video.response.headers.get("location");

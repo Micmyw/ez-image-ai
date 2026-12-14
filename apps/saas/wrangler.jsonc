@@ -22,7 +22,11 @@
 			"/apple-touch-icon.png",
 			"/manifest.json",
 			"/manifest.webmanifest",
-			"/site.webmanifest"
+			"/site.webmanifest",
+			"/videos/happywan/fireline.mp4",
+			"/videos/happywan/first-light.mp4",
+			"/videos/happywan/orbit.mp4",
+			"/videos/happywan/red-canyon.mp4"
 		]
 	},
 	"version_metadata": { "binding": "WEBSITE_VERSION" },
