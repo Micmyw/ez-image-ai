@@ -69,6 +69,10 @@ describe("deployment profiles", () => {
 					"/manifest.json",
 					"/manifest.webmanifest",
 					"/site.webmanifest",
+					"/videos/happywan/fireline.mp4",
+					"/videos/happywan/first-light.mp4",
+					"/videos/happywan/orbit.mp4",
+					"/videos/happywan/red-canyon.mp4",
 				],
 			});
 			expect(website.version_metadata).toEqual({ binding: "WEBSITE_VERSION" });
