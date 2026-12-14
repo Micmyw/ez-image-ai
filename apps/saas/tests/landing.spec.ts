@@ -1637,7 +1637,7 @@ test("the selected model and SKU cross each private-upload stage without leaking
 	uploadGate.resolve();
 
 	await verificationRequested.promise;
-	await expect(stage(page, "preparing")).toBeVisible();
+	await expect(stage(page, "verifying")).toBeVisible();
 	expect(intentCount).toBe(1);
 	expect(preparationCount).toBe(1);
 	expect(completionBody).toMatchObject({

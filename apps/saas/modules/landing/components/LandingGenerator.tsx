@@ -1415,7 +1415,7 @@ function LandingGeneratorWorkspace({
 				...controlValues,
 				turnstileToken: "",
 				onStage: (nextStage) => {
-					setStage(nextStage === "verifying" ? "preparing" : nextStage);
+					setStage(nextStage);
 					if (nextStage === "uploading") setUploadPercentage(0);
 				},
 				onProgress: ({ percentage }) => setUploadPercentage(percentage),
@@ -1570,7 +1570,7 @@ function LandingGeneratorWorkspace({
 			? t("states.uploading", { percentage: uploadPercentage ?? 0 })
 			: presetOnly && stage === "ready"
 				? null
-				: t(`states.${stage === "verifying" ? "preparing" : stage}`);
+				: t(`states.${stage}`);
 	const statusLabel = screenRatioUnavailable
 		? screenCopy("unsupportedRatio")
 		: submitError === "rateLimit"

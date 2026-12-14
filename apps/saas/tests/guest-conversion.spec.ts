@@ -191,6 +191,61 @@ for (const reason of ["EXISTING_TRIAL", "REGION_EXCLUDED"] as const) {
 	});
 }
 
+for (const [locale, verifying] of [
+	["en", "Verifying your private source image"],
+	["es", "Verificando tu imagen de origen privada"],
+] as const) {
+	test(`mobile source verification stays visible after upload while completion is pending (${locale})`, async ({
+		page,
+		baseURL,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const fixture = await installGuestBoundaries(page, baseURL, [1]);
+		const pendingSeen = deferred();
+		const finish = deferred();
+		let polls = 0;
+		await page.route("**/api/media/guest-drafts/upload-completions", async (route) => {
+			polls++;
+			if (polls === 1) return route.fulfill({ json: { status: "PENDING", retryAfterMs: 100 } });
+			pendingSeen.resolve();
+			await finish.promise;
+			return route.fallback();
+		});
+		try {
+			await openComposer(page, "/create", locale);
+			await page.locator("#landing-source-image").setInputFiles(pngFile("checking-reference.png"));
+			const prompt = page.locator("#landing-edit-prompt");
+			await prompt.fill("Keep the subject and use soft light.");
+			await expect.poll(() => fixture.preparations.length).toBe(1);
+			const generate = page.locator('[data-test="landing-generate"]');
+			await generate.click();
+			const status = page.locator('[data-test="landing-stage"]');
+			await expect(status).toHaveAttribute("data-stage", "preparing");
+			fixture.releasePreparation(1);
+			await pendingSeen.promise;
+			await expect(status).toBeVisible();
+			await expect(status).not.toHaveClass(/sr-only/);
+			await expect(status).toHaveAttribute("aria-live", "polite");
+			await expect(status).toContainText(verifying);
+			await expect(status).toHaveAttribute("data-stage", "verifying");
+			await expect(page.locator('[data-test="landing-generate"]')).toBeDisabled();
+			await expect(prompt).toHaveValue("Keep the subject and use soft light.");
+			expect(fixture.uploads).toHaveLength(1);
+			expect(fixture.handoffs).toHaveLength(0);
+			expect(fixture.submissions).toHaveLength(0);
+			finish.resolve();
+			await expectInlineResult(page, fixture, "/create");
+			expect(fixture.intents).toHaveLength(1);
+			expect(fixture.uploads).toHaveLength(1);
+			expect(fixture.handoffs).toHaveLength(1);
+			expect(fixture.unexpectedMutations).toEqual([]);
+		} finally {
+			finish.resolve();
+			fixture.releaseAll();
+		}
+	});
+}
+
 test("mobile submission offers manual retry after automatic recovery also fails", async ({
 	page,
 	baseURL,
@@ -740,8 +795,10 @@ async function installGuestBoundaries(
 	};
 }
 
-async function openComposer(page: Page, pathname = "/create") {
-	await page.goto(`${pathname}?mode=image&model=${PRODUCT_KEY}`, { waitUntil: "domcontentloaded" });
+async function openComposer(page: Page, pathname = "/create", locale?: "en" | "es") {
+	const query = new URLSearchParams({ mode: "image", model: PRODUCT_KEY });
+	if (locale) query.set("lang", locale);
+	await page.goto(`${pathname}?${query}`, { waitUntil: "domcontentloaded" });
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
 		"Nano Banana 2 Lite",
 	);

@@ -1048,6 +1048,45 @@ describe("LandingGenerator verification feedback", () => {
 			prompt: "Keep the new studio background",
 		});
 	});
+	it("announces source verification distinctly while the completed upload awaits handoff", async () => {
+		const tree = await readyWorkspace();
+		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
+		let finish!: () => void;
+		const pending = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		harness.upload.mockImplementationOnce(
+			async (input: { onStage: (stage: "verifying") => void }) => {
+				input.onStage("verifying");
+				await pending;
+				throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
+			},
+		);
+		callback<(event: { preventDefault: () => void }) => void>(
+			renderWorkspace(),
+			"form",
+			"onSubmit",
+		)({ preventDefault: vi.fn() });
+		try {
+			await vi.waitFor(() => expect(harness.upload).toHaveBeenCalledTimes(1));
+			const status = findElement(
+				renderWorkspace(),
+				"output",
+				(props) => props.id === "landing-stage-status",
+			);
+			expect(status?.props["aria-live"]).toBe("polite");
+			expect(status?.props.className).not.toContain("sr-only");
+			expect(visibleText(status)).toBe("states.verifying");
+			expect(status?.props["data-stage"]).toBe("verifying");
+			expect(harness.handoff).not.toHaveBeenCalled();
+		} finally {
+			finish();
+			await vi.waitFor(() =>
+				expect(visibleText(renderWorkspace())).toContain("errors.reviewPending"),
+			);
+		}
+	});
+
 	it("retains the acknowledged upload checkpoint for the next explicit retry", async () => {
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
