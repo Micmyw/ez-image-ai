@@ -44,6 +44,19 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 				icon: "video",
 			},
 			{
+				href: "/happywan",
+				englishLabel: "HappyWan",
+				englishDescription: "Direct a shot with HappyWan or HappyWan Prime.",
+				icon: "video",
+			},
+			{
+				href: "/magi-2",
+				localized: true,
+				labelKey: "studio.tools.magi2",
+				descriptionKey: "studio.tools.magi2Description",
+				icon: "video",
+			},
+			{
 				href: "/video-effects/hotel-lobby-ai",
 				labelKey: "videoEffects.name",
 				descriptionKey: "videoEffects.navigationDescription",

@@ -105,6 +105,8 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 		pathname === "/gpt-image-2-6-sunburst" ||
 		pathname === "/minimax-h3-image" ||
 		pathname === "/seedream-5-5" ||
+		pathname === "/magi-2" ||
+		pathname === "/happywan" ||
 		pathname === "/nano-banana-3" ||
 		pathname === "/ai-svg-generator" ||
 		pathname === "/ai-gif-generator" ||
@@ -329,7 +331,9 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 							<div className="studio-header-identity">
 								{showSidebar && (
 									<span className="studio-workspace-title">
-										{pathname.startsWith("/video") ? accountMenu("video") : t("create")}
+										{pathname.startsWith("/video") || pathname === "/happywan"
+											? accountMenu("video")
+											: t("create")}
 									</span>
 								)}
 								<Link

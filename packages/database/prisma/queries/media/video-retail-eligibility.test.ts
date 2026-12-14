@@ -1,5 +1,9 @@
 import { VIDEO_EFFECT_RETAIL_PRICE_VERSION } from "@repo/config/video-effects";
-import { VIDEO_RETAIL_PRICE_VERSION } from "@repo/config/video-pricing.server";
+import {
+	HAPPYWAN_RETAIL_PRICE_VERSION,
+	MAGI_RETAIL_PRICE_VERSION,
+	VIDEO_RETAIL_PRICE_VERSION,
+} from "@repo/config/video-pricing.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./billing", () => ({ findEffectivePaidSubscription: vi.fn() }));
@@ -94,35 +98,37 @@ describe("server annual video qualification", () => {
 		effective.mockResolvedValue({ ...subscription(), status: "PAST_DUE", graceEndsAt: now });
 		expect((await resolveVideoRetailEligibility("owner", client, now)).audience).toBe("standard");
 	});
-	it.each([VIDEO_RETAIL_PRICE_VERSION, VIDEO_EFFECT_RETAIL_PRICE_VERSION])(
-		"%s rejects qualification changes and cross-owner proof",
-		async (version) => {
-			const eligibility = await resolveVideoRetailEligibility("owner", client, now);
-			const details = {
-				retail: {
-					version,
-					eligibility,
-					display: { audience: "annual" },
-				},
-			};
-			await expect(
-				assertVideoRetailEligibility("owner", details, client, now),
-			).resolves.toBeUndefined();
-			await expect(assertVideoRetailEligibility("another", details, client, now)).rejects.toThrow(
-				"PRICE_CHANGED",
-			);
-			effective.mockResolvedValue(null);
-			await expect(assertVideoRetailEligibility("owner", details, client, now)).rejects.toThrow(
-				"PRICE_CHANGED",
-			);
-			await expect(
-				assertVideoRetailEligibility("owner", { retail: {} }, client, now),
-			).rejects.toThrow("PRICE_CHANGED");
-			await expect(
-				assertVideoRetailEligibility("owner", { template: {} }, client, now),
-			).resolves.toBeUndefined();
-		},
-	);
+	it.each([
+		VIDEO_RETAIL_PRICE_VERSION,
+		HAPPYWAN_RETAIL_PRICE_VERSION,
+		MAGI_RETAIL_PRICE_VERSION,
+		VIDEO_EFFECT_RETAIL_PRICE_VERSION,
+	])("%s rejects qualification changes and cross-owner proof", async (version) => {
+		const eligibility = await resolveVideoRetailEligibility("owner", client, now);
+		const details = {
+			retail: {
+				version,
+				eligibility,
+				display: { audience: "annual" },
+			},
+		};
+		await expect(
+			assertVideoRetailEligibility("owner", details, client, now),
+		).resolves.toBeUndefined();
+		await expect(assertVideoRetailEligibility("another", details, client, now)).rejects.toThrow(
+			"PRICE_CHANGED",
+		);
+		effective.mockResolvedValue(null);
+		await expect(assertVideoRetailEligibility("owner", details, client, now)).rejects.toThrow(
+			"PRICE_CHANGED",
+		);
+		await expect(
+			assertVideoRetailEligibility("owner", { retail: {} }, client, now),
+		).rejects.toThrow("PRICE_CHANGED");
+		await expect(
+			assertVideoRetailEligibility("owner", { template: {} }, client, now),
+		).resolves.toBeUndefined();
+	});
 	it("requires a new quote for the old effect retail version even when its annual proof is current", async () => {
 		const eligibility = await resolveVideoRetailEligibility("owner", client, now);
 		effective.mockClear();

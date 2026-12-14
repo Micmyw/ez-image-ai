@@ -3,7 +3,26 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ResolvedAddress, ValidatedRemoteUrl } from "./remote-url-policy";
 import type { RemoteMediaRequestOptions, RemoteStreamResponse } from "./stream-copy";
 
+interface PrivateObject {
+	httpEtag: string;
+	size: number;
+	httpMetadata?: { contentType?: string };
+}
+
+/** Request-owned binding to the private media bucket, never the public asset cache. */
+export interface PrivateMediaBucket {
+	head(key: string): Promise<PrivateObject | null>;
+	get(
+		key: string,
+		options?: {
+			onlyIf?: Headers;
+			range?: { offset: number; length: number };
+		},
+	): Promise<(PrivateObject & { body?: ReadableStream<Uint8Array> }) | null>;
+}
+
 export interface RemoteMediaTransport {
+	privateBucket?: PrivateMediaBucket;
 	exactHostsOnly: boolean;
 	resolve: (hostname: string) => Promise<ResolvedAddress[]>;
 	request: (

@@ -16,15 +16,23 @@ import {
 	buildKieVideoV1Request,
 	KieVideoV1Adapter,
 	type KieVideoV1Input,
-	type KieVideoV1Result,
-	type KieVideoV1Submission,
 } from "@repo/ai/media/providers/kie-video-v1";
+import { buildSandVideoRequest, SandVideoAdapter } from "@repo/ai/media/providers/sand-video";
+import type {
+	VideoProviderResult,
+	VideoProviderSubmission,
+} from "@repo/ai/media/providers/video-task";
 import {
 	submitSourceTemplateRequest,
 	retrieveSourceTemplateRequest,
 	type SourceTemplateTransportRequest,
 } from "@repo/ai/media/rap-templates/transport";
-import { VIDEO_VEO_TIER_CONTRACT_VERSION } from "@repo/config/video-models";
+import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	isHappyWanVideo,
+	VIDEO_VEO_TIER_CONTRACT_VERSION,
+} from "@repo/config/video-models";
+import { isSandVideoOrder, SAND_MAGI_MODEL } from "@repo/config/video-sand.server";
 import { readVideoSeeapiCallbackConfig } from "@repo/config/video-seeapi-callback";
 import {
 	isSourceTemplateRequest,
@@ -91,13 +99,14 @@ export interface VideoSubmissionDependencies {
 	provider: {
 		submit(
 			input: KieVideoV1Input | KieVideoModelInput | KieSeedanceReferenceInput,
-		): Promise<KieVideoV1Submission>;
+		): Promise<VideoProviderSubmission>;
 		retrieve(
 			taskId: string,
 			productKey?: string,
 			context?: KieVideoResultContext,
-		): Promise<KieVideoV1Result>;
+		): Promise<VideoProviderResult>;
 	};
+	sandProvider: Pick<SandVideoAdapter, "submit" | "retrieve">;
 	sourceProvider: {
 		submit: typeof submitSourceTemplateRequest;
 		retrieve: typeof retrieveSourceTemplateRequest;
@@ -132,6 +141,11 @@ function dependencies(
 					? modelProvider.retrieve(taskId, productKey, context)
 					: legacyProvider.retrieve(taskId),
 		},
+		sandProvider: new SandVideoAdapter({
+			apiKey: env.SAND_API_KEY ?? "",
+			outputAllowedHosts: readVideoV1Config(env).sandOutputAllowedHosts,
+			now: overrides?.now,
+		}),
 		sourceProvider: {
 			submit: submitSourceTemplateRequest,
 			retrieve: retrieveSourceTemplateRequest,
@@ -142,6 +156,18 @@ function dependencies(
 		now: () => new Date(),
 		...overrides,
 	};
+}
+
+function assertHappyWanContract(snapshot: VideoInputSnapshot) {
+	const happyWan = "productKey" in snapshot && isHappyWanVideo(snapshot.productKey);
+	if (
+		happyWan !== (snapshot.modelContractVersion === HAPPYWAN_MODEL_CONTRACT_VERSION) ||
+		(happyWan &&
+			(snapshot.videoEffectTemplate !== undefined ||
+				"requestKind" in snapshot ||
+				(snapshot.mode === "text-to-video" && snapshot.inputIdentity)))
+	)
+		throw new Error("VIDEO_MODEL_CONTRACT_UNAVAILABLE");
 }
 
 /** Rebuild only server-owned, persisted input; transient signed URLs never enter its fingerprint. */
@@ -202,6 +228,18 @@ function prepareVideoProviderRequest(
 			snapshot.inputIdentity?.assetId !== snapshot.inputAssetId
 		)
 			throw new Error("VIDEO_INPUT_IDENTITY_CHANGED");
+		if (isSandVideoOrder(snapshot)) {
+			if (snapshot.mode === "text-to-video" && snapshot.inputIdentity)
+				throw new Error("VIDEO_INPUT_IDENTITY_CHANGED");
+			const {
+				callbackUrl: _callback,
+				imageUrl: signedUrl,
+				templateFixedLens: _lens,
+				...selection
+			} = input;
+			const sandRequest = buildSandVideoRequest(selection, signedUrl);
+			return { sandRequest, providerModelId: sandRequest.model };
+		}
 		const request = buildKieVideoModelRequest(input);
 		return { input, providerModelId: request.model, productKey: snapshot.productKey };
 	}
@@ -465,13 +503,16 @@ export async function submitVideoAttempt(
 		: job.inputSnapshot) as unknown as VideoInputSnapshot;
 	readVideoTextSafetyProfile(snapshot);
 	// Finish all deterministic preparation before creating the irrevocable send fence.
+	assertHappyWanContract(snapshot);
+	const sand = isSandVideoOrder(snapshot);
 	const callbackBase = resolveVideoV1CallbackBaseUrl(deps.env);
-	if (!source && (!callbackBase || !deps.env.KIE_WEBHOOK_SECRET))
+	if (!source && !sand && (!callbackBase || !deps.env.KIE_WEBHOOK_SECRET))
 		throw new Error("VIDEO_CALLBACK_CONFIGURATION_INVALID");
 	const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
 		byte.toString(16).padStart(2, "0"),
 	).join("");
-	const callbackUrl = source ? "" : new URL(`/api/webhooks/video/kie/${token}`, callbackBase!).href;
+	const callbackUrl =
+		source || sand ? "" : new URL(`/api/webhooks/video/kie/${token}`, callbackBase!).href;
 	const imageUrl =
 		!source && snapshot.mode === "image-to-video" && snapshot.inputIdentity
 			? await deps.signRead(snapshot.inputIdentity.objectKey)
@@ -497,7 +538,7 @@ export async function submitVideoAttempt(
 		};
 	}
 	const prepared = sourceRequest
-		? { input: undefined, providerModelId: sourceRequest.modelId }
+		? { input: undefined, sandRequest: undefined, providerModelId: sourceRequest.modelId }
 		: prepareVideoProviderRequest(snapshot, callbackUrl, imageUrl, motionUrl);
 	if (snapshot.videoEffectTemplate)
 		await requireVideoTemplateRuntimeEnabled(snapshot.videoEffectTemplate, deps.env);
@@ -547,7 +588,9 @@ export async function submitVideoAttempt(
 						deps.env[sourceRequest.provider === "seeapi" ? "SEEAPI_API_KEY" : "KIE_API_KEY"] ?? "",
 					idempotencyKey: attemptId,
 				})
-			: await deps.provider.submit(prepared.input!);
+			: prepared.sandRequest
+				? await deps.sandProvider.submit(prepared.sandRequest)
+				: await deps.provider.submit(prepared.input!);
 		if (result.status === "ACCEPTED") {
 			await deps.store.recordVideoSubmissionAccepted(jobId, attemptId, result.providerTaskId);
 			return { status: "ACCEPTED", attemptId, providerTaskId: result.providerTaskId };
@@ -615,11 +658,17 @@ export async function confirmVideoProviderResult(
 	// Query routing comes from the immutable request and persisted attempt,
 	// never from callback/client fields or an unsigned result URL.
 	const productKey = "productKey" in snapshot ? snapshot.productKey : undefined;
+	assertHappyWanContract(snapshot);
+	const sand = isSandVideoOrder(snapshot);
 	const providerModelId =
 		source?.sourceTemplate.transport.modelId ??
-		resolveKieVideoModelId(productKey ?? "video-kling-2-6-v1", snapshot.mode);
+		(sand
+			? SAND_MAGI_MODEL
+			: resolveKieVideoModelId(productKey ?? "video-kling-2-6-v1", snapshot.mode));
 	if (
 		attempt.providerModelId !== providerModelId ||
+		(isHappyWanVideo(productKey) && attempt.provider !== "kie") ||
+		sand !== (attempt.provider === "sand") ||
 		(source && attempt.provider !== source.sourceTemplate.transport.provider)
 	)
 		throw new Error("VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH");
@@ -637,7 +686,7 @@ export async function confirmVideoProviderResult(
 		}
 		if (!sourceEvent) return { status: "PENDING", waitFor: "callback", deadlineAt };
 	}
-	let result: KieVideoV1Result;
+	let result: VideoProviderResult;
 	try {
 		result = source
 			? await deps.sourceProvider.retrieve(
@@ -652,15 +701,17 @@ export async function confirmVideoProviderResult(
 							] ?? "",
 					},
 				)
-			: productKey
-				? "veoTier" in snapshot && snapshot.veoTier !== undefined
-					? await deps.provider.retrieve(attempt.providerTaskId, productKey, {
-							resolution: snapshot.resolution,
-							veoTier: snapshot.veoTier,
-							modelContractVersion: snapshot.modelContractVersion,
-						})
-					: await deps.provider.retrieve(attempt.providerTaskId, productKey)
-				: await deps.provider.retrieve(attempt.providerTaskId);
+			: sand && "productKey" in snapshot
+				? await deps.sandProvider.retrieve(attempt.providerTaskId, snapshot)
+				: productKey
+					? "veoTier" in snapshot && snapshot.veoTier !== undefined
+						? await deps.provider.retrieve(attempt.providerTaskId, productKey, {
+								resolution: snapshot.resolution,
+								veoTier: snapshot.veoTier,
+								modelContractVersion: snapshot.modelContractVersion,
+							})
+						: await deps.provider.retrieve(attempt.providerTaskId, productKey)
+					: await deps.provider.retrieve(attempt.providerTaskId);
 	} catch (error) {
 		if (!sourceEvent) throw error;
 		await deps.callbacks.finishSourceTemplateCallback(sourceEvent, true);
@@ -671,8 +722,14 @@ export async function confirmVideoProviderResult(
 			await deps.callbacks.finishSourceTemplateCallback(sourceEvent);
 			return { status: "PENDING", waitFor: "callback", deadlineAt };
 		}
-		await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
-		return { status: "PENDING", retryAfterSeconds: config.providerPollSeconds, deadlineAt };
+		if (!sand) await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
+		return {
+			status: "PENDING",
+			retryAfterSeconds: sand
+				? Math.max(20, config.providerPollSeconds)
+				: config.providerPollSeconds,
+			deadlineAt,
+		};
 	}
 	if (result.status === "FAILED") {
 		await deps.store.recordVideoProviderAccounting(
@@ -682,7 +739,7 @@ export async function confirmVideoProviderResult(
 		);
 		const changed = await deps.store.failVideoExecution(jobId, result.reasonCode);
 		if (sourceEvent) await deps.callbacks.finishSourceTemplateCallback(sourceEvent);
-		else await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
+		else if (!sand) await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
 		if (!changed) {
 			const latest = await deps.store.getVideoExecutionContext(jobId);
 			if (latest?.attempts[0]?.status === "SUCCEEDED")
@@ -695,12 +752,13 @@ export async function confirmVideoProviderResult(
 		attemptId: attempt.id,
 		providerTaskId: attempt.providerTaskId,
 		outputUrl: result.outputUrl,
+		...(sand ? { outputUrlExpiresAt: result.outputUrlExpiresAt } : {}),
 		providerCostMicros: result.providerCostMicros,
 		providerCreditsConsumed: result.providerCreditsConsumed,
 		providerCompletedAt: result.providerCompletedAt,
 	});
 	if (sourceEvent) await deps.callbacks.finishSourceTemplateCallback(sourceEvent);
-	else await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
+	else if (!sand) await deps.store.consumeVideoProviderEvents(jobId, attempt.id, queriedAt);
 	const latest = await deps.store.getVideoExecutionContext(jobId);
 	if (latest?.videoExecution && ["FAILED", "REJECTED"].includes(latest.videoExecution.stage))
 		return { status: "FAILED", reasonCode: latest.failureCode ?? "VIDEO_GENERATION_FAILED" };

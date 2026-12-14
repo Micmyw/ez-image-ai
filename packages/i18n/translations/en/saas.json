@@ -2948,6 +2948,8 @@
 			"modelUnavailable": "The requested model is unavailable. Choose an available model to continue.",
 			"title": "AI Image Generator & Editor",
 			"videos": "AI Video",
+			"magi2": "MAGI-2",
+			"magi2Description": "Turn text or a photo into video with sound.",
 			"videoGenerator": "AI Video Generator",
 			"videoGeneratorDescription": "Animate a prompt or one reference image.",
 			"videoGuide": "Video generation guide",

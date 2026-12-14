@@ -872,6 +872,12 @@ test("the production homepage excludes account tools, charts, and documentation 
 		styles.some((source) => source.includes("#nd-sidebar")),
 		"Documentation CSS belongs to /docs",
 	).toBe(false);
+	for (const marker of [".magi-page", ".happywan-page"]) {
+		expect(
+			styles.some((source) => source.includes(marker)),
+			"Video studio styles belong to their model page (" + marker + ")",
+		).toBe(false);
+	}
 	expect(
 		styles.some((source) => source.includes(".feedback-dialog")),
 		"Feedback form styles must wait for its first open",

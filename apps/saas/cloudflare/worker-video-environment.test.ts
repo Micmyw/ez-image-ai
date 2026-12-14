@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	remote: vi.fn((operation: () => unknown, _bucket?: unknown) => operation()),
 	fetch: vi.fn(),
 	createProcessor: vi.fn(),
 	disconnect: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("@repo/storage/image-processing/context", () => ({
 	runWithImageProcessor: (_processor: unknown, operation: () => unknown) => operation(),
 }));
 vi.mock("@repo/storage/lib/cloudflare-remote-media", () => ({
-	runWithCloudflareRemoteMedia: (operation: () => unknown) => operation(),
+	runWithCloudflareRemoteMedia: mocks.remote,
 }));
 
 import worker from "../cloudflare-worker";
@@ -86,6 +87,11 @@ describe("website video runtime environment", () => {
 		vi.unstubAllEnvs();
 	});
 
+	it("passes the current media bucket to the website request context", async () => {
+		const bindings = environment();
+		await imageRequest(bindings);
+		expect(mocks.remote).toHaveBeenCalledWith(expect.any(Function), bindings.VIDEO_MEDIA_BUCKET);
+	});
 	it("answers public shortcuts and origin redirects without initializing video or database bindings", async () => {
 		const bindings = environment();
 		const readPolicy = vi.fn(() => {

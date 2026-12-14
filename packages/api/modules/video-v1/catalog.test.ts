@@ -1,5 +1,15 @@
-import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
-import { VIDEO_SUPPLIER_PRICE_VERSION } from "@repo/config/video-pricing.server";
+import {
+	VIDEO_MODEL_CATALOG_VERSION,
+	HAPPYWAN_VIDEO_KEYS,
+	MAGI_VIDEO_KEY,
+	MAGI_MODEL_CONTRACT_VERSION,
+} from "@repo/config/video-models";
+import {
+	VIDEO_SUPPLIER_PRICE_VERSION,
+	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	MAGI_RETAIL_PRICE_VERSION,
+	MAGI_SUPPLIER_PRICE_VERSION,
+} from "@repo/config/video-pricing.server";
 import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +55,72 @@ const environment = {
 const bindings = { workflow: true, r2: true, hyperdrive: true, uploadCors: true };
 
 describe("lightweight video navigation availability", () => {
+	it("isolates native MAGI availability, pricing and server-only configuration from Kie", () => {
+		const native = {
+			...environment,
+			KIE_API_KEY: undefined,
+			KIE_WEBHOOK_SECRET: undefined,
+			VIDEO_V1_OUTPUT_ALLOWED_HOSTS: undefined,
+			VIDEO_PRICE_ACCEPTED_VERSION: undefined,
+			SAND_API_KEY: "private-test-only",
+			SAND_OUTPUT_ALLOWED_HOSTS: "output.example.test",
+			SAND_MODEL_CONTRACT_VERSION: MAGI_MODEL_CONTRACT_VERSION,
+			SAND_PRICE_ACCEPTED_VERSION: MAGI_SUPPLIER_PRICE_VERSION,
+			SAND_PRICE_BASIS: "private-test-price",
+		};
+		const available = buildVideoCatalogModels(native, bindings, true, new Set());
+		expect(available.filter((model) => model.available).map((model) => model.productKey)).toEqual([
+			MAGI_VIDEO_KEY,
+		]);
+		expect(JSON.stringify(available)).not.toMatch(/private-test|output.example|sand-realtime/);
+		const annual = buildVideoCatalogModels(native, bindings, true, new Set(), {
+			audience: "annual",
+		});
+		for (const [models, audience, credits] of [
+			[available, "standard", "340"],
+			[annual, "annual", "314"],
+		] as const) {
+			const magi = models.find((model) => model.productKey === MAGI_VIDEO_KEY)!;
+			const options = magi.options.filter((option) => option.duration === 30);
+			expect(options).toHaveLength(4);
+			for (const option of options) {
+				expect(option).toMatchObject({
+					available: true,
+					credits,
+					pricing: {
+						policyVersion: MAGI_RETAIL_PRICE_VERSION,
+						audience,
+						credits,
+						standardCredits: "340",
+						annualCredits: "314",
+						annualSavingsCredits: "26",
+					},
+				});
+			}
+		}
+		expect(hasAvailableVideoModel(native, bindings, true, new Set())).toBe(true);
+		for (const key of [
+			"SAND_API_KEY",
+			"SAND_OUTPUT_ALLOWED_HOSTS",
+			"SAND_MODEL_CONTRACT_VERSION",
+			"SAND_PRICE_ACCEPTED_VERSION",
+			"SAND_PRICE_BASIS",
+			"SEEAPI_API_KEY",
+			"WAFFO_PRIVATE_KEY",
+		])
+			expect(
+				hasAvailableVideoModel({ ...native, [key]: undefined }, bindings, true, new Set()),
+				key,
+			).toBe(false);
+		expect(
+			hasAvailableVideoModel(native, bindings, true, new Set(["media.model.video-magi-2.enabled"])),
+		).toBe(false);
+		expect(
+			buildVideoCatalogModels(environment, bindings, true, new Set()).find(
+				(model) => model.productKey === MAGI_VIDEO_KEY,
+			)?.available,
+		).toBe(false);
+	});
 	it("excludes retired Seedance 1.5 Pro from new catalog availability and navigation", () => {
 		const models = buildVideoCatalogModels(environment, bindings, true, new Set());
 		const retired = models.find((entry) => entry.productKey === "video-seedance-1-5-pro")!;
@@ -133,6 +209,35 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("video public catalogue pricing and readiness", () => {
+	it("keeps both HappyWan tariffs distinct with no provider identifiers or input controls in the price list", () => {
+		const enabled = {
+			...environment,
+			HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+		};
+		const catalog = buildVideoCatalogModels(enabled, bindings, true, new Set());
+		const initial = buildVideoCatalogModels(environment, bindings, true, new Set());
+		const disabled = buildVideoCatalogModels(
+			enabled,
+			bindings,
+			true,
+			new Set(["media.model.video-happywan-prime.enabled"]),
+		);
+		for (const key of HAPPYWAN_VIDEO_KEYS) {
+			const model = catalog.find((entry) => entry.productKey === key)!;
+			expect(model.available).toBe(true);
+			expect(model.options).toHaveLength(29 * 3 * 2 * 2);
+			expect(
+				model.options.every((item) => item.available && item.credits && item.reasons.length === 0),
+			).toBe(true);
+			expect(initial.find((entry) => entry.productKey === key)?.available).toBe(false);
+			expect(disabled.find((entry) => entry.productKey === key)?.available).toBe(
+				key === "video-happywan",
+			);
+			expect(JSON.stringify(model)).not.toMatch(
+				/fixture-only|happywan\/video|pricingBasis|providerCost|HYPOTHETICAL/,
+			);
+		}
+	});
 	it("prices official Mini/Fast options after the old cutoff with unchanged reference credits", () => {
 		expect(VIDEO_MODEL_CATALOG_VERSION).toBe("video-models-2026-10-08.1");
 		const approved = {

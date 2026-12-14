@@ -211,6 +211,88 @@ describe("video fulfillment stage recovery", () => {
 		expect(safety.submitVideo).not.toHaveBeenCalled();
 		expect(safety.retrieveVideo).not.toHaveBeenCalled();
 	});
+	it.each(["fresh", "expired", "stored", "wrong-task", "wrong-host"] as const)(
+		"preserves the original MAGI-2 task while recovering a %s link",
+		async (scenario) => {
+			const taskId = "9223372036854775800";
+			const sourceUrl = "https://media.example.test/movie.mp4?old";
+			const freshUrl = "https://media.example.test/movie.mp4?new";
+			const constraints = videoOutputConstraints({
+				productKey: "video-magi-2",
+				duration: 8,
+				resolution: "1080p",
+				aspectRatio: "16:9",
+				sound: true,
+			});
+			const claim = {
+				status: "CLAIMED",
+				token: "lease",
+				asset,
+				maxBytes: 10_000,
+				sourceUrl,
+				constraints,
+				freshTransfer: scenario === "fresh",
+				sandOutput: {
+					taskId,
+					expiresAt: new Date(
+						Date.now() + (scenario === "fresh" ? 3600_000 : -60_000),
+					).toISOString(),
+				},
+			};
+			const env = {
+				SAND_API_KEY: "local-test-key",
+				SAND_OUTPUT_ALLOWED_HOSTS: "media.example.test",
+				VIDEO_V1_OUTPUT_ALLOWED_HOSTS: "other.example.test",
+			};
+			const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+				Response.json({
+					id: scenario === "wrong-task" ? "12" : taskId,
+					status: "succeeded",
+					createdAt: new Date().toISOString(),
+					error: null,
+					safetyIdentifier: null,
+					output: {
+						duration: 8,
+						aspectRatio: "16:9",
+						resolution: "1080p",
+						urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+						videoUrl: scenario === "wrong-host" ? "https://other.example.test/movie.mp4" : freshUrl,
+					},
+				}),
+			);
+			vi.stubGlobal("fetch", fetch);
+			try {
+				mocks.claimStore.mockResolvedValueOnce(claim);
+				if (!claim.freshTransfer)
+					mocks.inspect.mockResolvedValueOnce(scenario === "stored" ? object : null);
+				mocks.transfer.mockResolvedValue(object);
+				if (scenario.startsWith("wrong-")) {
+					await expect(storeVideoOutput("job", env)).rejects.toThrow("VIDEO_PROVIDER_");
+					expect(mocks.releaseStore).toHaveBeenCalledWith("job", asset.id, "lease");
+					expect(mocks.transfer).not.toHaveBeenCalled();
+					expect(mocks.completeStore).not.toHaveBeenCalled();
+				} else {
+					await expect(storeVideoOutput("job", env)).resolves.toMatchObject({ assetId: asset.id });
+					if (scenario === "stored") expect(mocks.transfer).not.toHaveBeenCalled();
+					else
+						expect(mocks.transfer).toHaveBeenCalledExactlyOnceWith(
+							expect.objectContaining({
+								url: scenario === "fresh" ? sourceUrl : freshUrl,
+								requestOptions: expect.objectContaining({ allowedHosts: ["media.example.test"] }),
+							}),
+						);
+				}
+				if (scenario === "stored" || scenario === "fresh") expect(fetch).not.toHaveBeenCalled();
+				else
+					expect(fetch).toHaveBeenCalledExactlyOnceWith(
+						"https://api.sand.ai/v2/generations/" + taskId,
+						expect.objectContaining({ method: "GET" }),
+					);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		},
+	);
 	it("a completed private object is adopted after a DB fault without another transfer", async () => {
 		mocks.claimStore.mockResolvedValue({
 			status: "CLAIMED",
@@ -218,6 +300,7 @@ describe("video fulfillment stage recovery", () => {
 			asset,
 			maxBytes: 10000,
 			sourceUrl: "https://provider.invalid/result",
+			constraints: currentReviewContext.constraints,
 		});
 		mocks.completeStore
 			.mockRejectedValueOnce(new Error("DB interrupted"))
@@ -238,6 +321,7 @@ describe("video fulfillment stage recovery", () => {
 			asset,
 			maxBytes: 10000,
 			sourceUrl: "https://provider.invalid/result",
+			constraints: currentReviewContext.constraints,
 		};
 		mocks.claimStore
 			.mockResolvedValueOnce({ ...claim, freshTransfer: true })
@@ -257,7 +341,11 @@ describe("video fulfillment stage recovery", () => {
 			checksum: asset.checksum,
 			byteSize: "1000",
 		});
-		expect(mocks.inspect).toHaveBeenCalledExactlyOnceWith(asset.objectKey, undefined, undefined);
+		expect(mocks.inspect).toHaveBeenCalledExactlyOnceWith(
+			asset.objectKey,
+			undefined,
+			currentReviewContext.constraints,
+		);
 		expect(mocks.transfer).toHaveBeenCalledOnce();
 		expect(mocks.completeStore).toHaveBeenLastCalledWith("job", asset.id, "transfer", object);
 	});

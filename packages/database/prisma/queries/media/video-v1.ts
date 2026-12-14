@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 
 import { readVideoInternalFundingSnapshot } from "@repo/config/video-internal-funding";
-import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
+import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	isHappyWanVideo,
+	validHappyWanFrame,
+	MAGI_VIDEO_KEY,
+	MAGI_MODEL_CONTRACT_VERSION,
+	VIDEO_MODEL_CATALOG_VERSION,
+} from "@repo/config/video-models";
 import {
 	createVideoResolutionPolicy,
 	readVideoAudioSafetyPolicy,
@@ -168,7 +175,11 @@ function requiredAudioSafetyPolicy(policy: VideoAudioSafetyPolicy): VideoAudioSa
 }
 function requestContract(request: VideoRequest) {
 	if (isSourceTemplateRequest(request)) return SOURCE_TEMPLATE_CONTRACT_VERSION;
-	return "productKey" in request ? VIDEO_MODEL_CATALOG_VERSION : VIDEO_V1_MODEL_CONTRACT_VERSION;
+	if (!("productKey" in request)) return VIDEO_V1_MODEL_CONTRACT_VERSION;
+	if (isHappyWanVideo(request.productKey)) return HAPPYWAN_MODEL_CONTRACT_VERSION;
+	return request.productKey === MAGI_VIDEO_KEY
+		? MAGI_MODEL_CONTRACT_VERSION
+		: VIDEO_MODEL_CATALOG_VERSION;
 }
 function videoPricingSnapshot(price: VideoPrice) {
 	return {
@@ -213,13 +224,14 @@ async function findSealedInput(
 			OR: [{ deleteAfter: null }, { deleteAfter: { gt: now } }],
 		},
 	});
-	return assertSealedInput(asset, maximumInputBytes, now);
+	return assertSealedInput(asset, maximumInputBytes, now, requestProduct(request));
 }
 
 function assertSealedInput(
 	asset: Prisma.MediaAssetGetPayload<{}> | null,
 	maximumInputBytes: number,
 	now: Date,
+	productKey: string,
 ) {
 	if (
 		!asset ||
@@ -233,6 +245,12 @@ function assertSealedInput(
 		!asset.height ||
 		asset.width < 1 ||
 		asset.height < 1 ||
+		(isHappyWanVideo(productKey) && !validHappyWanFrame(asset.width, asset.height)) ||
+		(productKey === MAGI_VIDEO_KEY &&
+			(Math.min(asset.width, asset.height) < 16 ||
+				Math.max(asset.width, asset.height) > 10_000 ||
+				asset.width * asset.height > 16_000_000 ||
+				Math.max(asset.width, asset.height) > 100 * Math.min(asset.width, asset.height))) ||
 		(asset.verificationEngine !== ENGINE && asset.status !== "READY")
 	)
 		throw new Error("VIDEO_INPUT_NOT_AVAILABLE");
@@ -661,7 +679,12 @@ async function createVideoJobInTransaction(
 		);
 	const asset = prepared
 		? request.mode === "image-to-video"
-			? assertSealedInput(prepared.asset, input.limits.maximumInputBytes, now)
+			? assertSealedInput(
+					prepared.asset,
+					input.limits.maximumInputBytes,
+					now,
+					requestProduct(request),
+				)
 			: null
 		: await findSealedInput(input.ownerId, request, input.limits.maximumInputBytes, tx, now);
 	const roleInputs = isSourceTemplateRequest(request)

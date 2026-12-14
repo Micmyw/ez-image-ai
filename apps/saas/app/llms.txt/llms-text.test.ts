@@ -20,6 +20,12 @@ describe("EzImageAI llms.txt", () => {
 		expect(body).toBe(buildLlmsText());
 		expect(body.startsWith("# EzImageAI\n")).toBe(true);
 		expect(body).toContain("AI image editor");
+		expect(body).toContain(`[HappyWan AI video generator](${new URL("/happywan", origin).href})`);
+		expect(body).toContain("HappyWan and HappyWan Prime");
+		expect(body).toContain(
+			`[MAGI-2 video examples and prompts](${new URL("/magi-2", origin).href})`,
+		);
+		expect(body).not.toContain("/happywan?lang=");
 		expect(body).toContain("flexible prompt editing");
 		expect(body).toContain("中文：");
 		expect(body).not.toMatch(/rap video|no restrictions|unrestricted|uncensored|unlimited/i);

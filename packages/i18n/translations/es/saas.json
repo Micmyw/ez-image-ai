@@ -2948,6 +2948,8 @@
 			"modelUnavailable": "El modelo solicitado no está disponible. Elige uno disponible para continuar.",
 			"title": "Generador y editor de imágenes con IA",
 			"videos": "Vídeo con IA",
+			"magi2": "MAGI-2",
+			"magi2Description": "Crea vídeos con IA a partir de texto o de una foto.",
 			"videoGenerator": "Generador de vídeo con IA",
 			"videoGeneratorDescription": "Anima un prompt o una imagen de referencia.",
 			"videoGuide": "Guía de generación de vídeo",

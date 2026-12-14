@@ -24,6 +24,14 @@ const PUBLIC_PAGES = [
 	["/image-to-image", "Edit an image from a reference and a prompt."],
 	["/photo-to-coloring-page", "Turn a photo into a coloring page."],
 	["/photo-to-figurine", "Use a reference photo to make a digital collectible figurine image."],
+	[
+		"/magi-2",
+		"Watch four MAGI-2 examples, compare camera movements, adapt a prompt and estimate credits for a 4–30 second 1080p video. Check generation availability in the editor.",
+	],
+	[
+		"/happywan",
+		"HappyWan and HappyWan Prime turn text or one opening image into a 2–30 second MP4 at 480p, 720p or 1080p, with optional sound. Compare shot examples and credit costs. Generation requires sign-in and credits.",
+	],
 	["/examples", "Example prompts and results."],
 	["/effects", "Photo effect starting points."],
 	["/blog", "Published articles."],
@@ -154,6 +162,10 @@ function pageLabel(path: string): string {
 			return "Photo to coloring page";
 		case "/photo-to-figurine":
 			return "Photo to figurine";
+		case "/magi-2":
+			return "MAGI-2 video examples and prompts";
+		case "/happywan":
+			return "HappyWan AI video generator";
 		case "/examples":
 			return "Examples";
 		case "/effects":

@@ -41,6 +41,7 @@
 		"./video-text-safety": "./video-text-safety.ts",
 		"./video-seeapi-callback": "./video-seeapi-callback.ts",
 		"./video-runtime-environment": "./video-runtime-environment.ts",
+		"./video-sand.server": "./video-sand.server.ts",
 		"./video-pricing.server": "./video-pricing.server.ts",
 		"./server": "./server.ts"
 	},

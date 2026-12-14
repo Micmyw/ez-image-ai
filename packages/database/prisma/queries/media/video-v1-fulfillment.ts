@@ -15,6 +15,7 @@ import {
 	readVideoVisualSafetyProfile,
 	type VideoVisualSafetyProfile,
 } from "@repo/config/video-safety";
+import { isSandVideoOrder, SAND_MAGI_MODEL } from "@repo/config/video-sand.server";
 
 import { getDatabaseClient } from "../../client";
 import type { Prisma } from "../../generated/client";
@@ -213,6 +214,19 @@ export async function claimVideoOutputStorage(jobId: string, maximumStorageBytes
 				sourceUrl: payload.outputUrl,
 				token: null,
 			};
+		const sand = isSandVideoOrder(json(job.inputSnapshot));
+		if (sand !== (attempt.provider === "sand")) throw new Error("VIDEO_AUTHORITY_RESULT_REQUIRED");
+		let sandOutput: { taskId: string; expiresAt: string } | undefined;
+		if (sand) {
+			if (
+				attempt.providerModelId !== SAND_MAGI_MODEL ||
+				!attempt.providerTaskId ||
+				typeof payload.outputUrlExpiresAt !== "string" ||
+				!Number.isFinite(Date.parse(payload.outputUrlExpiresAt))
+			)
+				throw new Error("VIDEO_AUTHORITY_RESULT_REQUIRED");
+			sandOutput = { taskId: attempt.providerTaskId, expiresAt: payload.outputUrlExpiresAt };
+		}
 		const now = new Date();
 		if (asset?.outputTransferLeaseExpiresAt && asset.outputTransferLeaseExpiresAt > now)
 			throw new Error("VIDEO_STORAGE_BUSY");
@@ -299,6 +313,7 @@ export async function claimVideoOutputStorage(jobId: string, maximumStorageBytes
 			asset,
 			token,
 			sourceUrl: payload.outputUrl,
+			...(sandOutput ? { sandOutput } : {}),
 			maxBytes,
 			constraints,
 		};

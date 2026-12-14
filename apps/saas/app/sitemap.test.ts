@@ -34,6 +34,8 @@ describe("consolidated SaaS sitemap", () => {
 				"/changelog",
 				"/video-effects/hotel-lobby-ai",
 				"/docs/video-beta",
+				"/magi-2",
+				"/happywan",
 				"/image-to-image",
 				"/photo-to-coloring-page",
 				"/photo-to-figurine",
@@ -101,6 +103,8 @@ describe("consolidated SaaS sitemap", () => {
 		expect(dates).toMatchObject({
 			"/": "2026-12-12",
 			"/image-to-image": "2026-09-21",
+			"/magi-2": "2026-12-13",
+			"/happywan": "2026-12-13",
 			"/photo-to-coloring-page": "2026-10-04",
 			"/photo-to-figurine": "2026-12-11",
 			"/christmas-wallpaper": "2026-11-04",

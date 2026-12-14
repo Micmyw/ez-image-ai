@@ -1,6 +1,11 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { applyVideoInternalFunding } from "@repo/config/video-internal-funding";
 import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	HAPPYWAN_VIDEO_KEYS,
+	isHappyWanVideo,
+	MAGI_MODEL_CONTRACT_VERSION,
+	MAGI_VIDEO_KEY,
 	VIDEO_MODEL_CATALOG,
 	VIDEO_MODEL_CATALOG_VERSION,
 	isVideoModelRetired,
@@ -45,7 +50,14 @@ import {
 	videoSubmissionIdentity,
 	type VideoPrice,
 } from "./video-v1";
-import { claimVideoProviderSubmission, recordVideoInputReview } from "./video-v1-execution";
+import {
+	claimVideoProviderSubmission,
+	recordVideoInputReview,
+	persistVideoProviderWebhook,
+	recordVideoSubmissionAccepted,
+	recordVideoProviderSuccess,
+} from "./video-v1-execution";
+import { claimVideoOutputStorage } from "./video-v1-fulfillment";
 
 const request = {
 	mode: "text-to-video" as const,
@@ -174,7 +186,12 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			},
 		});
 	}
-	async function modelQuoteFixture(selection: VideoModelSelection) {
+	async function modelQuoteFixture(
+		selection: VideoModelSelection,
+		dimensions = isHappyWanVideo(selection.productKey)
+			? { width: 640, height: 480 }
+			: { width: 100, height: 100 },
+	) {
 		const f = await fixture();
 		const asset =
 			selection.mode === "image-to-video"
@@ -188,8 +205,7 @@ describe("video V1 admission isolated PostgreSQL", () => {
 							objectKey: `test/multimodel/${crypto.randomUUID()}.png`,
 							mimeType: "image/png",
 							byteSize: 100n,
-							width: 100,
-							height: 100,
+							...dimensions,
 							checksum: "a".repeat(64),
 							finalizedAt: new Date(),
 						},
@@ -2519,7 +2535,12 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			});
 			expect(quote).toMatchObject({
 				productKey: selection.productKey,
-				catalogVersion: VIDEO_MODEL_CATALOG_VERSION,
+				catalogVersion:
+					selection.productKey === MAGI_VIDEO_KEY
+						? MAGI_MODEL_CONTRACT_VERSION
+						: isHappyWanVideo(selection.productKey)
+							? HAPPYWAN_MODEL_CONTRACT_VERSION
+							: VIDEO_MODEL_CATALOG_VERSION,
 				moderationDecision: "PENDING_VIDEO_WORKFLOW",
 				moderationProvider: "video-workflow-v1",
 				moderationReasonCode: "PENDING_VIDEO_WORKFLOW",
@@ -2540,6 +2561,161 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			});
 		},
 	);
+	it.each([
+		{ width: 15, height: 100 },
+		{ width: 10_001, height: 800 },
+		{ width: 4_000, height: 4_001 },
+		{ width: 16, height: 1_601 },
+	])(
+		"MAGI-2 rejects an unsupported $width × $height reference before pricing",
+		async (dimensions) => {
+			await expect(
+				modelQuoteFixture(
+					{
+						productKey: MAGI_VIDEO_KEY,
+						mode: "image-to-video",
+						duration: 4,
+						resolution: "1080p",
+						aspectRatio: "3:4",
+						sound: false,
+					},
+					dimensions,
+				),
+			).rejects.toThrow("VIDEO_INPUT_NOT_AVAILABLE");
+		},
+	);
+	it.each(HAPPYWAN_VIDEO_KEYS)(
+		"%s validates first-frame dimensions in the database before admission",
+		async (productKey) => {
+			const selection = {
+				productKey,
+				mode: "image-to-video" as const,
+				duration: 2,
+				resolution: "480p",
+				aspectRatio: "adaptive",
+				sound: false,
+			};
+			for (const dimensions of [
+				{ width: 239, height: 240 },
+				{ width: 8001, height: 2000 },
+				{ width: 240, height: 1921 },
+			]) {
+				await expect(modelQuoteFixture(selection, dimensions)).rejects.toThrow(
+					"VIDEO_INPUT_NOT_AVAILABLE",
+				);
+			}
+			const f = await modelQuoteFixture(selection, { width: 240, height: 1920 });
+			await client.mediaAsset.update({
+				where: { id: f.input.request.inputAssetId! },
+				data: { height: 1921 },
+			});
+			await expect(createVideoJobRecord(f.input, client)).rejects.toThrow(
+				"VIDEO_INPUT_NOT_AVAILABLE",
+			);
+		},
+	);
+	it("MAGI-2 pins one Sand attempt, rejects a Kie callback and stores the authenticated result", async () => {
+		const selection = {
+			productKey: MAGI_VIDEO_KEY,
+			mode: "text-to-video" as const,
+			duration: 8,
+			resolution: "1080p",
+			aspectRatio: "16:9",
+			sound: true,
+		};
+		const f = await modelQuoteFixture(selection);
+		const { jobId } = await createVideoJobRecord(f.input, client);
+		const ruleVersion = "isolated-magi-test";
+		const textSafetyProfile = createVideoTextSafetyProfile();
+		const requestId = "magi-" + jobId;
+		const callbackTokenHash = crypto.randomUUID().replaceAll("-", "").repeat(2);
+		const claim = { jobId, ruleVersion, callbackTokenHash, providerModelId: "magi-2" };
+		const taskId = "9223372036854775806";
+		await runWithDatabaseClient(client, async () => {
+			await expect(claimVideoProviderSubmission(claim)).rejects.toThrow(
+				"VIDEO_INPUT_REVIEW_REQUIRED",
+			);
+			await recordVideoInputReview(jobId, {
+				status: "ALLOW",
+				ruleVersion,
+				textSafetyProfile,
+				textDecision: {
+					decision: "ALLOW",
+					reasonCode: "WAFFO_PROMPT_ALLOWED",
+					ruleVersion: textSafetyProfile.ruleVersion,
+					evidence: {
+						requestId,
+						models: ["waffo-prompt-sift"],
+						operations: 1,
+						scores: {},
+						waffo: { requestId, action: "allow", semanticStatus: "scored", matchedCategories: [] },
+					},
+				},
+				requestFingerprint: fingerprintVideoRequest(f.ownerId, f.input.request),
+				validUntil: new Date(Date.now() + 60_000).toISOString(),
+			});
+			await expect(
+				claimVideoProviderSubmission({ ...claim, providerModelId: "kling-2.6/text-to-video" }),
+			).rejects.toThrow("VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH");
+			const result = await claimVideoProviderSubmission(claim);
+			if ("deferred" in result) throw new Error("Unexpected provider capacity wait");
+			expect(result).toMatchObject({
+				claimed: true,
+				attempt: { provider: "sand", providerModelId: "magi-2", uncertainSubmission: true },
+			});
+			const attemptId = result.attempt.id;
+			await expect(claimVideoProviderSubmission(claim)).resolves.toMatchObject({
+				claimed: false,
+				attempt: { id: attemptId },
+			});
+			await expect(
+				persistVideoProviderWebhook({
+					callbackTokenHash,
+					taskId,
+					timestamp: "123",
+					receivedAt: new Date(),
+				}),
+			).rejects.toThrow("VIDEO_CALLBACK_ATTEMPT_INVALID");
+			await recordVideoSubmissionAccepted(jobId, attemptId, taskId);
+			await recordVideoProviderSuccess({
+				jobId,
+				attemptId,
+				providerTaskId: taskId,
+				outputUrl: "https://cdn.example.test/movie.mp4?token=" + "s".repeat(4000),
+				outputUrlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+				providerCreditsConsumed: null,
+				providerCostMicros: null,
+				providerCompletedAt: null,
+			});
+			const storage = await claimVideoOutputStorage(jobId, limits.maximumStorageBytes);
+			expect(storage).toMatchObject({
+				status: "CLAIMED",
+				sandOutput: { taskId, expiresAt: expect.any(String) },
+				constraints: { productKey: MAGI_VIDEO_KEY, durationSeconds: 8 },
+			});
+			const stored = await client.generationAttempt.findUniqueOrThrow({
+				where: { id: attemptId },
+				include: { transferEnvelope: true },
+			});
+			expect(stored).toMatchObject({
+				provider: "sand",
+				providerTaskId: taskId,
+				status: "SUCCEEDED",
+				transferEnvelope: {
+					payload: {
+						authority: "authenticated-query",
+						outputUrl: expect.stringContaining("movie.mp4"),
+					},
+				},
+			});
+		});
+		await expect(createVideoJobRecord(f.input, client)).resolves.toMatchObject({
+			jobId,
+			replayed: true,
+		});
+		expect(await client.generationAttempt.count({ where: { jobId } })).toBe(1);
+		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
+	});
 	it("Seedance Mini 4s 480p silent quote admits through the real pending-evidence constraint", async () => {
 		const selection = {
 			productKey: "video-seedance-2-mini",
@@ -2621,6 +2797,11 @@ describe("video V1 admission isolated PostgreSQL", () => {
 	it.each([
 		{ label: "image product", productKey: "image-gpt-image-1-5" },
 		{ label: "unknown video", productKey: "video-not-implemented" },
+		{ label: "MAGI-2 with a legacy contract", productKey: MAGI_VIDEO_KEY },
+		...HAPPYWAN_VIDEO_KEYS.map((productKey) => ({
+			label: productKey + " with a legacy contract",
+			productKey,
+		})),
 		...VIDEO_MODEL_CATALOG.filter((model) => model.status === "blocked").map((model) => ({
 			label: model.productKey,
 			productKey: model.productKey,

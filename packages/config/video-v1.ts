@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import {
+	MAGI_VIDEO_KEY,
+	MAGI_MODEL_CONTRACT_VERSION,
 	videoModelInputSchema,
 	videoModelReceiptInputSchema,
 	VIDEO_MODEL_CATALOG_VERSION,
@@ -93,6 +95,12 @@ function positiveBigInt(value: string | undefined, allowZero = false): bigint | 
 	const parsed = BigInt(value);
 	return parsed > BigInt(0) || (allowZero && parsed === BigInt(0)) ? parsed : null;
 }
+function outputHosts(value: string | undefined) {
+	return (value ?? "")
+		.split(",")
+		.map((host) => host.trim().toLowerCase())
+		.filter((host) => /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host));
+}
 export function readVideoV1Config(env: VideoV1Environment) {
 	return {
 		enabled: env.VIDEO_V1_ENABLED === "true",
@@ -111,10 +119,8 @@ export function readVideoV1Config(env: VideoV1Environment) {
 		maxInputBytes: 10_000_000,
 		maxOutputBytes: 100 * 1024 * 1024,
 		maxPromptCodePoints: VIDEO_V1_MAX_PROMPT_CODE_POINTS,
-		outputAllowedHosts: (env.VIDEO_V1_OUTPUT_ALLOWED_HOSTS ?? "")
-			.split(",")
-			.map((host) => host.trim().toLowerCase())
-			.filter((host) => /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host)),
+		outputAllowedHosts: outputHosts(env.VIDEO_V1_OUTPUT_ALLOWED_HOSTS),
+		sandOutputAllowedHosts: outputHosts(env.SAND_OUTPUT_ALLOWED_HOSTS),
 	};
 }
 export type VideoV1Config = ReturnType<typeof readVideoV1Config>;
@@ -149,7 +155,7 @@ export type VideoV1Bindings = {
 export function videoV1Readiness(
 	env: VideoV1Environment,
 	bindings: VideoV1Bindings = {},
-	options: { multiModel?: boolean; sound?: boolean } = {},
+	options: { multiModel?: boolean; sound?: boolean; productKey?: string } = {},
 ) {
 	const config = readVideoV1Config(env);
 	const reasons: string[] = [];
@@ -165,15 +171,22 @@ export function videoV1Readiness(
 			!config.moderationCostMicros)
 	)
 		reasons.push("VIDEO_PRICING_NOT_CONFIGURED");
-	if (!env.KIE_API_KEY?.trim() || !env.KIE_WEBHOOK_SECRET?.trim())
-		reasons.push("VIDEO_PROVIDER_NOT_CONFIGURED");
-	if (!resolveVideoV1CallbackBaseUrl(env)) reasons.push("VIDEO_CALLBACK_ORIGIN_NOT_CONFIGURED");
-	if (
-		options.multiModel
-			? env.VIDEO_MODEL_CONTRACT_VERSION !== VIDEO_MODEL_CATALOG_VERSION
-			: env.VIDEO_V1_MODEL_CONTRACT_VERSION !== VIDEO_V1_MODEL_CONTRACT_VERSION
-	)
-		reasons.push("VIDEO_MODEL_CONTRACT_NOT_CONFIRMED");
+	const magi = options.multiModel && options.productKey === MAGI_VIDEO_KEY;
+	if (magi) {
+		if (!env.SAND_API_KEY?.trim()) reasons.push("VIDEO_PROVIDER_NOT_CONFIGURED");
+		if (env.SAND_MODEL_CONTRACT_VERSION !== MAGI_MODEL_CONTRACT_VERSION)
+			reasons.push("VIDEO_MODEL_CONTRACT_NOT_CONFIRMED");
+	} else {
+		if (!env.KIE_API_KEY?.trim() || !env.KIE_WEBHOOK_SECRET?.trim())
+			reasons.push("VIDEO_PROVIDER_NOT_CONFIGURED");
+		if (!resolveVideoV1CallbackBaseUrl(env)) reasons.push("VIDEO_CALLBACK_ORIGIN_NOT_CONFIGURED");
+		if (
+			options.multiModel
+				? env.VIDEO_MODEL_CONTRACT_VERSION !== VIDEO_MODEL_CATALOG_VERSION
+				: env.VIDEO_V1_MODEL_CONTRACT_VERSION !== VIDEO_V1_MODEL_CONTRACT_VERSION
+		)
+			reasons.push("VIDEO_MODEL_CONTRACT_NOT_CONFIRMED");
+	}
 	if (
 		env.VIDEO_V1_TEXT_SAFETY_ADAPTER !== "waffo" ||
 		!env.WAFFO_MERCHANT_ID?.trim() ||
@@ -193,7 +206,8 @@ export function videoV1Readiness(
 		!config.moderationDeadlineSeconds
 	)
 		reasons.push("VIDEO_TIMING_CONFIGURATION_INVALID");
-	if (!config.outputAllowedHosts.length) reasons.push("VIDEO_OUTPUT_HOSTS_NOT_CONFIGURED");
+	if (!(magi ? config.sandOutputAllowedHosts : config.outputAllowedHosts).length)
+		reasons.push("VIDEO_OUTPUT_HOSTS_NOT_CONFIGURED");
 	for (const name of ["workflow", "r2", "hyperdrive", "uploadCors"] as const)
 		if (!bindings[name]) reasons.push(`VIDEO_BINDING_${name.toUpperCase()}_NOT_READY`);
 	return { ready: reasons.length === 0, reasons };

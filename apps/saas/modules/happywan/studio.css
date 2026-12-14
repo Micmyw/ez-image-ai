@@ -1,0 +1,1189 @@
+.happywan-page {
+	--ink: #fcf9f6;
+	--soft: #bbb8c4;
+	--line: #ffffff21;
+	--gold: #ffbf80;
+	--lilac: #d7c2ff;
+	--pad: clamp(18px, 5cqw, 76px);
+	--width: 1160px;
+	container-type: inline-size;
+	isolation: isolate;
+	background: #100f15;
+	color: var(--ink);
+	font-size: 14px;
+	line-height: 1.5;
+	color-scheme: dark;
+}
+.happywan-page :where(h1, h2, h3, p, ol, figure, fieldset, legend) {
+	margin: 0;
+	padding: 0;
+}
+.happywan-page button,
+.happywan-page select,
+.happywan-page summary,
+.happywan-page input[type="range"] {
+	cursor: pointer;
+}
+.happywan-page button:disabled,
+.happywan-page select:disabled,
+.happywan-page fieldset:disabled label {
+	cursor: default;
+	opacity: 0.56;
+}
+.happywan-page :is(button, a, input, select, textarea, summary):focus-visible {
+	outline: 2px solid var(--lilac);
+	outline-offset: 3px;
+}
+.happywan-page button,
+.happywan-page a {
+	transition:
+		color 0.2s,
+		border-color 0.2s,
+		background-color 0.2s;
+}
+.happywan-page svg {
+	flex-shrink: 0;
+}
+.happywan-container,
+.happywan-marquee,
+.happywan-transport {
+	width: min(100% - 2 * var(--pad), var(--width));
+	margin-inline: auto;
+}
+.happywan-reel {
+	background: #110e10;
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: 1fr auto;
+	isolation: isolate;
+	min-height: clamp(363px, min(34cqw, 52svh), 574px);
+}
+.happywan-film,
+.happywan-reel::after {
+	position: absolute;
+	right: 0;
+	inset-block: 0;
+	width: 78%;
+	height: 100%;
+	z-index: -2;
+	object-fit: cover;
+	object-position: 50% 5%;
+}
+.happywan-film::cue {
+	font-size: 80%;
+	color: white;
+	background: #070608d9;
+}
+.happywan-reel::after {
+	content: "";
+	z-index: -1;
+	width: 100%;
+	pointer-events: none;
+	background:
+		linear-gradient(0deg, #100f15 0%, #100f15d9 7%, #100f1500 31%),
+		linear-gradient(90deg, #110e10 22%, #110e10c9 32%, #110e1000 57%);
+}
+.happywan-marquee {
+	align-self: center;
+	padding-block: clamp(26px, 3.4cqw, 54px) 14px;
+}
+.happywan-title h1 {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	font-size: clamp(60px, 6.5cqw, 102px);
+	font-weight: 620;
+	line-height: 1;
+	letter-spacing: -0.072em;
+	color: #fff9ec;
+}
+.happywan-title h1 em {
+	font-weight: 400;
+	font-size: 1.06em;
+	letter-spacing: -0.065em;
+	font-family: Georgia, "Times New Roman", serif;
+	padding-right: 0.08em;
+	color: var(--gold);
+}
+.happywan-title h1 span {
+	order: -1;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	margin-bottom: 14px;
+	font:
+		550 11px/1.4 ui-monospace,
+		Consolas,
+		monospace;
+	letter-spacing: 0.18em;
+	text-transform: uppercase;
+	color: #ffdbbb;
+}
+.happywan-title h1 span::before {
+	content: "";
+	width: 29px;
+	height: 1px;
+	background: var(--gold);
+}
+.happywan-title p {
+	margin-top: 14px;
+	color: #e4dedc;
+	font-size: clamp(15px, 1.15cqw, 18px);
+	max-width: min(43%, 41ch);
+	line-height: 1.55;
+	text-wrap: pretty;
+}
+.happywan-filmstrip {
+	display: grid;
+	min-width: 0;
+	max-width: min(42%, 398px);
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: clamp(6px, 0.8cqw, 12px);
+	margin-top: clamp(18px, 1.8cqw, 30px);
+}
+.happywan-filmstrip button {
+	position: relative;
+	aspect-ratio: 16/10;
+	border-radius: 7px;
+	background: #0a0a0b;
+	overflow: hidden;
+}
+.happywan-filmstrip button::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border: 1px solid #fff3;
+	border-radius: inherit;
+	box-shadow: inset 0 -12px 14px #0006;
+}
+.happywan-filmstrip button[aria-pressed="true"]::after {
+	border: 2px solid var(--gold);
+}
+.happywan-filmstrip img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	transition: transform 0.35s ease-out;
+}
+.happywan-filmstrip button:hover img {
+	transform: scale(1.09);
+}
+.happywan-filmstrip span {
+	position: absolute;
+	right: 6px;
+	bottom: 5px;
+	font:
+		10px/1 ui-monospace,
+		monospace;
+	z-index: 1;
+	text-shadow: 0 1px 3px #000;
+}
+.happywan-transport {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: clamp(6px, 1.2cqw, 18px);
+	min-height: 66px;
+	font:
+		12px/1.2 ui-monospace,
+		Consolas,
+		monospace;
+	padding-block: 10px 16px;
+}
+.happywan-transport button,
+.happywan-settings button,
+.happywan-prompt > button,
+.happywan-remove,
+.happywan-confirm > button:first-child {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	flex-shrink: 0;
+	border-radius: 50%;
+}
+.happywan-transport button:first-child {
+	border: 1px solid #ffffff65;
+	background: #19171a61;
+}
+.happywan-transport button:hover,
+.happywan-transport button[aria-pressed="true"] {
+	background: #ffffff24;
+	color: var(--gold);
+}
+.happywan-now-playing {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	font: 14px/1.4 var(--font-sans, sans-serif);
+}
+.happywan-now-playing strong {
+	font-weight: 620;
+}
+.happywan-now-playing small {
+	color: #d7cfca;
+	font-size: 13px;
+}
+.happywan-transport time {
+	color: #eee7de;
+}
+.happywan-transport input {
+	flex: 1;
+	min-width: 28px;
+	appearance: none;
+	height: 36px;
+	background:
+		linear-gradient(var(--gold), var(--gold)) left center no-repeat,
+		linear-gradient(#ffffff50, #ffffff50) left center no-repeat;
+}
+.happywan-transport input::-webkit-slider-thumb {
+	appearance: none;
+	border-radius: 50%;
+	background: #fff3df;
+	height: 10px;
+	width: 10px;
+}
+.happywan-transport input::-moz-range-thumb {
+	border-radius: 50%;
+	background: #fff3df;
+	height: 10px;
+	width: 10px;
+	border: 0;
+}
+.happywan-reel[data-expanded="true"] {
+	position: fixed;
+	inset: 0;
+	width: 100%;
+	height: 100dvh;
+	background: black;
+	z-index: 90;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.happywan-reel[data-expanded="true"] .happywan-film {
+	position: static;
+	width: 100%;
+	flex: 1;
+	min-height: 0;
+	object-fit: contain;
+	object-position: center;
+}
+.happywan-reel[data-expanded="true"] .happywan-marquee,
+.happywan-reel[data-expanded="true"]::after {
+	display: none;
+}
+
+.happywan-composer {
+	position: relative;
+	background: linear-gradient(110deg, #24212a, #1e1c26 77%);
+	border: 1px solid #ffffff24;
+	border-radius: 21px;
+	padding: 12px clamp(16px, 1.75cqw, 26px) 14px;
+	box-shadow:
+		0 24px 54px -35px #000a,
+		inset 0 1px #ffffff08;
+	scroll-margin: 90px;
+}
+.happywan-composer-head,
+.happywan-composer-head h2,
+.happywan-composer-head div,
+.happywan-composer-head button,
+.happywan-policy,
+.happywan-policy a,
+.happywan-tools,
+.happywan-models,
+.happywan-models button,
+.happywan-settings,
+.happywan-settings label,
+.happywan-cost,
+.happywan-primary,
+.happywan-related,
+.happywan-feedback p[data-test] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.happywan-composer-head,
+.happywan-policy {
+	justify-content: space-between;
+}
+.happywan-composer-head {
+	min-height: 32px;
+	margin-bottom: 10px;
+}
+.happywan-composer-head h2 {
+	font-size: 14px;
+	font-weight: 580;
+}
+.happywan-composer-head button {
+	font-size: 13px;
+	color: var(--gold);
+	min-height: 32px;
+	font-weight: 540;
+}
+.happywan-composer-head button + button {
+	margin-left: 8px;
+}
+.happywan-composer-head button:hover {
+	color: #ffe2c6;
+}
+.happywan-prompt {
+	display: grid;
+	align-items: start;
+	gap: 15px;
+	grid-template-columns: 96px minmax(0, 1fr) auto;
+	border-radius: 12px;
+	background: #131218;
+	border: 1px solid #ffffff12;
+	padding: 11px;
+}
+.happywan-prompt:focus-within {
+	border-color: #c1a3fe9e;
+}
+.happywan-prompt textarea {
+	resize: vertical;
+	width: 100%;
+	padding: 2px 0 0;
+	max-height: 40vh;
+	min-height: 76px;
+	background: transparent;
+	font-size: 16px;
+	line-height: 1.5;
+}
+.happywan-prompt textarea:focus-visible {
+	outline: none;
+}
+.happywan-prompt textarea::placeholder {
+	color: #a7a3b1;
+}
+.happywan-prompt > button {
+	color: #bbb3c7;
+	background: #ffffff09;
+}
+.happywan-prompt > button:hover {
+	color: white;
+}
+.happywan-reference {
+	position: relative;
+}
+.happywan-image-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	flex-direction: column;
+	width: 100%;
+	height: 76px;
+	border: 1px dashed #aca1bc78;
+	background: #c7aed70c;
+	border-radius: 9px;
+	color: #d4cedd;
+	font-size: 12px;
+	overflow: hidden;
+	position: relative;
+}
+.happywan-image-button:hover {
+	color: white;
+	background: #c7aed721;
+	border-color: var(--lilac);
+}
+.happywan-image-button img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.happywan-image-button img + span {
+	position: absolute;
+	bottom: 0;
+	width: 100%;
+	background: #000a;
+	color: white;
+	padding: 2px;
+}
+.happywan-remove {
+	position: absolute;
+	background: #272331;
+	top: -8px;
+	right: -8px;
+	width: 26px;
+	height: 26px;
+	border: 1px solid #fff3;
+}
+.happywan-drop {
+	position: absolute;
+	inset: 0;
+	background: #19131fed;
+	border-radius: inherit;
+	display: grid;
+	place-items: center;
+	z-index: 1;
+	pointer-events: none;
+}
+.happywan-notice {
+	display: block;
+	margin-top: 9px;
+	color: #f1dbc5;
+	font-size: 13px;
+}
+.happywan-tools {
+	flex-wrap: wrap;
+	margin-top: 16px;
+	gap: 10px 14px;
+}
+.happywan-models,
+.happywan-settings {
+	gap: 3px;
+	min-width: 0;
+}
+.happywan-models {
+	background: #121117;
+	padding: 4px;
+	border-radius: 11px;
+}
+.happywan-models button,
+.happywan-settings label {
+	justify-content: center;
+	height: 37px;
+	padding-inline: 11px;
+	font-size: 13px;
+	font-weight: 550;
+	border-radius: 8px;
+	border: 1px solid transparent;
+	color: #cdc7d5;
+}
+.happywan-models button[aria-pressed="true"] {
+	color: #ffe3c2;
+	background: #fdad5d1a;
+	border-color: #ffba762f;
+}
+.happywan-models button[aria-pressed="true"] svg {
+	color: var(--gold);
+}
+.happywan-settings label {
+	position: relative;
+	gap: 7px;
+	padding-inline: 8px;
+}
+.happywan-settings select {
+	position: absolute;
+	inset: 0;
+	opacity: 0;
+	width: 100%;
+	height: 100%;
+}
+.happywan-settings label:focus-within {
+	outline: 2px solid var(--lilac);
+}
+.happywan-settings button {
+	color: var(--soft);
+	border-radius: 9px;
+}
+.happywan-settings button[aria-pressed="true"] {
+	color: var(--gold);
+}
+.happywan-models button:not([aria-pressed="true"]):hover,
+.happywan-settings label:hover,
+.happywan-settings button:hover {
+	background: #ffffff0b;
+	color: #fff;
+}
+.happywan-cost {
+	margin-left: auto;
+	font-variant-numeric: tabular-nums;
+	color: #f9f5ff;
+	text-decoration: none;
+	padding: 0 6px;
+}
+.happywan-cost svg {
+	color: #d6bafd;
+}
+.happywan-cost span {
+	display: grid;
+}
+.happywan-cost small {
+	font-size: 11px;
+	color: var(--soft);
+}
+.happywan-cost strong {
+	font-size: 14px;
+	font-weight: 600;
+}
+.happywan-cost:hover strong {
+	text-decoration: underline;
+}
+.happywan-primary {
+	justify-content: center;
+	min-height: 46px;
+	min-width: 170px;
+	border-radius: 11px;
+	padding: 10px 16px;
+	font-size: 14px;
+	font-weight: 660;
+	color: #22172f;
+	background: #d4bcff;
+}
+.happywan-primary:not(:disabled):hover {
+	background: #e3d3ff;
+}
+.happywan-feedback {
+	flex-basis: 100%;
+	font-size: 12px;
+	color: var(--soft);
+}
+.happywan-feedback:empty {
+	display: none;
+}
+.happywan-feedback p[data-test] {
+	flex-wrap: wrap;
+}
+.happywan-feedback p[role="alert"] {
+	color: #ffb5aa;
+}
+.happywan-feedback button,
+.happywan-feedback a {
+	text-decoration: underline;
+	color: var(--lilac);
+}
+.happywan-spin {
+	animation: happywan-rotate 1s linear infinite;
+}
+@keyframes happywan-rotate {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.happywan-confirm {
+	position: fixed;
+	width: min(420px, 92vw);
+	margin: auto;
+	padding: 28px;
+	background: #201d28;
+	color: white;
+	border-radius: 19px;
+	border: 1px solid #ffffff24;
+}
+.happywan-confirm::backdrop {
+	background: #050407bd;
+	backdrop-filter: blur(9px);
+}
+.happywan-confirm > button:first-child {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+}
+.happywan-confirm h2 {
+	font-size: 21px;
+	margin: 0 24px 18px 0;
+	font-weight: 620;
+}
+.happywan-confirm p {
+	color: var(--soft);
+	margin-block: 14px;
+}
+.happywan-confirm p[data-test] {
+	color: var(--lilac);
+}
+.happywan-confirm .happywan-primary {
+	width: 100%;
+	margin-top: 22px;
+}
+.happywan-policy {
+	margin: 11px 4px 0;
+	flex-wrap: wrap;
+	color: var(--soft);
+	font-size: 12px;
+}
+.happywan-policy a:hover {
+	color: var(--ink);
+}
+.happywan-result {
+	margin-top: 32px;
+	background: #191720;
+	scroll-margin: 90px 0 28px;
+}
+
+.happywan-compare,
+.happywan-guide,
+.happywan-faq {
+	display: grid;
+	grid-template-columns: 0.92fr 1.08fr;
+	align-items: start;
+	gap: clamp(30px, 7cqw, 104px);
+	margin-top: clamp(48px, 6.4cqw, 92px);
+	border-top: 1px solid var(--line);
+	padding-top: clamp(34px, 4.6cqw, 65px);
+	scroll-margin-top: 80px;
+}
+.happywan-compare h2,
+.happywan-guide h2,
+.happywan-faq h2 {
+	font-size: clamp(28px, 3cqw, 42px);
+	font-weight: 560;
+	letter-spacing: -0.044em;
+	line-height: 1.15;
+	text-wrap: balance;
+}
+.happywan-compare p,
+.happywan-guide li,
+.happywan-guide p,
+.happywan-faq p {
+	font-size: 15px;
+	line-height: 1.72;
+	color: #c9c5cf;
+	margin-top: 15px;
+	text-wrap: pretty;
+}
+.happywan-compare table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 15px;
+	font-variant-numeric: tabular-nums;
+}
+.happywan-compare caption {
+	text-align: left;
+	font-size: 18px;
+	font-weight: 580;
+	margin-bottom: 12px;
+}
+.happywan-compare th,
+.happywan-compare td {
+	text-align: right;
+	font-weight: 500;
+	border-bottom: 1px solid var(--line);
+	padding: 12px 0;
+}
+.happywan-compare th:first-child {
+	text-align: left;
+}
+.happywan-compare thead th {
+	color: var(--soft);
+	font-size: 13px;
+}
+.happywan-compare td small {
+	display: inline-block;
+	margin-left: 8px;
+	color: var(--gold);
+	font-size: 12px;
+}
+.happywan-compare table + p {
+	font-size: 13px;
+	line-height: 1.65;
+}
+.happywan-guide ol {
+	list-style-type: decimal-leading-zero;
+	padding-left: 32px;
+	margin-top: 24px;
+}
+.happywan-guide li::marker {
+	color: var(--gold);
+	font:
+		13px ui-monospace,
+		monospace;
+}
+.happywan-guide li {
+	padding-left: 7px;
+}
+.happywan-guide strong {
+	color: var(--ink);
+	font-weight: 590;
+}
+.happywan-guide figure {
+	overflow: hidden;
+	border-radius: 15px;
+	background: #1f1d25;
+}
+.happywan-guide img {
+	display: block;
+	width: 100%;
+	aspect-ratio: 2.55;
+	object-fit: cover;
+}
+.happywan-guide figcaption {
+	padding: 20px 24px;
+}
+.happywan-guide p {
+	margin-top: 7px;
+	font-size: 14px;
+}
+.happywan-guide figcaption strong {
+	color: var(--gold);
+}
+.happywan-faq a {
+	display: inline-block;
+	color: var(--lilac);
+	margin-top: 15px;
+}
+.happywan-faq details {
+	border-bottom: 1px solid var(--line);
+}
+.happywan-faq summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 20px;
+	padding: 20px 0;
+	font-size: 16px;
+	font-weight: 540;
+	list-style: none;
+}
+.happywan-faq summary::-webkit-details-marker {
+	display: none;
+}
+.happywan-faq details:first-child summary {
+	padding-top: 6px;
+}
+.happywan-faq details[open] svg {
+	transform: rotate(180deg);
+}
+.happywan-faq details[open] summary {
+	color: var(--gold);
+}
+.happywan-faq p {
+	margin: -4px 0 18px;
+}
+.happywan-related {
+	flex-wrap: wrap;
+	gap: 14px 25px;
+	margin: 48px 0 34px;
+	font-size: 14px;
+	color: var(--lilac);
+}
+.happywan-related a:last-child {
+	margin-left: auto;
+}
+.happywan-faq a:hover,
+.happywan-related a:hover {
+	text-decoration: underline;
+}
+.happywan-footer {
+	padding: 35px 0;
+	border-top: 1px solid var(--line);
+}
+@container (min-width: 1050px) {
+	.happywan-page .happywan-footer .public-footer-groups {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+}
+@media (max-height: 760px) {
+	@container (min-width: 850px) {
+		.happywan-reel {
+			min-height: clamp(294px, 44svh, 338px);
+		}
+		.happywan-marquee {
+			padding-block: 19px 7px;
+		}
+		.happywan-title h1 {
+			font-size: min(6.5cqw, 77px);
+		}
+		.happywan-title h1 span {
+			margin-bottom: 9px;
+		}
+		.happywan-title p {
+			margin-top: 10px;
+		}
+		.happywan-filmstrip {
+			margin-top: 14px;
+		}
+		.happywan-filmstrip button {
+			aspect-ratio: 1.82;
+		}
+		.happywan-transport {
+			min-height: 56px;
+			padding-block: 6px 11px;
+		}
+	}
+}
+@media (min-width: 1201px) and (max-width: 1410px) {
+	.studio-shell[data-workspace="true"] .studio-main:has(.happywan-page) .studio-topbar {
+		gap: 18px;
+		padding-inline: 22px;
+	}
+	.studio-shell[data-workspace="true"] .studio-main:has(.happywan-page) .studio-toplinks {
+		gap: 13px;
+	}
+}
+
+@container (min-width: 1760px) {
+	.happywan-film {
+		width: calc(50% + 470px);
+	}
+	.happywan-reel::after {
+		background:
+			linear-gradient(0deg, #100f15 0%, transparent 30%),
+			linear-gradient(90deg, #110e10 calc(50% - 470px), transparent 54%);
+	}
+}
+@container (max-width:1200px) {
+	.happywan-tools {
+		gap: 10px;
+	}
+	.happywan-models button {
+		padding-inline: 8px;
+		gap: 6px;
+	}
+	.happywan-settings label {
+		gap: 4px;
+		padding-inline: 6px;
+	}
+	.happywan-cost {
+		padding: 0;
+	}
+	.happywan-primary {
+		min-width: 150px;
+	}
+	.happywan-compare td small {
+		display: block;
+		margin: 2px 0 0;
+	}
+}
+@container (max-width:1080px) {
+	.happywan-page .happywan-tools {
+		display: grid;
+		grid-template-columns: 1fr auto auto;
+		gap: 12px 18px;
+	}
+	.happywan-settings {
+		grid-column: 2/-1;
+		grid-row: 1;
+		justify-content: end;
+	}
+	.happywan-models {
+		justify-self: start;
+	}
+	.happywan-models button {
+		padding-inline: 13px;
+	}
+	.happywan-settings label {
+		gap: 8px;
+		padding-inline: 10px;
+	}
+	.happywan-cost {
+		grid-row: 2;
+		grid-column: 2;
+	}
+	.happywan-primary {
+		grid-row: 2;
+		grid-column: 3;
+		min-width: 172px;
+	}
+	.happywan-feedback {
+		grid-row: 2;
+		grid-column: 1;
+	}
+	.happywan-title p {
+		max-width: min(48%, 39ch);
+	}
+	.happywan-filmstrip {
+		max-width: 46%;
+	}
+	.happywan-reel::after {
+		background:
+			linear-gradient(0deg, #100f15 0%, transparent 30%),
+			linear-gradient(90deg, #110e10 22%, #110e10bf 36%, transparent 65%);
+	}
+	.happywan-guide,
+	.happywan-compare,
+	.happywan-faq {
+		gap: 5cqw;
+	}
+}
+@container (max-width:845px) {
+	.happywan-models button {
+		padding-inline: 8px;
+	}
+	.happywan-settings label {
+		padding-inline: 6px;
+		gap: 4px;
+	}
+	.happywan-settings label svg:first-child {
+		display: none;
+	}
+	.happywan-compare,
+	.happywan-guide,
+	.happywan-faq {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.happywan-compare td small {
+		display: inline-block;
+		margin-left: 8px;
+	}
+	.happywan-title h1 {
+		font-size: 7.4cqw;
+	}
+	.happywan-title p {
+		font-size: 14px;
+	}
+	.happywan-film {
+		width: 73%;
+	}
+	.happywan-reel::after {
+		background:
+			linear-gradient(0deg, #100f15 0%, transparent 30%),
+			linear-gradient(90deg, #110e10 27%, #110e10ca 38%, transparent 71%);
+	}
+	.happywan-composer-head button {
+		font-size: 12px;
+	}
+	.happywan-now-playing small {
+		display: none;
+	}
+}
+
+@container (max-width:680px) {
+	.happywan-reel {
+		min-height: 0;
+		grid-template-rows: auto auto;
+	}
+	.happywan-film {
+		width: 100%;
+		height: 100%;
+		object-position: 28% 10%;
+	}
+	.happywan-reel::after {
+		background:
+			linear-gradient(0deg, #100f15 0%, #100f15db 23%, #100f1530 69%, transparent),
+			linear-gradient(90deg, #110e10b3, transparent 78%);
+	}
+	.happywan-marquee {
+		padding: clamp(85px, 24cqw, 160px) 0 0;
+	}
+	.happywan-title h1 {
+		font-size: clamp(45px, 11cqw, 67px);
+	}
+	.happywan-title h1 span {
+		margin-bottom: 7px;
+		font-size: 10px;
+	}
+	.happywan-title p {
+		max-width: 41ch;
+		margin-top: 8px;
+		font-size: 14px;
+		color: #f6f0ed;
+		text-shadow: 0 1px 4px #0008;
+	}
+	.happywan-filmstrip {
+		margin-top: 16px;
+		max-width: 100%;
+		gap: 9px;
+	}
+	.happywan-filmstrip button {
+		aspect-ratio: 1.9;
+	}
+	.happywan-transport {
+		gap: 5px;
+		min-height: 58px;
+		padding-block: 10px 12px;
+	}
+	.happywan-transport button {
+		width: 34px;
+		height: 36px;
+	}
+	.happywan-transport button:first-child {
+		height: 34px;
+		margin-right: 4px;
+	}
+	.happywan-now-playing {
+		font-size: 12px;
+	}
+	.happywan-transport time {
+		font-size: 11px;
+		margin-inline: 4px;
+	}
+	.happywan-transport time:first-of-type {
+		display: none;
+	}
+	.happywan-transport input {
+		margin-left: 6px;
+	}
+	.happywan-composer {
+		padding: 8px 12px 12px;
+		border-radius: 16px;
+	}
+	.happywan-composer-head {
+		flex-wrap: wrap;
+		gap: 0 5px;
+		margin-bottom: 6px;
+	}
+	.happywan-composer-head h2 {
+		font-size: 13px;
+	}
+	.happywan-composer-head h2 svg {
+		display: none;
+	}
+	.happywan-composer-head div {
+		margin-left: auto;
+		gap: 6px;
+	}
+	.happywan-composer-head button {
+		gap: 5px;
+	}
+	.happywan-composer-head button + button {
+		margin-left: 2px;
+	}
+	.happywan-prompt {
+		padding: 10px;
+		grid-template-columns: 76px minmax(0, 1fr);
+		gap: 10px;
+		position: relative;
+	}
+	.happywan-prompt textarea {
+		min-height: 94px;
+		line-height: 1.4;
+	}
+	.happywan-prompt textarea:not(:placeholder-shown) {
+		padding-right: 23px;
+	}
+	.happywan-prompt > button {
+		position: absolute;
+		right: 4px;
+		top: 5px;
+		width: 31px;
+		height: 31px;
+		background: transparent;
+	}
+	.happywan-reference {
+		align-self: center;
+	}
+	.happywan-image-button {
+		height: 85px;
+		font-size: 11px;
+	}
+	.happywan-page .happywan-tools {
+		grid-template-columns: auto 1fr;
+		gap: 9px 15px;
+		margin-top: 12px;
+	}
+	.happywan-models {
+		width: 100%;
+		grid-column: 1/-1;
+	}
+	.happywan-models button {
+		flex: 1;
+		padding: 0 4px;
+		font-size: 13px;
+	}
+	.happywan-settings {
+		grid-row: 2;
+		grid-column: 1/-1;
+		justify-content: space-between;
+	}
+	.happywan-settings label {
+		padding-inline: 5px;
+		height: 38px;
+	}
+	.happywan-settings label svg:first-child {
+		display: block;
+	}
+	.happywan-cost {
+		grid-row: 3;
+		grid-column: 1;
+		gap: 5px;
+		margin-left: 4px;
+	}
+	.happywan-primary {
+		grid-row: 3;
+		grid-column: 2;
+		min-width: 0;
+		padding-inline: 10px;
+	}
+	.happywan-feedback {
+		grid-row: 4;
+		grid-column: 1/-1;
+	}
+	.happywan-guide,
+	.happywan-compare,
+	.happywan-faq {
+		gap: 22px;
+	}
+	.happywan-compare td small {
+		display: block;
+		margin-left: 0;
+	}
+	.happywan-compare th,
+	.happywan-compare td {
+		padding-block: 10px;
+	}
+	.happywan-compare thead th {
+		font-size: 12px;
+		padding-left: 4px;
+	}
+	.happywan-compare thead th:first-child {
+		padding-left: 0;
+	}
+	.happywan-guide figcaption {
+		padding: 16px;
+	}
+	.happywan-faq summary {
+		padding: 16px 0;
+		font-size: 15px;
+	}
+	.happywan-related {
+		gap: 16px;
+	}
+	.happywan-related a:last-child {
+		margin-left: 0;
+	}
+}
+@container (max-width:430px) {
+	.happywan-settings label svg:first-child {
+		display: none;
+	}
+	.happywan-composer-head:has(button + button) h2 {
+		display: none;
+	}
+	.happywan-transport {
+		gap: 2px;
+	}
+	.happywan-transport button:first-child {
+		width: 32px;
+		height: 32px;
+	}
+	.happywan-marquee,
+	.happywan-transport,
+	.happywan-container {
+		width: calc(100% - 26px);
+	}
+}
+@container (max-width:374px) {
+	.happywan-composer-head h2,
+	.happywan-settings label svg,
+	.happywan-models svg,
+	.happywan-cost svg {
+		display: none;
+	}
+	.happywan-models button,
+	.happywan-primary {
+		font-size: 12px;
+	}
+	.happywan-settings label {
+		text-decoration: underline dotted #fff5;
+		text-underline-offset: 5px;
+	}
+	.happywan-page .happywan-tools {
+		column-gap: 6px;
+	}
+	.happywan-filmstrip button {
+		aspect-ratio: 1.55;
+	}
+	.happywan-transport button {
+		width: 30px;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.happywan-page button,
+	.happywan-page a,
+	.happywan-filmstrip img {
+		transition: none;
+	}
+	.happywan-spin {
+		animation: none;
+	}
+	.happywan-filmstrip button:hover img {
+		transform: none;
+	}
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Choose HappyWan or HappyWan Prime in the English video editor. The HappyWan page lets you preview four camera moves, try an editable prompt, add an opening image and compare credit costs for a 2–30 second clip with optional sound.
+- Explore MAGI-2 in English, German, Spanish and French. Play four example clips and adapt their prompts. New MAGI-2 generation is currently unavailable.
+
 - Show an available credit balance after a rejected edit only when the balance was read successfully. The required credits and next step remain visible.
 
 - Animate a photo on the homepage, inspect the depth layers, adjust outlines and save a two-second video. Local previews stay on the device. Banana 3 fine layers shows the credit hold before upload and the final charge and returned credits after processing. You can save each layer as a PNG.

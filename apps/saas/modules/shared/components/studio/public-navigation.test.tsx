@@ -77,6 +77,10 @@ describe("public navigation taxonomy", () => {
 			const footer = await renderNavigation(<PublicFooterLinks />);
 			expect(drawer).toContain(`href="${href}"`);
 			expect(footer).toContain(`href="${href}"`);
+			for (const markup of [drawer, footer]) {
+				expect(markup.includes('href="/happywan"')).toBe(locale === "en");
+				expect(markup).not.toContain("/happywan?lang=");
+			}
 		},
 	);
 

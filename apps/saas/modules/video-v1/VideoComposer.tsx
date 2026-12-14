@@ -6,10 +6,14 @@ import { getVideoModel, isVideoModelRetired } from "@repo/config/video-models";
 import type { VideoRetailDisplay } from "@repo/config/video-pricing.server";
 import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
-import { textLengthBucket, generationErrorCategory } from "@repo/utils/lib/generation-diagnostics";
+import {
+	textLengthBucket,
+	generationErrorCategory,
+	type GenerationDiagnostics,
+} from "@repo/utils/lib/generation-diagnostics";
 import { useGenerationAnalytics, trackGenerationAction } from "@shared/hooks/generation-analytics";
 import { FilmIcon, HistoryIcon, ImagePlusIcon, XIcon } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRef } from "react";
 
@@ -26,6 +30,7 @@ import "./video-composer.css";
 export function VideoComposer(props: {
 	draft: VideoDraft;
 	upload: VideoUpload;
+	invalidFrame?: boolean;
 	models: VideoCatalog["models"];
 	registered: boolean;
 	locked: boolean;
@@ -56,6 +61,7 @@ export function VideoComposer(props: {
 	onRemoveFile: () => void;
 }) {
 	const t = useTranslations("videoV1");
+	const locale = useLocale();
 	const { draft, upload, locked, registered } = props;
 	const quote = props.quote ?? props.pendingPrice;
 	const fileInput = useRef<HTMLInputElement>(null);
@@ -67,8 +73,10 @@ export function VideoComposer(props: {
 		textLength: textLengthBucket(draft.prompt.trim().length),
 		inputCount: draft.inputAssetId ? 1 : 0,
 		duration: draft.duration,
-		resolution: draft.resolution as "720p",
-		aspectRatio: draft.aspectRatio as "16:9",
+		resolution: draft.resolution as GenerationDiagnostics["resolution"],
+		aspectRatio: (draft.aspectRatio === "adaptive"
+			? "auto"
+			: draft.aspectRatio) as GenerationDiagnostics["aspectRatio"],
 		sound: draft.sound,
 	};
 	useGenerationAnalytics(
@@ -183,7 +191,15 @@ export function VideoComposer(props: {
 						</>
 					)}
 					{upload.status === "sealing" && <span>{t("sealing")}</span>}
-					{draft.inputAssetId && draft.mode === "image-to-video" && <span>{t("sealed")}</span>}
+					{props.invalidFrame ? (
+						<p role="alert">
+							{locale === "en"
+								? "HappyWan needs a first frame with sides of 240–8,000 px and a maximum ratio of 8:1. Replace the image or change models."
+								: t("errors.invalidImage")}
+						</p>
+					) : (
+						draft.inputAssetId && draft.mode === "image-to-video" && <span>{t("sealed")}</span>
+					)}
 					{draft.mode === "image-to-video" && !draft.inputAssetId && !props.uploading && (
 						<span>{t("referenceRequired")}</span>
 					)}
@@ -225,7 +241,13 @@ export function VideoComposer(props: {
 						) : (
 							<Button
 								data-test="video-generate"
-								disabled={!props.ready || !props.enabled || Boolean(props.busy) || props.uploading}
+								disabled={
+									!props.ready ||
+									!props.enabled ||
+									props.invalidFrame ||
+									Boolean(props.busy) ||
+									props.uploading
+								}
 								onClick={() => {
 									trackGenerationAction({ ...diagnostics, phase: "quote" });
 									props.onGenerate();
