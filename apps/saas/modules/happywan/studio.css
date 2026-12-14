@@ -1,4 +1,4 @@
-.page {
+.happywan-page {
 	--ink: #fcf9f6;
 	--soft: #bbb8c4;
 	--line: #ffffff21;
@@ -14,43 +14,43 @@
 	line-height: 1.5;
 	color-scheme: dark;
 }
-.page :where(h1, h2, h3, p, ol, figure, fieldset, legend) {
+.happywan-page :where(h1, h2, h3, p, ol, figure, fieldset, legend) {
 	margin: 0;
 	padding: 0;
 }
-.page button,
-.page select,
-.page summary,
-.page input[type="range"] {
+.happywan-page button,
+.happywan-page select,
+.happywan-page summary,
+.happywan-page input[type="range"] {
 	cursor: pointer;
 }
-.page button:disabled,
-.page select:disabled,
-.page fieldset:disabled label {
+.happywan-page button:disabled,
+.happywan-page select:disabled,
+.happywan-page fieldset:disabled label {
 	cursor: default;
 	opacity: 0.56;
 }
-.page :is(button, a, input, select, textarea, summary):focus-visible {
+.happywan-page :is(button, a, input, select, textarea, summary):focus-visible {
 	outline: 2px solid var(--lilac);
 	outline-offset: 3px;
 }
-.page button,
-.page a {
+.happywan-page button,
+.happywan-page a {
 	transition:
 		color 0.2s,
 		border-color 0.2s,
 		background-color 0.2s;
 }
-.page svg {
+.happywan-page svg {
 	flex-shrink: 0;
 }
-.container,
-.marquee,
-.transport {
+.happywan-container,
+.happywan-marquee,
+.happywan-transport {
 	width: min(100% - 2 * var(--pad), var(--width));
 	margin-inline: auto;
 }
-.reel {
+.happywan-reel {
 	background: #110e10;
 	position: relative;
 	display: grid;
@@ -59,8 +59,8 @@
 	isolation: isolate;
 	min-height: clamp(363px, min(34cqw, 52svh), 574px);
 }
-.film,
-.reel::after {
+.happywan-film,
+.happywan-reel::after {
 	position: absolute;
 	right: 0;
 	inset-block: 0;
@@ -70,12 +70,12 @@
 	object-fit: cover;
 	object-position: 50% 5%;
 }
-.film::cue {
+.happywan-film::cue {
 	font-size: 80%;
 	color: white;
 	background: #070608d9;
 }
-.reel::after {
+.happywan-reel::after {
 	content: "";
 	z-index: -1;
 	width: 100%;
@@ -84,11 +84,11 @@
 		linear-gradient(0deg, #100f15 0%, #100f15d9 7%, #100f1500 31%),
 		linear-gradient(90deg, #110e10 22%, #110e10c9 32%, #110e1000 57%);
 }
-.marquee {
+.happywan-marquee {
 	align-self: center;
 	padding-block: clamp(26px, 3.4cqw, 54px) 14px;
 }
-.title h1 {
+.happywan-title h1 {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
@@ -98,7 +98,7 @@
 	letter-spacing: -0.072em;
 	color: #fff9ec;
 }
-.title h1 em {
+.happywan-title h1 em {
 	font-weight: 400;
 	font-size: 1.06em;
 	letter-spacing: -0.065em;
@@ -106,7 +106,7 @@
 	padding-right: 0.08em;
 	color: var(--gold);
 }
-.title h1 span {
+.happywan-title h1 span {
 	order: -1;
 	display: flex;
 	align-items: center;
@@ -121,13 +121,13 @@
 	text-transform: uppercase;
 	color: #ffdbbb;
 }
-.title h1 span::before {
+.happywan-title h1 span::before {
 	content: "";
 	width: 29px;
 	height: 1px;
 	background: var(--gold);
 }
-.title p {
+.happywan-title p {
 	margin-top: 14px;
 	color: #e4dedc;
 	font-size: clamp(15px, 1.15cqw, 18px);
@@ -135,7 +135,7 @@
 	line-height: 1.55;
 	text-wrap: pretty;
 }
-.filmstrip {
+.happywan-filmstrip {
 	display: grid;
 	min-width: 0;
 	max-width: min(42%, 398px);
@@ -143,14 +143,14 @@
 	gap: clamp(6px, 0.8cqw, 12px);
 	margin-top: clamp(18px, 1.8cqw, 30px);
 }
-.filmstrip button {
+.happywan-filmstrip button {
 	position: relative;
 	aspect-ratio: 16/10;
 	border-radius: 7px;
 	background: #0a0a0b;
 	overflow: hidden;
 }
-.filmstrip button::after {
+.happywan-filmstrip button::after {
 	content: "";
 	position: absolute;
 	inset: 0;
@@ -158,19 +158,19 @@
 	border-radius: inherit;
 	box-shadow: inset 0 -12px 14px #0006;
 }
-.filmstrip button[aria-pressed="true"]::after {
+.happywan-filmstrip button[aria-pressed="true"]::after {
 	border: 2px solid var(--gold);
 }
-.filmstrip img {
+.happywan-filmstrip img {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
 	transition: transform 0.35s ease-out;
 }
-.filmstrip button:hover img {
+.happywan-filmstrip button:hover img {
 	transform: scale(1.09);
 }
-.filmstrip span {
+.happywan-filmstrip span {
 	position: absolute;
 	right: 6px;
 	bottom: 5px;
@@ -180,7 +180,7 @@
 	z-index: 1;
 	text-shadow: 0 1px 3px #000;
 }
-.transport {
+.happywan-transport {
 	display: flex;
 	min-width: 0;
 	align-items: center;
@@ -192,11 +192,11 @@
 		monospace;
 	padding-block: 10px 16px;
 }
-.transport button,
-.settings button,
-.prompt > button,
-.remove,
-.confirm > button:first-child {
+.happywan-transport button,
+.happywan-settings button,
+.happywan-prompt > button,
+.happywan-remove,
+.happywan-confirm > button:first-child {
 	display: grid;
 	place-items: center;
 	width: 36px;
@@ -204,32 +204,32 @@
 	flex-shrink: 0;
 	border-radius: 50%;
 }
-.transport button:first-child {
+.happywan-transport button:first-child {
 	border: 1px solid #ffffff65;
 	background: #19171a61;
 }
-.transport button:hover,
-.transport button[aria-pressed="true"] {
+.happywan-transport button:hover,
+.happywan-transport button[aria-pressed="true"] {
 	background: #ffffff24;
 	color: var(--gold);
 }
-.nowPlaying {
+.happywan-now-playing {
 	display: flex;
 	align-items: baseline;
 	gap: 10px;
 	font: 14px/1.4 var(--font-sans, sans-serif);
 }
-.nowPlaying strong {
+.happywan-now-playing strong {
 	font-weight: 620;
 }
-.nowPlaying small {
+.happywan-now-playing small {
 	color: #d7cfca;
 	font-size: 13px;
 }
-.transport time {
+.happywan-transport time {
 	color: #eee7de;
 }
-.transport input {
+.happywan-transport input {
 	flex: 1;
 	min-width: 28px;
 	appearance: none;
@@ -238,21 +238,21 @@
 		linear-gradient(var(--gold), var(--gold)) left center no-repeat,
 		linear-gradient(#ffffff50, #ffffff50) left center no-repeat;
 }
-.transport input::-webkit-slider-thumb {
+.happywan-transport input::-webkit-slider-thumb {
 	appearance: none;
 	border-radius: 50%;
 	background: #fff3df;
 	height: 10px;
 	width: 10px;
 }
-.transport input::-moz-range-thumb {
+.happywan-transport input::-moz-range-thumb {
 	border-radius: 50%;
 	background: #fff3df;
 	height: 10px;
 	width: 10px;
 	border: 0;
 }
-.reel[data-expanded="true"] {
+.happywan-reel[data-expanded="true"] {
 	position: fixed;
 	inset: 0;
 	width: 100%;
@@ -263,7 +263,7 @@
 	display: flex;
 	flex-direction: column;
 }
-.reel[data-expanded="true"] .film {
+.happywan-reel[data-expanded="true"] .happywan-film {
 	position: static;
 	width: 100%;
 	flex: 1;
@@ -271,12 +271,12 @@
 	object-fit: contain;
 	object-position: center;
 }
-.reel[data-expanded="true"] .marquee,
-.reel[data-expanded="true"]::after {
+.happywan-reel[data-expanded="true"] .happywan-marquee,
+.happywan-reel[data-expanded="true"]::after {
 	display: none;
 }
 
-.composer {
+.happywan-composer {
 	position: relative;
 	background: linear-gradient(110deg, #24212a, #1e1c26 77%);
 	border: 1px solid #ffffff24;
@@ -287,50 +287,50 @@
 		inset 0 1px #ffffff08;
 	scroll-margin: 90px;
 }
-.composerHead,
-.composerHead h2,
-.composerHead div,
-.composerHead button,
-.policy,
-.policy a,
-.tools,
-.models,
-.models button,
-.settings,
-.settings label,
-.cost,
-.primary,
-.related,
-.feedback p[data-test] {
+.happywan-composer-head,
+.happywan-composer-head h2,
+.happywan-composer-head div,
+.happywan-composer-head button,
+.happywan-policy,
+.happywan-policy a,
+.happywan-tools,
+.happywan-models,
+.happywan-models button,
+.happywan-settings,
+.happywan-settings label,
+.happywan-cost,
+.happywan-primary,
+.happywan-related,
+.happywan-feedback p[data-test] {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 }
-.composerHead,
-.policy {
+.happywan-composer-head,
+.happywan-policy {
 	justify-content: space-between;
 }
-.composerHead {
+.happywan-composer-head {
 	min-height: 32px;
 	margin-bottom: 10px;
 }
-.composerHead h2 {
+.happywan-composer-head h2 {
 	font-size: 14px;
 	font-weight: 580;
 }
-.composerHead button {
+.happywan-composer-head button {
 	font-size: 13px;
 	color: var(--gold);
 	min-height: 32px;
 	font-weight: 540;
 }
-.composerHead button + button {
+.happywan-composer-head button + button {
 	margin-left: 8px;
 }
-.composerHead button:hover {
+.happywan-composer-head button:hover {
 	color: #ffe2c6;
 }
-.prompt {
+.happywan-prompt {
 	display: grid;
 	align-items: start;
 	gap: 15px;
@@ -340,10 +340,10 @@
 	border: 1px solid #ffffff12;
 	padding: 11px;
 }
-.prompt:focus-within {
+.happywan-prompt:focus-within {
 	border-color: #c1a3fe9e;
 }
-.prompt textarea {
+.happywan-prompt textarea {
 	resize: vertical;
 	width: 100%;
 	padding: 2px 0 0;
@@ -353,23 +353,23 @@
 	font-size: 16px;
 	line-height: 1.5;
 }
-.prompt textarea:focus-visible {
+.happywan-prompt textarea:focus-visible {
 	outline: none;
 }
-.prompt textarea::placeholder {
+.happywan-prompt textarea::placeholder {
 	color: #a7a3b1;
 }
-.prompt > button {
+.happywan-prompt > button {
 	color: #bbb3c7;
 	background: #ffffff09;
 }
-.prompt > button:hover {
+.happywan-prompt > button:hover {
 	color: white;
 }
-.reference {
+.happywan-reference {
 	position: relative;
 }
-.imageButton {
+.happywan-image-button {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -385,19 +385,19 @@
 	overflow: hidden;
 	position: relative;
 }
-.imageButton:hover {
+.happywan-image-button:hover {
 	color: white;
 	background: #c7aed721;
 	border-color: var(--lilac);
 }
-.imageButton img {
+.happywan-image-button img {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
 }
-.imageButton img + span {
+.happywan-image-button img + span {
 	position: absolute;
 	bottom: 0;
 	width: 100%;
@@ -405,7 +405,7 @@
 	color: white;
 	padding: 2px;
 }
-.remove {
+.happywan-remove {
 	position: absolute;
 	background: #272331;
 	top: -8px;
@@ -414,7 +414,7 @@
 	height: 26px;
 	border: 1px solid #fff3;
 }
-.drop {
+.happywan-drop {
 	position: absolute;
 	inset: 0;
 	background: #19131fed;
@@ -424,29 +424,29 @@
 	z-index: 1;
 	pointer-events: none;
 }
-.notice {
+.happywan-notice {
 	display: block;
 	margin-top: 9px;
 	color: #f1dbc5;
 	font-size: 13px;
 }
-.tools {
+.happywan-tools {
 	flex-wrap: wrap;
 	margin-top: 16px;
 	gap: 10px 14px;
 }
-.models,
-.settings {
+.happywan-models,
+.happywan-settings {
 	gap: 3px;
 	min-width: 0;
 }
-.models {
+.happywan-models {
 	background: #121117;
 	padding: 4px;
 	border-radius: 11px;
 }
-.models button,
-.settings label {
+.happywan-models button,
+.happywan-settings label {
 	justify-content: center;
 	height: 37px;
 	padding-inline: 11px;
@@ -456,67 +456,67 @@
 	border: 1px solid transparent;
 	color: #cdc7d5;
 }
-.models button[aria-pressed="true"] {
+.happywan-models button[aria-pressed="true"] {
 	color: #ffe3c2;
 	background: #fdad5d1a;
 	border-color: #ffba762f;
 }
-.models button[aria-pressed="true"] svg {
+.happywan-models button[aria-pressed="true"] svg {
 	color: var(--gold);
 }
-.settings label {
+.happywan-settings label {
 	position: relative;
 	gap: 7px;
 	padding-inline: 8px;
 }
-.settings select {
+.happywan-settings select {
 	position: absolute;
 	inset: 0;
 	opacity: 0;
 	width: 100%;
 	height: 100%;
 }
-.settings label:focus-within {
+.happywan-settings label:focus-within {
 	outline: 2px solid var(--lilac);
 }
-.settings button {
+.happywan-settings button {
 	color: var(--soft);
 	border-radius: 9px;
 }
-.settings button[aria-pressed="true"] {
+.happywan-settings button[aria-pressed="true"] {
 	color: var(--gold);
 }
-.models button:not([aria-pressed="true"]):hover,
-.settings label:hover,
-.settings button:hover {
+.happywan-models button:not([aria-pressed="true"]):hover,
+.happywan-settings label:hover,
+.happywan-settings button:hover {
 	background: #ffffff0b;
 	color: #fff;
 }
-.cost {
+.happywan-cost {
 	margin-left: auto;
 	font-variant-numeric: tabular-nums;
 	color: #f9f5ff;
 	text-decoration: none;
 	padding: 0 6px;
 }
-.cost svg {
+.happywan-cost svg {
 	color: #d6bafd;
 }
-.cost span {
+.happywan-cost span {
 	display: grid;
 }
-.cost small {
+.happywan-cost small {
 	font-size: 11px;
 	color: var(--soft);
 }
-.cost strong {
+.happywan-cost strong {
 	font-size: 14px;
 	font-weight: 600;
 }
-.cost:hover strong {
+.happywan-cost:hover strong {
 	text-decoration: underline;
 }
-.primary {
+.happywan-primary {
 	justify-content: center;
 	min-height: 46px;
 	min-width: 170px;
@@ -527,37 +527,37 @@
 	color: #22172f;
 	background: #d4bcff;
 }
-.primary:not(:disabled):hover {
+.happywan-primary:not(:disabled):hover {
 	background: #e3d3ff;
 }
-.feedback {
+.happywan-feedback {
 	flex-basis: 100%;
 	font-size: 12px;
 	color: var(--soft);
 }
-.feedback:empty {
+.happywan-feedback:empty {
 	display: none;
 }
-.feedback p[data-test] {
+.happywan-feedback p[data-test] {
 	flex-wrap: wrap;
 }
-.feedback p[role="alert"] {
+.happywan-feedback p[role="alert"] {
 	color: #ffb5aa;
 }
-.feedback button,
-.feedback a {
+.happywan-feedback button,
+.happywan-feedback a {
 	text-decoration: underline;
 	color: var(--lilac);
 }
-.spin {
-	animation: rotate 1s linear infinite;
+.happywan-spin {
+	animation: happywan-rotate 1s linear infinite;
 }
-@keyframes rotate {
+@keyframes happywan-rotate {
 	to {
 		transform: rotate(360deg);
 	}
 }
-.confirm {
+.happywan-confirm {
 	position: fixed;
 	width: min(420px, 92vw);
 	margin: auto;
@@ -567,49 +567,49 @@
 	border-radius: 19px;
 	border: 1px solid #ffffff24;
 }
-.confirm::backdrop {
+.happywan-confirm::backdrop {
 	background: #050407bd;
 	backdrop-filter: blur(9px);
 }
-.confirm > button:first-child {
+.happywan-confirm > button:first-child {
 	position: absolute;
 	top: 12px;
 	right: 12px;
 }
-.confirm h2 {
+.happywan-confirm h2 {
 	font-size: 21px;
 	margin: 0 24px 18px 0;
 	font-weight: 620;
 }
-.confirm p {
+.happywan-confirm p {
 	color: var(--soft);
 	margin-block: 14px;
 }
-.confirm p[data-test] {
+.happywan-confirm p[data-test] {
 	color: var(--lilac);
 }
-.confirm .primary {
+.happywan-confirm .happywan-primary {
 	width: 100%;
 	margin-top: 22px;
 }
-.policy {
+.happywan-policy {
 	margin: 11px 4px 0;
 	flex-wrap: wrap;
 	color: var(--soft);
 	font-size: 12px;
 }
-.policy a:hover {
+.happywan-policy a:hover {
 	color: var(--ink);
 }
-.result {
+.happywan-result {
 	margin-top: 32px;
 	background: #191720;
 	scroll-margin: 90px 0 28px;
 }
 
-.compare,
-.guide,
-.faq {
+.happywan-compare,
+.happywan-guide,
+.happywan-faq {
 	display: grid;
 	grid-template-columns: 0.92fr 1.08fr;
 	align-items: start;
@@ -619,109 +619,109 @@
 	padding-top: clamp(34px, 4.6cqw, 65px);
 	scroll-margin-top: 80px;
 }
-.compare h2,
-.guide h2,
-.faq h2 {
+.happywan-compare h2,
+.happywan-guide h2,
+.happywan-faq h2 {
 	font-size: clamp(28px, 3cqw, 42px);
 	font-weight: 560;
 	letter-spacing: -0.044em;
 	line-height: 1.15;
 	text-wrap: balance;
 }
-.compare p,
-.guide li,
-.guide p,
-.faq p {
+.happywan-compare p,
+.happywan-guide li,
+.happywan-guide p,
+.happywan-faq p {
 	font-size: 15px;
 	line-height: 1.72;
 	color: #c9c5cf;
 	margin-top: 15px;
 	text-wrap: pretty;
 }
-.compare table {
+.happywan-compare table {
 	border-collapse: collapse;
 	width: 100%;
 	font-size: 15px;
 	font-variant-numeric: tabular-nums;
 }
-.compare caption {
+.happywan-compare caption {
 	text-align: left;
 	font-size: 18px;
 	font-weight: 580;
 	margin-bottom: 12px;
 }
-.compare th,
-.compare td {
+.happywan-compare th,
+.happywan-compare td {
 	text-align: right;
 	font-weight: 500;
 	border-bottom: 1px solid var(--line);
 	padding: 12px 0;
 }
-.compare th:first-child {
+.happywan-compare th:first-child {
 	text-align: left;
 }
-.compare thead th {
+.happywan-compare thead th {
 	color: var(--soft);
 	font-size: 13px;
 }
-.compare td small {
+.happywan-compare td small {
 	display: inline-block;
 	margin-left: 8px;
 	color: var(--gold);
 	font-size: 12px;
 }
-.compare table + p {
+.happywan-compare table + p {
 	font-size: 13px;
 	line-height: 1.65;
 }
-.guide ol {
+.happywan-guide ol {
 	list-style-type: decimal-leading-zero;
 	padding-left: 32px;
 	margin-top: 24px;
 }
-.guide li::marker {
+.happywan-guide li::marker {
 	color: var(--gold);
 	font:
 		13px ui-monospace,
 		monospace;
 }
-.guide li {
+.happywan-guide li {
 	padding-left: 7px;
 }
-.guide strong {
+.happywan-guide strong {
 	color: var(--ink);
 	font-weight: 590;
 }
-.guide figure {
+.happywan-guide figure {
 	overflow: hidden;
 	border-radius: 15px;
 	background: #1f1d25;
 }
-.guide img {
+.happywan-guide img {
 	display: block;
 	width: 100%;
 	aspect-ratio: 2.55;
 	object-fit: cover;
 }
-.guide figcaption {
+.happywan-guide figcaption {
 	padding: 20px 24px;
 }
-.guide p {
+.happywan-guide p {
 	margin-top: 7px;
 	font-size: 14px;
 }
-.guide figcaption strong {
+.happywan-guide figcaption strong {
 	color: var(--gold);
 }
-.faq a {
+.happywan-faq a {
 	display: inline-block;
 	color: var(--lilac);
 	margin-top: 15px;
 }
-.faq details {
+.happywan-faq details {
 	border-bottom: 1px solid var(--line);
 }
-.faq summary {
+.happywan-faq summary {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -731,318 +731,314 @@
 	font-weight: 540;
 	list-style: none;
 }
-.faq summary::-webkit-details-marker {
+.happywan-faq summary::-webkit-details-marker {
 	display: none;
 }
-.faq details:first-child summary {
+.happywan-faq details:first-child summary {
 	padding-top: 6px;
 }
-.faq details[open] svg {
+.happywan-faq details[open] svg {
 	transform: rotate(180deg);
 }
-.faq details[open] summary {
+.happywan-faq details[open] summary {
 	color: var(--gold);
 }
-.faq p {
+.happywan-faq p {
 	margin: -4px 0 18px;
 }
-.related {
+.happywan-related {
 	flex-wrap: wrap;
 	gap: 14px 25px;
 	margin: 48px 0 34px;
 	font-size: 14px;
 	color: var(--lilac);
 }
-.related a:last-child {
+.happywan-related a:last-child {
 	margin-left: auto;
 }
-.faq a:hover,
-.related a:hover {
+.happywan-faq a:hover,
+.happywan-related a:hover {
 	text-decoration: underline;
 }
-.footer {
+.happywan-footer {
 	padding: 35px 0;
 	border-top: 1px solid var(--line);
 }
 @container (min-width: 1050px) {
-	.page .footer :global(.public-footer-groups) {
+	.happywan-page .happywan-footer .public-footer-groups {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
 }
 @media (max-height: 760px) {
 	@container (min-width: 850px) {
-		.reel {
+		.happywan-reel {
 			min-height: clamp(294px, 44svh, 338px);
 		}
-		.marquee {
+		.happywan-marquee {
 			padding-block: 19px 7px;
 		}
-		.title h1 {
+		.happywan-title h1 {
 			font-size: min(6.5cqw, 77px);
 		}
-		.title h1 span {
+		.happywan-title h1 span {
 			margin-bottom: 9px;
 		}
-		.title p {
+		.happywan-title p {
 			margin-top: 10px;
 		}
-		.filmstrip {
+		.happywan-filmstrip {
 			margin-top: 14px;
 		}
-		.filmstrip button {
+		.happywan-filmstrip button {
 			aspect-ratio: 1.82;
 		}
-		.transport {
+		.happywan-transport {
 			min-height: 56px;
 			padding-block: 6px 11px;
 		}
 	}
 }
 @media (min-width: 1201px) and (max-width: 1410px) {
-	:global(.studio-shell[data-workspace="true"])
-		:global(.studio-main):has(.page)
-		:global(.studio-topbar) {
+	.studio-shell[data-workspace="true"] .studio-main:has(.happywan-page) .studio-topbar {
 		gap: 18px;
 		padding-inline: 22px;
 	}
-	:global(.studio-shell[data-workspace="true"])
-		:global(.studio-main):has(.page)
-		:global(.studio-toplinks) {
+	.studio-shell[data-workspace="true"] .studio-main:has(.happywan-page) .studio-toplinks {
 		gap: 13px;
 	}
 }
 
 @container (min-width: 1760px) {
-	.film {
+	.happywan-film {
 		width: calc(50% + 470px);
 	}
-	.reel::after {
+	.happywan-reel::after {
 		background:
 			linear-gradient(0deg, #100f15 0%, transparent 30%),
 			linear-gradient(90deg, #110e10 calc(50% - 470px), transparent 54%);
 	}
 }
 @container (max-width:1200px) {
-	.tools {
+	.happywan-tools {
 		gap: 10px;
 	}
-	.models button {
+	.happywan-models button {
 		padding-inline: 8px;
 		gap: 6px;
 	}
-	.settings label {
+	.happywan-settings label {
 		gap: 4px;
 		padding-inline: 6px;
 	}
-	.cost {
+	.happywan-cost {
 		padding: 0;
 	}
-	.primary {
+	.happywan-primary {
 		min-width: 150px;
 	}
-	.compare td small {
+	.happywan-compare td small {
 		display: block;
 		margin: 2px 0 0;
 	}
 }
 @container (max-width:1080px) {
-	.page .tools {
+	.happywan-page .happywan-tools {
 		display: grid;
 		grid-template-columns: 1fr auto auto;
 		gap: 12px 18px;
 	}
-	.settings {
+	.happywan-settings {
 		grid-column: 2/-1;
 		grid-row: 1;
 		justify-content: end;
 	}
-	.models {
+	.happywan-models {
 		justify-self: start;
 	}
-	.models button {
+	.happywan-models button {
 		padding-inline: 13px;
 	}
-	.settings label {
+	.happywan-settings label {
 		gap: 8px;
 		padding-inline: 10px;
 	}
-	.cost {
+	.happywan-cost {
 		grid-row: 2;
 		grid-column: 2;
 	}
-	.primary {
+	.happywan-primary {
 		grid-row: 2;
 		grid-column: 3;
 		min-width: 172px;
 	}
-	.feedback {
+	.happywan-feedback {
 		grid-row: 2;
 		grid-column: 1;
 	}
-	.title p {
+	.happywan-title p {
 		max-width: min(48%, 39ch);
 	}
-	.filmstrip {
+	.happywan-filmstrip {
 		max-width: 46%;
 	}
-	.reel::after {
+	.happywan-reel::after {
 		background:
 			linear-gradient(0deg, #100f15 0%, transparent 30%),
 			linear-gradient(90deg, #110e10 22%, #110e10bf 36%, transparent 65%);
 	}
-	.guide,
-	.compare,
-	.faq {
+	.happywan-guide,
+	.happywan-compare,
+	.happywan-faq {
 		gap: 5cqw;
 	}
 }
 @container (max-width:845px) {
-	.models button {
+	.happywan-models button {
 		padding-inline: 8px;
 	}
-	.settings label {
+	.happywan-settings label {
 		padding-inline: 6px;
 		gap: 4px;
 	}
-	.settings label svg:first-child {
+	.happywan-settings label svg:first-child {
 		display: none;
 	}
-	.compare,
-	.guide,
-	.faq {
+	.happywan-compare,
+	.happywan-guide,
+	.happywan-faq {
 		grid-template-columns: minmax(0, 1fr);
 	}
-	.compare td small {
+	.happywan-compare td small {
 		display: inline-block;
 		margin-left: 8px;
 	}
-	.title h1 {
+	.happywan-title h1 {
 		font-size: 7.4cqw;
 	}
-	.title p {
+	.happywan-title p {
 		font-size: 14px;
 	}
-	.film {
+	.happywan-film {
 		width: 73%;
 	}
-	.reel::after {
+	.happywan-reel::after {
 		background:
 			linear-gradient(0deg, #100f15 0%, transparent 30%),
 			linear-gradient(90deg, #110e10 27%, #110e10ca 38%, transparent 71%);
 	}
-	.composerHead button {
+	.happywan-composer-head button {
 		font-size: 12px;
 	}
-	.nowPlaying small {
+	.happywan-now-playing small {
 		display: none;
 	}
 }
 
 @container (max-width:680px) {
-	.reel {
+	.happywan-reel {
 		min-height: 0;
 		grid-template-rows: auto auto;
 	}
-	.film {
+	.happywan-film {
 		width: 100%;
 		height: 100%;
 		object-position: 28% 10%;
 	}
-	.reel::after {
+	.happywan-reel::after {
 		background:
 			linear-gradient(0deg, #100f15 0%, #100f15db 23%, #100f1530 69%, transparent),
 			linear-gradient(90deg, #110e10b3, transparent 78%);
 	}
-	.marquee {
+	.happywan-marquee {
 		padding: clamp(85px, 24cqw, 160px) 0 0;
 	}
-	.title h1 {
+	.happywan-title h1 {
 		font-size: clamp(45px, 11cqw, 67px);
 	}
-	.title h1 span {
+	.happywan-title h1 span {
 		margin-bottom: 7px;
 		font-size: 10px;
 	}
-	.title p {
+	.happywan-title p {
 		max-width: 41ch;
 		margin-top: 8px;
 		font-size: 14px;
 		color: #f6f0ed;
 		text-shadow: 0 1px 4px #0008;
 	}
-	.filmstrip {
+	.happywan-filmstrip {
 		margin-top: 16px;
 		max-width: 100%;
 		gap: 9px;
 	}
-	.filmstrip button {
+	.happywan-filmstrip button {
 		aspect-ratio: 1.9;
 	}
-	.transport {
+	.happywan-transport {
 		gap: 5px;
 		min-height: 58px;
 		padding-block: 10px 12px;
 	}
-	.transport button {
+	.happywan-transport button {
 		width: 34px;
 		height: 36px;
 	}
-	.transport button:first-child {
+	.happywan-transport button:first-child {
 		height: 34px;
 		margin-right: 4px;
 	}
-	.nowPlaying {
+	.happywan-now-playing {
 		font-size: 12px;
 	}
-	.transport time {
+	.happywan-transport time {
 		font-size: 11px;
 		margin-inline: 4px;
 	}
-	.transport time:first-of-type {
+	.happywan-transport time:first-of-type {
 		display: none;
 	}
-	.transport input {
+	.happywan-transport input {
 		margin-left: 6px;
 	}
-	.composer {
+	.happywan-composer {
 		padding: 8px 12px 12px;
 		border-radius: 16px;
 	}
-	.composerHead {
+	.happywan-composer-head {
 		flex-wrap: wrap;
 		gap: 0 5px;
 		margin-bottom: 6px;
 	}
-	.composerHead h2 {
+	.happywan-composer-head h2 {
 		font-size: 13px;
 	}
-	.composerHead h2 svg {
+	.happywan-composer-head h2 svg {
 		display: none;
 	}
-	.composerHead div {
+	.happywan-composer-head div {
 		margin-left: auto;
 		gap: 6px;
 	}
-	.composerHead button {
+	.happywan-composer-head button {
 		gap: 5px;
 	}
-	.composerHead button + button {
+	.happywan-composer-head button + button {
 		margin-left: 2px;
 	}
-	.prompt {
+	.happywan-prompt {
 		padding: 10px;
 		grid-template-columns: 76px minmax(0, 1fr);
 		gap: 10px;
 		position: relative;
 	}
-	.prompt textarea {
+	.happywan-prompt textarea {
 		min-height: 94px;
 		line-height: 1.4;
 	}
-	.prompt textarea:not(:placeholder-shown) {
+	.happywan-prompt textarea:not(:placeholder-shown) {
 		padding-right: 23px;
 	}
-	.prompt > button {
+	.happywan-prompt > button {
 		position: absolute;
 		right: 4px;
 		top: 5px;
@@ -1050,144 +1046,144 @@
 		height: 31px;
 		background: transparent;
 	}
-	.reference {
+	.happywan-reference {
 		align-self: center;
 	}
-	.imageButton {
+	.happywan-image-button {
 		height: 85px;
 		font-size: 11px;
 	}
-	.page .tools {
+	.happywan-page .happywan-tools {
 		grid-template-columns: auto 1fr;
 		gap: 9px 15px;
 		margin-top: 12px;
 	}
-	.models {
+	.happywan-models {
 		width: 100%;
 		grid-column: 1/-1;
 	}
-	.models button {
+	.happywan-models button {
 		flex: 1;
 		padding: 0 4px;
 		font-size: 13px;
 	}
-	.settings {
+	.happywan-settings {
 		grid-row: 2;
 		grid-column: 1/-1;
 		justify-content: space-between;
 	}
-	.settings label {
+	.happywan-settings label {
 		padding-inline: 5px;
 		height: 38px;
 	}
-	.settings label svg:first-child {
+	.happywan-settings label svg:first-child {
 		display: block;
 	}
-	.cost {
+	.happywan-cost {
 		grid-row: 3;
 		grid-column: 1;
 		gap: 5px;
 		margin-left: 4px;
 	}
-	.primary {
+	.happywan-primary {
 		grid-row: 3;
 		grid-column: 2;
 		min-width: 0;
 		padding-inline: 10px;
 	}
-	.feedback {
+	.happywan-feedback {
 		grid-row: 4;
 		grid-column: 1/-1;
 	}
-	.guide,
-	.compare,
-	.faq {
+	.happywan-guide,
+	.happywan-compare,
+	.happywan-faq {
 		gap: 22px;
 	}
-	.compare td small {
+	.happywan-compare td small {
 		display: block;
 		margin-left: 0;
 	}
-	.compare th,
-	.compare td {
+	.happywan-compare th,
+	.happywan-compare td {
 		padding-block: 10px;
 	}
-	.compare thead th {
+	.happywan-compare thead th {
 		font-size: 12px;
 		padding-left: 4px;
 	}
-	.compare thead th:first-child {
+	.happywan-compare thead th:first-child {
 		padding-left: 0;
 	}
-	.guide figcaption {
+	.happywan-guide figcaption {
 		padding: 16px;
 	}
-	.faq summary {
+	.happywan-faq summary {
 		padding: 16px 0;
 		font-size: 15px;
 	}
-	.related {
+	.happywan-related {
 		gap: 16px;
 	}
-	.related a:last-child {
+	.happywan-related a:last-child {
 		margin-left: 0;
 	}
 }
 @container (max-width:430px) {
-	.settings label svg:first-child {
+	.happywan-settings label svg:first-child {
 		display: none;
 	}
-	.composerHead:has(button + button) h2 {
+	.happywan-composer-head:has(button + button) h2 {
 		display: none;
 	}
-	.transport {
+	.happywan-transport {
 		gap: 2px;
 	}
-	.transport button:first-child {
+	.happywan-transport button:first-child {
 		width: 32px;
 		height: 32px;
 	}
-	.marquee,
-	.transport,
-	.container {
+	.happywan-marquee,
+	.happywan-transport,
+	.happywan-container {
 		width: calc(100% - 26px);
 	}
 }
 @container (max-width:374px) {
-	.composerHead h2,
-	.settings label svg,
-	.models svg,
-	.cost svg {
+	.happywan-composer-head h2,
+	.happywan-settings label svg,
+	.happywan-models svg,
+	.happywan-cost svg {
 		display: none;
 	}
-	.models button,
-	.primary {
+	.happywan-models button,
+	.happywan-primary {
 		font-size: 12px;
 	}
-	.settings label {
+	.happywan-settings label {
 		text-decoration: underline dotted #fff5;
 		text-underline-offset: 5px;
 	}
-	.page .tools {
+	.happywan-page .happywan-tools {
 		column-gap: 6px;
 	}
-	.filmstrip button {
+	.happywan-filmstrip button {
 		aspect-ratio: 1.55;
 	}
-	.transport button {
+	.happywan-transport button {
 		width: 30px;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.page button,
-	.page a,
-	.filmstrip img {
+	.happywan-page button,
+	.happywan-page a,
+	.happywan-filmstrip img {
 		transition: none;
 	}
-	.spin {
+	.happywan-spin {
 		animation: none;
 	}
-	.filmstrip button:hover img {
+	.happywan-filmstrip button:hover img {
 		transform: none;
 	}
 }

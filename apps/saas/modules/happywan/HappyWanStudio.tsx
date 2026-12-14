@@ -55,11 +55,9 @@ import {
 	type StudioPlan,
 } from "./studio";
 
-import styles from "./studio.module.css";
-
 type Props = { initialJobId: string | null; plan: StudioPlan };
 type Workspace = ReturnType<typeof useVideoWorkspace>;
-const appearance = { prefix: "happywan", returnPath: HAPPY_WAN_PATH, styles };
+const appearance = { prefix: "happywan", returnPath: HAPPY_WAN_PATH } as const;
 
 export function HappyWanStudio({ messages, ...props }: Props & { messages: AbstractIntlMessages }) {
 	const common = useMessages();
@@ -166,12 +164,12 @@ function Surface({ initialJobId, plan }: Props) {
 	return (
 		<>
 			<Reel shot={shot} select={select} />
-			<div className={styles.container}>
+			<div className="happywan-container">
 				<section
 					aria-label="Create a HappyWan video"
 					id="create-video"
 					data-test="happywan-editor"
-					className={styles.composer}
+					className="happywan-composer"
 				>
 					<div
 						role="presentation"
@@ -190,8 +188,8 @@ function Surface({ initialJobId, plan }: Props) {
 								void ref.select(event.dataTransfer.files);
 						}}
 					>
-						{drag && <div className={styles.drop}>Drop one photo to set the first frame</div>}
-						<header className={styles.composerHead}>
+						{drag && <div className="happywan-drop">Drop one photo to set the first frame</div>}
+						<header className="happywan-composer-head">
 							<h2>
 								<Clapperboard size={17} aria-hidden />
 								{frame ? "Image to video" : "Text to video"}
@@ -213,8 +211,8 @@ function Surface({ initialJobId, plan }: Props) {
 								</button>
 							</div>
 						</header>
-						<div className={styles.prompt}>
-							<div className={styles.reference}>
+						<div className="happywan-prompt">
+							<div className="happywan-reference">
 								<input
 									hidden
 									type="file"
@@ -229,7 +227,7 @@ function Surface({ initialJobId, plan }: Props) {
 								/>
 								<button
 									type="button"
-									className={styles.imageButton}
+									className="happywan-image-button"
 									disabled={locked}
 									title={"JPG, PNG or WebP · up to " + ref.maximumBytes / 1_000_000 + " MB"}
 									onClick={() => (ref.uploadLocal ? ref.uploadLocal() : file.current?.click())}
@@ -254,7 +252,7 @@ function Surface({ initialJobId, plan }: Props) {
 										type="button"
 										disabled={w.locked}
 										aria-label="Remove first frame"
-										className={styles.remove}
+										className="happywan-remove"
 										onClick={ref.remove}
 									>
 										<X size={14} aria-hidden />
@@ -307,7 +305,7 @@ function Surface({ initialJobId, plan }: Props) {
 							<progress value={upload.progress} max={100} aria-label={t("uploadProgress")} />
 						)}
 						{(ref.message || message || copied) && (
-							<output className={styles.notice}>
+							<output className="happywan-notice">
 								{ref.message ??
 									(copied
 										? copied === "copied"
@@ -316,8 +314,8 @@ function Surface({ initialJobId, plan }: Props) {
 										: message)}
 							</output>
 						)}
-						<div className={styles.tools}>
-							<fieldset aria-label="Video model" className={styles.models} disabled={locked}>
+						<div className="happywan-tools">
+							<fieldset aria-label="Video model" className="happywan-models" disabled={locked}>
 								{HAPPYWAN_VIDEO_KEYS.map((key) => {
 									const name = getVideoModel(key)!.label;
 									const cost = priceFor(w, plan, key);
@@ -349,7 +347,7 @@ function Surface({ initialJobId, plan }: Props) {
 							</fieldset>
 							<Settings w={w} locked={locked} />
 							<a
-								className={styles.cost}
+								className="happywan-cost"
 								href="#compare"
 								aria-live="polite"
 								data-test="happywan-cost"
@@ -373,7 +371,7 @@ function Surface({ initialJobId, plan }: Props) {
 						</div>
 					</div>
 				</section>
-				<div className={styles.policy}>
+				<div className="happywan-policy">
 					<Link href="/terms#prohibited-content" prefetch={false}>
 						No adult or NSFW content. Use only images you have the right to share.
 					</Link>
@@ -384,7 +382,7 @@ function Surface({ initialJobId, plan }: Props) {
 					)}
 				</div>
 				{jobId && (
-					<div className={styles.result} ref={result} data-clarity-mask="true">
+					<div className="happywan-result" ref={result} data-clarity-mask="true">
 						<VideoJob key={jobId} jobId={jobId} />
 					</div>
 				)}
@@ -396,7 +394,7 @@ function Surface({ initialJobId, plan }: Props) {
 function Settings({ w, locked }: { w: Workspace; locked: boolean }) {
 	const { draft, onChange } = w;
 	return (
-		<fieldset className={styles.settings} disabled={locked} aria-label="Video settings">
+		<fieldset className="happywan-settings" disabled={locked} aria-label="Video settings">
 			<label>
 				<Clock3 size={15} aria-hidden />
 				<select

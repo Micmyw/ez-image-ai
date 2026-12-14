@@ -14,8 +14,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { SHOTS, shotPath, type Shot } from "./studio";
 
-import styles from "./studio.module.css";
-
 function clock(seconds: number) {
 	return "0:" + String(Math.floor(seconds)).padStart(2, "0");
 }
@@ -133,11 +131,11 @@ export function Reel({ shot, select }: { shot: Shot; select: (shot: Shot) => voi
 	}
 
 	return (
-		<div className={styles.reel} ref={frame} data-expanded={expanded} data-test="happywan-reel">
+		<div className="happywan-reel" ref={frame} data-expanded={expanded} data-test="happywan-reel">
 			<video
 				key={shot.id}
 				ref={player}
-				className={styles.film}
+				className="happywan-film"
 				src={shotPath(shot, ".mp4")}
 				poster={shotPath(shot, ".webp")}
 				aria-label={shot.description}
@@ -164,8 +162,8 @@ export function Reel({ shot, select }: { shot: Shot; select: (shot: Shot) => voi
 			>
 				<track kind="captions" label="English" srcLang="en" src={shotPath(shot, ".vtt")} />
 			</video>
-			<div className={styles.marquee}>
-				<div className={styles.title}>
+			<div className="happywan-marquee">
+				<div className="happywan-title">
 					<h1>
 						Happy<em>Wan</em> <span>AI Video Generator</span>
 					</h1>
@@ -174,7 +172,7 @@ export function Reel({ shot, select }: { shot: Shot; select: (shot: Shot) => voi
 						generation.
 					</p>
 				</div>
-				<fieldset className={styles.filmstrip} aria-label="Example shots">
+				<fieldset className="happywan-filmstrip" aria-label="Example shots">
 					{SHOTS.map((item) => (
 						<button
 							type="button"
@@ -200,7 +198,7 @@ export function Reel({ shot, select }: { shot: Shot; select: (shot: Shot) => voi
 					))}
 				</fieldset>
 			</div>
-			<div className={styles.transport}>
+			<div className="happywan-transport">
 				<button
 					type="button"
 					onClick={toggle}
@@ -214,7 +212,7 @@ export function Reel({ shot, select }: { shot: Shot; select: (shot: Shot) => voi
 						<Play size={16} fill="currentColor" />
 					)}
 				</button>
-				<span className={styles.nowPlaying} aria-live="polite">
+				<span className="happywan-now-playing" aria-live="polite">
 					<strong>{failed ? "Retry video" : shot.title}</strong>
 					<small>{shot.move}</small>
 				</span>

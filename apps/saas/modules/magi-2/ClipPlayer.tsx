@@ -6,8 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { CLIP_FILES, CLIP_ROOT, type Clip } from "./clips";
 
-import styles from "./studio.module.css";
-
 type Quality = "web" | "original";
 
 // Mount only the selected video. Playback preferences belong to the viewer,
@@ -121,7 +119,7 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
 	}, [quality]);
 
 	return (
-		<div className={styles.movie} data-test="shot-preview" data-own="false">
+		<div className="magi-movie" data-test="shot-preview" data-own="false">
 			<video
 				ref={video}
 				width={1280}
@@ -161,7 +159,7 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
 					setStatus("error");
 				}}
 			/>
-			<div className={styles.overlay}>
+			<div className="magi-overlay">
 				<h3 aria-live="polite">{title}</h3>
 				<label>
 					<select
@@ -178,7 +176,7 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
 			{status !== "ready" && (
 				<button
 					type="button"
-					className={styles.play}
+					className="magi-play"
 					disabled={status === "loading"}
 					aria-label={t(
 						status === "error"
@@ -201,8 +199,8 @@ export function ClipPlayer({ clip }: { clip: Clip }) {
 						</>
 					) : status === "loading" ? (
 						<>
-							<span className={styles.spinner} aria-hidden />
-							<span className={styles.loadingText}>{t("videoLoading")}</span>
+							<span className="magi-spinner" aria-hidden />
+							<span className="magi-loading-text">{t("videoLoading")}</span>
 						</>
 					) : (
 						<Play size={23} fill="currentColor" aria-hidden />

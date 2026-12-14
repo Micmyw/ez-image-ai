@@ -18,8 +18,6 @@ import type { useVideoWorkspace } from "../video-v1/VideoWorkspace";
 import { FORMATS, QUICK_DURATIONS, type StudioModel, type StudioPlan } from "./studio";
 import { studioPrice } from "./studio-price";
 
-import styles from "./studio.module.css";
-
 export function ShotSettings({
 	workspace,
 	plan,
@@ -62,7 +60,7 @@ export function ShotSettings({
 		<>
 			<button
 				type="button"
-				className={styles.settingsTrigger}
+				className="magi-settings-trigger"
 				disabled={locked}
 				onClick={() => open(false)}
 				aria-haspopup="dialog"
@@ -78,7 +76,7 @@ export function ShotSettings({
 				<ChevronDown size={15} aria-hidden />
 			</button>
 			<button
-				className={styles.soundQuick}
+				className="magi-sound-quick"
 				type="button"
 				role="switch"
 				aria-checked={sound}
@@ -92,7 +90,7 @@ export function ShotSettings({
 			</button>
 			<button
 				type="button"
-				className={styles.price}
+				className="magi-price"
 				aria-haspopup="dialog"
 				data-test="magi-price"
 				onClick={() => open(true)}
@@ -106,13 +104,8 @@ export function ShotSettings({
 				</span>
 				<ChevronDown size={14} aria-hidden />
 			</button>
-			<dialog
-				ref={dialog}
-				className={styles.settings}
-				closedby="any"
-				aria-label={model + " · 1080p"}
-			>
-				<div className={styles.panelHeading}>
+			<dialog ref={dialog} className="magi-settings" closedby="any" aria-label={model + " · 1080p"}>
+				<div className="magi-panel-heading">
 					<h2>
 						{model} <span>· 1080p</span>
 					</h2>
@@ -120,7 +113,7 @@ export function ShotSettings({
 						<X size={19} aria-hidden />
 					</button>
 				</div>
-				<div className={styles.panelNav}>
+				<div className="magi-panel-nav">
 					<button type="button" aria-pressed={!showPrices} onClick={() => switchPanel(false)}>
 						{t("settings")}
 					</button>
@@ -129,8 +122,8 @@ export function ShotSettings({
 					</button>
 				</div>
 				{showPrices ? (
-					<div className={styles.rateSheet}>
-						<div className={styles.rateHeader}>
+					<div className="magi-rate-sheet">
+						<div className="magi-rate-header">
 							<span>{t("duration")}</span>
 							<span>{retail("standard")}</span>
 							<span>{retail("annual")}</span>
@@ -171,10 +164,10 @@ export function ShotSettings({
 						<p>{t("ratesHint")}</p>
 					</div>
 				) : (
-					<div className={styles.properties}>
+					<div className="magi-properties">
 						<fieldset disabled={locked}>
 							<legend>{t("ratio")}</legend>
-							<div className={styles.ratios}>
+							<div className="magi-ratios">
 								{FORMATS.map((format) => {
 									const [width, height] = format.split(":").map(Number);
 									const ratio = width! / height!;
@@ -198,7 +191,7 @@ export function ShotSettings({
 								})}
 							</div>
 						</fieldset>
-						<div className={styles.duration}>
+						<div className="magi-duration">
 							<label htmlFor="magi-duration">{t("duration")}</label>
 							<div>
 								<button
@@ -234,14 +227,14 @@ export function ShotSettings({
 							}}
 							onChange={(event) => onChange({ duration: event.currentTarget.valueAsNumber })}
 						/>
-						<div className={styles.ticks} aria-hidden>
+						<div className="magi-ticks" aria-hidden>
 							<span>4 s</span>
 							<span>30 s</span>
 						</div>
 
 						<button
 							type="button"
-							className={styles.sound}
+							className="magi-sound"
 							role="switch"
 							aria-checked={sound}
 							disabled={locked}
@@ -253,14 +246,14 @@ export function ShotSettings({
 						</button>
 					</div>
 				)}
-				<div className={styles.panelBottom}>
+				<div className="magi-panel-bottom">
 					<div aria-live="polite" aria-atomic="true">
 						<span>
 							{priceTitle} · {duration} s
 						</span>
 						<strong data-test="magi-panel-credits">{t("unit", { count: price.credits })}</strong>
 					</div>
-					<button type="button" className={styles.primary} onClick={() => dialog.current?.close()}>
+					<button type="button" className="magi-primary" onClick={() => dialog.current?.close()}>
 						{t("done")}
 					</button>
 				</div>

@@ -24,7 +24,7 @@ import {
 } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
 
-import styles from "../../../modules/happywan/studio.module.css";
+import "../../../modules/happywan/studio.css";
 
 const title = "HappyWan & HappyWan Prime AI Video Generator";
 const description =
@@ -133,16 +133,16 @@ export default async function HappyWanPage({ searchParams }: PublicMetadataProps
 	const plan = happyWanPlan();
 	return (
 		<StudioShell>
-			<main className={styles.page} lang="en">
+			<main className="happywan-page" lang="en">
 				{publicPageIndexing(HAPPY_WAN_PATH, search).index && <StructuredData />}
 				<HappyWanStudio
 					messages={{ videoV1, magi: actions }}
 					initialJobId={initialJobId}
 					plan={plan}
 				/>
-				<div className={styles.container}>
+				<div className="happywan-container">
 					<Compare plan={plan} />
-					<section className={styles.guide} aria-labelledby="directions">
+					<section className="happywan-guide" aria-labelledby="directions">
 						<div>
 							<h2 id="directions">How to direct a HappyWan shot</h2>
 							<ol>
@@ -175,7 +175,7 @@ export default async function HappyWanPage({ searchParams }: PublicMetadataProps
 							</figcaption>
 						</figure>
 					</section>
-					<section className={styles.faq} aria-labelledby="questions">
+					<section className="happywan-faq" aria-labelledby="questions">
 						<div>
 							<h2 id="questions">HappyWan FAQ</h2>
 							<Link prefetch={false} href="/docs/video-beta">
@@ -194,7 +194,7 @@ export default async function HappyWanPage({ searchParams }: PublicMetadataProps
 							))}
 						</div>
 					</section>
-					<nav className={styles.related} aria-label="Related video tools">
+					<nav className="happywan-related" aria-label="Related video tools">
 						<Link href="/create?mode=video" prefetch={false}>
 							All video models
 						</Link>
@@ -203,7 +203,7 @@ export default async function HappyWanPage({ searchParams }: PublicMetadataProps
 						</Link>
 						<a href="#create-video">Back to HappyWan ↑</a>
 					</nav>
-					<PublicFooterLinks className={styles.footer} />
+					<PublicFooterLinks className="happywan-footer" />
 				</div>
 			</main>
 		</StudioShell>
@@ -214,7 +214,7 @@ function Compare({ plan }: { plan: StudioPlan }) {
 	const regular = plan[STANDARD].rates["720p"]!;
 	const prime = plan[PRIME].rates["720p"]!;
 	return (
-		<section className={styles.compare} id="compare" aria-labelledby="models">
+		<section className="happywan-compare" id="compare" aria-labelledby="models">
 			<div>
 				<h2 id="models">HappyWan vs. HappyWan Prime</h2>
 				<p>
