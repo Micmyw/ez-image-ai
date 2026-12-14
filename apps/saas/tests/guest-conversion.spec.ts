@@ -197,11 +197,9 @@ for (const [locale, verifying] of [
 ] as const) {
 	test(`mobile source verification stays visible after upload while completion is pending (${locale})`, async ({
 		page,
-		context,
 		baseURL,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
-		await context.addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL! }]);
 		const fixture = await installGuestBoundaries(page, baseURL, [1]);
 		const pendingSeen = deferred();
 		const finish = deferred();
@@ -214,7 +212,7 @@ for (const [locale, verifying] of [
 			return route.fallback();
 		});
 		try {
-			await openComposer(page);
+			await openComposer(page, "/create", locale);
 			await page.locator("#landing-source-image").setInputFiles(pngFile("checking-reference.png"));
 			const prompt = page.locator("#landing-edit-prompt");
 			await prompt.fill("Keep the subject and use soft light.");
@@ -797,8 +795,10 @@ async function installGuestBoundaries(
 	};
 }
 
-async function openComposer(page: Page, pathname = "/create") {
-	await page.goto(`${pathname}?mode=image&model=${PRODUCT_KEY}`, { waitUntil: "domcontentloaded" });
+async function openComposer(page: Page, pathname = "/create", locale?: "en" | "es") {
+	const query = new URLSearchParams({ mode: "image", model: PRODUCT_KEY });
+	if (locale) query.set("lang", locale);
+	await page.goto(`${pathname}?${query}`, { waitUntil: "domcontentloaded" });
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
 		"Nano Banana 2 Lite",
 	);
