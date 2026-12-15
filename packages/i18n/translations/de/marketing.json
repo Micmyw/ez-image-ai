@@ -501,6 +501,7 @@
 				"rateLimit": "Das Upload-Limit für Gäste ist erreicht. Bitte versuche es später erneut. Dein Bild und Prompt bleiben erhalten.",
 				"upload": "Diese private Gastbearbeitung konnte nicht vorbereitet werden. Versuche den Upload erneut.",
 				"contentRejected": "Dieses Referenzbild hat die Sicherheitsprüfung nicht bestanden. Wähle ein anderes Bild.",
+				"contentRejectedAdult": "Dieses Referenzbild wurde wegen nicht jugendfreier Inhalte (NSFW) abgelehnt. Wähle ein anderes Bild.",
 				"reviewRequired": "Dieses Referenzbild muss manuell geprüft werden. Es wurde noch keine Generierung gestartet.",
 				"safetyUnavailable": "Die Sicherheitsprüfung ist nicht verfügbar. Bild und Prompt bleiben erhalten; prüfe diese Anfrage später erneut.",
 				"reviewPending": "Dein Bild wird noch geprüft. Wähle „Einreichung wiederholen“, um mit demselben Bild fortzufahren.",

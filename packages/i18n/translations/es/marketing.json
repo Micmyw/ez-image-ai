@@ -501,6 +501,7 @@
 				"turnstile": "Completa la verificación y vuelve a intentarlo.",
 				"upload": "No pudimos preparar esta edición privada de invitado. Vuelve a subir la imagen.",
 				"contentRejected": "Esta imagen de referencia no superó la revisión de seguridad. Elige otra imagen.",
+				"contentRejectedAdult": "Esta imagen de referencia se rechazó por contenido para adultos (NSFW). Elige otra imagen.",
 				"reviewRequired": "Esta imagen de referencia necesita una revisión manual. No se ha iniciado ninguna generación.",
 				"safetyUnavailable": "La revisión de seguridad no está disponible. Conservamos tu imagen y descripción; vuelve a comprobar esta solicitud más tarde.",
 				"reviewPending": "Tu imagen aún se está revisando. Elige «Reintentar envío» para continuar con la misma imagen.",

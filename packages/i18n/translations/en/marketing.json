@@ -501,6 +501,7 @@
 				"rateLimit": "Guest upload limit reached. Please try again later. Your image and prompt are still here.",
 				"upload": "We could not prepare this private guest edit. Try the upload again.",
 				"contentRejected": "This reference image did not pass the safety check. Choose a different image.",
+				"contentRejectedAdult": "This reference image was flagged for adult content (NSFW). Choose a different image.",
 				"reviewRequired": "This reference image needs manual review. No generation has started.",
 				"safetyUnavailable": "The safety check is unavailable. Your image and prompt are kept; try checking this request again later.",
 				"reviewPending": "Your image is still being checked. Choose Retry submission to continue with the same image.",
