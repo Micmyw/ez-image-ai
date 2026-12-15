@@ -350,6 +350,12 @@ function LandingGeneratorWorkspace({
 		| "browserCookie"
 	>();
 	const submitError = mustReplaceReference ? "contentRejected" : submissionIssue;
+	const submitErrorCopy =
+		submitError === "contentRejected" && rejectedReference?.adult
+			? t("errors.contentRejectedAdult")
+			: submitError
+				? t(`errors.${submitError}`)
+				: undefined;
 	const [uploadPercentage, setUploadPercentage] = useState<number>();
 	const [operationStage, setStage] = useState<LandingGeneratorStage>("ready");
 	const [guestStatus, setGuestStatus] = useState<"checking" | "ready" | "failed">("checking");
@@ -2009,7 +2015,7 @@ function LandingGeneratorWorkspace({
 							role="alert"
 						>
 							<AlertDescription>
-								{t(`errors.${submitError}`)}
+								{submitErrorCopy}
 								{recoveryPortrait}
 								{submitError === "rateLimit" && (
 									<Button
@@ -2276,7 +2282,7 @@ function LandingGeneratorWorkspace({
 										role="alert"
 									>
 										<AlertDescription>
-											{t(`errors.${submitError}`)}
+											{submitErrorCopy}
 											{recoveryPortrait}
 											{submitError === "rateLimit" && (
 												<Button

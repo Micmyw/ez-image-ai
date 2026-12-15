@@ -358,6 +358,56 @@ for (const width of [390, 1280]) {
 	});
 }
 
+for (const explicit of [false, true]) {
+	test(`guest wait to rejection at 390px (explicit NSFW=${explicit})`, async ({
+		page,
+		baseURL,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const f = await installGuestBoundaries(page, baseURL, []);
+		const release = deferred();
+		let requests = 0;
+		await page.route("**/api/media/guest-drafts/upload-completions", async (route) => {
+			requests++;
+			if (requests === 1) return route.fulfill({ json: { status: "PENDING", retryAfterMs: 100 } });
+			await release.promise;
+			return route.fulfill({
+				json: {
+					status: "FAILED",
+					code: "GUEST_UPLOAD_CONTENT_REJECTED",
+					...(explicit ? { moderationReason: "sexualContent" } : {}),
+				},
+			});
+		});
+		try {
+			await openComposer(page, "/");
+			const prompt = page.locator("#landing-edit-prompt");
+			await prompt.fill("Use soft window light.");
+			await page.locator("#landing-source-image").setInputFiles(pngFile("fixture-photo.png"));
+			const generate = page.locator('[data-test="landing-generate"]');
+			await generate.click();
+			await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute(
+				"data-stage",
+				"verifying",
+			);
+			await expect.poll(() => requests).toBe(2);
+			release.resolve();
+			const alert = page.locator("#landing-submit-error");
+			await expect(alert).toBeVisible();
+			await expect(alert).toContainText(
+				explicit ? /adult content \(NSFW\)/i : /did not pass the safety check/i,
+			);
+			if (!explicit) await expect(alert).not.toContainText(/NSFW/i);
+			await expect(generate).toHaveAccessibleName(/replace/i);
+			await expect(prompt).toHaveValue("Use soft window light.");
+			expect(f.submissions).toHaveLength(0);
+			expect(f.unexpectedMutations).toEqual([]);
+		} finally {
+			release.resolve();
+		}
+	});
+}
+
 test("a confirmed reference rejection keeps the draft ready for a different photo", async ({
 	page,
 	baseURL,
