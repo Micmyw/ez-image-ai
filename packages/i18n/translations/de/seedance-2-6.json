@@ -1,0 +1,99 @@
+{
+	"metaTitle": "Seedance 2.6 – Videobeispiele und editierbare Prompts",
+	"description": "Sieh dir drei Videos zu Seedance 2.6 an, springe zu einzelnen Szenen und speichere deinen Prompt mit Zeitangaben. Vergleiche 2.6, Flash und 2.5.",
+	"lead": "Sieh dir die Übergänge an, spiele einzelne Szenen ab und passe die Prompts an.",
+	"status": "Videos mit Seedance 2.6 kannst du hier noch nicht erstellen.",
+	"studio": {
+		"sample": "Beispiel",
+		"examples": "Videobeispiele",
+		"prompts": "Szenenprompts",
+		"hint": "Zur Wiedergabe auf die Zeit klicken. Bearbeite den Text direkt im Feld.",
+		"jump": "Abspielen ab",
+		"scene": "Szene",
+		"retry": "Video erneut laden",
+		"language": "Deutsch",
+		"reset": "Zurücksetzen",
+		"undo": "Rückgängig",
+		"copy": "Prompt kopieren",
+		"copied": "Kopiert",
+		"download": ".txt speichern",
+		"fallback": "Markiere den Prompt unten und kopiere ihn manuell.",
+		"open": "In Seedance 2.5 öffnen",
+		"note": "Nur ein Entwurf. Prüfe die Credits im Videoeditor.",
+		"replace": "Den Videoentwurf in diesem Tab durch deinen Seedance 2.5-Prompt ersetzen? Auch ein eventuell vorhandenes Startbild wird aus dem Entwurf entfernt.",
+		"pending": "Es gibt eine offene Videoanfrage oder einen geänderten Entwurf. Kopiere deinen Prompt und prüfe zuerst den Videoeditor.",
+		"storage": "Der Entwurf konnte nicht geöffnet werden. Kopiere deinen Prompt in den Videoeditor.",
+		"editor": "Videoeditor",
+		"runway": {
+			"title": "Vom Strand zum Laufsteg",
+			"description": "Ein Model schwingt lila Seide vor die Kamera. Vom Studio geht es an den Strand und dann auf den Laufsteg.",
+			"moves": ["Stoffblende", "Kamerafahrt", "Auf dem Laufsteg"],
+			"shots": [
+				"Fahre rückwärts, während ein Model lila Seide vor die Kamera schwingt. Der Stoff gibt den Blick auf einen Strand frei.",
+				"Folge einem Model in Blau am Ufer entlang. Halte sein Tempo, während es durch eine rote Tür geht.",
+				"Wechsle im selben Schritt zu einem schwarz-goldenen Kleid auf dem Laufsteg. Zeige die Totale, als der Applaus einsetzt."
+			]
+		},
+		"orbit": {
+			"title": "Vom Tropfen zur Galaxie",
+			"description": "Die Kamera fährt aus einem Wassertropfen auf einem Blatt über einen Waldbach bis ins Weltall zurück.",
+			"moves": ["Makroaufnahme", "Rückwärtsfahrt", "Maßstabswechsel"],
+			"shots": [
+				"Beginne in einem Wassertropfen. Fahre zurück, bis ein Blatt und ein Marienkäfer an seinem Rand zu sehen sind.",
+				"Gleite an einem Rehkitz vorbei und steige über die Baumkronen. Ein gewundener Fluss lenkt den Blick in die Ferne.",
+				"Fahre weiter durch die Wolken zurück, bis die ganze Erde im Bild ist. Blende zu einer Sternenspirale über, während die Streicher anschwellen."
+			]
+		},
+		"eye": {
+			"title": "Das Auge am Fenster",
+			"description": "Eine Frau rennt durch ein Restaurant. Zwischen den Gebäuden wogt eine durchsichtige Masse. Am Himmel erscheint ein riesiges bernsteinfarbenes Auge.",
+			"moves": ["Auftakt", "Spannung aufbauen", "Das Auge zeigen"],
+			"shots": [
+				"In einem stillen Restaurant fällt klirrend Geschirr zu Boden. Folge einer Frau, die zur Tür rennt.",
+				"Eine durchsichtige Masse schießt zwischen Lagerhallen aus Backstein hindurch. Bleibe mit der Kamera tief, als Wasser gegen die Scheibe spritzt.",
+				"Halte die Frau im Bild, als sie aufblickt. Schwenke zum Himmel, wo ein riesiges bernsteinfarbenes Auge erscheint. Ein tiefes Grollen verklingt."
+			]
+		}
+	},
+	"guide": "So schreibst du einen Prompt für Seedance 2.6",
+	"intro": "Lege für jede Einstellung ein Motiv, eine Kamerabewegung und ein klares Ende fest. Verbinde zwei Einstellungen durch ein Detail, das über den Schnitt hinweg sichtbar bleibt.",
+	"tips": [
+		{
+			"title": "Den Schauplatz wechseln",
+			"body": "Behalte die Seide aus dem ersten Beispiel bei. Ersetze den Strand durch einen Bahnsteig und verdecke den Schnitt mit dem Stoff.",
+			"example": "Lila Seide füllt das Bild. Als sie fällt, betritt dasselbe Model den Bahnsteig. Ein silberner Zug fährt ein."
+		},
+		{
+			"title": "Das Ende fortsetzen",
+			"body": "Greife das letzte sichtbare Detail auf. Gib für die nächsten Sekunden eine Bewegung und ein Geräusch vor.",
+			"example": "Bleibe auf dem bernsteinfarbenen Auge. Als es sich schließt, fahre zurück zum Regen auf der Scheibe. Das Grollen weicht dem Klang eines einzelnen Tropfens."
+		}
+	],
+	"compare": "Seedance 2.6, Flash und 2.5",
+	"about": "Seedance 2.6 ist das Videomodell von ByteDance für schnelle Bewegungen, präzise Bildausschnitte und zeitlich abgestimmte Aktionen. Für beide 2.6-Versionen sind 4–30 Sekunden bei 24 Bildern pro Sekunde sowie Text, Bilder, Videos und Ton als Referenzen angegeben.",
+	"columns": ["Modell", "Auflösung", "Einsatz"],
+	"versions": [
+		"Für detailreiche Aufnahmen oder eine Ausgabe in 4K. Unterstützt Bearbeitung, Fortsetzung sowie Start- und Endbild.",
+		"Für schnelle Varianten, wenn 1080p ausreicht.",
+		"Starte im EzImageAI-Editor mit Text oder einem Startbild. Wähle 4–30 Sekunden und bei Bedarf Ton."
+	],
+	"faq": "Häufige Fragen",
+	"questions": [
+		{
+			"q": "Kann ich hier ein Video mit Seedance 2.6 erstellen?",
+			"a": "Die Videogenerierung mit 2.6 und 2.6 Flash ist auf EzImageAI noch nicht verfügbar. Beispiele ansehen, Prompts bearbeiten und Texte speichern ist kostenlos. Preis und Starttermin stehen noch nicht fest."
+		},
+		{
+			"q": "Kann ich die Prompts mit Seedance 2.5 verwenden?",
+			"a": "Ja. Öffne einen Entwurf, um Text, Dauer und Seitenverhältnis in den 2.5-Editor zu übernehmen. Voreingestellt sind 720p mit Ton. Du kannst die Einstellungen ändern und die Kosten prüfen. Zum Erstellen brauchst du eine Anmeldung und genügend Credits."
+		},
+		{
+			"q": "Ändert sich das Video, wenn ich den Prompt bearbeite?",
+			"a": "Das Beispiel bleibt unverändert. Die Prompts sind Vorschläge, wie du die Handlung beschreiben kannst. Du kannst jedes Beispiel getrennt bearbeiten. Kopiere oder speichere deine Texte, bevor du die Seite verlässt."
+		},
+		{
+			"q": "Wie bleibt eine Figur über mehrere Szenen hinweg erkennbar?",
+			"a": "Wiederhole ein markantes Detail wie einen blauen Mantel und behalte die Bewegungsrichtung bei. Wähle als Startbild eine Aufnahme, auf der Gesicht und Kleidung gut zu erkennen sind."
+		}
+	]
+}

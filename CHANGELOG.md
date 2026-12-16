@@ -2,6 +2,8 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Explore three Seedance 2.6 video examples in English, German, Spanish and French. Edit prompts by timestamp, copy or save the text and optionally open a Seedance 2.5 draft. Seedance 2.6 generation is unavailable.
+
 - Choose a photo and start typing while the guest editor loads. Once you start editing, the homepage demo stays closed until you open it. If you stay in the editor after choosing Generate, the approved image comes into view as it loads. On small screens, the edit appears above the original.
 - When signed in, you can choose Generate while your photo uploads. Cancel the request or change your edit before the upload finishes to stop it. Double-clicking starts just one edit. Once the result is approved and access is confirmed, you can view and download it while credits settle in the background.
 - If your reference photo fails the safety check, you can choose a different photo without losing your prompt. On small screens, the reason and the button to change photos have more space.

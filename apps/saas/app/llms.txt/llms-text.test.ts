@@ -23,6 +23,10 @@ describe("EzImageAI llms.txt", () => {
 		expect(body).toContain(`[HappyWan AI video generator](${new URL("/happywan", origin).href})`);
 		expect(body).toContain("HappyWan and HappyWan Prime");
 		expect(body).toContain(
+			`[Seedance 2.6 video examples and prompts](${new URL("/seedance-2-6", origin).href})`,
+		);
+		expect(body).toContain("Seedance 2.6 generation is unavailable");
+		expect(body).toContain(
 			`[MAGI-2 video examples and prompts](${new URL("/magi-2", origin).href})`,
 		);
 		expect(body).not.toContain("/happywan?lang=");

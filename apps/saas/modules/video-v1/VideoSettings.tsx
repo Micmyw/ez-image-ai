@@ -23,6 +23,7 @@ import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { publicPagePath } from "../public-content/lib/indexing";
 import {
 	changeVideoDraft,
 	summarizeVideoDurations,
@@ -59,6 +60,7 @@ export function VideoSettings({
 	preview?: boolean;
 }) {
 	const t = useTranslations("videoV1");
+	const tools = useTranslations("studio.tools");
 	const locale = useLocale();
 	const model = getVideoModel(draft.productKey)!;
 	const variantControls = videoVariantControls(draft, { accessAllowed: !preview, models });
@@ -247,8 +249,17 @@ export function VideoSettings({
 								</button>
 							);
 						})}
+						{visibleFamily === "Seedance" && (
+							<Link
+								className="video-model-examples"
+								href={publicPagePath("/seedance-2-6", locale)}
+								prefetch={false}
+							>
+								{tools("seedance26Examples")} →
+							</Link>
+						)}
 						{visibleFamily === "HappyWan" && (
-							<Link className="video-happywan-examples" href="/happywan" prefetch={false}>
+							<Link className="video-model-examples" href="/happywan" prefetch={false}>
 								Watch HappyWan examples →
 							</Link>
 						)}

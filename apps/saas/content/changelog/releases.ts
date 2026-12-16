@@ -1,5 +1,13 @@
 export const publicChangelogEntries = [
 	{
+		date: "2026-12-16",
+		title: "Plan a video with Seedance 2.6 examples",
+		changes: [
+			"Watch three examples, jump to a moment and rewrite the prompt for each shot. Copy your full prompt or save it as a text file in English, German, Spanish or French.",
+			"Seedance 2.6 generation is unavailable here. You can open the prompt as a Seedance 2.5 draft and review the cost in the video editor.",
+		],
+	},
+	{
 		date: "2026-12-12",
 		title: "Make a photo move",
 		changes: [

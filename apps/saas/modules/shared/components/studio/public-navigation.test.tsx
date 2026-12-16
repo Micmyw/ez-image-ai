@@ -78,6 +78,9 @@ describe("public navigation taxonomy", () => {
 			expect(footer).toContain(`href="${href}"`);
 			for (const markup of [drawer, footer]) {
 				expect(markup).toContain(
+					'href="/seedance-2-6' + (locale === "en" ? "" : "?lang=" + locale) + '"',
+				);
+				expect(markup).toContain(
 					'href="/magi-2' + (locale === "en" ? "" : "?lang=" + locale) + '"',
 				);
 				expect(markup.includes('href="/happywan"')).toBe(locale === "en");

@@ -536,8 +536,8 @@ try {
 	const { assets: assetPolicy } = JSON.parse(
 		await readFile(path.join(app, "wrangler.jsonc"), "utf8"),
 	);
-	const clips = assetPolicy.run_worker_first.filter((p) => p.startsWith("/videos/happywan/"));
-	assert.equal(clips.length, 4);
+	const clips = assetPolicy.run_worker_first.filter((p) => p.startsWith("/videos/"));
+	assert.equal(clips.length, 7);
 	for (const clip of clips) {
 		const raw = await readFile(path.join(assets, clip));
 		const start = raw.byteLength - 32;

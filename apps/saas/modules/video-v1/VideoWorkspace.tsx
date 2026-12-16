@@ -11,6 +11,7 @@ import { videoApi, type VideoQuote, type VideoRequest } from "./api";
 import {
 	parseVideoDraft,
 	serializeVideoDraft,
+	videoConfirmationKey,
 	videoDraftKey,
 	VIDEO_GUEST_HANDOFF_KEY,
 } from "./draft-storage";
@@ -93,7 +94,7 @@ export function useVideoWorkspace(
 	const revision = useRef(0);
 	const quotedRequest = useRef<{ request: VideoRequest; revision: number } | null>(null);
 	const restoredOwner = useRef<string | null>(null);
-	const storageKey = registered ? `${prefix}video-v1:confirmation:${owner}` : null;
+	const storageKey = registered ? prefix + videoConfirmationKey(owner) : null;
 	const lastJobKey = `${prefix}video-v1:last-job:${owner}`;
 	const draftKey = prefix + videoDraftKey(owner);
 	function saveConfirmation(value: VideoConfirmation | null) {

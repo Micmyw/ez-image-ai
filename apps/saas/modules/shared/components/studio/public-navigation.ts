@@ -49,6 +49,13 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 				icon: "video",
 			},
 			{
+				href: "/seedance-2-6",
+				localized: true,
+				labelKey: "studio.tools.seedance26",
+				descriptionKey: "studio.tools.seedance26Description",
+				icon: "video",
+			},
+			{
 				href: "/happywan",
 				englishLabel: "HappyWan",
 				englishDescription: "Direct a shot with HappyWan or HappyWan Prime.",

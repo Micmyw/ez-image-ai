@@ -468,14 +468,14 @@
 .video-model-list[aria-label="HappyWan"] .video-model-name > svg:last-child:not(:first-child) {
 	margin-left: auto;
 }
-.video-happywan-examples {
+.video-model-examples {
 	display: inline-flex;
 	color: #d6beff;
 	font-weight: 540;
 	font-size: 12px;
 	padding: 10px 12px;
 }
-.video-happywan-examples:hover {
+.video-model-examples:hover {
 	text-decoration: underline;
 }
 .video-settings-menu {

@@ -44,6 +44,7 @@ const savedSchema = z
 	.strict();
 
 export const videoDraftKey = (ownerId: string) => `video-v1:draft:${ownerId}`;
+export const videoConfirmationKey = (ownerId: string) => `video-v1:confirmation:${ownerId}`;
 export const VIDEO_GUEST_HANDOFF_KEY = "video-v1:guest-handoff";
 
 export function serializeVideoDraft(draft: VideoDraft, ownerId: string, now = Date.now()) {

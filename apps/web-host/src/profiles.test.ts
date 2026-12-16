@@ -74,6 +74,9 @@ describe("deployment profiles", () => {
 					"/videos/happywan/first-light.mp4",
 					"/videos/happywan/orbit.mp4",
 					"/videos/happywan/red-canyon.mp4",
+					"/videos/seedance-2-6/eye.mp4",
+					"/videos/seedance-2-6/orbit.mp4",
+					"/videos/seedance-2-6/runway.mp4",
 				],
 			});
 			expect(website.version_metadata).toEqual({ binding: "WEBSITE_VERSION" });

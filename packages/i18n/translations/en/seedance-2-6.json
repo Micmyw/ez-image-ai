@@ -1,0 +1,99 @@
+{
+	"metaTitle": "Seedance 2.6 Video Examples & Editable Prompts",
+	"description": "Watch three Seedance 2.6 video examples, jump to each shot and save a timed prompt. Compare 2.6 and Flash, or open a draft in the Seedance 2.5 editor.",
+	"lead": "Watch a transition, replay the shot and rewrite its prompt.",
+	"status": "Seedance 2.6 generation is not available here yet.",
+	"studio": {
+		"sample": "Example",
+		"examples": "Video examples",
+		"prompts": "Shot prompts",
+		"hint": "Select a time to replay. Edit any scene below.",
+		"jump": "Play from",
+		"scene": "Scene",
+		"retry": "Retry video",
+		"language": "English",
+		"reset": "Reset",
+		"undo": "Undo reset",
+		"copy": "Copy prompt",
+		"copied": "Copied",
+		"download": "Save .txt",
+		"fallback": "Select the prompt below to copy it manually.",
+		"open": "Open in Seedance 2.5",
+		"note": "Draft only. Review credits in the video editor.",
+		"replace": "Replace the video draft in this tab with your Seedance 2.5 prompt? This will also remove any opening image from that draft.",
+		"pending": "There’s an unfinished video request or a changed draft. Copy your prompt and check the video editor first.",
+		"storage": "Couldn’t open a draft. Copy your prompt and paste it into the video editor.",
+		"editor": "Video editor",
+		"runway": {
+			"title": "Runway transitions",
+			"description": "A model sweeps purple fabric over the lens. The scene changes from studio to beach to catwalk.",
+			"moves": ["Fabric wipe", "Tracking shot", "Runway reveal"],
+			"shots": [
+				"Track backward as a model sweeps purple silk across the lens. Let the fabric clear to reveal a beach.",
+				"Follow a model in blue along the shore. Keep her pace as she passes through a red doorway.",
+				"Match the stride to a black and gold dress on the runway. Pull wide as the audience applauds."
+			]
+		},
+		"orbit": {
+			"title": "Droplet to galaxy",
+			"description": "A continuous pullback travels from a droplet on a leaf past a woodland stream and out into space.",
+			"moves": ["Macro opening", "Pull back", "Change of scale"],
+			"shots": [
+				"Start inside a water droplet. Pull back to reveal the leaf and a ladybug at its edge.",
+				"Glide past a fawn and rise over the treetops. Let a winding river lead the eye into the distance.",
+				"Keep pulling back through the clouds until Earth fits in the frame. Fade into a spiral of stars as the strings swell."
+			]
+		},
+		"eye": {
+			"title": "Eye at the window",
+			"description": "A woman runs through a restaurant as a translucent shape moves between buildings. A giant amber eye appears overhead.",
+			"moves": ["Set the scene", "Build tension", "Reveal the eye"],
+			"shots": [
+				"In a quiet restaurant, plates clatter to the floor. Follow a woman as she runs toward the door.",
+				"A translucent mass surges between brick warehouses. Stay low as water splashes across the glass.",
+				"Hold on the woman looking up. Tilt toward the sky to reveal a giant amber eye as a low rumble fades."
+			]
+		}
+	},
+	"guide": "How to write a Seedance 2.6 prompt",
+	"intro": "Give each shot a subject, one camera move and a clear ending. To connect two shots, name the detail that stays in view across the cut.",
+	"tips": [
+		{
+			"title": "Change the setting",
+			"body": "Keep the silk wipe from the first example. Replace the beach with a train platform and let the fabric hide the cut.",
+			"example": "Purple silk fills the frame. As it falls, the same model steps onto a platform just as a silver train arrives."
+		},
+		{
+			"title": "Extend the ending",
+			"body": "Start with the last visible detail. Give the next few seconds a direction and a sound cue.",
+			"example": "Hold on the amber eye. As the eyelid closes, pull back to the rain on the window. Let the rumble give way to a single drop."
+		}
+	],
+	"compare": "Seedance 2.6, Flash and 2.5",
+	"about": "Seedance 2.6 is ByteDance’s video model for scenes with fast motion, detailed framing and timed action. Both 2.6 versions list 4–30 seconds at 24 fps, with text, image, video and audio references.",
+	"columns": ["Model", "Resolution", "When to use it"],
+	"versions": [
+		"Plan detailed shots or a 4K finish. Supports editing, extensions and first and last frames.",
+		"Try variations faster when 1080p is enough.",
+		"In the EzImageAI editor, start with text or one opening frame. Choose 4–30 seconds and optional sound."
+	],
+	"faq": "Common questions",
+	"questions": [
+		{
+			"q": "Can I generate a Seedance 2.6 video here?",
+			"a": "Generation with 2.6 and 2.6 Flash is unavailable on EzImageAI. Watching examples, editing prompts and saving text are free. There’s no confirmed price or opening date for 2.6 here."
+		},
+		{
+			"q": "Can I use these prompts with Seedance 2.5?",
+			"a": "Yes. Open a draft to bring the text, duration and aspect ratio into the 2.5 editor at 720p with sound. You can change the settings and check the credit cost before generating. Generation requires sign-in and enough credits."
+		},
+		{
+			"q": "Will editing the prompt change the example?",
+			"a": "The clip stays the same. Each prompt is a suggested way to describe the action. Switch examples to work on each separately, then copy or download your changes before leaving the page."
+		},
+		{
+			"q": "How do I keep a character consistent across cuts?",
+			"a": "Repeat one distinctive detail, such as a blue coat, and match the character’s direction of travel. If you start from an image, choose a frame that shows the face and wardrobe clearly."
+		}
+	]
+}
