@@ -1,4 +1,5 @@
-import type { Prisma } from "../../generated/client";
+import { Prisma } from "#prisma-runtime-client";
+
 import {
 	lockMediaAssetGenerationBindings,
 	LIVE_GENERATION_JOB_STATUSES,
@@ -12,6 +13,7 @@ import { runSerializable, type MediaTransactionClient } from "./types";
 
 const ENGINE = "video-workflow-v1";
 const DAY = 86_400_000;
+const OUTPUT_ORPHAN_AGE = 30 * DAY;
 const WRITE_GRACE = 600_000;
 const TERMINAL = ["READY", "FAILED", "REJECTED"];
 
@@ -24,7 +26,7 @@ function outputRetentionDue(now: Date): Prisma.MediaAssetWhereInput {
 			{
 				deleteAfter: null,
 				status: { not: "READY" },
-				createdAt: { lte: new Date(now.getTime() - 30 * DAY) },
+				createdAt: { lte: new Date(now.getTime() - OUTPUT_ORPHAN_AGE) },
 				// Missing retention on delivered content needs repair, not guessed expiry.
 				jobBindings: {
 					none: {
@@ -182,12 +184,14 @@ export async function claimVideoResourceCleanup(
 			return null;
 		if (asset.outputTransferLeaseExpiresAt && asset.outputTransferLeaseExpiresAt > now) return null;
 		if (asset.verificationLeasedUntil && asset.verificationLeasedUntil > now) return null;
+		const openUploads = asset.uploadSessions.filter(
+			(s) => s.status === "PENDING" || s.status === "FINALIZING",
+		);
 		if (
-			asset.uploadSessions.some(
+			openUploads.some(
 				(s) =>
-					(s.status === "PENDING" || s.status === "FINALIZING") &&
-					(s.expiresAt.getTime() + WRITE_GRACE > now.getTime() ||
-						(s.finalizationLeaseExpiresAt && s.finalizationLeaseExpiresAt > now)),
+					s.expiresAt.getTime() + WRITE_GRACE > now.getTime() ||
+					(s.finalizationLeaseExpiresAt && s.finalizationLeaseExpiresAt > now),
 			)
 		)
 			return null;
@@ -243,10 +247,31 @@ export async function claimVideoResourceCleanup(
 			where: { id: asset.id },
 			data: { status: "DELETED", deletedAt: asset.deletedAt ?? now },
 		});
-		await tx.mediaUploadSession.updateMany({
-			where: { assetId: asset.id, status: { in: ["PENDING", "FINALIZING"] } },
-			data: { status: "EXPIRED", finalizationToken: null, finalizationLeaseExpiresAt: null },
-		});
+		if (openUploads.length) {
+			// Consume the exact staged write markers with the terminal transition.
+			// A stale claim must roll back the tombstone and every session together.
+			const expired = await tx.mediaUploadSession.updateMany({
+				where: {
+					assetId,
+					OR: openUploads.map((s) => ({
+						id: s.id,
+						status: s.status,
+						stagingObjectKey: s.stagingObjectKey,
+						stagedTerminalizationToken: s.stagedTerminalizationToken,
+						finalizationToken: s.finalizationToken,
+						expiresAt: s.expiresAt,
+						finalizationLeaseExpiresAt: s.finalizationLeaseExpiresAt,
+					})),
+				},
+				data: {
+					status: "EXPIRED",
+					stagedTerminalizationToken: null,
+					finalizationToken: null,
+					finalizationLeaseExpiresAt: null,
+				},
+			});
+			if (expired.count !== openUploads.length) throw new Error("VIDEO_UPLOAD_CLEANUP_CONFLICT");
+		}
 		return { assetId, objectKeys, multipart, sessionIds: asset.uploadSessions.map((s) => s.id) };
 	});
 }
@@ -315,21 +340,10 @@ export async function completeVideoResourceCleanup(
 	});
 }
 
-export async function listVideoStagingCleanup(
-	input: { limit: number; now: Date },
-	db: MediaTransactionClient,
-) {
-	const due = new Date(input.now.getTime() - WRITE_GRACE);
-	const limit = Math.min(100, Math.max(1, input.limit));
-	// Source cleanup is independent of staging cleanup: normalization can finish after staging was removed.
-	return db.$queryRaw<
-		Array<{
-			sessionId: string;
-			assetId: string;
-			stagingKey: string | null;
-			sourceKey: string | null;
-		}>
-	>`
+// Normalization can finish after the staging file is gone. The minute probe
+// and the cleanup batch must both notice that outstanding source.
+function stagingCandidates(due: Date | Prisma.Sql) {
+	return Prisma.sql`
   SELECT s."id" AS "sessionId", s."assetId", s."stagingObjectKey" AS "stagingKey",
    CASE WHEN a."objectKey" LIKE '%.template-input.png' AND r."bytes" > a."byteSize"
     THEN left(a."objectKey", length(a."objectKey")-length('.template-input.png'))
@@ -340,9 +354,48 @@ export async function listVideoStagingCleanup(
   LEFT JOIN "storage_usage_reservation" r ON r."referenceKey"='media-upload:'||s."id" AND r."status"='COMMITTED'
   WHERE s."status"='COMPLETED' AND s."completedAt" <= ${due}
    AND a."verificationEngine"='video-workflow-v1' AND a."deletedAt" IS NULL
-   AND (s."stagingObjectKey" IS NOT NULL OR ((a."objectKey" LIKE '%.video-input.png' OR a."objectKey" LIKE '%.template-input.png') AND r."bytes" > a."byteSize"))
-  ORDER BY s."completedAt", s."id" LIMIT ${limit}`;
+   AND (s."stagingObjectKey" IS NOT NULL OR ((a."objectKey" LIKE '%.video-input.png' OR a."objectKey" LIKE '%.template-input.png') AND r."bytes" > a."byteSize"))`;
 }
+
+/** May overestimate work. The locked claim still checks active jobs, uncertain
+ * submissions, leases and ownership before allowing any deletion. */
+export function pendingVideoCleanup() {
+	const before = (ms: number) => Prisma.sql`tick."now" - ${ms} * interval '1 millisecond'`;
+	const expiredUpload = Prisma.sql`EXISTS (
+		SELECT 1 FROM media_upload_session s WHERE s."assetId"=a.id
+			AND s.status IN ('PENDING','FINALIZING','ABORTED','EXPIRED')
+			AND s."expiresAt" <= ${before(WRITE_GRACE)})`;
+	const input = Prisma.sql`a.kind='INPUT'
+		AND NOT (a."objectKey" LIKE 'users/%' AND strpos(a."objectKey", '/source-templates/') > 0)
+		AND NOT EXISTS (SELECT 1 FROM generation_job_asset b WHERE b."assetId"=a.id)
+		AND (a."deleteAfter" <= tick."now" OR (
+			NOT EXISTS (SELECT 1 FROM video_template_execution v WHERE v."sceneAssetId"=a.id)
+			AND (a."createdAt" <= ${before(DAY)} OR ${expiredUpload})))`;
+	const output = Prisma.sql`a.kind='OUTPUT' AND (a."deleteAfter" <= tick."now" OR
+		(a."deleteAfter" IS NULL AND a.status <> 'READY' AND a."createdAt" <= ${before(OUTPUT_ORPHAN_AGE)}))`;
+	return Prisma.sql`EXISTS (SELECT 1 FROM tick WHERE
+		EXISTS (${stagingCandidates(before(WRITE_GRACE))})
+		OR EXISTS (SELECT 1 FROM media_asset a
+			WHERE a."verificationEngine"='video-workflow-v1' AND a."videoCleanupCompletedAt" IS NULL
+			AND (a."deletedAt" IS NOT NULL OR (${input}) OR (${output}))))`;
+}
+
+export async function listVideoStagingCleanup(
+	input: { limit: number; now: Date },
+	db: MediaTransactionClient,
+) {
+	const due = new Date(input.now.getTime() - WRITE_GRACE);
+	const limit = Math.min(100, Math.max(1, input.limit));
+	return db.$queryRaw<
+		Array<{
+			sessionId: string;
+			assetId: string;
+			stagingKey: string | null;
+			sourceKey: string | null;
+		}>
+	>(Prisma.sql`${stagingCandidates(due)} ORDER BY s."completedAt", s."id" LIMIT ${limit}`);
+}
+
 export async function completeVideoStagingCleanup(
 	input: { sessionId: string; stagingKey: string | null; sourceKey: string | null },
 	db: MediaTransactionClient,

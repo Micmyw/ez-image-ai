@@ -481,8 +481,13 @@ describe("Workers executor routing", () => {
 		"completes %i concurrent light requests while heavy and maintenance work stay occupied",
 		async (count) => {
 			const finishes: Array<() => void> = [];
+			// Hold every request until we have observed the full batch in flight.
+			// Signing and dispatching the batch can take more than a timer tick.
+			let release!: () => void;
+			const barrier = new Promise<void>((resolve) => {
+				release = resolve;
+			});
 			let activeLight = 0;
-			let peakLight = 0;
 			const processed: string[] = [];
 			mocks.execute.mockImplementation(async (task: TaskRequest) => {
 				if (task.taskId !== light.taskId) {
@@ -492,10 +497,9 @@ describe("Workers executor routing", () => {
 					return;
 				}
 				activeLight++;
-				peakLight = Math.max(peakLight, activeLight);
 				processed.push(String(task.payload.assetId));
 				try {
-					await new Promise((resolve) => setTimeout(resolve, 10));
+					await barrier;
 					return { done: true, waitSeconds: 0 };
 				} finally {
 					activeLight--;
@@ -508,14 +512,21 @@ describe("Workers executor routing", () => {
 			];
 			await vi.waitFor(() => expect(finishes).toHaveLength(2));
 			try {
-				await Promise.all(
-					Array.from({ length: count }, async (_, index) => {
+				const responses = Promise.all(
+					Array.from({ length: count }, (_, index) => {
 						const request = { ...light, payload: { assetId: `asset-${index}`, queryOnly: true } };
-						const response = await worker.send("jobs-control-request", request);
-						expect(response.status).toBe(200);
+						return worker.send("jobs-control-request", request);
 					}),
 				);
-				expect(peakLight).toBe(count);
+				let results: Response[];
+				try {
+					await vi.waitFor(() => expect(activeLight).toBe(count));
+				} finally {
+					release();
+					results = await responses;
+				}
+				for (const response of results) expect(response.status).toBe(200);
+				expect(activeLight).toBe(0);
 				expect(new Set(processed).size).toBe(count);
 				expect(processed).toHaveLength(count);
 				expect(mocks.disconnect).toHaveBeenCalledTimes(count);

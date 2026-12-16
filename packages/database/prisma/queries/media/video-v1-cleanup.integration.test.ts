@@ -134,6 +134,25 @@ async function isCleanupCandidate(assetId: string, at = now) {
 	);
 }
 
+async function stagedUpload() {
+	const input = await asset();
+	await db.mediaAsset.update({
+		where: { id: input.id },
+		data: { status: "UPLOADING", deleteAfter: null },
+	});
+	const session = await db.mediaUploadSession.create({
+		data: {
+			assetId: input.id,
+			tokenHash: randomUUID(),
+			stagingObjectKey: `users/${ownerId}/stage/${randomUUID()}`,
+			stagedTerminalizationToken: randomUUID(),
+			expectedBytes: 100n,
+			expiresAt: old,
+		},
+	});
+	return { input, session };
+}
+
 describe("video orphan resource isolation", () => {
 	beforeAll(() => {
 		const url = process.env.TEST_DATABASE_URL;
@@ -431,6 +450,113 @@ describe("video orphan resource isolation", () => {
 			},
 		});
 		expect(await claimVideoResourceCleanup(legacy.id, now, db)).toBeNull();
+	});
+	it("expires a staged upload once after write grace and retries cleanup without releasing quota early", async () => {
+		const { input, session } = await stagedUpload();
+		const referenceKey = `media-upload:${session.id}`;
+		await db.storageUsageReservation.create({
+			data: {
+				ownerType: "USER",
+				ownerId,
+				bytes: 100n,
+				status: "ACTIVE",
+				referenceKey,
+				expiresAt: old,
+			},
+		});
+		const deadline = old.getTime() + 600_000;
+		expect(await claimVideoResourceCleanup(input.id, new Date(deadline - 1), db)).toBeNull();
+		const claim = await claimVideoResourceCleanup(input.id, new Date(deadline), db);
+		expect(claim?.objectKeys).toEqual([input.objectKey, session.stagingObjectKey]);
+		expect(
+			await db.mediaUploadSession.findUniqueOrThrow({ where: { id: session.id } }),
+		).toMatchObject({
+			status: "EXPIRED",
+			stagedTerminalizationToken: null,
+			stagingObjectKey: session.stagingObjectKey,
+		});
+		const reservation = () =>
+			db.storageUsageReservation.findUniqueOrThrow({ where: { referenceKey } });
+		expect((await reservation()).status).toBe("ACTIVE");
+		const retry = await claimVideoResourceCleanup(input.id, now, db);
+		expect(retry).toEqual(claim);
+		await completeVideoResourceCleanup(retry!, now, db);
+		expect((await reservation()).status).toBe("RELEASED");
+		expect(await isCleanupCandidate(input.id)).toBe(false);
+	});
+	it("leaves a concurrently renewed upload and its asset intact", async () => {
+		const { input, session } = await stagedUpload();
+		const renewed = {
+			stagedTerminalizationToken: randomUUID(),
+			expiresAt: new Date(now.getTime() + 60_000),
+		};
+		let changed = false;
+		const racing = db.$extends({
+			query: {
+				mediaUploadSession: {
+					async updateMany({ args, query }) {
+						if (!changed) {
+							changed = true;
+							await db.mediaUploadSession.update({ where: { id: session.id }, data: renewed });
+						}
+						return query(args);
+					},
+				},
+			},
+		});
+		expect(await claimVideoResourceCleanup(input.id, now, racing as never)).toBeNull();
+		expect(
+			await db.mediaUploadSession.findUniqueOrThrow({ where: { id: session.id } }),
+		).toMatchObject({
+			status: "PENDING",
+			...renewed,
+		});
+		expect(
+			(await db.mediaAsset.findUniqueOrThrow({ where: { id: input.id } })).deletedAt,
+		).toBeNull();
+	});
+	it("rolls back the whole cleanup if one staged marker no longer matches", async () => {
+		const { input, session } = await stagedUpload();
+		const other = await db.mediaUploadSession.create({
+			data: {
+				assetId: input.id,
+				tokenHash: randomUUID(),
+				expectedBytes: 100n,
+				status: "FINALIZING",
+				expiresAt: old,
+				stagingObjectKey: `users/${ownerId}/stage/${randomUUID()}`,
+				stagedTerminalizationToken: randomUUID(),
+				finalizationToken: randomUUID(),
+				finalizationLeaseExpiresAt: old,
+			},
+		});
+		const stale = db.$extends({
+			query: {
+				mediaAsset: {
+					async findFirst({ args, query }) {
+						const snapshot = await query(args);
+						if (
+							snapshot &&
+							"uploadSessions" in snapshot &&
+							Array.isArray(snapshot.uploadSessions)
+						) {
+							for (const row of snapshot.uploadSessions)
+								if (row.id === session.id) row.stagedTerminalizationToken = randomUUID();
+						}
+						return snapshot;
+					},
+				},
+			},
+		});
+		await expect(claimVideoResourceCleanup(input.id, now, stale as never)).rejects.toThrow(
+			"VIDEO_UPLOAD_CLEANUP_CONFLICT",
+		);
+		expect(
+			(await db.mediaAsset.findUniqueOrThrow({ where: { id: input.id } })).deletedAt,
+		).toBeNull();
+		expect(await db.mediaUploadSession.findMany({ where: { assetId: input.id } })).toEqual(
+			expect.arrayContaining([session, other]),
+		);
 	});
 	it("clears completed staging only after signed write grace without deleting live final inputs", async () => {
 		const input = await asset();

@@ -23,6 +23,7 @@ import {
 } from "./recovery-sql";
 import type { MediaTransactionClient, OutboxClaimInput } from "./types";
 import { runSerializable } from "./types";
+import { pendingVideoCleanup } from "./video-v1-cleanup";
 
 export interface ClaimedOutboxRow {
 	/** One frozen route for executor selection only. Never authorizes a send. */
@@ -106,6 +107,8 @@ export type ScheduledWork = {
 	guest: boolean;
 	uploads: boolean;
 	cleanup: boolean;
+	videoRecovery: boolean;
+	videoCleanup: boolean;
 };
 
 /** One snapshot per tick. A positive check starts the normal lease-guarded
@@ -141,6 +144,11 @@ export async function readScheduledWork(
 			${processingPayments} AS "payments",
 			(${uploads}) AS "uploads",
 			(${guest}) AS "guest", ${safety} AS safety,
+			-- Include late callback evidence even after the last active video finishes.
+			(EXISTS (SELECT 1 FROM video_execution WHERE stage NOT IN ('READY','FAILED','REJECTED','NEEDS_REVIEW'))
+				OR EXISTS (SELECT 1 FROM provider_webhook_event
+					WHERE provider IN ('kie-video-v1','kie-video-template-scene') AND status='RECEIVED')) AS "videoRecovery",
+			(${pendingVideoCleanup()}) AS "videoCleanup",
 			(${!!fiveMinute} AND EXISTS (SELECT 1 FROM "generation_attempt"
 				WHERE "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING'))) AS "reconcile",
 			(EXISTS (${archive.expired}) OR EXISTS (${archive.guards}) OR EXISTS (${archive.stranded})

@@ -54,7 +54,7 @@ async function scheduledWork(
 export async function runScheduledMaintenance(
 	scheduledTime: number,
 	env: Environment,
-	videoRecovery: Promise<unknown>,
+	runVideo: (work: ReturnType<typeof scheduledTasksAt>["video"]) => Promise<unknown>,
 	ctx: Pick<ExecutionContext, "waitUntil">,
 	getEnvironment: ReadEnvironment = () => process.env,
 ) {
@@ -74,7 +74,12 @@ export async function runScheduledMaintenance(
 			},
 		]);
 	}
-	const results = await Promise.allSettled([videoRecovery, start("maintenance"), start("cleanup")]);
+	// Only the bounded snapshot is shared. Video never waits on a legacy
+	// Workflow start and never consumes an executor slot or an Outbox event.
+	const pendingVideo = work.then(({ video }) => {
+		if (video.recovery || video.cleanup) return runVideo(video);
+	});
+	const results = await Promise.allSettled([pendingVideo, start("maintenance"), start("cleanup")]);
 	if (results.some((result) => result.status === "rejected"))
 		throw new Error("SCHEDULED_RECOVERY_FAILED");
 }
