@@ -293,9 +293,10 @@ function LandingGeneratorWorkspace({
 	);
 	const [retainedFile, setFile] = useState<File | null>(null);
 	const file = referenceSuspended ? null : retainedFile;
-	const [rejectedReference, setRejectedReference] = useState<{ file: File; adult: boolean } | null>(
-		null,
-	);
+	const [rejectedReference, setRejectedReference] = useState<{
+		file: File;
+		reason: "adult" | "policy" | "invalidUpload";
+	} | null>(null);
 	const mustReplaceReference = file !== null && file === rejectedReference?.file;
 	const portraitOnPick = useRef(false);
 	const openReferencePicker = useCallback((portrait = false) => {
@@ -349,9 +350,13 @@ function LandingGeneratorWorkspace({
 		| "previousUploadPending"
 		| "browserCookie"
 	>();
-	const submitError = mustReplaceReference ? "contentRejected" : submissionIssue;
+	const submitError = mustReplaceReference
+		? rejectedReference.reason === "invalidUpload"
+			? "referenceExpired"
+			: "contentRejected"
+		: submissionIssue;
 	const submitErrorCopy =
-		submitError === "contentRejected" && rejectedReference?.adult
+		submitError === "contentRejected" && rejectedReference?.reason === "adult"
 			? t("errors.contentRejectedAdult")
 			: submitError
 				? t(`errors.${submitError}`)
@@ -941,7 +946,9 @@ function LandingGeneratorWorkspace({
 				draftRef: journeyDraftRef.current,
 				reason,
 			});
-			if (error instanceof Error && error.message.startsWith("SOURCE_IMAGE_"))
+			if (code === "GUEST_UPLOAD_INVALID_IMAGE" && retainedFile)
+				setRejectedReference({ file: retainedFile, reason: "invalidUpload" });
+			else if (error instanceof Error && error.message.startsWith("SOURCE_IMAGE_"))
 				setFileError(fileErrorMessage(error, t, maximumMegabytes));
 			else if (error instanceof Error && error.message === "GUEST_UPLOAD_RATE_LIMITED")
 				setSubmitError("rateLimit");
@@ -1504,10 +1511,15 @@ function LandingGeneratorWorkspace({
 				setSubmitError("previousUploadPending");
 			} else if (error instanceof Error && error.message === "GUEST_BROWSER_COOKIE_REQUIRED") {
 				setSubmitError("browserCookie");
+			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_INVALID_IMAGE") {
+				setRejectedReference({ file, reason: "invalidUpload" });
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_CONTENT_REJECTED") {
 				setRejectedReference({
 					file,
-					adult: "moderationReason" in error && error.moderationReason === "sexualContent",
+					reason:
+						"moderationReason" in error && error.moderationReason === "sexualContent"
+							? "adult"
+							: "policy",
 				});
 			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_REVIEW_REQUIRED") {
 				setSubmitError("reviewRequired");
@@ -1650,7 +1662,7 @@ function LandingGeneratorWorkspace({
 		? ["background", "object", "lighting", "style"]
 		: ["portrait", "product", "landscape", "illustration"];
 	const recoveryPortrait = mustReplaceReference &&
-		rejectedReference?.adult &&
+		rejectedReference?.reason === "adult" &&
 		!effectEditor &&
 		!toolPrompt && (
 			<Button

@@ -391,6 +391,23 @@ describe("guest upload retry keeps the immutable upload intent", () => {
 		expect(f.checkpoint?.requestId).toBe(requestId);
 		expect(f.uploadFile).toHaveBeenCalledOnce();
 	});
+	it("stops a rejected upload before completion and identifies the invalid reference", async () => {
+		const f = fixture(() => Response.json(ready));
+		const original = f.fetcher.getMockImplementation()!;
+		f.fetcher.mockImplementation(async (url) =>
+			requestUrl(url).endsWith("upload-preparations")
+				? Response.json({ status: "INVALID_IMAGE" })
+				: original(url),
+		);
+		await expect(
+			uploadGuestDraft({ ...input, onCheckpoint: f.onCheckpoint }, f.options),
+		).rejects.toThrow("GUEST_UPLOAD_INVALID_IMAGE");
+		expect(f.fetcher.mock.calls.map(([url]) => requestUrl(url))).toEqual([
+			"/api/media/guest-drafts/upload-intents",
+			"/api/media/guest-drafts/upload-preparations",
+		]);
+		expect(f.uploadFile).toHaveBeenCalledOnce();
+	});
 	it("retries unknown sealing on the original intent without another PUT", async () => {
 		const f = fixture(() => Response.json(ready));
 		const original = f.fetcher.getMockImplementation()!;

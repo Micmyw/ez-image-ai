@@ -1,4 +1,5 @@
 import { call } from "@orpc/server";
+import { MediaValidationError } from "@repo/storage/lib/media-signatures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -15,7 +16,10 @@ vi.mock("@repo/database", () => ({
 vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock("@repo/logs", () => ({ logger: { warn: mocks.warn } }));
-vi.mock("@repo/storage", () => ({ headObject: mocks.head }));
+vi.mock("@repo/storage", async () => ({
+	headObject: mocks.head,
+	MediaValidationError: (await import("@repo/storage/lib/media-signatures")).MediaValidationError,
+}));
 vi.mock("./complete-upload-session", () => ({ completeOwnedUploadSession: mocks.complete }));
 vi.mock("../lib/guest-capability", () => ({
 	loadGuestCapability: mocks.capability,
@@ -117,6 +121,24 @@ describe("guest upload preparation", () => {
 		});
 		expect(defer).toHaveBeenCalledWith(expect.any(Promise));
 		await defer.mock.calls[0]?.[0];
+	});
+	it("returns a recoverable invalid image on a typed seal mismatch without approval", async () => {
+		mocks.complete.mockRejectedValueOnce(
+			new MediaValidationError("OUTPUT_MEDIA_TYPE_MISMATCH", "private storage detail"),
+		);
+		const defer = vi.fn();
+		await expect(
+			call(prepareGuestDraftUpload, input, {
+				context: { headers: new Headers({ origin: "https://ezpic.test" }), defer },
+			}),
+		).resolves.toEqual({ status: "INVALID_IMAGE" });
+		expect(defer).not.toHaveBeenCalled();
+		expect(mocks.warn).toHaveBeenCalledWith("media.guest_upload.preparation_invalid_image");
+	});
+	it("does not report a transient or similarly worded failure as an invalid image", async () => {
+		const error = new Error("OUTPUT_MEDIA_TYPE_MISMATCH");
+		mocks.complete.mockRejectedValueOnce(error);
+		await expect(invoke()).rejects.toBe(error);
 	});
 	it("keeps a concurrent finalization pending on the original session", async () => {
 		mocks.load.mockResolvedValue({ ...session, status: "FINALIZING" });
