@@ -1,4 +1,6 @@
 import { optionalGenerationJourneyRefsSchema } from "@repo/config/generation-journey";
+import { logger } from "@repo/logs";
+import { MediaValidationError } from "@repo/storage";
 import { z } from "zod";
 
 import { publicProcedure } from "../../../orpc/procedures";
@@ -32,6 +34,7 @@ export const prepareGuestDraftUpload = publicProcedure
 	.output(
 		z.discriminatedUnion("status", [
 			z.object({ status: z.literal("SEALED") }).strict(),
+			z.object({ status: z.literal("INVALID_IMAGE") }).strict(),
 			z
 				.object({
 					status: z.literal("PENDING"),
@@ -47,8 +50,15 @@ export const prepareGuestDraftUpload = publicProcedure
 			context.headers,
 			await loadGuestCapability(),
 		);
-		const result = await prepareGuestUpload(identity);
-		if (result.status === "PENDING") return result;
+		const result = await prepareGuestUpload(identity).catch((error: unknown) => {
+			// The authorized seal checks already rejected this upload. Never expose storage details.
+			if (error instanceof MediaValidationError && error.code === "OUTPUT_MEDIA_TYPE_MISMATCH") {
+				logger.warn("media.guest_upload.preparation_invalid_image");
+				return { status: "INVALID_IMAGE" as const };
+			}
+			throw error;
+		});
+		if (result.status !== "SEALED") return result;
 		await recordGuestUploadSealed(result.assetId, context, input.journey);
 		return { status: "SEALED" as const };
 	});

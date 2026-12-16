@@ -1180,6 +1180,45 @@ describe("LandingGenerator verification feedback", () => {
 		expect(harness.upload).not.toHaveBeenCalled();
 	});
 
+	it.each([false, true])(
+		"asks to pick a new image without resubmitting the invalid upload (background: %s)",
+		async (background) => {
+			const ready = await readyWorkspace();
+			callback<(token: string) => void>(ready, Turnstile, "onToken")("token-one");
+			callback<(event: { target: { value: string } }) => void>(
+				renderWorkspace(),
+				Textarea,
+				"onChange",
+			)({ target: { value: "Keep the edit instruction" } });
+			renderWorkspace();
+			const press = () =>
+				callback<(event: { preventDefault: () => void }) => void>(
+					renderWorkspace(),
+					"form",
+					"onSubmit",
+				)({ preventDefault: vi.fn() });
+			harness.prepare.mockRejectedValueOnce(new Error("GUEST_UPLOAD_INVALID_IMAGE"));
+			if (background) harness.preparationEffect?.();
+			else press();
+			await vi.waitFor(() =>
+				expect(visibleText(renderWorkspace())).toContain("errors.referenceExpired"),
+			);
+			const action = findElement(
+				renderWorkspace(),
+				Button,
+				(props) => props["data-test"] === "landing-generate",
+			);
+			expect(action?.props).toMatchObject({ type: "button", disabled: false });
+			expect(visibleText(action)).toBe("replaceImage");
+			expect(visibleText(renderWorkspace())).not.toContain("errors.contentRejected");
+			expect(findElement(renderWorkspace(), Textarea)?.props.value).toBe(
+				"Keep the edit instruction",
+			);
+			press();
+			expect(harness.prepare).toHaveBeenCalledOnce();
+			expect(harness.upload).not.toHaveBeenCalled();
+		},
+	);
 	it("keeps the upload limit explanation when the refreshed widget fails", async () => {
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");

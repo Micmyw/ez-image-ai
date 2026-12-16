@@ -226,6 +226,7 @@ async function sealGuestDraftUpload(
 		if (!response.ok) throw new Error("GUEST_UPLOAD_PREPARATION_FAILED");
 		const result = (await response.json()) as { status?: unknown; retryAfterMs?: unknown };
 		if (result.status === "SEALED") return;
+		if (result.status === "INVALID_IMAGE") throw new Error("GUEST_UPLOAD_INVALID_IMAGE");
 		if (
 			result.status !== "PENDING" ||
 			typeof result.retryAfterMs !== "number" ||
