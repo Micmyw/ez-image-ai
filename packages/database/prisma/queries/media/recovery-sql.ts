@@ -4,11 +4,19 @@ import { Prisma } from "#prisma-runtime-client";
 
 // Keep the exact predicate of outbox_copy_pending_idx, even with prepared
 // statements. The journal is PROCESSED before the physical copy has finished.
+// A READY copy with an uncertain writer retains its reservation. The orphan
+// watch only has work after deletion. Leave its due time intact, so the next
+// tick can observe deletion even if it races this read. Missing rows still
+// go through the locked recovery path.
 export function pendingAccountCopy() {
 	return Prisma.sql`"eventType" = 'ACCOUNT_INPUT_COPY_INTENT' AND (
 		"payload"->>'phase' NOT IN ('READY','CLEANED')
 		OR ("payload"->>'phase' = 'READY' AND "payload"->>'uncertainWriter' = 'true')
-	)`;
+	) AND ("payload"->>'phase' <> 'READY' OR NOT EXISTS (
+		SELECT 1 FROM media_asset watched
+		WHERE watched.id = outbox_event.payload #>> '{target,assetId}'
+			AND watched."deletedAt" IS NULL AND watched.status <> 'DELETED'
+	))`;
 }
 
 // Sharing these predicates keeps the minute probe and the bounded archive

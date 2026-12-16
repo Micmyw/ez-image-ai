@@ -863,11 +863,19 @@ describe("account input verified copy through a disposable PostgreSQL SQL port",
 		expect(await accountReservations()).toMatchObject([
 			{ referenceKey: `account-input-copy:${p.target.assetId}`, status: "COMMITTED", bytes: 100n },
 		]);
+		// A late writer remains possible, but there is nothing to clean until deletion.
+		await due(promotionId);
+		await recoverAccountInputCopies({}, fixture.client());
+		expect(
+			await fixture.rows(
+				`SELECT "availableAt" < now() AS due FROM ${fixture.table("outbox_event")} WHERE id=$1`,
+				[promotionId],
+			),
+		).toEqual([{ due: true }]);
 		await fixture.rows(
 			`UPDATE ${fixture.table("media_asset")} SET status='DELETED',"deletedAt"=now() WHERE id=$1`,
 			[p.target.assetId],
 		);
-		await due(promotionId);
 		await recoverAccountInputCopies({}, fixture.client());
 		expect(await status(input)).toMatchObject({ status: "FAILED" });
 		await expect(commit(old)).rejects.toThrow("ACCOUNT_INPUT_COPY_LEASE_LOST");
