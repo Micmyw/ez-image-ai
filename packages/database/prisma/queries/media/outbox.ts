@@ -76,7 +76,9 @@ const cleanupTypes = Prisma.join([
 	"ACCOUNT_INPUT_COPY_ORPHAN_CHECK",
 ]);
 
-const recoveryScope = Prisma.sql`AND "eventType" NOT IN (${cleanupTypes})`;
+// Recovery never owns cleanup events. State the exact partial-index predicate
+// as well so prepared queries skip parked rows even with bound event types.
+const recoveryScope = Prisma.sql`AND "eventType" NOT IN (${cleanupTypes}) ${cleanupRetention(false)}`;
 const cleanupScope = Prisma.sql`AND "eventType" IN (${cleanupTypes})`;
 // Claim, lease replay and response-loss recovery must bind the exact same identity.
 const imageTarget = Prisma.sql`(
@@ -86,7 +88,7 @@ const imageTarget = Prisma.sql`(
 		AND "payload"->>'jobId' = "aggregateId")
 )`;
 
-// Only a consumer-confirmed retention wait can be parked. Unmarked intents
+// Matches outbox_unparked_due_idx. Only a confirmed wait can be parked. Unmarked intents
 // still run their first check and ancillary cleanup; owner/admin deletion and
 // new staging cleanup have separate intents and retain their consumer fences.
 function cleanupRetention(autoDelete: boolean) {

@@ -371,6 +371,13 @@ describe("database finalizing-generation recovery", () => {
 				VALUES ('MEDIA_OBJECT_DELETE','MEDIA_ASSET','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
 			await expectWork();
 			await expectWork({ cleanup: true }, { autoDelete: true });
+			// A matching diagnostic alone cannot park any other scope or event.
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","aggregateType","status","availableAt","lastError")
+				VALUES ('PAYMENT_EVENT_RECEIVED','PAYMENT_EVENT','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED'),
+					('ACCOUNT_INPUT_COPY_ORPHAN_CHECK','MEDIA_ASSET','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
+			await expectWork({ outbox: true, cleanup: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.outbox_event WHERE "eventType" IN ('PAYMENT_EVENT_RECEIVED','ACCOUNT_INPUT_COPY_ORPHAN_CHECK')`;
+			await expectWork();
 			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "lastError"=NULL`;
 			await expectWork({ cleanup: true });
 			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","status","leasedUntil","availableAt")
