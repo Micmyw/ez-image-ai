@@ -377,6 +377,12 @@ function assertNarrowGitleaksFixtureIgnores(value) {
 	const reviewedTestFixtures = new Set([
 		"1304da5c4bfe88fac4da603cfe2f0bc9c0467a51:packages/config/provider-diagnostics.test.ts:jwt:48",
 		"da3ca2e3ea7b254b94654ff56550fdd23aa53663:packages/jobs/src/orchestration/image-phase-event.test.ts:generic-api-key:7",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:144",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:193",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:279",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/lib/guest-admission.test.ts:generic-api-key:664",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:412",
+		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:474",
 	]);
 	const expectedCount = 30 + historicalPublicPlacements.size + reviewedTestFixtures.size;
 	if (fingerprints.length !== expectedCount || new Set(fingerprints).size !== expectedCount) {
