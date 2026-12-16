@@ -3,8 +3,7 @@ export type CallbackDatabaseStage =
 	| "transaction-finish"
 	| "lock"
 	| "read"
-	| "persist"
-	| "owner";
+	| "persist";
 
 export interface CallbackDatabaseTimingOptions {
 	onTiming?: (stage: CallbackDatabaseStage, elapsedMs: number, outcome: "ok" | "error") => void;

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import messages from "../../../../../packages/i18n/translations/en/saas.json";
 import { EffectEditorContext } from "../lib/editor-context";
+import * as guestDraft from "../lib/editor-guest-draft";
 import type { PublicEffect, PublicEffectExample, PublicEffectPreset } from "../lib/types";
 
 vi.mock("next-intl", () => ({
@@ -111,6 +112,7 @@ function withEditor(children: ReactNode) {
 				updateEditor: vi.fn(),
 				getReturnPath: () => "/effects/fixture-portrait",
 				getAnalyticsContext: () => undefined,
+				guestDraft,
 				resultContainer: null,
 				setResultContainer: vi.fn(),
 				hasResult: false,

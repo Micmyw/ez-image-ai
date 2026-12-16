@@ -57,7 +57,7 @@ async function run(): Promise<void> {
 			db.outboxEvent.count({
 				where: {
 					aggregateId: createdBody.jobId as string,
-					eventType: { in: ["JOB_CREATED", "GENERATION_FINALIZE"] },
+					eventType: { in: ["GENERATION_DISPATCH", "GENERATION_FINALIZE"] },
 				},
 			}),
 		]);

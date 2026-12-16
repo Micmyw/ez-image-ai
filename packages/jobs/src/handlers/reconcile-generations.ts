@@ -10,7 +10,7 @@ export async function reconcileGenerations(
 ): Promise<{
 	claimed: number;
 	reconciled: number;
-	outboxCommitted?: boolean;
+	outboxCommitted: boolean;
 	phaseOwnershipLost?: true;
 	phaseOwner?: import("@repo/database").ImagePhaseOwner;
 }> {
@@ -25,7 +25,7 @@ export async function reconcileGenerations(
 		...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
 	});
 	let reconciled = 0;
-	let outboxCommitted: boolean | undefined = false;
+	let outboxCommitted = false;
 	for (const lease of leases) {
 		if (!lease.providerTaskId) {
 			if (
@@ -66,16 +66,15 @@ export async function reconcileGenerations(
 				}));
 			const result = lease.completion?.result ?? (await adapter!.normalizeResult(snapshot));
 			const progress = await dependencies.store.recordReconciled(lease, snapshot, result);
-			if (progress?.phaseOwnershipLost)
+			if (progress.phaseOwnershipLost)
 				return {
 					claimed: leases.length,
 					reconciled,
 					outboxCommitted: false,
 					phaseOwnershipLost: true,
-					...(lease.phaseOwner ? { phaseOwner: lease.phaseOwner } : {}),
+					...(progress.phaseOwner ? { phaseOwner: progress.phaseOwner } : {}),
 				};
-			if (progress?.outboxCommitted) outboxCommitted = true;
-			else if (progress === undefined && outboxCommitted !== true) outboxCommitted = undefined;
+			outboxCommitted ||= progress.outboxCommitted;
 			reconciled += 1;
 			if (snapshot.status === "QUEUED" || snapshot.status === "RUNNING") {
 				try {
@@ -97,6 +96,6 @@ export async function reconcileGenerations(
 	return {
 		claimed: leases.length,
 		reconciled,
-		...(outboxCommitted === undefined ? {} : { outboxCommitted }),
+		outboxCommitted,
 	};
 }

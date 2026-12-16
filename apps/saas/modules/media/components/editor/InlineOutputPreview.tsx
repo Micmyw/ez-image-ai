@@ -1,13 +1,21 @@
 "use client";
 
+import { useSession } from "@auth/hooks/use-session";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { useTranslations } from "next-intl";
-import { useEffect, useRef, useState, type ReactEventHandler } from "react";
+import { useContext, useEffect, useRef, useState, type ReactEventHandler, type Ref } from "react";
 
 import type { EditorProductKey } from "../../lib/editor-recovery";
 import { recordOutputLoaded } from "../../lib/preview-timing";
 import { BeforeAfterSlider } from "./BeforeAfterSlider";
+import { LocalReferencePreview } from "./local-reference-preview";
 import { usePrivateAssetPreview } from "./use-private-asset-preview";
+
+interface ComparisonSource {
+	id: string;
+	kind: string;
+	visibleUntil: number;
+}
 
 export interface InlinePreviewAsset {
 	id: string;
@@ -20,16 +28,18 @@ export interface InlinePreviewAsset {
 export function InlineOutputPreview({
 	jobId,
 	asset,
-	sourceId,
+	source,
 	productKey,
 	refresh,
+	outputRef,
 	onOutputLoaded,
 }: {
 	jobId: string;
 	asset: InlinePreviewAsset;
-	sourceId?: string;
+	source?: ComparisonSource;
 	productKey: EditorProductKey;
 	refresh: () => Promise<{ data?: { assets: InlinePreviewAsset[] }; isError?: boolean }>;
+	outputRef?: Ref<HTMLImageElement>;
 	onOutputLoaded?: (image: HTMLImageElement) => void;
 }) {
 	const t = useTranslations("media.status");
@@ -44,17 +54,21 @@ export function InlineOutputPreview({
 	if (display.version !== asset.contentVersion || (!display.url && asset.preview?.url)) {
 		setDisplay({ version: asset.contentVersion, url: asset.preview?.url });
 	}
+	const now = Math.max(time, Date.now());
+	const original = source && source.visibleUntil > now ? source : undefined;
+	const outputDeadline = Date.parse(asset.visibleUntil);
+	const deadline = Math.min(outputDeadline, original?.visibleUntil ?? Infinity);
 	useEffect(() => {
-		const remaining = Date.parse(asset.visibleUntil) - Date.now();
+		const remaining = deadline - Date.now();
 		const timer = setTimeout(
 			() => {
 				setTime(Date.now());
-				void refresh();
+				if (Date.now() >= outputDeadline) void refresh();
 			},
 			Math.max(0, Math.min(remaining, 2_147_483_647)),
 		);
 		return () => clearTimeout(timer);
-	}, [asset.visibleUntil, refresh]);
+	}, [deadline, outputDeadline, refresh]);
 	const refreshPreview = async () => {
 		try {
 			const result = await refresh();
@@ -74,8 +88,7 @@ export function InlineOutputPreview({
 			setUnavailable(true);
 		}
 	};
-	if (Math.max(time, Date.now()) >= Date.parse(asset.visibleUntil))
-		return <p>{t("comparisonUnavailable")}</p>;
+	if (now >= outputDeadline) return <p>{t("comparisonUnavailable")}</p>;
 	if (unavailable)
 		return (
 			<div>
@@ -109,10 +122,11 @@ export function InlineOutputPreview({
 	return (
 		<InlineComparison
 			key={retryKey}
-			sourceId={sourceId}
+			source={original}
 			outputUrl={display.url}
 			outputId={asset.id}
 			productKey={productKey}
+			outputRef={outputRef}
 			onLoad={loaded}
 			onError={failed}
 		/>
@@ -120,25 +134,39 @@ export function InlineOutputPreview({
 }
 
 function InlineComparison({
-	sourceId,
+	source,
 	outputUrl,
 	outputId,
 	productKey,
+	outputRef,
 	onLoad,
 	onError,
 }: {
-	sourceId?: string;
+	source?: ComparisonSource;
 	outputUrl: string;
 	outputId: string;
 	productKey: EditorProductKey;
+	outputRef?: Ref<HTMLImageElement>;
 	onLoad: ReactEventHandler<HTMLImageElement>;
 	onError: ReactEventHandler<HTMLImageElement>;
 }) {
 	const t = useTranslations("media.status");
-	const input = usePrivateAssetPreview(sourceId);
+	const { user } = useSession();
+	const [local] = useContext(LocalReferencePreview);
+	// The server has just authorized the exact input binding, not an earlier
+	// output reused as a source or a file selected under a different account.
+	const localUrl =
+		user &&
+		!user.isAnonymous &&
+		local?.ownerId === user.id &&
+		source?.kind === "INPUT" &&
+		source.id === local.assetId
+			? local.url
+			: undefined;
+	const input = usePrivateAssetPreview(localUrl ? undefined : source?.id);
 	return (
 		<BeforeAfterSlider
-			beforeUrl={sourceId ? input.data?.url : undefined}
+			beforeUrl={source ? (localUrl ?? input.data?.url) : undefined}
 			afterUrl={outputUrl}
 			beforeAlt={t("compare.beforeAlt")}
 			afterAlt={t("compare.afterAlt")}
@@ -153,6 +181,7 @@ function InlineComparison({
 			showResultLabel={t("compare.showResult")}
 			beforeLabel={t("compare.before")}
 			afterLabel={t("compare.after")}
+			outputRef={outputRef}
 			onOutputLoad={onLoad}
 			onOutputError={onError}
 			onCompared={() => void saasGrowthFunnel.resultCompared(outputId, productKey)}

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const databaseMocks = vi.hoisted(() => ({
 	consumeGuestBootstrap: vi.fn(),
-	hasDurableGuestBootstrapProof: vi.fn(),
 	ingestProviderEvent: vi.fn(),
 	resolveGuestRuntimeConfigOverride: vi.fn(),
 }));
@@ -13,7 +12,6 @@ const databaseMocks = vi.hoisted(() => ({
 const databaseClientMocks = vi.hoisted(() => ({
 	$queryRaw: vi.fn(),
 	guestLinkIntent: { findFirst: vi.fn() },
-	user: { findFirst: vi.fn() },
 }));
 
 vi.mock("@repo/auth", () => ({
@@ -50,9 +48,7 @@ import { getGuestMediaConfig } from "@repo/config/server";
 import { app, createApiApp } from "./index";
 
 const createOpenBoundaryDependencies = () => ({
-	hasGuestBootstrapProof: vi.fn().mockResolvedValue(true),
 	hasGuestLinkIntent: vi.fn().mockResolvedValue(true),
-	resolveGuestRuntimeOverride: vi.fn().mockResolvedValue(true),
 });
 
 describe("anonymous Better Auth wildcard boundary", () => {
@@ -60,7 +56,6 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		vi.clearAllMocks();
 		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-guest-abuse-secret");
 		vi.stubEnv("GUEST_ABUSE_HMAC_VERSION", "launch-key-v1");
-		databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(false);
 		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue(null);
 		databaseClientMocks.guestLinkIntent.findFirst.mockResolvedValue(null);
 		vi.mocked(getGuestMediaConfig).mockImplementation((environment, runtimeOverride) => {
@@ -106,341 +101,24 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		},
 	);
 
-	it("keeps the exported app closed until persistent boundary dependencies are wired", async () => {
-		const response = await app.request("/api/auth/sign-in/anonymous", { method: "POST" });
-
-		expect(response.status).toBe(404);
-		expect(getGuestMediaConfig).toHaveBeenCalledWith(process.env, null);
-		expect(auth.handler).not.toHaveBeenCalled();
-	});
-
-	it("does not create an anonymous session while the guest gate is disabled", async () => {
-		vi.mocked(getGuestMediaConfig).mockReturnValue({
-			enabled: false,
-			reason: "GUEST_ENVIRONMENT_DISABLED",
-		} as never);
-		const dependencies = createOpenBoundaryDependencies();
-
-		const response = await createApiApp(dependencies).request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-		});
-
-		expect(response.status).toBe(404);
-		expect(getGuestMediaConfig).toHaveBeenCalledWith(process.env, true);
-		expect(auth.handler).not.toHaveBeenCalled();
-	});
-
-	it("requires a durable bootstrap proof for the exact anonymous POST route", async () => {
-		const dependencies = createOpenBoundaryDependencies();
-		dependencies.hasGuestBootstrapProof.mockResolvedValue(false);
-
-		const missingProof = await createApiApp(dependencies).request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-		});
-		const wrongMethod = await createApiApp(createOpenBoundaryDependencies()).request(
-			"/api/auth/sign-in/anonymous",
-			{ method: "GET" },
-		);
-
-		expect(missingProof.status).toBe(403);
-		expect(await missingProof.json()).toEqual({ code: "GUEST_BOOTSTRAP_PROOF_REQUIRED" });
-		const clearedBootstrapCookie = missingProof.headers.get("set-cookie");
-		expect(clearedBootstrapCookie).not.toBeNull();
-		expect(clearedBootstrapCookie ?? "").toContain("media_guest_bootstrap=;");
-		expect(clearedBootstrapCookie ?? "").toContain("Max-Age=0");
-		expect(clearedBootstrapCookie ?? "").toContain("Path=/api/auth/sign-in/anonymous");
-		expect(wrongMethod.status).toBe(404);
-		expect(auth.handler).not.toHaveBeenCalled();
-	});
-
-	it("maps malformed percent-encoded bootstrap cookies to the stable denial boundary", async () => {
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-
-		const response = await app.request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-			headers: {
-				origin: "https://app.test",
-				"cf-connecting-ip": "203.0.113.10",
-				cookie: "media_guest_bootstrap=%E0%A4%A",
-			},
-		});
-
-		expect(response.status).toBe(403);
-		expect(await response.json()).toEqual({ code: "GUEST_BOOTSTRAP_PROOF_REQUIRED" });
-		const clearedBootstrapCookie = response.headers.get("set-cookie");
-		expect(clearedBootstrapCookie).not.toBeNull();
-		expect(clearedBootstrapCookie ?? "").toContain("media_guest_bootstrap=;");
-		expect(clearedBootstrapCookie ?? "").toContain("Max-Age=0");
-		expect(clearedBootstrapCookie ?? "").toContain("Path=/api/auth/sign-in/anonymous");
-	});
-
-	it("allows an enabled, proven, unauthenticated anonymous sign-in", async () => {
-		const dependencies = createOpenBoundaryDependencies();
-
-		const response = await createApiApp(dependencies).request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-		});
-
-		expect(response.status).toBe(200);
-		expect(await response.text()).toBe("handled");
-		expect(dependencies.resolveGuestRuntimeOverride).toHaveBeenCalledOnce();
-		expect(dependencies.hasGuestBootstrapProof).toHaveBeenCalledOnce();
-	});
-
-	it("maps unexpected durable bootstrap failures to one reviewed public code", async () => {
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(true);
-		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-		databaseMocks.consumeGuestBootstrap.mockRejectedValue(
-			new Error("Prisma connection failed: password=do-not-expose"),
-		);
-
-		const response = await app.request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-			headers: {
-				origin: "https://app.test",
-				"cf-connecting-ip": "203.0.113.10",
-				cookie: `media_guest_bootstrap=${"a".repeat(43)}`,
-			},
-		});
-
-		expect(response.status).toBe(403);
-		expect(await response.json()).toEqual({ code: "GUEST_BOOTSTRAP_FAILED" });
-	});
-
-	it("reports exhausted guest principal capacity without creating an auth session", async () => {
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(true);
-		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-		databaseMocks.consumeGuestBootstrap.mockRejectedValue(
-			new Error("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED"),
-		);
-		const response = await app.request("/api/auth/sign-in/anonymous?handoff=1", {
-			method: "POST",
-			headers: {
-				origin: "https://app.test",
-				"cf-connecting-ip": "203.0.113.10",
-				cookie: `media_guest_bootstrap=${"a".repeat(43)}`,
-			},
-		});
-		expect(response.status).toBe(429);
-		expect(await response.json()).toEqual({
-			code: "GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED",
-			message: "Free trials are temporarily at capacity. Please try again later.",
-		});
-		expect(response.headers.get("cache-control")).toBe("no-store");
-		expect(auth.handler).not.toHaveBeenCalled();
-	});
-	it("normalizes the proven anonymous HTML form POST to Better Auth JSON", async () => {
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(true);
-		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-		databaseClientMocks.user.findFirst.mockResolvedValue({ id: "guest-user" });
-		databaseMocks.consumeGuestBootstrap.mockImplementation(
-			async (_input, createPrincipal: (input: { email: string }) => Promise<unknown>) => ({
-				outcome: "CREATED",
-				value: await createPrincipal({ email: "guest@anonymous.invalid" }),
-			}),
-		);
-		let forwardedRequest: Request | undefined;
-		vi.mocked(auth.handler).mockImplementation(async (request) => {
-			forwardedRequest = request;
-			return Response.json({ user: { id: "guest-user" } });
-		});
-
-		const response = await app.request("/api/auth/sign-in/anonymous", {
-			method: "POST",
-			headers: {
-				origin: "https://app.test",
-				"cf-connecting-ip": "203.0.113.10",
-				"content-length": "0",
-				"content-type": "application/x-www-form-urlencoded",
-				cookie: `media_guest_bootstrap=${"a".repeat(43)}`,
-			},
-			body: "",
-		});
-
-		expect(response.status).toBe(200);
-		expect(forwardedRequest).toBeDefined();
-		expect(forwardedRequest?.url).toBe("http://localhost/api/auth/sign-in/anonymous");
-		expect(forwardedRequest?.headers.get("origin")).toBe("https://app.test");
-		expect(forwardedRequest?.headers.get("cf-connecting-ip")).toBe("203.0.113.10");
-		expect(forwardedRequest?.headers.get("cookie")).toBe(`media_guest_bootstrap=${"a".repeat(43)}`);
-		expect(forwardedRequest?.headers.get("content-type")).toBe("application/json");
-		expect(forwardedRequest?.headers.get("content-length")).toBeNull();
-		expect(await forwardedRequest?.clone().json()).toEqual({});
-		const bootstrapToken = "a".repeat(43);
-		const claimHash = createHash("sha256").update(bootstrapToken, "utf8").digest("hex");
-		expect(databaseMocks.consumeGuestBootstrap).toHaveBeenCalledWith(
-			expect.objectContaining({
-				principalEmail: `guest-${createHmac("sha256", "test-secret")
-					.update(`anonymous-principal:${claimHash}`, "utf8")
-					.digest("hex")
-					.slice(0, 48)}@anonymous.invalid`,
-				ipHash: testGuestAbuseBinding("guest-ip", "203.0.113.10"),
-				subnetHash: testGuestAbuseBinding("guest-subnet", "203.0.113.0/24"),
-			}),
-			expect.any(Function),
-			expect.anything(),
-		);
-	});
-
-	it.each([
-		{ origin: "http://127.0.0.1:3100", nodeEnv: "test" },
-		{ origin: "https://app.test", nodeEnv: "production" },
-	] as const)(
-		"redirects a proven handoff to canonical $origin instead of its internal URL",
-		async ({ origin, nodeEnv }) => {
-			vi.stubEnv("NODE_ENV", nodeEnv);
-			vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-			vi.stubEnv("NEXT_PUBLIC_SAAS_URL", origin);
-			vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-			vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-			databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(true);
+	it.each(["POST", "GET"])(
+		"never issues a session through the public %s anonymous sign-in path",
+		async (method) => {
 			databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-			databaseClientMocks.user.findFirst.mockResolvedValue({ id: "guest-user" });
-			databaseMocks.consumeGuestBootstrap.mockImplementation(
-				async (
-					input,
-					createPrincipal: (input: {
-						email: string;
-					}) => Promise<{ userId: string; value: Response }>,
-				) => {
-					expect(input).toMatchObject({ expectedOrigin: origin, origin });
-					const principal = await createPrincipal({ email: "guest@anonymous.invalid" });
-					return { outcome: "CREATED", value: principal.value };
-				},
-			);
-			const sessionCookie =
-				"better-auth.session_token=guest-session; Path=/; HttpOnly; SameSite=Lax";
-			vi.mocked(auth.handler).mockResolvedValue(
-				Response.json({ user: { id: "guest-user" } }, { headers: { "set-cookie": sessionCookie } }),
-			);
-
-			const response = await app.request(
-				"http://localhost:3100/api/auth/sign-in/anonymous?handoff=1",
-				{
-					method: "POST",
-					headers: {
-						origin,
-						host: new URL(origin).host,
-						"cf-connecting-ip": "203.0.113.10",
-						cookie: `media_guest_bootstrap=${"a".repeat(43)}`,
-					},
-				},
-			);
-
-			expect(response.status).toBe(303);
-			expect(response.headers.get("location")).toBe(`${origin}/draft/continue`);
-			expect(response.headers.get("cache-control")).toBe("no-store");
-			expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-			const cookies = response.headers.getSetCookie();
-			expect(cookies).toContain(sessionCookie);
-			expect(cookies).toEqual(
-				expect.arrayContaining([
-					expect.stringContaining("media_guest_bootstrap=;"),
-					expect.stringContaining("Max-Age=0"),
-				]),
-			);
-			if (nodeEnv === "production") {
-				expect(cookies.find((cookie) => cookie.startsWith("media_guest_bootstrap="))).toContain(
-					"Secure",
-				);
+			for (const target of [app, (await import("./editor")).editor]) {
+				const response = await target.request("/api/auth/sign-in/anonymous", {
+					method,
+					headers: { cookie: `media_guest_bootstrap=${"a".repeat(43)}` },
+				});
+				expect(response.status).toBe(404);
+				expect(response.headers.getSetCookie()).toEqual([]);
 			}
-			expect(await response.text()).toBe("");
+			expect(databaseMocks.consumeGuestBootstrap).not.toHaveBeenCalled();
+			expect(databaseMocks.resolveGuestRuntimeConfigOverride).not.toHaveBeenCalled();
+			expect(auth.handler).not.toHaveBeenCalled();
+			expect(auth.api.getSession).not.toHaveBeenCalled();
 		},
 	);
-
-	it("waits for lease cleanup and maps a non-OK Better Auth response without leaking it", async () => {
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-secret");
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.hasDurableGuestBootstrapProof.mockResolvedValue(true);
-		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-		let cleanupStarted!: () => void;
-		const cleanupStartedSignal = new Promise<void>((resolve) => {
-			cleanupStarted = resolve;
-		});
-		let releaseCleanup!: () => void;
-		const cleanupRelease = new Promise<void>((resolve) => {
-			releaseCleanup = resolve;
-		});
-		databaseMocks.consumeGuestBootstrap.mockImplementation(
-			async (_input, createPrincipal: (input: { email: string }) => Promise<unknown>) => {
-				try {
-					return await createPrincipal({ email: "guest@anonymous.invalid" });
-				} catch (error) {
-					cleanupStarted();
-					await cleanupRelease;
-					throw error;
-				}
-			},
-		);
-		vi.mocked(auth.handler).mockResolvedValue(
-			new Response("Prisma auth failure: password=do-not-expose", {
-				status: 418,
-				headers: {
-					"set-cookie": "leaked_session=do-not-expose; HttpOnly",
-					"x-auth-debug": "internal-constraint-detail",
-				},
-			}),
-		);
-
-		let responseSettled = false;
-		const responsePromise = Promise.resolve(
-			app.request("/api/auth/sign-in/anonymous", {
-				method: "POST",
-				headers: {
-					origin: "https://app.test",
-					"cf-connecting-ip": "203.0.113.10",
-					cookie: `media_guest_bootstrap=${"a".repeat(43)}`,
-				},
-			}),
-		).then((response) => {
-			responseSettled = true;
-			return response;
-		});
-		await cleanupStartedSignal;
-		expect(responseSettled).toBe(false);
-		releaseCleanup();
-		const response = await responsePromise;
-		const body = await response.text();
-
-		expect(response.status).toBe(403);
-		expect(JSON.parse(body)).toEqual({ code: "GUEST_BOOTSTRAP_FAILED" });
-		expect(body).not.toContain("password");
-		expect(response.headers.get("x-auth-debug")).toBeNull();
-		expect(response.headers.get("set-cookie")).not.toContain("leaked_session");
-	});
-
-	it("rejects existing users attempting to replace their session with an anonymous one", async () => {
-		vi.mocked(auth.api.getSession).mockResolvedValue({
-			user: { id: "registered", isAnonymous: false },
-			session: { id: "registered-session" },
-		} as never);
-
-		const response = await createApiApp(createOpenBoundaryDependencies()).request(
-			"/api/auth/sign-in/anonymous",
-			{ method: "POST" },
-		);
-
-		expect(response.status).toBe(403);
-		expect(auth.handler).not.toHaveBeenCalled();
-	});
 
 	it.each([
 		["POST", "/api/auth/sign-in/email"],
@@ -714,9 +392,3 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		expect(await response.text()).toBe("Too Many Requests");
 	});
 });
-
-function testGuestAbuseBinding(purpose: string, value: string): string {
-	return createHmac("sha256", "independent-guest-abuse-secret")
-		.update(`launch-key-v1:${purpose}:${value}`, "utf8")
-		.digest("hex");
-}

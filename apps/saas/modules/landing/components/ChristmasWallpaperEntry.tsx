@@ -20,6 +20,7 @@ export function ChristmasWallpaperEntry({
 	return (
 		<section className="christmas-entry container" aria-labelledby="christmas-entry-title">
 			<Link
+				prefetch={false}
 				href="/christmas-wallpaper"
 				className="christmas-entry-link"
 				aria-labelledby="christmas-entry-title christmas-entry-action"

@@ -26,6 +26,8 @@ describe("EzImageAI llms.txt", () => {
 			`[MAGI-2 video examples and prompts](${new URL("/magi-2", origin).href})`,
 		);
 		expect(body).not.toContain("/happywan?lang=");
+		expect(body).toContain(`[AI image generator](${new URL("/create", origin).href})`);
+		expect(body).toContain("Sign in to generate images from text.");
 		expect(body).toContain("flexible prompt editing");
 		expect(body).toContain("中文：");
 		expect(body).not.toMatch(/rap video|no restrictions|unrestricted|uncensored|unlimited/i);
@@ -55,6 +57,9 @@ describe("EzImageAI llms.txt", () => {
 			"/",
 			"/pricing",
 			"/models",
+			"/compress-image",
+			"/blur-image",
+			"/heic-to-jpg",
 			"/contact",
 			"/privacy",
 			"/terms",

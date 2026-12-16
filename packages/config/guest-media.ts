@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { DEFAULT_IMAGE_MODEL } from "./guest-trial";
+import { DEFAULT_IMAGE_MODEL, GUEST_UPLOAD_MAX_BYTES, GUEST_MEDIA_MIME_TYPES } from "./guest-trial";
 import { IMAGE_SKU_CREDIT_COSTS } from "./product";
 
-export const GUEST_MEDIA_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export { GUEST_MEDIA_MIME_TYPES };
 export const GUEST_MEDIA_SPONSOR_CREDITS = BigInt(
 	IMAGE_SKU_CREDIT_COSTS[DEFAULT_IMAGE_MODEL.skuKey],
 );
@@ -19,15 +19,10 @@ export type GuestMediaDisabledReason =
 	| "GUEST_PRODUCTION_TRUSTED_PROXY_REQUIRED";
 
 export interface GuestAdmissionLimits {
-	/** Retired compatibility fields; durable lifetime receipts own trial eligibility. */
-	maximumAcceptedTrialsPerSessionPerDay: number;
-	maximumAcceptedTrialsPerDevicePerDay: number;
 	maximumGlobalRequestsPerMinute: number;
 	maximumGlobalRequestsPerHour: number;
 	maximumOutstandingBootstraps: number;
 	maximumTemporaryPrincipals: number | null;
-	/** Compatibility aliases for the upload boundary while it migrates to the complete envelope. */
-	maximumRequestsPerMinute: number;
 }
 
 export interface GuestMediaRuntimeOverrideRecord {
@@ -81,7 +76,7 @@ export interface GuestMediaConfig {
 const FIXED_GUEST_MEDIA_CONFIG = {
 	...DEFAULT_IMAGE_MODEL,
 	sponsorCredits: GUEST_MEDIA_SPONSOR_CREDITS,
-	maximumBytes: 10 * 1024 * 1024,
+	maximumBytes: GUEST_UPLOAD_MAX_BYTES,
 	mimeTypes: GUEST_MEDIA_MIME_TYPES,
 	retentionMs: 24 * 60 * 60 * 1_000,
 	abuseEvidenceTtlMs: 30 * 24 * 60 * 60 * 1_000,
@@ -89,13 +84,10 @@ const FIXED_GUEST_MEDIA_CONFIG = {
 	linkIntentTtlMs: 15 * 60 * 1_000,
 	resultGrantTtlMs: 15 * 60 * 1_000,
 	limits: Object.freeze({
-		maximumAcceptedTrialsPerSessionPerDay: 1,
-		maximumAcceptedTrialsPerDevicePerDay: 1,
 		maximumGlobalRequestsPerMinute: 3,
 		maximumGlobalRequestsPerHour: 30,
 		maximumOutstandingBootstraps: 25,
 		maximumTemporaryPrincipals: 100,
-		maximumRequestsPerMinute: 3,
 	}),
 } as const;
 
@@ -106,7 +98,7 @@ export function getGuestMediaConfig(
 ): GuestMediaConfig {
 	const nodeEnvironment = stringValue(environment.NODE_ENV);
 	const production = nodeEnvironment === "production";
-	const promotionPeriod = normalizedPromotionPeriod(environment.GUEST_PROMOTION_PERIOD);
+	const promotionPeriod = guestPromotionPeriod(environment.GUEST_PROMOTION_PERIOD);
 	const costEvidenceId = normalizedNonEmptyString(environment.GUEST_COST_EVIDENCE_ID);
 	const hardBudgetMicros = positiveBigInt(environment.GUEST_HARD_BUDGET_MICROS);
 	const configuredRiskBudgetMicros = getGuestRiskBudgetMicros(environment);
@@ -267,8 +259,6 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 } | null {
 	const abuseEvidenceTtlDays = positiveInteger(environment.GUEST_ABUSE_EVIDENCE_TTL_DAYS);
 	const configured = {
-		maximumAcceptedTrialsPerSessionPerDay: 1,
-		maximumAcceptedTrialsPerDevicePerDay: 1,
 		maximumGlobalRequestsPerMinute: positiveInteger(environment.GUEST_GLOBAL_MAX_PER_MINUTE),
 		maximumGlobalRequestsPerHour: positiveInteger(environment.GUEST_GLOBAL_MAX_PER_HOUR),
 		maximumOutstandingBootstraps: positiveInteger(environment.GUEST_BOOTSTRAP_MAX_OUTSTANDING),
@@ -279,8 +269,6 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 	const completeLimits = configured as Record<keyof typeof configured, number>;
 	if (
 		abuseEvidenceTtlDays !== 30 ||
-		completeLimits.maximumAcceptedTrialsPerSessionPerDay > 2 ||
-		completeLimits.maximumAcceptedTrialsPerDevicePerDay > 2 ||
 		completeLimits.maximumGlobalRequestsPerMinute > 3 ||
 		completeLimits.maximumGlobalRequestsPerHour > 30 ||
 		completeLimits.maximumOutstandingBootstraps > 25
@@ -293,8 +281,7 @@ function readProductionGuestEnvelope(environment: Record<string, unknown>): {
 			...completeLimits,
 			// Production has no guest identity total unless an administrator sets one.
 			maximumTemporaryPrincipals: null,
-			maximumRequestsPerMinute: completeLimits.maximumGlobalRequestsPerMinute,
-		} as GuestAdmissionLimits,
+		},
 	};
 }
 
@@ -351,7 +338,7 @@ function isLoopbackHost(hostname: string): boolean {
 	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
-function normalizedPromotionPeriod(value: unknown): string | null {
+export function guestPromotionPeriod(value: unknown): string | null {
 	const candidate = normalizedNonEmptyString(value);
 	return candidate && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(candidate) ? candidate : null;
 }

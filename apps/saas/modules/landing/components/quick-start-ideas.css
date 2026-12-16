@@ -1,14 +1,29 @@
+.home-features {
+	--feature-bg: #241f2f;
+	--feature-text: #faf8ff;
+	--feature-muted: #cbc4d6;
+	--feature-accent: #d6c6ff;
+	--feature-radius: clamp(18px, 2.2cqi, 26px);
+	--feature-title: clamp(34px, 5.2cqi, 62px);
+	--feature-body: clamp(15px, 1.45cqi, 17px);
+	--feature-swatches: clamp(236px, 28cqi, 324px);
+	--feature-gap: clamp(10px, 1.25cqi, 16px);
+	--feature-thumb: clamp(48px, 5.6cqi, 66px);
+	--feature-edge: inset 0 0 0 1px #e5d8ff20;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: clamp(18px, 2.3vw, 30px);
+	padding-block: clamp(12px, 2.5vw, 36px) 2rem;
+	color: var(--feature-text);
+}
 .quick-start {
-	--idea-accent: #c9b7ff;
 	container: ideas / inline-size;
-	padding-block: clamp(1.75rem, 3vw, 2.75rem) 3.5rem;
 	scroll-margin-top: 5rem;
-	color: #f6f2fb;
 }
 .quick-start-heading {
-	margin-block: clamp(1.7rem, 3.3cqw, 2.5rem) 1rem;
-	font-size: clamp(1.25rem, 2.15cqw, 1.65rem);
-	font-weight: 650;
+	margin-block: clamp(1.875rem, 3.8cqw, 3rem) 1.2rem;
+	font-size: clamp(1.25rem, 2.25cqw, 1.75rem);
+	font-weight: 600;
 	line-height: 1.2;
 	letter-spacing: -0.042em;
 }
@@ -33,7 +48,7 @@
 	min-width: 0;
 }
 .quick-start-card:focus-visible {
-	outline: 2px solid var(--idea-accent);
+	outline: 2px solid var(--feature-accent);
 	outline-offset: 5px;
 }
 .quick-start-art {
@@ -41,7 +56,7 @@
 	aspect-ratio: 1.88;
 	min-height: 88px;
 	width: 100%;
-	border-radius: 0.75rem;
+	border-radius: 0.9rem;
 	overflow: hidden;
 	background: #30273d;
 }
@@ -51,42 +66,15 @@
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
-	object-position: center 38%;
+	object-position: center;
 	transition: transform 350ms;
 }
-/* Two details from one portrait file keep the face and car visible in a wide tile. */
-.quick-start-art--gta-6-wallpaper > img {
-	object-position: center 50%;
-	translate: -16% 0;
-}
-.quick-start-art--gta-6-wallpaper span {
-	position: absolute;
-	inset: 0;
-	clip-path: polygon(57% 0, 100% 0, 100% 100%, 44% 100%);
-	background: #ffd89d;
-}
-.quick-start-art--gta-6-wallpaper span img {
-	object-position: center 84%;
-	width: 128% !important;
-	max-width: none;
-	translate: -22% 0;
-	clip-path: polygon(67.5% 0, 100% 0, 100% 100%, 57.4% 100%);
-}
-.quick-start-art--gta-6-wallpaper:hover span img {
-	transform: none;
-}
-.quick-start-art--christmas img {
-	object-position: center 54%;
-}
-.quick-start-comparison img {
-	object-position: center;
-}
-.quick-start-comparison picture + picture img {
-	clip-path: inset(0 55% 0 0);
+.quick-start-comparison img + img {
+	clip-path: inset(0 0 0 var(--showcase-position, 50%));
 }
 .quick-start-comparison span {
 	position: absolute;
-	inset: 0 auto 0 45%;
+	inset: 0 auto 0 var(--showcase-position, 50%);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -113,13 +101,20 @@
 .quick-start-copy h3 {
 	overflow-wrap: anywhere;
 	hyphens: auto;
+	text-wrap: balance;
 }
 .quick-start-copy svg {
 	flex: none;
-	color: #b9aecb;
+	color: var(--feature-muted);
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-	.quick-start-card:hover img {
+	.quick-start-comparison {
+		transition: --showcase-position 560ms ease;
+	}
+	.quick-start-card:is(:hover, :focus-visible) .quick-start-comparison {
+		--showcase-position: 83%;
+	}
+	.quick-start-card:hover .quick-start-art:not(.quick-start-comparison) img {
 		transform: scale(1.035);
 	}
 }

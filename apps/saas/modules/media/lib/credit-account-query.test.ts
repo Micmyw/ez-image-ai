@@ -23,7 +23,14 @@ function account(spendableCredits: string): CreditAccount {
 		reservedCredits: "0",
 		creditDebt: "0",
 		version: 1,
-		activeJobs: 0,
+		imagePass: {
+			available: 0,
+			reserved: 0,
+			consumed: 0,
+			revoked: 0,
+			availableSkuKeys: [],
+			subscriptionFreeSkuKeys: [],
+		},
 		maximumInputBytes: 1_000_000,
 	};
 }

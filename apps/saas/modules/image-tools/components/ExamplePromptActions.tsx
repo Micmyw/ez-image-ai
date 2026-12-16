@@ -11,6 +11,7 @@ import { ArrowUpRightIcon, CheckIcon, CopyIcon, TextIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import type { LandingPromptSelectedDetail } from "../../landing/lib/prompt-selection";
+import { usePromptEditorReady } from "../../landing/lib/use-landing-prompt-selection";
 import {
 	applyInspirationPrompt,
 	InspirationPrompt,
@@ -38,6 +39,7 @@ export function ExamplePromptActions({
 	prompt,
 	selection,
 }: ExamplePromptActionsProps) {
+	const editorReady = usePromptEditorReady();
 	const [open, setOpen] = useState(false);
 	const [applying, setApplying] = useState(false);
 	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -126,6 +128,7 @@ export function ExamplePromptActions({
 						<button
 							type="button"
 							className="example-prompt-use"
+							disabled={!editorReady}
 							onClick={() => {
 								pendingUse.current = true;
 								setApplying(true);

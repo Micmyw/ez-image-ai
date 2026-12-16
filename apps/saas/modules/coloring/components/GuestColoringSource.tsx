@@ -9,15 +9,7 @@ import { useEffect, useState } from "react";
 import { LandingGenerator } from "../../landing/components/LandingGenerator";
 import { readColoringSourceImage } from "../lib/source-image";
 
-export function GuestColoringSource({
-	assetId,
-	jobId,
-	registered,
-}: {
-	assetId: string;
-	jobId: string;
-	registered: boolean;
-}) {
+export function GuestColoringSource({ assetId, jobId }: { assetId: string; jobId: string }) {
 	const t = useTranslations("coloring.handoff");
 	const [source, setSource] = useState<{ file: File; url: string } | null>(null);
 	const [failed, setFailed] = useState(false);
@@ -34,15 +26,10 @@ export function GuestColoringSource({
 		async function load() {
 			if (!assetId || !jobId || assetId.length > 256 || jobId.length > 256)
 				throw new Error("COLORING_SOURCE_UNAVAILABLE");
-			const access = registered
-				? await orpcClient.media.getAssetAccessUrl(
-						{ assetId, disposition: "inline" },
-						{ signal: controller.signal },
-					)
-				: await orpcClient.media.getGuestAssetAccessUrl(
-						{ assetId, jobId, disposition: "inline" },
-						{ signal: controller.signal },
-					);
+			const access = await orpcClient.media.getGuestAssetAccessUrl(
+				{ assetId, jobId, disposition: "inline" },
+				{ signal: controller.signal },
+			);
 			controller.signal.throwIfAborted();
 			const file = await readColoringSourceImage(access.url, { signal: controller.signal });
 			if (!active) return;
@@ -60,7 +47,7 @@ export function GuestColoringSource({
 			controller.abort();
 			if (preview) URL.revokeObjectURL(preview);
 		};
-	}, [assetId, jobId, registered, retry, uploadOwn]);
+	}, [assetId, jobId, retry, uploadOwn]);
 
 	if (uploadOwn) return <LandingGenerator requireReference />;
 	if (failed)

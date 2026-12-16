@@ -18,8 +18,9 @@ export {
 	type ActiveOrganizationIdentifier,
 } from "./query-cache";
 
-export const useOrganizationListQuery = () => {
+export const useOrganizationListQuery = (enabled = true) => {
 	return useQuery({
+		enabled,
 		queryKey: organizationListQueryKey,
 		queryFn: async () => {
 			const { data, error } = await authClient.organization.list();

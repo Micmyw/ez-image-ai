@@ -30,7 +30,7 @@ test("anonymous GPT Image 2 1K lifetime trial is private, accessible, responsive
 	await assertGuestAccessibility(page);
 	await assertGuestOriginality(page);
 
-	const promptInput = page.getByLabel(/edit instruction|image prompt/i);
+	const promptInput = page.getByRole("textbox", { name: /edit instruction|image prompt/i });
 	await expect(promptInput).toHaveValue(prompt);
 	await expect(promptInput).toBeDisabled();
 
@@ -42,7 +42,6 @@ test("anonymous GPT Image 2 1K lifetime trial is private, accessible, responsive
 	expect(submissions[1]?.idempotencyKey).toBe(submissions[0]?.idempotencyKey);
 	expect(submissions[1]).toMatchObject({
 		prompt,
-		claimDraft: expect.any(Object),
 		sourceAssetId: submissions[0]?.sourceAssetId,
 		productKey: "image-gpt-image-2",
 		skuKey: "gpt-image-2-1k",
@@ -129,7 +128,7 @@ async function enterGuestWorkspace(page: Page, prompt: string, clientIp: string)
 		{ name: "consent_version", value: "2", url: saasUrl },
 	]);
 	await page.goto("/?mode=image");
-	await page.getByLabel(/image prompt|edit instruction/i).fill(prompt);
+	await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
 	const chooserPromise = page.waitForEvent("filechooser");
 	await page
 		.locator('[data-test="landing-generator"]')
@@ -153,7 +152,7 @@ async function enterGuestWorkspace(page: Page, prompt: string, clientIp: string)
 		productKey: string;
 		skuKey: string;
 	}> = [];
-	const submitUrl = new URL("/draft/continue/rpc/media/submitGuestGeneration", saasUrl).href;
+	const submitUrl = new URL("/api/rpc/media/submitGuestGeneration", saasUrl).href;
 	await page.route(submitUrl, async (route) => {
 		submissions.push(route.request().postDataJSON().json);
 		if (submissions.length === 1) return route.abort("failed");
@@ -201,7 +200,7 @@ async function assertFourHundredPercentReflow(page: Page): Promise<void> {
 		expect(geometry.viewport, "400% CSS viewport").toBe(320);
 		expect(geometry.pageWidth, "400% page overflow").toBeLessThanOrEqual(geometry.viewport + 1);
 		for (const target of [
-			page.getByLabel(/edit instruction|image prompt/i),
+			page.getByRole("textbox", { name: /edit instruction|image prompt/i }),
 			page.getByRole("button", { name: /more image models/i }),
 			page.getByRole("button", { name: /start my image edit/i }),
 			page.locator("#guest-result-region"),
@@ -222,7 +221,7 @@ async function assertFourHundredPercentReflow(page: Page): Promise<void> {
 
 async function assertGuestAccessibility(page: Page): Promise<void> {
 	await page.setViewportSize({ width: 390, height: 844 });
-	await expect(page.getByLabel(/edit instruction|image prompt/i)).toBeVisible();
+	await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toBeVisible();
 	await expect(page.locator("#guest-status-region")).toHaveAttribute("aria-live", "polite");
 	const primary = page.getByRole("button", { name: /start my image edit/i });
 	const primaryBox = await primary.boundingBox();
@@ -247,7 +246,9 @@ async function assertGuestAccessibility(page: Page): Promise<void> {
 	const selectedStandard = page.locator('[data-test="guest-product-selection"]');
 	await expect(selectedStandard).toHaveAttribute("aria-current", "true");
 	await expect(selectedStandard.locator("svg")).toBeVisible();
-	await expect(page.getByLabel(/edit instruction|image prompt/i)).toBeDisabled();
+	await expect(
+		page.getByRole("textbox", { name: /edit instruction|image prompt/i }),
+	).toBeDisabled();
 	await expect(page.getByRole("combobox", { name: "Free trial model" })).toBeDisabled();
 	await page.getByRole("button", { name: /more image models/i }).focus();
 	await page.keyboard.press("Tab");

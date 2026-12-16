@@ -2,7 +2,7 @@
 export async function forwardToWebsite(
 	request: Request,
 	canonicalOrigin: string,
-	fetchWebsite: (request: Request) => Promise<Response>,
+	fetchWebsite: (request: Request, url: URL) => Promise<Response>,
 	paymentWebhookOrigin?: string,
 ): Promise<Response> {
 	try {
@@ -42,10 +42,9 @@ export async function forwardToWebsite(
 		headers.set("x-forwarded-proto", canonical.protocol.slice(0, -1));
 		const clientIp = request.headers.get("cf-connecting-ip");
 		if (clientIp) headers.set("x-forwarded-for", clientIp);
-		const forwarded = alternateWebhook
-			? new Request(new URL("/api/webhooks/payments", canonical), request)
-			: request;
-		return await fetchWebsite(new Request(forwarded, { headers }));
+		const url = alternateWebhook ? new URL("/api/webhooks/payments", canonical) : incoming;
+		const forwarded = alternateWebhook ? new Request(url, request) : request;
+		return await fetchWebsite(new Request(forwarded, { headers }), url);
 	} catch {
 		return new Response("Service unavailable", {
 			status: 503,

@@ -26,7 +26,7 @@ export const listAssets = protectedProcedure
 				mimeType: asset.mimeType,
 				byteSize: jsonBigInt(asset.byteSize),
 				createdAt: asset.createdAt.toISOString(),
-				sourceJobId: asset.jobBindings[0]?.jobId ?? null,
+				sourceJobId: asset.sourceJobId,
 			})),
 			nextCursor: page.hasMore && last ? encodeCursor(last) : null,
 		};

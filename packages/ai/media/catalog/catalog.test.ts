@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	getCatalogEntry,
+	getExecutableCatalogEntry,
 	getPublicProductCatalog,
 	isCatalogInputSupported,
 	quoteCatalogInput,
@@ -10,12 +11,38 @@ import {
 import {
 	configuredRouteGraphOptionsFromEnvironment,
 	configuredProviderKeysFromEnvironment,
-	enabledProviderKeysFromEnvironment,
 	locallyExecutableProviderKeysFromEnvironment,
 	recoveryProviderKeysFromEnvironment,
 } from "./routing";
 
 describe("media product catalog", () => {
+	it("reuses only static routes and always applies the current switches", () => {
+		const key = "image-gpt-image-2-6-sunburst";
+		const providers = new Set<"kie" | "openrouter">(["kie"]);
+		const disabled = new Set<string>();
+		const options = { enabledProviders: providers, disabledProductKeys: disabled };
+		const original = getExecutableCatalogEntry(key, options);
+		expect(original?.imageSpecMatrix?.cells).toHaveLength(3);
+		expect(Object.isFrozen(original!.routes)).toBe(true);
+		expect(Object.isFrozen(original!.imageSpecMatrix!.cells[0]!.routes[0])).toBe(true);
+		expect(getExecutableCatalogEntry(key, { enabledProviders: new Set(["kie"]) })).toBe(original);
+		disabled.add(key);
+		expect(getExecutableCatalogEntry(key, options)).toBeUndefined();
+		disabled.clear();
+		expect(
+			getExecutableCatalogEntry(key, { ...options, generationEnabled: false }),
+		).toBeUndefined();
+		providers.clear();
+		providers.add("openrouter");
+		expect(getExecutableCatalogEntry(key, options)).toBeUndefined();
+		expect(
+			getExecutableCatalogEntry("image-fast", { ...options, openRouterImageRoutesCertified: true }),
+		).toBeDefined();
+		expect(getExecutableCatalogEntry("image-fast", options)).toBeUndefined();
+		providers.add("kie");
+		expect(getExecutableCatalogEntry(key, options)).toBe(original);
+		expect(getExecutableCatalogEntry("__proto__" as typeof key, options)).toBeUndefined();
+	});
 	it("quotes both image modes with the required model-owned SKU", () => {
 		for (const [productKey, skuKey, aspectRatio, credits] of [
 			["image-nano-banana-2-lite", "nano-banana-2-lite-1k", "auto", 5],
@@ -412,7 +439,7 @@ describe("media product catalog", () => {
 
 	it("uses the legacy single-provider selector only when the shared list is absent", () => {
 		expect(
-			enabledProviderKeysFromEnvironment({
+			configuredProviderKeysFromEnvironment({
 				MEDIA_PROVIDER_ADAPTER: "fal",
 				REPLICATE_API_TOKEN: "unrelated-secret",
 				FAL_API_KEY: "fal-worker-secret",
@@ -427,7 +454,7 @@ describe("media product catalog", () => {
 			FAL_API_KEY: "fal-worker-secret",
 		};
 
-		expect(enabledProviderKeysFromEnvironment(environment)).toEqual(new Set(["fal"]));
+		expect(configuredProviderKeysFromEnvironment(environment)).toEqual(new Set(["fal"]));
 		expect(recoveryProviderKeysFromEnvironment(environment)).toEqual(new Set(["replicate", "fal"]));
 	});
 });

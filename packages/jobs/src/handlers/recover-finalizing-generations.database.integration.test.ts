@@ -1,13 +1,17 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { createRouteGraphSnapshot } from "@repo/ai";
+import { readDueVerificationAssets, readScheduledWork, type ScheduledWork } from "@repo/database";
+import { createSnapshotReader } from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
+import {
+	FINALIZATION_RECOVERY_EXHAUSTED_CODE,
+	FINALIZATION_RECOVERY_MAX_ATTEMPTS,
+} from "@repo/database/media-finalization-recovery";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../tests/load/video-verification-target";
 import {
 	FINALIZATION_RECOVERY_EXHAUSTED_ACTION,
-	FINALIZATION_RECOVERY_EXHAUSTED_CODE,
-	FINALIZATION_RECOVERY_MAX_ATTEMPTS,
 	createDatabaseFinalizingGenerationRecoveryStore,
 } from "./finalization-recovery-store";
 import { recoverFinalizingGenerations } from "./recover-finalizing-generations";
@@ -17,6 +21,12 @@ const NOW = new Date("2026-08-24T08:00:00.000Z");
 const STALE_BEFORE = new Date("2026-08-24T07:55:00.000Z");
 const TEST_PREFIX = `finalization-recovery-${crypto.randomUUID()}`;
 
+const guestTick = {
+	now: new Date("2026-12-01T00:10:00Z"),
+	guestEnvironmentEnabled: true,
+	guestPromotionPeriod: "probe",
+	guestRiskBudgetMicros: 100n,
+};
 let client: PrismaClient;
 
 describe("database finalizing-generation recovery", () => {
@@ -50,6 +60,461 @@ describe("database finalizing-generation recovery", () => {
 			}),
 		]);
 		await client.$disconnect();
+	});
+
+	it("matches the normal driver on an isolated scheduled read", async ({ onTestFinished }) => {
+		const reader = createSnapshotReader(TEST_DATABASE_URL!);
+		onTestFinished(() => reader.$disconnect());
+		const policy = {
+			provider: "seeapi",
+			rule: "rule",
+			version: "version",
+			autoDelete: false,
+			fiveMinute: guestTick,
+			uploadsAt: new Date(),
+		};
+		const expected = await readScheduledWork(client, policy);
+		await expect(readScheduledWork(reader, policy)).resolves.toEqual(expected);
+	});
+
+	it("only omits guest maintenance after a clean expiry and safety snapshot", async () => {
+		await client.$transaction(
+			async (tx) => {
+				for (const table of [
+					"guest_media_trial",
+					"guest_link_intent",
+					"guest_session_bootstrap",
+					"guest_abuse_bucket",
+					"guest_risk_budget_bucket",
+					"guest_result_access_grant",
+					"session",
+					"user",
+					"media_asset",
+					"generation_job",
+					"generation_attempt",
+					"generation_job_asset",
+					"runtime_config_override",
+					"outbox_event",
+				] as const)
+					await tx.$executeRawUnsafe(
+						`CREATE TEMP TABLE "${table}" ON COMMIT DROP AS SELECT * FROM public."${table}" WITH NO DATA`,
+					);
+				const due = async (
+					expected: boolean,
+					options: {
+						budget?: bigint | null;
+						autoDelete?: boolean;
+						enabled?: boolean;
+						tick?: boolean;
+					} = {},
+				) => {
+					const { budget = 100n, autoDelete = false, enabled = true, tick = true } = options;
+					const { guest } = await readScheduledWork(tx, {
+						provider: "seeapi",
+						rule: "rule",
+						version: "version",
+						autoDelete,
+						uploadsAt: null,
+						fiveMinute: tick
+							? { ...guestTick, guestRiskBudgetMicros: budget, guestEnvironmentEnabled: enabled }
+							: null,
+					});
+					expect(guest).toBe(expected);
+				};
+				const { now } = guestTick;
+				await due(false);
+				for (const table of [
+					"guest_abuse_bucket",
+					"guest_risk_budget_bucket",
+					"guest_result_access_grant",
+				] as const) {
+					await tx.$executeRawUnsafe(`INSERT INTO pg_temp.${table} ("expiresAt") VALUES ($1)`, now);
+					await due(true, { enabled: false });
+					await due(false, { tick: false });
+					await tx.$executeRawUnsafe(`DELETE FROM pg_temp.${table}`);
+				}
+				await tx.$executeRaw`INSERT INTO pg_temp.guest_session_bootstrap ("expiresAt","principalLeaseExpiresAt") VALUES (${now},${now}::timestamp+interval '1 second')`;
+				await due(false);
+				await tx.$executeRaw`UPDATE pg_temp.guest_session_bootstrap SET "principalLeaseExpiresAt"=${now}`;
+				await due(true);
+				await tx.$executeRaw`DELETE FROM pg_temp.guest_session_bootstrap`;
+				await tx.$executeRaw`INSERT INTO pg_temp."user" (id,"isAnonymous") VALUES ('owner',true)`;
+				await tx.$executeRaw`INSERT INTO pg_temp."session" ("userId","expiresAt") VALUES ('owner',${now}::timestamp+interval '1 second')`;
+				await tx.$executeRaw`INSERT INTO pg_temp.guest_link_intent ("anonymousOwnerId","expiresAt") VALUES ('owner',${now})`;
+				await due(false);
+				await tx.$executeRaw`UPDATE pg_temp."user" SET "isAnonymous"=false`;
+				await due(true);
+				await tx.$executeRaw`UPDATE pg_temp."user" SET "isAnonymous"=true`;
+				await tx.$executeRaw`DELETE FROM pg_temp."session"`;
+				await due(true);
+				await tx.$executeRaw`DELETE FROM pg_temp.guest_link_intent`;
+				await tx.$executeRaw`INSERT INTO pg_temp."session" ("userId","expiresAt") VALUES ('owner',${now})`;
+				await due(true);
+				await tx.$executeRaw`DELETE FROM pg_temp."session"`;
+				await tx.$executeRaw`INSERT INTO pg_temp.media_asset(id,"retentionClass","deleteAfter","mimeType","verificationEngine",status)
+				VALUES ('asset','GUEST_TRIAL',${now},'image/jpeg','legacy','READY')`;
+				await due(false);
+				await due(true, { autoDelete: true });
+				await tx.$executeRaw`INSERT INTO pg_temp.guest_media_trial (id,"ownerId","sourceAssetId","currentJobId","promotionPeriod","riskState","frozenQuotedRiskMicros","expiresAt")
+				VALUES ('trial','owner','asset','job','probe','HELD',89,${now})`;
+				await due(false); // The paused asset still protects its expired owner.
+				await tx.$executeRaw`UPDATE pg_temp.guest_media_trial SET "abuseEvidenceExpiresAt"=${now}`;
+				await due(true);
+				await tx.$executeRaw`UPDATE pg_temp.guest_media_trial SET "abuseEvidenceDeletedAt"=${now}`;
+				await tx.$executeRaw`INSERT INTO pg_temp.generation_job (id,"executionEngine","guestTrialId","serviceClass",status)
+				VALUES ('job','legacy','trial','GUEST_SLOW','DISPATCH_QUEUED')`;
+				await due(true);
+				await tx.$executeRaw`INSERT INTO pg_temp.generation_attempt ("jobId","providerCostMicros") VALUES ('job',89)`;
+				await due(false);
+				await tx.$executeRaw`INSERT INTO pg_temp.runtime_config_override ("configKey",active,version,value) VALUES
+				('media.guestGeneration.enabled',true,1,'true')`;
+				await due(false);
+				await due(true, { budget: 0n });
+				// One micro below the limit must not round up through JSON's Number type.
+				const largeBudget = 100_000_000_000_000_000n;
+				await tx.$executeRaw`UPDATE pg_temp.guest_media_trial SET "frozenQuotedRiskMicros"=89999999999999999`;
+				await due(false, { budget: largeBudget });
+				await tx.$executeRaw`UPDATE pg_temp.guest_media_trial SET "frozenQuotedRiskMicros"=90000000000000000`;
+				await due(true, { budget: largeBudget });
+				await tx.$executeRaw`UPDATE pg_temp.guest_media_trial SET "frozenQuotedRiskMicros"=90,"riskState"='COMMITTED'`;
+				await due(true);
+				await due(false, { enabled: false });
+				await due(false, { budget: null });
+				await tx.$executeRaw`UPDATE pg_temp.generation_attempt SET "providerCostMicros"=91`;
+				await due(true, { budget: null });
+				await tx.$executeRaw`UPDATE pg_temp.generation_attempt SET "providerCostMicros"=90`;
+				await tx.$executeRaw`UPDATE pg_temp.generation_job SET "failureCode"='GUEST_WATERMARK_FAILED'`;
+				await due(true, { budget: null });
+				await tx.$executeRaw`UPDATE pg_temp.runtime_config_override SET value='false'`;
+				await due(false);
+				await tx.$executeRaw`UPDATE pg_temp.media_asset SET status='DELETED',"deletedAt"=${now}`;
+				await due(true);
+				// Every unfinished cleanup, including a dead letter, keeps the owner.
+				await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("aggregateId","eventType") VALUES ('asset','MEDIA_OBJECT_DELETE')`;
+				const statuses = await tx.$queryRaw<
+					Array<{ status: string }>
+				>`SELECT unnest(enum_range(NULL::"OutboxEventStatus"))::text AS status`;
+				for (const { status } of statuses) {
+					await tx.$executeRaw`UPDATE pg_temp.outbox_event SET status=${status}::"OutboxEventStatus"`;
+					await due(status === "PROCESSED");
+				}
+				await tx.$executeRaw`UPDATE pg_temp.outbox_event SET status='PROCESSED'`;
+				await tx.$executeRaw`INSERT INTO pg_temp.media_asset (id,status) VALUES ('output','READY')`;
+				await tx.$executeRaw`INSERT INTO pg_temp.generation_job_asset ("jobId","assetId") VALUES ('job','output')`;
+				await due(false);
+				await tx.$executeRaw`UPDATE pg_temp.media_asset SET status='DELETED',"deletedAt"=${now} WHERE id='output'`;
+				await due(true);
+				await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "aggregateId"='output',status='DEAD_LETTER'`;
+				await due(false);
+			},
+			{ timeout: 20_000 },
+		);
+	});
+
+	it("skips only proven empty maintenance scopes, including non-Outbox recovery", async () => {
+		await client.$transaction(async (tx) => {
+			for (const table of [
+				"generation_job",
+				"generation_attempt",
+				"credit_reservation",
+				"image_pass_reservation",
+				"payment_event",
+				"media_asset",
+				"media_output_origin",
+				"media_workflow_phase_owner",
+				"outbox_event",
+				"generation_draft",
+				"media_upload_session",
+				"growth_event",
+				"traffic_aggregate",
+				"rate_limit_bucket",
+				"guest_media_trial",
+				"guest_link_intent",
+				"guest_session_bootstrap",
+				"guest_abuse_bucket",
+				"guest_risk_budget_bucket",
+				"guest_result_access_grant",
+				"session",
+				"user",
+				"generation_job_asset",
+				"runtime_config_override",
+			] as const)
+				await tx.$executeRawUnsafe(
+					`CREATE TEMP TABLE "${table}" ON COMMIT DROP AS SELECT * FROM public."${table}" WITH NO DATA`,
+				);
+			const expectWork = async (
+				expected: Partial<ScheduledWork> = {},
+				{ autoDelete = false, reconcile = false, uploadsAt = null as Date | null } = {},
+			) => {
+				const work = await readScheduledWork(tx, {
+					provider: "seeapi",
+					rule: "rule",
+					version: "version",
+					autoDelete,
+					fiveMinute: reconcile ? guestTick : null,
+					uploadsAt,
+				});
+				expect(work).toEqual({
+					copies: false,
+					outbox: false,
+					finalization: false,
+					verification: false,
+					payments: false,
+					reconcile: false,
+					guest: false,
+					uploads: false,
+					cleanup: false,
+					...expected,
+				});
+			};
+			const quarter = { uploadsAt: new Date("2026-12-01T00:15:00.000Z") };
+			await expectWork({}, quarter);
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_draft (status,"expiresAt") VALUES
+				('SUBMITTED',now()-interval '2 years'), ('ACTIVE',${quarter.uploadsAt}::timestamptz+interval '1 second')`;
+			await expectWork({}, quarter);
+			await tx.$executeRaw`UPDATE pg_temp.generation_draft SET "expiresAt"=${quarter.uploadsAt}`;
+			await expectWork({ uploads: true }, quarter);
+			await expectWork();
+			await tx.$executeRaw`DELETE FROM pg_temp.generation_draft`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset (id,"ownerType","verificationEngine") VALUES
+				('input','USER','legacy'), ('video','USER','video-workflow-v1'), ('org','ORGANIZATION','legacy')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_upload_session ("assetId",status,"expiresAt","finalizationLeaseExpiresAt") VALUES
+				('video','PENDING',${quarter.uploadsAt},NULL), ('org','PENDING',${quarter.uploadsAt},NULL),
+				('input','FINALIZING',${quarter.uploadsAt},${quarter.uploadsAt}::timestamptz+interval '1 second')`;
+			await expectWork({}, quarter);
+			await tx.$executeRaw`UPDATE pg_temp.media_upload_session SET "finalizationLeaseExpiresAt"=${quarter.uploadsAt}`;
+			await expectWork({ uploads: true }, quarter);
+			await tx.$executeRaw`UPDATE pg_temp.media_upload_session SET status='PENDING'`;
+			await expectWork({ uploads: true }, quarter);
+			await tx.$executeRaw`DELETE FROM pg_temp.media_upload_session`;
+			await tx.$executeRaw`DELETE FROM pg_temp.media_asset`;
+			await tx.$executeRaw`INSERT INTO pg_temp.growth_event ("createdAt") VALUES (now()-interval '91 days')`;
+			await expectWork({ uploads: true }, quarter);
+			await tx.$executeRaw`DELETE FROM pg_temp.growth_event`;
+			await tx.$executeRaw`INSERT INTO pg_temp.traffic_aggregate (hour) VALUES (now()-interval '91 days')`;
+			await expectWork({ uploads: true }, quarter);
+			await tx.$executeRaw`DELETE FROM pg_temp.traffic_aggregate`;
+			await tx.$executeRaw`INSERT INTO pg_temp.rate_limit_bucket (action,"windowEnd") VALUES
+				('other',now()-interval '2 days'),('analytics:aggregate',now()-interval '1 hour')`;
+			await expectWork({}, quarter);
+			await tx.$executeRaw`INSERT INTO pg_temp.rate_limit_bucket (action,"windowEnd") VALUES ('analytics:ingest',now()-interval '2 days')`;
+			await expectWork({ uploads: true }, quarter);
+			await expectWork({}, { reconcile: true });
+			for (const status of ["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"]) {
+				// Even an unbound attempt with a future deadline must not suppress its sweep.
+				await tx.$executeRaw`INSERT INTO pg_temp.generation_attempt ("status","nextReconcileAt") VALUES
+					(${status}::"GenerationAttemptStatus", now()+interval '15 minutes')`;
+				await expectWork();
+				await expectWork({ reconcile: true }, { reconcile: true });
+				await tx.$executeRaw`DELETE FROM pg_temp.generation_attempt`;
+			}
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_attempt ("status") VALUES ('SUCCEEDED')`;
+			await expectWork({}, { reconcile: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","aggregateType","status","availableAt","lastError")
+				VALUES ('MEDIA_OBJECT_DELETE','MEDIA_ASSET','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
+			await expectWork();
+			await expectWork({ cleanup: true }, { autoDelete: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "lastError"=NULL`;
+			await expectWork({ cleanup: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","status","leasedUntil","availableAt")
+				VALUES ('GENERATION_DISPATCH','LEASED',now()+interval '1 hour',now())`;
+			await expectWork({ cleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "leasedUntil"=now()-interval '1 minute'`;
+			await expectWork({ outbox: true, cleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "status"='PROCESSED'`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.media_output_origin ("assetId","archiveState") VALUES ('asset','PENDING')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event (id,"eventType","aggregateType","aggregateId","status","availableAt","lastError","createdAt")
+				VALUES ('archive','MEDIA_OUTPUT_ARCHIVE','MEDIA_ASSET','asset','PENDING',now()+interval '1 hour','EXECUTION_IN_PROGRESS:abc',now())`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "lastError"=NULL WHERE id='archive'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET status='PROCESSED' WHERE id='archive'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "createdAt"=now()-interval '16 minutes' WHERE id='archive'`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event (id,"eventType","aggregateType","aggregateId",status,"availableAt","createdAt")
+				VALUES ('retry','MEDIA_OUTPUT_ARCHIVE','MEDIA_ASSET','asset','PENDING',now()+interval '1 hour',now()-interval '16 minutes')`;
+			await expectWork();
+			await tx.$executeRaw`DELETE FROM pg_temp.outbox_event WHERE id='retry'`;
+			await tx.$executeRaw`UPDATE pg_temp.media_output_origin SET "leaseToken"='live', "leasedUntil"=now()+interval '1 hour'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_output_origin SET "leasedUntil"=now()-interval '1 minute'`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.media_output_origin`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","status","availableAt","payload")
+				VALUES ('ACCOUNT_INPUT_COPY_INTENT','PROCESSED',now(),'{"phase":"READY","uncertainWriter":true}')`;
+			await expectWork({ copies: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "payload"='{"phase":"COPYING"}'`;
+			await expectWork({ copies: true });
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "payload"='{"phase":"READY"}'`;
+			await expectWork();
+
+			await tx.$executeRaw`INSERT INTO pg_temp.media_workflow_phase_owner ("leasedUntil") VALUES (now()-interval '2 days')`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.media_workflow_phase_owner`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset ("kind","verificationEngine","status","verificationProvider","verificationRuleVersion","verificationPolicyVersion","verificationValidUntil")
+				VALUES ('INPUT','legacy','READY','seeapi','rule','version',now()+interval '1 day')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationPolicyVersion"='historical'`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationPolicyVersion"='version',"verificationValidUntil"=now()`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationProvider"='sightengine'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationProvider"=NULL, "status"='VERIFYING'`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationLeaseToken"='lease', "verificationLeasedUntil"=now()+interval '5 minutes'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationLeasedUntil"=now()+interval '2 seconds'`;
+			await expectWork({ verification: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "status"='QUARANTINED'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationLastErrorCode"='LEGACY_EVIDENCE_UNTRUSTED'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deletedAt"=now()`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_job
+				("id","executionEngine","status","ownerId","fundingSource","creditsReserved","updatedAt","finalizationRetryCount")
+				VALUES ('job','legacy','CANCELED','owner','IMAGE_PASS',0,now()-interval '1 day',0),
+					('video','video-workflow-v1','FINALIZING','owner','CREDITS',5,now()-interval '1 day',0)`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.image_pass_reservation ("jobId","ownerId","status") VALUES ('job','other','ACTIVE')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.image_pass_reservation SET "ownerId"='owner'`;
+			await expectWork({ finalization: true });
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "nextFinalizeAt"=now()+interval '10 minutes'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "nextFinalizeAt"=now()+interval '2 seconds'`;
+			await expectWork({ finalization: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.image_pass_reservation`;
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "fundingSource"='CREDITS',"creditsReserved"=5,"nextFinalizeAt"=NULL`;
+			await tx.$executeRaw`INSERT INTO pg_temp.credit_reservation ("jobId","status") VALUES ('job','ACTIVE')`;
+			await expectWork({ finalization: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("aggregateType","aggregateId","eventType","status","availableAt")
+				VALUES ('GENERATION_JOB','job','GENERATION_SETTLE','PENDING',now()+interval '1 hour')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET status='DEAD_LETTER' WHERE "aggregateId"='job'`;
+			await expectWork({ finalization: true });
+			await tx.$executeRaw`UPDATE pg_temp.credit_reservation SET "status" = 'RELEASED'`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.payment_event ("status","processingLeasedUntil") VALUES ('PROCESSING',now()+interval '1 minute')`;
+			await expectWork({ payments: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_job ("id","executionEngine","status","nextFinalizeAt","updatedAt","finalizationRetryCount") VALUES ('new','legacy','FINALIZING',now()+interval '1 minute',now(),0)`;
+			await expectWork({ payments: true });
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "nextFinalizeAt"=NULL WHERE id='new'`;
+			await expectWork({ payments: true });
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "updatedAt"=now()-interval '6 minutes' WHERE id='new'`;
+			await tx.$executeRaw`UPDATE pg_temp.payment_event SET "processingLeasedUntil" = now()-interval '1 minute'`;
+			await expectWork({ payments: true, finalization: true });
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET "finalizationRetryCount"=8,
+				"finalizationErrorCode"='FINALIZATION_RECOVERY_EXHAUSTED' WHERE id='new'`;
+			await expectWork({ payments: true });
+		});
+	});
+
+	it("orders and limits only recoverable reviews across both policy ranges, nulls and transfer fences", async () => {
+		await client.$transaction(async (tx) => {
+			await tx.$executeRaw`CREATE TEMP TABLE media_asset ON COMMIT DROP AS
+				SELECT * FROM public.media_asset WITH NO DATA`;
+			// Exercise every prefix of the policy key, including incomplete approvals.
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				("id","kind","verificationEngine","status","verificationProvider","verificationRuleVersion",
+				 "verificationPolicyVersion","verificationValidUntil","updatedAt")
+				SELECT row_number() OVER ()::text,'INPUT','legacy','READY',p,r,v,t,now()
+				FROM unnest(ARRAY[NULL,'a','seeapi','z','sightengine-v1']) p
+				CROSS JOIN unnest(ARRAY[NULL,'a','rule','z']) r
+				CROSS JOIN unnest(ARRAY[NULL,'a','version','z']) v
+				CROSS JOIN unnest(ARRAY[NULL,'2020-01-01','2040-01-01']::timestamptz[]) t`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				("id","kind","verificationEngine","status","verificationLastErrorCode","outputTransferToken",
+				"finalizedAt","checksum","byteSize","updatedAt")
+				VALUES
+				('retired','INPUT','legacy','VERIFYING',NULL,NULL,NULL,NULL,1,now()-interval '2 days'),
+				('transferring','OUTPUT','legacy','VERIFYING',NULL,'token',now(),'abc',1,now()-interval '2 days'),
+				('unfinished','OUTPUT','legacy','VERIFYING',NULL,NULL,NULL,'abc',1,now()-interval '2 days'),
+				('empty','OUTPUT','legacy','VERIFYING',NULL,NULL,now(),'abc',0,now()-interval '2 days'),
+				('checksum','OUTPUT','legacy','VERIFYING',NULL,NULL,now(),NULL,1,now()-interval '2 days'),
+				('video','INPUT','video-workflow-v1','VERIFYING',NULL,NULL,NULL,NULL,1,now()-interval '2 days'),
+				('retry','INPUT','legacy','VERIFYING',NULL,NULL,NULL,NULL,1,now()-interval '1 day'),
+				('recheck','INPUT','legacy','QUARANTINED','LEGACY_EVIDENCE_UNTRUSTED',NULL,NULL,NULL,1,now()-interval '1 day')`;
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationProvider"='sightengine-legacy' WHERE "id"='retired'`;
+			const policy = { provider: "seeapi", rule: "rule", version: "version" };
+			const read = async (limit: number) =>
+				(await readDueVerificationAssets(tx, policy, { now: NOW, limit })).map((row) => row.id);
+			const expected = await tx.$queryRaw<Array<{ id: string }>>`
+				SELECT "id" FROM pg_temp.media_asset WHERE "status"='READY'
+				AND ("verificationProvider" IS NULL OR "verificationProvider" NOT LIKE '%sightengine%')
+				AND ("verificationValidUntil" <= ${NOW} OR "verificationProvider" <> 'seeapi'
+					OR "verificationRuleVersion" <> 'rule' OR "verificationPolicyVersion" <> 'version')
+				ORDER BY "updatedAt","id"`;
+			const due = ["retry", ...expected.map((row) => row.id)];
+			expect(await read(2)).toEqual(due.slice(0, 2));
+			expect(await read(300)).toEqual(due);
+		});
+	});
+
+	it("keeps expired temporary approvals out of minute recovery unless an unsent job needs a decision", async () => {
+		await client.$transaction(async (tx) => {
+			for (const table of [
+				"media_asset",
+				"generation_job",
+				"generation_job_asset",
+				"media_workflow_phase_owner",
+				"media_output_origin",
+				"outbox_event",
+			] as const)
+				await tx.$executeRawUnsafe(
+					`CREATE TEMP TABLE "${table}" ON COMMIT DROP AS SELECT * FROM public."${table}" WITH NO DATA`,
+				);
+			const policy = { provider: "seeapi", rule: "rule", version: "version" };
+			const check = async (expected: string | undefined) => {
+				const work = await readScheduledWork(tx, {
+					...policy,
+					fiveMinute: null,
+					uploadsAt: null,
+					autoDelete: false,
+				});
+				expect(work.verification).toBe(Boolean(expected));
+				const batch = await readDueVerificationAssets(tx, policy, { now: new Date(), limit: 1 });
+				expect(batch.map((row) => row.id)).toEqual(expected ? [expected] : []);
+			};
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				(id,kind,"objectKey","verificationEngine",status,"verificationGeneration","verificationProvider",
+				 "verificationRuleVersion","verificationPolicyVersion","verificationValidUntil","deleteAfter","updatedAt")
+				VALUES ('old','INPUT','users/temporary-references/v1/a/old','legacy','READY',1,'seeapi',
+					'rule','version',now()-interval '1 hour',now()-interval '1 day',now()-interval '2 days')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_job (id,"executionEngine",status) VALUES
+				('done','legacy','SUCCEEDED'),('failed','legacy','FAILED'),('other','video-workflow-v1','RESERVED')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_job_asset ("assetId","jobId",role)
+				SELECT 'old',id,'INPUT' FROM pg_temp.generation_job`;
+			await check(undefined);
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET status='RESERVED' WHERE id='failed'`;
+			await check("old");
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET status='DISPATCH_QUEUED' WHERE id='failed'`;
+			await check("old");
+			await tx.$executeRaw`UPDATE pg_temp.generation_job SET status='FAILED' WHERE id='failed'`;
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=NULL,"verificationPolicyVersion"='stale'`;
+			await check(undefined);
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=now()+interval '1 hour'`;
+			await check("old");
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=now()-interval '1 day',status='VERIFYING'`;
+			await check("old");
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET status='READY'`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				(id,kind,"objectKey","verificationEngine",status,"verificationGeneration","updatedAt")
+				VALUES ('next','INPUT','account/file','legacy','VERIFYING',2,now())`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_workflow_phase_owner
+				("phaseKind","subjectId",generation,"leasedUntil") VALUES
+				('verification','next',1,now()+interval '1 hour'),('provider','next',2,now()+interval '1 hour')`;
+			await check("next");
+			await tx.$executeRaw`UPDATE pg_temp.media_workflow_phase_owner SET generation=2`;
+			await check(undefined);
+			await tx.$executeRaw`UPDATE pg_temp.media_workflow_phase_owner SET "leasedUntil"=now()-interval '1 second'`;
+			await check("next");
+		});
 	});
 
 	it("scans due or stale FINALIZING jobs and CANCELED jobs with active reservations", async () => {
@@ -209,6 +674,21 @@ describe("database finalizing-generation recovery", () => {
 			]);
 		},
 	);
+
+	it("excludes pending routes before the batch limit, then rechecks new arrivals under lock", async () => {
+		const store = createDatabaseFinalizingGenerationRecoveryStore(client);
+		const at = { now: NOW, staleBefore: STALE_BEFORE };
+		const held = await seedCandidate({ succeededAttempt: true, nextFinalizeAt: new Date(0) });
+		const needed = await seedCandidate({ succeededAttempt: true, nextFinalizeAt: new Date(1) });
+		await createOutbox(held.jobId, "GENERATION_FINALIZE_RETRY", "LEASED");
+		await createOutbox(needed.jobId, "GENERATION_SETTLE", "PROCESSED");
+		// Pending FINALIZE cannot suppress an already-established SETTLE checkpoint.
+		await createOutbox(needed.jobId, "GENERATION_FINALIZE", "PENDING");
+		expect(await store.listCandidates({ limit: 1, ...at })).toEqual([needed]);
+		await createOutbox(needed.jobId, "GENERATION_SETTLE", "PENDING");
+		await expect(store.recoverCandidate(needed, at)).resolves.toBe("SKIPPED");
+		expect((await recoveryState(needed.jobId)).finalizationRetryCount).toBe(0);
+	});
 
 	it("creates one outbox event and increments the retry count once under concurrent recovery", async () => {
 		const store = createDatabaseFinalizingGenerationRecoveryStore(client);

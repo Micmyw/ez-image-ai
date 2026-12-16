@@ -2,7 +2,10 @@
 
 import { Dialog, DialogContent, DialogTitle } from "@repo/ui/components/dialog";
 import { ChevronsLeftRightIcon, ZoomInIcon } from "lucide-react";
-import { useState, type ReactEventHandler } from "react";
+import { useState, type ReactEventHandler, type Ref } from "react";
+
+const comparisonImage =
+	"px-2 pb-2 pt-10 sm:size-full sm:max-h-none h-auto max-h-[min(70svh,32rem,var(--result-height))] w-full object-contain";
 
 export function BeforeAfterSlider({
 	beforeUrl,
@@ -21,6 +24,7 @@ export function BeforeAfterSlider({
 	beforeLabel,
 	afterLabel,
 	onCompared,
+	outputRef,
 	onOutputLoad,
 	onOutputError,
 }: {
@@ -40,6 +44,7 @@ export function BeforeAfterSlider({
 	beforeLabel: string;
 	afterLabel: string;
 	onCompared?: () => void;
+	outputRef?: Ref<HTMLImageElement>;
 	onOutputLoad?: ReactEventHandler<HTMLImageElement>;
 	onOutputError?: ReactEventHandler<HTMLImageElement>;
 }) {
@@ -54,7 +59,7 @@ export function BeforeAfterSlider({
 		enlarged === "before" && canCompare ? beforeUrl : enlarged === "after" ? afterUrl : undefined;
 
 	return (
-		<div className={canCompare ? "space-y-3" : undefined}>
+		<div className={canCompare ? "result-viewport space-y-3" : "result-viewport"}>
 			<div
 				data-comparison-view={canCompare ? view : undefined}
 				className={
@@ -74,24 +79,27 @@ export function BeforeAfterSlider({
 					onClick={() => setEnlarged("after")}
 					className={
 						sideBySide
-							? "min-w-0 sm:h-[min(70vh,32rem)] relative order-2 cursor-zoom-in overflow-hidden rounded-2xl border bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+							? "min-w-0 sm:h-[min(70svh,32rem,var(--result-height))] sm:order-2 relative cursor-zoom-in overflow-hidden rounded-2xl border bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 							: sliding
 								? "inset-0 absolute"
 								: "block w-full cursor-zoom-in rounded-xl focus-visible:ring-2 focus-visible:ring-ring"
 					}
 				>
 					<img
+						ref={outputRef}
 						data-clarity-mask="true"
+						data-result-preview=""
+						fetchPriority="high"
 						src={afterUrl}
 						alt={canCompare ? afterAlt : (outputOnlyAlt ?? afterAlt)}
 						onLoad={onOutputLoad}
 						onError={onOutputError}
 						className={
 							sideBySide
-								? "px-2 pb-2 pt-10 sm:size-full sm:max-h-none h-auto max-h-[32rem] w-full object-contain"
+								? comparisonImage
 								: sliding
 									? "size-full object-contain"
-									: "mx-auto max-h-[42rem] w-full rounded-xl object-contain"
+									: "mx-auto max-h-[min(75svh,42rem,var(--result-height))] w-full rounded-xl object-contain"
 						}
 					/>
 					{sideBySide && (
@@ -111,21 +119,18 @@ export function BeforeAfterSlider({
 							onClick={() => setEnlarged("before")}
 							className={
 								sideBySide
-									? "min-w-0 sm:h-[min(70vh,32rem)] relative order-1 cursor-zoom-in overflow-hidden rounded-2xl border bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+									? "min-w-0 sm:h-[min(70svh,32rem,var(--result-height))] sm:order-1 relative cursor-zoom-in overflow-hidden rounded-2xl border bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 									: "inset-0 absolute overflow-hidden bg-muted"
 							}
 							style={sliding ? { clipPath: `inset(0 ${100 - position}% 0 0)` } : undefined}
 						>
 							<img
 								data-clarity-mask="true"
+								fetchPriority="low"
 								src={beforeUrl}
 								alt={beforeAlt}
 								onError={() => setFailedBeforeUrl(beforeUrl)}
-								className={
-									sideBySide
-										? "px-2 pb-2 pt-10 sm:size-full sm:max-h-none h-auto max-h-[32rem] w-full object-contain"
-										: "size-full object-contain"
-								}
+								className={sideBySide ? comparisonImage : "size-full object-contain"}
 							/>
 							{sideBySide && (
 								<span className="top-3 left-3 px-2 py-1 text-xs gap-1 absolute inline-flex items-center rounded-full bg-background/90">

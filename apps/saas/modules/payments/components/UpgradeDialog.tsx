@@ -28,12 +28,15 @@ export function UpgradeDialog({
 	const locale = useLocale();
 	const payment = usePaymentAction();
 	const [view, setView] = useState(selection.view ?? "plans");
+	// Mount only the requested tab. After switching, retain both checkout
+	// attempts so returning to a failed payment keeps its original key.
+	const [visitedBoth, setVisitedBoth] = useState(false);
 	const session = useSessionQuery();
 	const user = session.data?.user;
 	const registered = Boolean(user && user.isAnonymous !== true);
 	const purchases = useQuery({
 		...orpc.payments.listPurchases.queryOptions({ input: {} }),
-		enabled: registered,
+		enabled: registered && view === "plans",
 	});
 	const { activePlan, activeSubscriptions, hasBlockingSubscription } = createPurchasesHelper(
 		purchases.data ?? [],
@@ -103,7 +106,10 @@ export function UpgradeDialog({
 									key={tab}
 									aria-pressed={view === tab}
 									disabled={Boolean(payment.action)}
-									onClick={() => setView(tab)}
+									onClick={() => {
+										if (tab !== view) setVisitedBoth(true);
+										setView(tab);
+									}}
 									className={`min-h-11 pb-2 text-sm font-semibold border-b-2 transition disabled:cursor-wait ${view === tab ? "border-[#b79cff] text-[#d8c9ff]" : "border-transparent text-[#a99cb5]"}`}
 								>
 									{t(tab === "plans" ? "pricing.upgrade.plans" : "pricing.creditPacks")}
@@ -119,7 +125,14 @@ export function UpgradeDialog({
 									<DailyCheckInCard key={user.id} ownerId={user.id} />
 								</div>
 							)}
-							<PublicPricingPlans locale={locale} initialView="credit-packs" hideViewToggle />
+							{(view === "credit-packs" || visitedBoth) && (
+								<PublicPricingPlans
+									locale={locale}
+									initialView="credit-packs"
+									hideViewToggle
+									active={view === "credit-packs"}
+								/>
+							)}
 						</div>
 						<div hidden={view !== "plans"} className="studio-upgrade-plans min-h-0 flex-1">
 							{(session.isError || (registered && purchases.isError)) && (
@@ -127,23 +140,27 @@ export function UpgradeDialog({
 									{t("pricing.checkoutUnavailable")}
 								</p>
 							)}
-							<PricingTable
-								compact
-								initialSelection={selection}
-								userId={registered ? user?.id : undefined}
-								activePlanId={activePlan?.id}
-								subscriptionBlocked={hasBlockingSubscription}
-								subscriptionBlockers={activeSubscriptions}
-								accountLoading={
-									session.isPending ||
-									session.isError ||
-									(registered && (purchases.isPending || purchases.isError))
-								}
-							/>
+							{(view === "plans" || visitedBoth) && (
+								<PricingTable
+									compact
+									active={view === "plans"}
+									initialSelection={selection}
+									userId={registered ? user?.id : undefined}
+									activePlanId={activePlan?.id}
+									subscriptionBlocked={hasBlockingSubscription}
+									subscriptionBlockers={activeSubscriptions}
+									accountLoading={
+										session.isPending ||
+										session.isError ||
+										(registered && (purchases.isPending || purchases.isError))
+									}
+								/>
+							)}
 							{hasBlockingSubscription && (
 								<Link
 									className="mt-5 min-h-11 px-5 text-sm font-semibold text-white inline-flex items-center rounded-xl bg-[#8065f5]"
 									href="/settings/billing?full=true"
+									prefetch={false}
 									onClick={onClose}
 								>
 									{t("studio.panels.billing")}

@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const ledger = vi.hoisted(() => ({ grant: vi.fn(), matches: vi.fn() }));
+const ledger = vi.hoisted(() => ({ grant: vi.fn() }));
 const transactions = vi.hoisted(() => {
 	const run = (client: { $transaction: (operation: unknown) => unknown }, operation: unknown) =>
 		client.$transaction(operation);
 	return { readCommitted: vi.fn(run), serializable: vi.fn(run) };
 });
-vi.mock("./credits", () => ({
+vi.mock("./credits", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./credits")>()),
 	createCreditGrant: ledger.grant,
-	hasMatchingCreditGrant: ledger.matches,
 }));
 vi.mock("./types", () => ({
 	runReadCommitted: transactions.readCommitted,
@@ -18,10 +18,43 @@ vi.mock("./types", () => ({
 import { ensureOneTimeLoginCreditGrant } from "./login-bonus";
 import type { MediaTransactionClient } from "./types";
 
+function receipt(amount: bigint, key = "login-bonus:user:owner-1:v1", credited = amount) {
+	const lotId = credited === 0n ? null : "lot-1";
+	return {
+		id: "receipt-1",
+		accountId: "account-1",
+		isAnonymous: false,
+		type: "GRANT",
+		referenceKey: key,
+		reservationId: null,
+		lotId,
+		amount: credited,
+		metadata: {
+			command: {
+				kind: "GRANT",
+				accountId: "account-1",
+				amount: amount.toString(),
+				expiresAt: null,
+				metadata: { program: "one-time-login-bonus-v1" },
+			},
+			result: { ledgerAmount: credited.toString(), lotId },
+		},
+	};
+}
+
 function fixture(isAnonymous: boolean | null = false) {
+	const read = vi.fn<() => unknown[]>(() =>
+		isAnonymous === null ? [] : [{ id: null, isAnonymous }],
+	);
+	const lock = vi.fn();
 	const tx = {
-		$queryRaw: vi.fn(async (..._args: unknown[]) => []),
-		user: { findUnique: vi.fn(async () => (isAnonymous === null ? null : { isAnonymous })) },
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...args: unknown[]) => {
+			if (sql[0]?.includes("pg_advisory_xact_lock")) {
+				lock(args[0]);
+				return [];
+			}
+			return read();
+		}),
 		creditAccount: {
 			findUnique: vi.fn<() => Promise<{ id: string } | null>>(async () => ({ id: "account-1" })),
 			findUniqueOrThrow: vi.fn(async () => ({ id: "account-1" })),
@@ -35,17 +68,16 @@ function fixture(isAnonymous: boolean | null = false) {
 		return result;
 	});
 	const client = {
-		user: tx.user,
+		$queryRaw: tx.$queryRaw,
 		$transaction: transaction,
 	} as unknown as MediaTransactionClient;
-	return { tx, client, transaction };
+	return { tx, client, transaction, read, lock };
 }
 
 describe("one-time registered-account login credit grant", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.stubEnv("MEDIA_LOGIN_BONUS_READ_COMMITTED_ENABLED", "true");
-		ledger.matches.mockResolvedValue(false);
 		ledger.grant.mockResolvedValue({ id: "grant-1" });
 	});
 	afterEach(() => vi.unstubAllEnvs());
@@ -79,7 +111,8 @@ describe("one-time registered-account login credit grant", () => {
 				},
 				tx,
 			);
-			expect(tx.$queryRaw.mock.calls[0]?.[1]).toBe(`login-bonus:user:${ownerId}:v1`);
+			expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+			expect(tx.$queryRaw.mock.calls[1]?.[1]).toBe(`login-bonus:user:${ownerId}:v1`);
 			expect(tx.creditAccount.findUnique).toHaveBeenCalledOnce();
 			expect(tx.creditAccount.createMany).not.toHaveBeenCalled();
 		},
@@ -102,13 +135,15 @@ describe("one-time registered-account login credit grant", () => {
 		"reads an immutable lifetime receipt without a transaction with flag %s",
 		async (flag) => {
 			vi.stubEnv("MEDIA_LOGIN_BONUS_READ_COMMITTED_ENABLED", flag);
-			ledger.matches.mockResolvedValue(true);
-			const { tx, client, transaction } = fixture();
+			const { tx, client, transaction, read } = fixture();
+			read.mockReturnValue([receipt(8n)]);
+
 			await expect(ensureOneTimeLoginCreditGrant({ ownerId: "owner-1" }, client)).resolves.toEqual({
 				status: "ALREADY_GRANTED",
 				referenceKey: "login-bonus:user:owner-1:v1",
 			});
 			expect(transaction).not.toHaveBeenCalled();
+			expect(tx.$queryRaw).toHaveBeenCalledOnce();
 			expect(tx.creditAccount.findUnique).not.toHaveBeenCalled();
 			expect(tx.creditAccount.createMany).not.toHaveBeenCalled();
 			expect(ledger.grant).not.toHaveBeenCalled();
@@ -116,25 +151,21 @@ describe("one-time registered-account login credit grant", () => {
 	);
 
 	it("rechecks identity after the lifetime lock instead of trusting a preflight miss", async () => {
-		const { tx, client } = fixture();
-		tx.user.findUnique.mockResolvedValueOnce({ isAnonymous: false }).mockResolvedValueOnce({
-			isAnonymous: true,
-		});
+		const { tx, client, read, lock } = fixture();
+		read
+			.mockReturnValueOnce([{ isAnonymous: false, id: null }])
+			.mockReturnValueOnce([{ isAnonymous: true, id: null }]);
 		await expect(ensureOneTimeLoginCreditGrant({ ownerId: "owner-1" }, client)).resolves.toEqual({
 			status: "ANONYMOUS_USER",
 		});
-		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		expect(lock).toHaveBeenCalledOnce();
 		expect(tx.creditAccount.findUnique).not.toHaveBeenCalled();
 		expect(ledger.grant).not.toHaveBeenCalled();
 	});
 
 	it("rechecks a concurrent winning receipt after waiting for the lifetime lock", async () => {
-		const { tx, client } = fixture();
-		ledger.matches
-			.mockResolvedValueOnce(false)
-			.mockResolvedValueOnce(false)
-			.mockResolvedValueOnce(false)
-			.mockResolvedValueOnce(true);
+		const { tx, client, read } = fixture();
+		read.mockReturnValueOnce([{ isAnonymous: false, id: null }]).mockReturnValueOnce([receipt(8n)]);
 		await expect(ensureOneTimeLoginCreditGrant({ ownerId: "owner-1" }, client)).resolves.toEqual({
 			status: "ALREADY_GRANTED",
 			referenceKey: "login-bonus:user:owner-1:v1",
@@ -145,25 +176,19 @@ describe("one-time registered-account login credit grant", () => {
 	it.each([5n, 10n])(
 		"recognizes an exact historical %s-credit lifetime receipt without replacing it",
 		async (amount) => {
-			ledger.matches.mockImplementation(async (input) => input.amount === amount);
-			const { client, transaction } = fixture();
+			const { tx, client, transaction, read } = fixture();
+			read.mockReturnValue([receipt(amount, "login-bonus:user:legacy-owner:v1", 0n)]);
 			await expect(
 				ensureOneTimeLoginCreditGrant({ ownerId: "legacy-owner" }, client),
 			).resolves.toEqual({
 				status: "ALREADY_GRANTED",
 				referenceKey: "login-bonus:user:legacy-owner:v1",
 			});
-			expect(ledger.matches).toHaveBeenCalledWith(
-				expect.objectContaining({
-					amount,
-					expiresAt: null,
-					referenceKey: "login-bonus:user:legacy-owner:v1",
-					metadata: { program: "one-time-login-bonus-v1" },
-					ownerType: "USER",
-					ownerId: "legacy-owner",
-				}),
-				client,
-			);
+			expect(tx.$queryRaw).toHaveBeenCalledOnce();
+			expect(tx.$queryRaw.mock.calls[0]?.slice(1)).toEqual([
+				"login-bonus:user:legacy-owner:v1",
+				"legacy-owner",
+			]);
 			expect(transaction).not.toHaveBeenCalled();
 			expect(ledger.grant).not.toHaveBeenCalled();
 		},
@@ -189,13 +214,11 @@ describe("one-time registered-account login credit grant", () => {
 	});
 
 	it("concurrent simulated transactions use one lifetime grant identity and one write", async () => {
-		let granted = false;
-		ledger.matches.mockImplementation(async () => granted);
+		const { client, read } = fixture();
 		ledger.grant.mockImplementation(async () => {
-			granted = true;
+			read.mockReturnValue([receipt(8n)]);
 			return { id: "grant-1" };
 		});
-		const { client } = fixture();
 		const results = await Promise.all(
 			Array.from({ length: 12 }, () =>
 				ensureOneTimeLoginCreditGrant({ ownerId: "owner-1" }, client),
@@ -207,7 +230,8 @@ describe("one-time registered-account login credit grant", () => {
 
 	it("preserves an existing ledger conflict instead of issuing another reference", async () => {
 		ledger.grant.mockRejectedValue(new Error("IDEMPOTENCY_CONFLICT"));
-		const { client } = fixture();
+		const { client, read } = fixture();
+		read.mockReturnValue([{ ...receipt(8n), lotId: "different-lot" }]);
 		await expect(ensureOneTimeLoginCreditGrant({ ownerId: "owner-1" }, client)).rejects.toThrow(
 			"IDEMPOTENCY_CONFLICT",
 		);

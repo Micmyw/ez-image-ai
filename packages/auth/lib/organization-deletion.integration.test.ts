@@ -1,35 +1,12 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@repo/database/generated-client";
-import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
+import { betterAuth } from "better-auth/minimal";
 import { organization, testUtils } from "better-auth/plugins";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { assertSafeTestDatabaseUrl } from "../test-support/database";
 import { cancelOrganizationSubscriptionsBeforeDeletion } from "./organization-deletion";
-
-const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-
-function assertSafeTestDatabaseUrl() {
-	if (!TEST_DATABASE_URL) {
-		throw new Error("TEST_DATABASE_URL is required");
-	}
-
-	const parsed = new URL(TEST_DATABASE_URL);
-	const safeDatabase =
-		parsed.pathname === "/ai_media_foundation_test" ||
-		/^\/ezpic_[a-z0-9_]+_test$/.test(parsed.pathname);
-	if (parsed.hostname !== "127.0.0.1" || parsed.port !== "55432" || !safeDatabase) {
-		throw new Error(
-			"TEST_DATABASE_URL must target 127.0.0.1:55432/ai_media_foundation_test or a dedicated ezpic_*_test database",
-		);
-	}
-
-	if (process.env.DATABASE_URL === TEST_DATABASE_URL) {
-		throw new Error("TEST_DATABASE_URL must not equal DATABASE_URL");
-	}
-
-	return TEST_DATABASE_URL;
-}
 
 describe("Better Auth organization deletion boundary", () => {
 	let client: PrismaClient;
@@ -84,7 +61,7 @@ describe("Better Auth organization deletion boundary", () => {
 				headers,
 			}),
 		).resolves.toMatchObject({ id: fixture.organization.id });
-		expect(cancelSubscription).toHaveBeenCalledWith(fixture.subscriptionId);
+		expect(cancelSubscription).toHaveBeenCalledExactlyOnceWith("stripe", fixture.subscriptionId);
 		expect(
 			await client.organization.findUnique({ where: { id: fixture.organization.id } }),
 		).toBeNull();
@@ -116,7 +93,10 @@ describe("Better Auth organization deletion boundary", () => {
 	});
 });
 
-function createTestAuth(client: PrismaClient, cancelSubscription: (id: string) => Promise<void>) {
+function createTestAuth(
+	client: PrismaClient,
+	cancelSubscription: (provider: string, id: string) => Promise<void>,
+) {
 	return betterAuth({
 		baseURL: "http://localhost:3000",
 		secret: "organization-deletion-integration-secret-at-least-32-characters",

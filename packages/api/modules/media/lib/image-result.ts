@@ -1,36 +1,62 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { MEDIA_VERIFICATION_RULE_VERSION, MEDIA_VERIFICATION_POLICY_VERSION } from "@repo/ai";
-import { isApprovedImageResult, type ImageResultReceipt } from "@repo/config/image-result";
-import { db } from "@repo/database/client";
+import {
+	MEDIA_VERIFICATION_RULE_VERSION,
+	MEDIA_VERIFICATION_POLICY_VERSION,
+} from "@repo/ai/media/moderation/types";
+import {
+	imageResultPriorReview,
+	isApprovedImageResult,
+	type ImageResultReceipt,
+} from "@repo/config/image-result";
+import { db, getSnapshotReader, type SnapshotReader } from "@repo/database/client";
 import { getImageResultAccess } from "@repo/database/media-image-result-access";
-import { readImageResult } from "@repo/jobs/realtime/image-result";
-import { importImageResult } from "@repo/jobs/realtime/import-image-result";
+import {
+	imageResultEventId,
+	isImageResultAssetId,
+	readImageResult,
+} from "@repo/jobs/realtime/image-result";
 
-export function isCurrentImageResult(
+import { currentMediaAssetVerificationBoundary } from "./asset-authorization";
+
+// The callback may beat task binding or the switch to a converted/retried review.
+// Once bound, neither the asset nor the latest evidence can name an unrelated task.
+function matchesPendingReviewTasks(
 	receipt: ImageResultReceipt,
-	input: {
-		ownerId: string;
-		status: string;
-		attemptId?: string;
-		providerTaskId?: string | null;
-		uncertainSubmission?: boolean;
-		attemptStatus?: string;
-		assetStatus?: string | null;
-		deletedAt?: Date | null;
-		deleteAfter?: Date | null;
-		verificationGeneration?: number | null;
-		promptRejected?: boolean;
-	},
-	now = Date.now(),
+	assetTaskId?: string | null,
+	evidenceTaskId?: string | null,
 ) {
+	const current = receipt.submission.moderationTaskId;
+	const prior = imageResultPriorReview(receipt)?.moderationTaskId;
 	return (
-		isApprovedImageResult(receipt, now) &&
-		receipt.submission.ruleVersion === MEDIA_VERIFICATION_RULE_VERSION &&
-		receipt.policyVersion === MEDIA_VERIFICATION_POLICY_VERSION &&
-		receipt.context.ownerId === input.ownerId &&
-		receipt.context.attemptId === input.attemptId &&
-		receipt.completion.providerTaskId === input.providerTaskId &&
+		(assetTaskId == null || assetTaskId === current || assetTaskId === prior) &&
+		(evidenceTaskId == null || evidenceTaskId === current || evidenceTaskId === prior)
+	);
+}
+
+type ResultAccess = {
+	ownerId: string;
+	status: string;
+	attemptId?: string;
+	providerTaskId?: string | null;
+	uncertainSubmission?: boolean;
+	attemptStatus?: string;
+	assetStatus?: string | null;
+	approvedTaskId?: string | null;
+	verificationProviderTaskId?: string | null;
+	latestReviewStatus?: string;
+	latestReviewTaskId?: string | null;
+	verificationValidUntil?: Date | null;
+	deletedAt?: Date | null;
+	deleteAfter?: Date | null;
+	verificationGeneration?: number | null;
+	promptRejected?: boolean;
+};
+
+function canUseImageResult(input: ResultAccess, now: number) {
+	return Boolean(
+		input.attemptId &&
+		input.providerTaskId &&
 		!input.uncertainSubmission &&
 		["PROVIDER_PENDING", "PROVIDER_RUNNING", "FINALIZING", "SUCCEEDED"].includes(input.status) &&
 		!input.promptRejected &&
@@ -39,25 +65,74 @@ export function isCurrentImageResult(
 		) &&
 		!input.deletedAt &&
 		(!input.deleteAfter || input.deleteAfter.getTime() > now) &&
-		!["DELETED", "QUARANTINED", "VERIFICATION_FAILED"].includes(input.assetStatus ?? "") &&
-		(input.verificationGeneration ?? 0) <= 1
+		(input.verificationGeneration ?? 0) <= 1,
 	);
 }
 
-export async function getAuthorizedImageResult(jobId: string, ownerId: string, assetId?: string) {
-	const receipt = await readImageResult(jobId).catch(() => null);
-	if (!receipt || (assetId && receipt.assetId !== assetId)) return null;
-	return authorizeImageResult(receipt, ownerId);
+function isCurrentImageResult(receipt: ImageResultReceipt, input: ResultAccess, now = Date.now()) {
+	return (
+		isApprovedImageResult(receipt, now) &&
+		receipt.submission.ruleVersion === MEDIA_VERIFICATION_RULE_VERSION &&
+		receipt.policyVersion === MEDIA_VERIFICATION_POLICY_VERSION &&
+		receipt.context.ownerId === input.ownerId &&
+		receipt.context.attemptId === input.attemptId &&
+		receipt.completion.providerTaskId === input.providerTaskId &&
+		canUseImageResult(input, now) &&
+		(input.assetStatus == null ||
+			(input.assetStatus === "VERIFYING" &&
+				(!input.verificationValidUntil || input.verificationValidUntil.getTime() > now) &&
+				(!input.latestReviewStatus || input.latestReviewStatus === "PENDING") &&
+				matchesPendingReviewTasks(
+					receipt,
+					input.verificationProviderTaskId,
+					input.latestReviewTaskId,
+				)) ||
+			(input.assetStatus === "READY" &&
+				(input.verificationValidUntil?.getTime() ?? 0) > now &&
+				input.approvedTaskId === receipt.submission.moderationTaskId))
+	);
 }
 
-export async function authorizeImageResult(receipt: ImageResultReceipt, ownerId: string) {
-	const access = await getImageResultAccess(receipt.context.jobId, receipt.assetId, db, ownerId);
+/** Only the temporary, attempt-bound result can exist before asset import. */
+export async function getAuthorizedImageResult(jobId: string, ownerId: string, assetId: string) {
+	if (!isImageResultAssetId(assetId)) return null;
+	const receipt = await readImageResult(jobId, "approved").catch(() => null);
+	if (!receipt || receipt.context.jobId !== jobId || receipt.assetId !== assetId) return null;
+	const access = await authorizeImageResult(receipt, ownerId);
+	return access && { receipt, visibleUntil: resultDeadline(access) };
+}
+
+export function resultDeadline(access: ResultAccess & { guestExpiresAt?: Date | null }) {
+	return Math.min(
+		access.verificationValidUntil?.getTime() ?? Infinity,
+		access.deleteAfter?.getTime() ?? Infinity,
+		access.guestExpiresAt?.getTime() ?? Infinity,
+	);
+}
+
+export async function authorizeImageResult(
+	receipt: ImageResultReceipt,
+	ownerId: string,
+	reader: SnapshotReader = getSnapshotReader(),
+	source?: "original",
+) {
+	// Pending receipts need no access query. Recheck expiry after the read below.
+	if (!isApprovedImageResult(receipt, Date.now())) return null;
+	const access = await getImageResultAccess(
+		receipt.context.jobId,
+		receipt.assetId,
+		reader,
+		ownerId,
+		currentMediaAssetVerificationBoundary(),
+		source ? receipt : undefined,
+	);
 	return access &&
 		isCurrentImageResult(receipt, access) &&
+		(access.guestExpiresAt != null) === receipt.context.guest &&
 		(access.ownerId === ownerId || (receipt.context.guest && access.grantedUserId === ownerId)) &&
 		(!receipt.context.guest ||
 			(access.guestExpiresAt && access.guestExpiresAt.getTime() > Date.now()))
-		? receipt
+		? access
 		: null;
 }
 
@@ -68,8 +143,10 @@ export async function materializeImageResultForEdit(
 	ownerId: string,
 	assetId: string,
 ) {
-	const receipt = await getAuthorizedImageResult(jobId, ownerId, assetId);
-	return receipt ? importImageResult(receipt, db) : false;
+	const result = await getAuthorizedImageResult(jobId, ownerId, assetId);
+	if (!result) return false;
+	const { importImageResult } = await import("@repo/jobs/realtime/import-image-result");
+	return importImageResult(result.receipt, db);
 }
 
 function signature(value: string) {
@@ -82,11 +159,13 @@ export function signImageResultReadUrl(
 	receipt: ImageResultReceipt,
 	disposition: "inline" | "attachment" = "inline",
 	requesterId = receipt.context.ownerId,
+	visibleUntil = Infinity,
 ) {
 	const expires = Math.min(
 		Date.now() + 300_000,
 		receipt.context.expiresAt,
 		(receipt.approvedAt ?? 0) + 86_400_000,
+		visibleUntil,
 	);
 	if (!isApprovedImageResult(receipt) || expires <= Date.now())
 		throw new Error("IMAGE_RESULT_EXPIRED");
@@ -137,7 +216,29 @@ export function verifyImageResultReadUrl(url: URL) {
 	}
 }
 
-export function imageResultDto(receipt: ImageResultReceipt) {
+/** A stored output has its own current, signed access path. Consult the hub only
+ * between confirmed provider acceptance and the first review commit. */
+export async function earlyImagePreview(
+	jobId: string,
+	access: ResultAccess,
+	needsPreview: (version: string, visibleUntil: number) => boolean,
+	assetId?: string,
+) {
+	if (access.status === "SUCCEEDED" || !canUseImageResult(access, Date.now())) return;
+	const receipt = await readImageResult(jobId, "approved").catch(() => null);
+	if (
+		!receipt ||
+		receipt.context.jobId !== jobId ||
+		(assetId && receipt.assetId !== assetId) ||
+		!isCurrentImageResult(receipt, access)
+	)
+		return;
+	const visibleUntil = Math.min(
+		receipt.context.expiresAt,
+		receipt.approvedAt! + 86_400_000,
+		resultDeadline(access),
+	);
+	const contentVersion = imageResultEventId(receipt.assetId, receipt.submission.moderationTaskId);
 	return {
 		id: receipt.assetId,
 		kind: "OUTPUT",
@@ -147,8 +248,10 @@ export function imageResultDto(receipt: ImageResultReceipt) {
 		height: null,
 		durationMillis: null,
 		createdAt: new Date(receipt.approvedAt!).toISOString(),
-		contentVersion: `review:${receipt.submission.moderationTaskId}`,
-		visibleUntil: new Date(receipt.context.expiresAt).toISOString(),
-		preview: signImageResultReadUrl(receipt),
+		contentVersion,
+		visibleUntil: new Date(visibleUntil).toISOString(),
+		preview: needsPreview(contentVersion, visibleUntil)
+			? signImageResultReadUrl(receipt, "inline", receipt.context.ownerId, visibleUntil)
+			: null,
 	};
 }

@@ -1,18 +1,11 @@
-import { getSession } from "@auth/lib/server";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { Suspense } from "react";
 
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { CHRISTMAS_DESCRIPTION, CHRISTMAS_PATH, CHRISTMAS_TITLE } from "../lib/wallpaper";
 import { ChristmasWorkbench } from "./ChristmasWorkbench";
@@ -90,7 +83,7 @@ export async function ChristmasWallpaperPage({
 		],
 	};
 	return (
-		<StudioShell>
+		<ImageStudioShell>
 			<main className="christmas-page">
 				<div className="christmas-snow" aria-hidden="true" />
 				<script
@@ -102,7 +95,9 @@ export async function ChristmasWallpaperPage({
 				<div className="christmas-container">
 					<header className="christmas-hero">
 						<nav aria-label="Breadcrumb">
-							<Link href="/">EzImageAI</Link>
+							<Link prefetch={false} href="/">
+								EzImageAI
+							</Link>
 							<span>/</span>
 							<span>Christmas wallpaper</span>
 						</nav>
@@ -119,7 +114,7 @@ export async function ChristmasWallpaperPage({
 					</header>
 					<ChristmasWorkbench>
 						<Suspense fallback={<p aria-busy="true">{t("loading")}</p>}>
-							<ChristmasWorkspace searchParams={searchParams} />
+							<ImageToolWorkspace searchParams={searchParams} />
 						</Suspense>
 					</ChristmasWorkbench>
 					<section className="christmas-how" aria-labelledby="christmas-how-title">
@@ -195,29 +190,24 @@ export async function ChristmasWallpaperPage({
 						</div>
 					</section>
 					<nav className="christmas-related" aria-label="Related tools">
-						<Link href="/image-to-image">More photo edits ↗</Link>
-						<Link href="/docs/image-editing">Image editing guide ↗</Link>
-						<Link href="/pricing">Plans and credits ↗</Link>
-						<Link href="/privacy">Photo privacy ↗</Link>
+						<Link prefetch={false} href="/image-to-image">
+							More photo edits ↗
+						</Link>
+						<Link prefetch={false} href="/docs/image-editing">
+							Image editing guide ↗
+						</Link>
+						<Link prefetch={false} href="/pricing">
+							Plans and credits ↗
+						</Link>
+						<Link prefetch={false} href="/privacy">
+							Photo privacy ↗
+						</Link>
 					</nav>
 				</div>
 				<footer className="christmas-footer">
 					<PublicFooterLinks />
 				</footer>
 			</main>
-		</StudioShell>
+		</ImageStudioShell>
 	);
-}
-
-async function ChristmasWorkspace({ searchParams }: { searchParams: Promise<CreatePageFilters> }) {
-	const session = await getSession();
-	if (session && !isAnonymousUser(session.user))
-		return (
-			<RegisteredWorkspaceBoundary>
-				<MainAccountBoundary>
-					<RegisteredEditor searchParams={searchParams} />
-				</MainAccountBoundary>
-			</RegisteredWorkspaceBoundary>
-		);
-	return <LandingGenerator />;
 }

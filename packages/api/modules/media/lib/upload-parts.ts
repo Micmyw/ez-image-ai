@@ -3,26 +3,6 @@ export interface MultipartCompletionPart {
 	etag: string;
 }
 
-export function getMultipartPartPlan(
-	expectedBytes: number,
-	partSize: number,
-	partNumber: number,
-): { contentLength: number; partCount: number } {
-	if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) {
-		throw new Error("Multipart expected bytes are invalid");
-	}
-	if (!Number.isSafeInteger(partSize) || partSize <= 0) {
-		throw new Error("Multipart part size is invalid");
-	}
-	const partCount = Math.ceil(expectedBytes / partSize);
-	if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > partCount) {
-		throw new Error("Multipart part number is outside the declared upload");
-	}
-	const contentLength =
-		partNumber === partCount ? expectedBytes - partSize * (partCount - 1) : partSize;
-	return { contentLength, partCount };
-}
-
 export function validateMultipartCompletionParts(
 	parts: MultipartCompletionPart[],
 	expectedBytes: number,

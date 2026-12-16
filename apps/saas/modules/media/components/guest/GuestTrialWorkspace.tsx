@@ -15,6 +15,7 @@ import {
 	type GuestToolPreset,
 	type InlineGuestDraft,
 } from "../../hooks/use-guest-trial";
+import { useResultReveal } from "../../hooks/use-result-reveal";
 import { useGenerationMode, useToolDraftSignIn } from "../../lib/generation-mode-context";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
 import { GuestConversionActions } from "./GuestConversionActions";
@@ -32,6 +33,8 @@ export function GuestTrialWorkspace({
 	effectReturnPath,
 	embedded = false,
 	autoSubmit = false,
+	initialGenerationToken,
+	onResultLoad,
 	originalClick,
 	inlineDraft,
 	preset,
@@ -42,6 +45,8 @@ export function GuestTrialWorkspace({
 	embedded?: boolean;
 	/** Set only by the original Generate click, never when restoring a page. */
 	autoSubmit?: boolean;
+	initialGenerationToken?: string;
+	onResultLoad?: (image: HTMLImageElement) => void;
 	originalClick?: { actionRef?: string; startedAt: number };
 	inlineDraft?: InlineGuestDraft;
 	preset?: GuestToolPreset;
@@ -50,9 +55,14 @@ export function GuestTrialWorkspace({
 	const photoPrompts = useTranslations("home.quickStartPrompts");
 	const photoActions = useTranslations("studio.photoStyles");
 	const active = useGenerationMode()?.mode !== "video";
+	const manualReveal = useResultReveal(active);
 	const trial = useGuestTrial({ registered, effectReturnPath, inlineDraft, preset });
 	const [turnstileToken, setTurnstileToken] = useState(
-		GUEST_TURNSTILE_SITE_KEY ? "" : LOCAL_TURNSTILE_EVIDENCE,
+		GUEST_TURNSTILE_SITE_KEY
+			? autoSubmit && inlineDraft
+				? (initialGenerationToken ?? "")
+				: ""
+			: LOCAL_TURNSTILE_EVIDENCE,
 	);
 	const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 	const [challengeFailed, setChallengeFailed] = useState(false);
@@ -107,6 +117,7 @@ export function GuestTrialWorkspace({
 	function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		manualSubmissionStarted.current = true;
+		manualReveal.start();
 		const consumedTurnstileToken = GUEST_TURNSTILE_SITE_KEY
 			? turnstileToken
 			: `${LOCAL_TURNSTILE_EVIDENCE}-${crypto.randomUUID()}`;
@@ -121,7 +132,8 @@ export function GuestTrialWorkspace({
 
 	function handleChallengeError() {
 		setChallengeFailed(true);
-		resetChallenge();
+		// Retry once. A persistent script failure must wait for the retry button.
+		if (!challengeFailed) resetChallenge();
 	}
 
 	function handleChallengeToken(token: string) {
@@ -286,7 +298,11 @@ export function GuestTrialWorkspace({
 						</form>
 					)}
 
-					{!showForm && autoSubmit && !autoSubmissionStarted.current && challenge}
+					{!showForm &&
+						autoSubmit &&
+						!turnstileToken &&
+						!autoSubmissionStarted.current &&
+						challenge}
 					{!showForm && challengeFailed && (
 						<Button type="button" variant="ghost" onClick={resetChallenge}>
 							{t("retryChallenge")}
@@ -304,6 +320,7 @@ export function GuestTrialWorkspace({
 											stage="output"
 											outcome={outputSafety.outcome}
 											reason={outputSafety.reason}
+											providerRejection={outputSafety.providerRejection}
 											billing="sponsored"
 											onStartPortrait={
 												active && !effectReturnPath
@@ -380,7 +397,7 @@ export function GuestTrialWorkspace({
 					)}
 				</div>
 
-				<div className="min-w-0 space-y-4">
+				<div data-guest-results="" className="min-w-0 space-y-4">
 					{!outputSafety && (
 						<GuestResultCard
 							registered={registered}
@@ -393,6 +410,8 @@ export function GuestTrialWorkspace({
 							prompt={trial.resultPrompt}
 							view={trial.view}
 							resultUrl={trial.resultUrl}
+							onResultLoad={manualSubmissionStarted.current ? manualReveal.reveal : onResultLoad}
+							onPreviewError={trial.actions.previewFailed}
 							onDownload={() => void trial.actions.download()}
 						/>
 					)}

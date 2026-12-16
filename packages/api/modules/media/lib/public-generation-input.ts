@@ -1,4 +1,4 @@
-import { mediaModelInputSchema } from "@repo/ai";
+import { mediaModelInputSchema } from "@repo/ai/media/catalog/schemas";
 import {
 	EZPIC_PRODUCT_KEYS,
 	MOTION_LAYERS,

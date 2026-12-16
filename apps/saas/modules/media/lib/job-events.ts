@@ -3,7 +3,7 @@ import {
 	MEDIA_JOB_HEARTBEAT_INTERVAL_MS,
 	MEDIA_JOB_HEARTBEAT_TIMEOUT_MS,
 	MEDIA_JOB_SUBSCRIPTION_TTL_MS,
-	readMediaJobNotification,
+	readMediaJobHint,
 } from "@repo/jobs/realtime/contracts";
 
 export interface JobEventsSocket {
@@ -14,14 +14,23 @@ export interface JobEventsSocket {
 	close(): void;
 }
 
+export function jobEventsUrl(jobId: string, audience: "account" | "guest") {
+	const url = new URL(`/api/media/jobs/${encodeURIComponent(jobId)}/events`, window.location.href);
+	url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+	if (audience === "guest") url.searchParams.set("audience", audience);
+	return url.toString();
+}
+
 /** Notifications are hints to refresh authorized state, never result data.
  * Transport health cannot prove publication from PostgreSQL succeeded. Callers
- * must retain the independent 2-second active-job database polling fallback.
+ * must retain independent active-job polling.
  */
 export function connectMediaJobEvents(input: {
 	jobId: string;
 	url: string;
 	refresh(): Promise<unknown>;
+	/** Image subscriptions start from an authorized status read. */
+	hasInitialSnapshot?: boolean;
 	onHealthChange?(healthy: boolean): void;
 	createSocket?(url: string): JobEventsSocket;
 }): () => void {
@@ -37,7 +46,6 @@ export function connectMediaJobEvents(input: {
 	let generation = 0;
 	let nonce = 0;
 	let pendingNonce: number | undefined;
-	let protocol = false;
 	let readySeen = false;
 	let connectionReadRequested = false;
 	let synchronized = false;
@@ -53,7 +61,7 @@ export function connectMediaJobEvents(input: {
 		input.onHealthChange?.(value);
 	};
 	const updateHealth = () =>
-		setHealth(Boolean(!closed && socket && protocol && synchronized && heartbeatConfirmed));
+		setHealth(Boolean(!closed && socket && readySeen && synchronized && heartbeatConfirmed));
 	const refresh = () => {
 		refreshAgain = true;
 		if (refreshTask) return;
@@ -86,7 +94,7 @@ export function connectMediaJobEvents(input: {
 		refresh();
 	};
 	const observe = (value: unknown): boolean => {
-		const notification = readMediaJobNotification(value);
+		const notification = readMediaJobHint(value);
 		if (notification.jobId !== input.jobId) throw new Error("JOB_MISMATCH");
 		if (seen.has(notification.eventId)) return false;
 		seen.add(notification.eventId);
@@ -118,7 +126,9 @@ export function connectMediaJobEvents(input: {
 		synchronized = heartbeatConfirmed = false;
 		setHealth(false);
 		current.close();
-		if (connectionReadRequested) refresh();
+		// Ticket renewal reconnects immediately and the new handshake rechecks the job.
+		// Keep the immediate recovery read on a transport failure.
+		if (connectionReadRequested && !(reauthenticate && input.hasInitialSnapshot)) refresh();
 		scheduleReconnect(reauthenticate);
 	};
 	const readTicket = (message: Record<string, unknown>, current: JobEventsSocket) => {
@@ -141,7 +151,7 @@ export function connectMediaJobEvents(input: {
 		);
 	};
 	const sendHeartbeat = (current: JobEventsSocket) => {
-		if (closed || socket !== current || !protocol) return;
+		if (closed || socket !== current || !readySeen) return;
 		pendingNonce = ++nonce;
 		responseDeadline = setTimeout(() => loseConnection(current), MEDIA_JOB_HEARTBEAT_TIMEOUT_MS);
 		try {
@@ -150,11 +160,14 @@ export function connectMediaJobEvents(input: {
 			loseConnection(current);
 		}
 	};
+	const scheduleHeartbeat = (current: JobEventsSocket) => {
+		heartbeat = setTimeout(() => sendHeartbeat(current), MEDIA_JOB_HEARTBEAT_INTERVAL_MS);
+	};
 	const connect = () => {
 		if (closed) return;
 		let current: JobEventsSocket;
 		generation += 1;
-		protocol = readySeen = connectionReadRequested = synchronized = heartbeatConfirmed = false;
+		readySeen = connectionReadRequested = synchronized = heartbeatConfirmed = false;
 		ticketDeadline = Infinity;
 		try {
 			const url = new URL(input.url);
@@ -186,21 +199,30 @@ export function connectMediaJobEvents(input: {
 			try {
 				if (message.type === "ready") {
 					if (readySeen) return;
-					if (message.protocol === MEDIA_JOB_EVENTS_PROTOCOL) {
-						readTicket(message, current);
-						const changed = message.latest === null ? false : observe(message.latest);
-						protocol = true;
-						if (changed || !connectionReadRequested) requestRead();
-						sendHeartbeat(current);
-					} else if (!connectionReadRequested) requestRead();
+					readTicket(message, current);
+					const changed = message.latest !== null && observe(message.latest);
 					readySeen = true;
+					// An empty first handshake has nothing newer to replay. Reconnects
+					// and every distinct durable hint still force fresh authorization.
+					if (
+						!changed &&
+						!connectionReadRequested &&
+						generation === 1 &&
+						input.hasInitialSnapshot
+					) {
+						synchronized = true;
+					} else if (changed || !connectionReadRequested) requestRead();
+					// Ready already read the durable cursor after accepting this socket.
+					// Image jobs also keep polling, so a second read right now adds no coverage.
+					if (input.hasInitialSnapshot) scheduleHeartbeat(current);
+					else sendHeartbeat(current);
 					failures = 0;
 					clearTimeout(handshakeDeadline);
 				} else if (message.type === "job-updated") {
 					if (observe(message)) requestRead();
 				} else if (
 					message.type === "heartbeat" &&
-					protocol &&
+					readySeen &&
 					pendingNonce !== undefined &&
 					message.nonce === pendingNonce
 				) {
@@ -211,11 +233,11 @@ export function connectMediaJobEvents(input: {
 					heartbeatConfirmed = true;
 					if (changed) requestRead();
 					updateHealth();
-					heartbeat = setTimeout(() => sendHeartbeat(current), MEDIA_JOB_HEARTBEAT_INTERVAL_MS);
+					scheduleHeartbeat(current);
 				}
 			} catch {
 				// Malformed hints cannot authorize output or renew health. The independent
-				// database poll remains active, including against an old protocol server.
+				// database poll remains active.
 			}
 		};
 		current.onclose = (event) => loseConnection(current, event.code === 4001);

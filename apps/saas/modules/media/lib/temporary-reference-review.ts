@@ -15,6 +15,7 @@ export function isTerminalReferenceStatusError(error: unknown): boolean {
 export function temporaryReferenceReviewPresentation(
 	data: TemporaryReferenceReview | undefined,
 	error: unknown,
+	readyInJob = false,
 ) {
 	const rejected = data?.status === "REJECTED";
 	const unavailable = data?.status === "UNAVAILABLE" || isTerminalReferenceStatusError(error);
@@ -32,7 +33,7 @@ export function temporaryReferenceReviewPresentation(
 				? ("unavailable" as const)
 				: error
 					? ("reviewStatusUnavailable" as const)
-					: data?.status === "APPROVED" || data?.status === "AVAILABLE"
+					: data?.status === "APPROVED" || (data?.status === "PENDING" && readyInJob)
 						? ("ready" as const)
 						: data?.status === "NOT_STARTED"
 							? ("uploadedForGeneration" as const)
@@ -44,12 +45,21 @@ export function temporaryReferenceReviewPollingInterval({
 	enabled,
 	data,
 	error,
+	reads = 0,
+	errors = 0,
 }: {
 	enabled: boolean;
 	data?: TemporaryReferenceReview;
 	error?: unknown;
+	reads?: number;
+	errors?: number;
 }): number | false {
 	if (!enabled || isTerminalReferenceStatusError(error) || (data && data.status !== "PENDING"))
 		return false;
+	// The editor can submit while this optional review is pending. Don't keep
+	// asking every second during a long review or a service outage.
+	if (error && errors >= 3) return 10_000;
+	if (reads >= 10) return 5_000;
+	if (reads >= 3) return 2_000;
 	return 1_000;
 }

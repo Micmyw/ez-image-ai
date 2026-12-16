@@ -6,7 +6,7 @@ export interface EditorWorkspaceState {
 	temporaryReference?: TemporaryReferenceReceipt;
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	parentJobId: string | null;
-	initialDraft: EditorDraftInput | null;
+	initialDraft: (EditorDraftInput & { submitted?: true }) | null;
 	formKey: number;
 	recoveryVisible: boolean;
 }

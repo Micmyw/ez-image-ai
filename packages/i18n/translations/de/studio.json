@@ -127,6 +127,8 @@
 			"outputUnavailable": "Ergebnis nicht verfügbar",
 			"thumbnailAlt": "Private Ergebnisvorschau",
 			"legacyProduct": "Frühere Bearbeitung",
+			"loadFailed": "Deine Bearbeitungen konnten nicht geladen werden. Versuche es erneut.",
+			"renameFailed": "Der Titel konnte nicht gespeichert werden. Versuche es erneut.",
 			"renameLabel": "Sitzungstitel",
 			"renamePlaceholder": "Bearbeitung benennen",
 			"rename": "Umbenennen",

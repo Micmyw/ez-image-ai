@@ -122,7 +122,7 @@ async function checkGenerationOutbox(): Promise<CheckResult> {
 			(job."executionEngine" = 'legacy' AND NOT EXISTS (
 				SELECT 1 FROM "outbox_event" event
 				WHERE event."aggregateId" = job."id"
-				  AND event."eventType" IN ('JOB_CREATED', 'GENERATION_DISPATCH')
+				  AND event."eventType" = 'GENERATION_DISPATCH'
 			)) OR
 			(job."executionEngine" = 'video-workflow-v1' AND NOT EXISTS (
 				SELECT 1 FROM "video_execution" execution

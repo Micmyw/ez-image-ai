@@ -51,6 +51,25 @@ async function seedStreak(ownerId: string, day: string, streakDays: number) {
 }
 
 describe("daily check-in on PostgreSQL", () => {
+	it("reads the database UTC day and the owner's latest receipt in a single statement", async () => {
+		const ownerId = await user();
+		const { day } = await getDailyCheckIn(ownerId, db);
+		await seedStreak(ownerId, shiftDay(day, -1), 2);
+		await seedStreak(await user(), day, 7);
+		await db.$transaction(async (tx) => {
+			await tx.$executeRaw`SET LOCAL TIME ZONE 'Pacific/Kiritimati'`;
+			let calls = 0;
+			const status = await getDailyCheckIn(ownerId, {
+				$queryRaw: (query, ...values) => {
+					calls++;
+					return tx.$queryRaw(query, ...values);
+				},
+			});
+			expect(calls).toBe(1);
+			expect(status).toEqual({ day, checkedIn: false, streakDays: 2, rewardCredits: 4 });
+		});
+	});
+
 	it("only grants on click, exactly once across concurrent requests, alongside the lifetime gift", async () => {
 		const ownerId = await user();
 		const initial = await getDailyCheckIn(ownerId, db);

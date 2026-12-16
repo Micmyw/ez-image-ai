@@ -4,6 +4,7 @@ import {
 	LANDING_PROMPT_SELECTED_EVENT,
 	type LandingPromptSelectedDetail,
 } from "../../landing/lib/prompt-selection";
+import { usePromptEditorReady } from "../../landing/lib/use-landing-prompt-selection";
 import { generatorModeUrl } from "../../media/lib/generator-navigation";
 
 export function applyInspirationPrompt({ prompt, selection }: LandingPromptSelectedDetail) {
@@ -24,9 +25,11 @@ export function InspirationPrompt({
 	selection,
 	label = "Use this prompt",
 }: LandingPromptSelectedDetail & { label?: string }) {
+	const ready = usePromptEditorReady();
 	return (
 		<button
 			type="button"
+			disabled={!ready}
 			className="model-prompt-button"
 			onClick={() => applyInspirationPrompt({ prompt, selection })}
 		>

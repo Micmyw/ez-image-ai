@@ -296,7 +296,9 @@ function createDispatchStore(jobId: string, sourceAssetId: string): DispatchStor
 				};
 			});
 		},
-		async recordSubmissionStarted() {},
+		async consumeSubmissionPermit() {
+			return true;
+		},
 		async recordSubmission(attemptId, submission) {
 			await client.$transaction([
 				client.generationAttempt.update({
@@ -305,8 +307,8 @@ function createDispatchStore(jobId: string, sourceAssetId: string): DispatchStor
 				}),
 				client.generationJob.update({ where: { id: jobId }, data: { status: "PROVIDER_PENDING" } }),
 			]);
+			return { eventIds: [], pollAttemptId: attemptId };
 		},
-		async recordSynchronousCompletion() {},
 		async recordUncertainSubmission() {},
 		async recordProviderAdapterUnavailable() {},
 		async recordRejectedSubmission() {},
@@ -376,8 +378,8 @@ function createFinalizationStore(jobId: string, ownerId: string): FinalizationSt
 				})),
 			};
 		},
-		async findPersistedCandidate() {
-			return null;
+		async inspectCandidate() {
+			return { assetId: "test-target", productKey: "image-nano-banana" };
 		},
 		async recordFinalization(_claim, results) {
 			for (const [position, result] of results.entries()) {
@@ -397,37 +399,31 @@ function createFinalizationStore(jobId: string, ownerId: string): FinalizationSt
 				});
 			}
 		},
-		async recordFinalizationRetry() {},
+		async recordFinalizationWait() {},
+		async recordFinalizationRetry() {
+			throw new Error("Unexpected retry");
+		},
 	};
 }
 
 function createSettlementStore(jobId: string): SettlementStore {
 	return {
-		async claimSettlement() {
+		async settleForJob() {
 			const job = await client.generationJob.findFirst({
 				where: { id: jobId, status: "FINALIZING" },
 				include: { reservation: true, assets: { where: { role: "OUTPUT" } } },
 			});
-			if (!job?.reservation || job.reservation.status !== "ACTIVE") return null;
-			return {
-				jobId,
-				reservationId: job.reservation.id,
-				reservedCredits: job.creditsReserved,
-				chargeCredits: job.creditsReserved,
-				readyOutputCount: job.assets.length,
-				providerCostMicros: 20_000n,
-			};
-		},
-		async settle(claim) {
+			if (!job?.reservation || job.reservation.status !== "ACTIVE") return { outcome: "SKIPPED" };
 			await settleCredits(
 				{
-					reservationId: claim.reservationId,
-					amount: claim.chargeCredits,
+					reservationId: job.reservation.id,
+					amount: job.assets.length ? job.creditsReserved : 0n,
 					referenceKey: `settle:${jobId}`,
 				},
 				client,
 			);
 			await client.generationJob.update({ where: { id: jobId }, data: { status: "SUCCEEDED" } });
+			return { outcome: "SETTLED" };
 		},
 	};
 }

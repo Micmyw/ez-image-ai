@@ -1,10 +1,12 @@
 "use client";
 
 import { useSessionQuery } from "@auth/lib/api";
+import { SessionContext } from "@auth/lib/session-context";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
+import { Fragment, useContext } from "react";
 
-import { HeaderNavigationMenu } from "./HeaderNavigationMenu";
+import { DeferredHeaderNavigationMenu as HeaderNavigationMenu } from "./DeferredHeaderNavigationMenu";
 import { HeaderPurchaseActions } from "./HeaderPurchaseActions";
 
 import "./studio.css";
@@ -19,13 +21,14 @@ const SessionProvider = dynamic(() =>
 
 export function PublicHeaderAccount() {
 	const { data: session } = useSessionQuery();
+	const Account = useContext(SessionContext) ? Fragment : SessionProvider;
 	const t = useTranslations("common.menu");
 	const registered = Boolean(session?.user && session.user.isAnonymous !== true);
 	return (
 		<div className="studio-header-account">
 			<HeaderPurchaseActions registered={registered} />
 			{registered ? (
-				<SessionProvider>
+				<Account>
 					<div className="studio-header-user-controls">
 						<UserMenu studio />
 					</div>
@@ -39,7 +42,7 @@ export function PublicHeaderAccount() {
 							</>
 						}
 					/>
-				</SessionProvider>
+				</Account>
 			) : (
 				<>
 					{/* Account routes read the saved locale in a fresh root layout. */}

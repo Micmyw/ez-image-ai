@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { sqltag } from "@prisma/client/runtime/client";
 import { Pool, type PoolClient } from "pg";
 
 import type { Prisma } from "../prisma/generated/client";
@@ -105,11 +106,8 @@ export class PaidCreditFundingPostgresPort {
 	private transport(connection: PoolClient): Prisma.TransactionClient {
 		return {
 			$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-				const text = strings.reduce(
-					(sql, part, index) => sql + (index ? `$${index}` : "") + part,
-					"",
-				);
-				return (await connection.query(text, values)).rows;
+				const sql = sqltag(strings, ...values);
+				return (await connection.query(sql.text, sql.values)).rows;
 			},
 		} as unknown as Prisma.TransactionClient;
 	}

@@ -12,6 +12,7 @@ export interface EffectEditorBinding {
 }
 
 export interface EffectEditorContextValue {
+	guestDraft: typeof import("./editor-guest-draft");
 	effect: EffectPageContent;
 	preview: boolean;
 	selectedPreset: PublicEffectPreset;

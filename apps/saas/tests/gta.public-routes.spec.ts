@@ -5,102 +5,30 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { GTA_PAGES } from "../modules/gta/lib/config";
 import { buildGtaResultPreview } from "./fixtures/gta-result-preview.mjs";
+import { disabledExcept, observeGenerationSubmissions } from "./fixtures/image-availability";
 
-async function mockGtaCatalog(page: Page) {
-	const aspectRatios = ["auto", "1:1", "9:16", "16:9"];
-	const product = {
-		key: "image-minimax-h3",
-		label: "MiniMax H3 Image",
-		description: "Private image editing",
-		credits: "5",
-		accessHint: "guest-trial",
-		aspectRatios,
-		skuMatrix: {
-			defaultSkuKey: "minimax-h3-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "minimax-h3-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 5,
-					aspectRatios,
-					controls: [],
-				},
-			],
-		},
-	};
-	const products = [
-		product,
-		...(["sunburst", "flare"] as const).map((model) => ({
-			...product,
-			key: `image-gpt-image-2-6-${model}`,
-			label: `GPT Image 2.6 ${model}`,
-			accessHint: "paid-account",
-			credits: model === "sunburst" ? "25" : "20",
-			skuMatrix: {
-				...product.skuMatrix,
-				defaultSkuKey: `gpt-image-2-6-${model}-1k`,
-				cells: [
-					{
-						...product.skuMatrix.cells[0],
-						skuKey: `gpt-image-2-6-${model}-1k`,
-						credits: model === "sunburst" ? 25 : 20,
-					},
-				],
-			},
-		})),
-	];
+async function mockGtaAvailability(page: Page) {
 	await page.route("**/api/media/guest-capability", (route) =>
 		route.fulfill({
 			json: {
 				version: "gta-ui-e2e",
 				enabled: true,
 				reason: null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				products,
-				queueEstimate: { kind: "capacity" },
+				disabledProducts: disabledExcept(
+					"image-minimax-h3",
+					"image-gpt-image-2-6-sunburst",
+					"image-gpt-image-2-6-flare",
+				),
 			},
 		}),
 	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "gta-ui-e2e",
-					pricingVersion: "gta-ui-e2e",
-					products: products.map((product) => ({
-						...product,
-						inputKinds: ["text-to-image", "image-to-image"],
-					})),
-				},
-			},
-		}),
-	);
-}
-
-function observeGenerationSubmissions(page: Page) {
-	const submissions: string[] = [];
-	page.on("request", (request) => {
-		if (
-			request.method() === "POST" &&
-			/\/(submitGeneration|submitGuestGeneration)(?:\?|$)/.test(request.url())
-		)
-			submissions.push(request.url());
-	});
-	return submissions;
 }
 
 test("GTA defaults to Sunburst, keeps model changes editable, and opens paid access without a free run", async ({
 	page,
 }) => {
 	test.setTimeout(120_000);
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	const submissions = observeGenerationSubmissions(page);
 	await page.goto("/gta-6-wallpaper");
 	const editor = page.locator(".gta-editor");
@@ -130,7 +58,7 @@ test("GTA defaults to Sunburst, keeps model changes editable, and opens paid acc
 async function mountGtaPreviewFixture(page: Page, intent = "loading-art") {
 	const bundle = await buildGtaResultPreview(path.resolve(__dirname, ".."), intent);
 	if (intent === "wallpaper") {
-		await mockGtaCatalog(page);
+		await mockGtaAvailability(page);
 		await page.goto("/gta-6-wallpaper");
 		await expect(page.locator(".gta-editor [data-reference-upload]")).toBeVisible();
 		// Retain the real app's CSS for Base UI's modal and pointer-event layers.
@@ -211,7 +139,7 @@ for (const [intent, content] of Object.entries(GTA_PAGES)) {
 		request,
 	}, testInfo) => {
 		test.setTimeout(120_000);
-		await mockGtaCatalog(page);
+		await mockGtaAvailability(page);
 		const response = await page.goto(content.path);
 		expect(response?.status()).toBe(200);
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(content.h1);
@@ -285,11 +213,41 @@ for (const [intent, content] of Object.entries(GTA_PAGES)) {
 	});
 }
 
+test("the car preset opens with its live preview and upload in view, and the gallery returns to the editor", async ({
+	page,
+}) => {
+	await mockGtaAvailability(page);
+	const submissions = observeGenerationSubmissions(page);
+	await page.setViewportSize({ width: 697, height: 820 });
+	await page.goto("/gta-6-wallpaper#scene=sports-car&format=phone&mode=photo");
+	const preview = page.getByRole("complementary", { name: "Screen preview" });
+	const photo = preview.getByRole("img");
+	const upload = page.locator("[data-reference-upload]");
+	await expect(photo).toHaveAttribute("src", /wallpaper-car-photo\.webp/);
+	for (const width of [697, 390, 320]) {
+		await page.setViewportSize({ width, height: 820 });
+		await expect(photo).toBeInViewport({ ratio: 0.99 });
+		await expect(upload).toBeInViewport({ ratio: 0.99 });
+	}
+	await page.getByRole("link", { name: "Wallpaper gallery" }).click();
+	const gallery = page.getByRole("region", { name: "Original wallpapers to download" });
+	await gallery
+		.getByRole("article")
+		.filter({ hasText: "Beach Sunset" })
+		.getByRole("button", { name: "Use this scene" })
+		.click();
+	await expect(photo).toHaveAttribute("src", /wallpaper-beach-photo\.webp/);
+	await expect(photo).toBeInViewport({ ratio: 0.99 });
+	await expect(upload).toBeInViewport({ ratio: 0.99 });
+	await expect(page).toHaveURL(/#scene=beach-sunset&format=phone&position=right&mode=photo/);
+	expect(submissions).toEqual([]);
+});
+
 test("GTA wallpaper choices keep the reference available and never submit a generation", async ({
 	page,
 }) => {
 	test.setTimeout(120_000);
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	const submissions = observeGenerationSubmissions(page);
 	await page.goto("/gta-6-wallpaper");
 	const editor = page.locator(".gta-editor");
@@ -322,7 +280,7 @@ test("GTA wallpaper crop exports actual pixels and keeps screen overlays out of 
 	page,
 }) => {
 	test.setTimeout(120_000);
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	const submissions = observeGenerationSubmissions(page);
 	await page.goto("/gta-6-wallpaper");
 	await page.getByRole("button", { name: "Try preview & crop", exact: true }).click();
@@ -347,7 +305,7 @@ test("GTA wallpaper crop exports actual pixels and keeps screen overlays out of 
 test("GTA scene sharing keeps private return and job parameters out of its clipboard fallback", async ({
 	page,
 }) => {
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	await page.addInitScript(() => {
 		Object.defineProperty(navigator, "clipboard", {
 			value: { writeText: () => Promise.reject(new Error("Clipboard unavailable")) },
@@ -364,7 +322,7 @@ test("GTA loading-screen names are plain text and local exports keep the same ba
 	page,
 }) => {
 	test.setTimeout(120_000);
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	const submissions = observeGenerationSubmissions(page);
 	await page.goto("/gta-loading-screen-generator");
 	const preview = page.getByRole("complementary", { name: "Loading-screen art preview" });
@@ -396,7 +354,7 @@ test("GTA loading-screen names are plain text and local exports keep the same ba
 test("GTA shared drafts retain new choices and optional instructions without exposing the template", async ({
 	page,
 }) => {
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	await page.goto(
 		"/gta-loading-screen-generator#scene=neon-boulevard&format=desktop&position=right&mode=photo",
 	);
@@ -422,7 +380,7 @@ test("GTA shared drafts retain new choices and optional instructions without exp
 test("GTA composition guides preserve layout and the name when a matching illustration is unavailable", async ({
 	page,
 }) => {
-	await mockGtaCatalog(page);
+	await mockGtaAvailability(page);
 	await page.goto("/gta-loading-screen-generator");
 	const preview = page.getByRole("complementary", { name: "Loading-screen art preview" });
 	await expect(preview.getByRole("button", { name: "Download style preview" })).toBeEnabled();

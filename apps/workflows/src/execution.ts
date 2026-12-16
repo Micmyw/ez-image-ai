@@ -1,27 +1,19 @@
 import { readBoundedBody, verifyRequest } from "@repo/jobs/orchestration/auth";
-import { ExecutionCapacity, parseCapacityWait } from "@repo/jobs/orchestration/capacity";
+import { ExecutionCapacity } from "@repo/jobs/orchestration/capacity";
 import type {
 	TaskRequest,
 	TaskExecutionContext,
 	PollingTickResult,
 } from "@repo/jobs/orchestration/contracts";
+import { GenerationTransferRequiresHeavyError } from "@repo/jobs/orchestration/contracts";
 import {
-	serializePollingTickResult,
-	parseOutputReviewContinuation,
-	parseTaskContinuation,
-	parseTaskContinuations,
-	GenerationTransferRequiresHeavyError,
-	parseImagePhaseOwner,
-} from "@repo/jobs/orchestration/contracts";
+	executeForWorkflow,
+	parseExecutionEnvelope,
+} from "@repo/jobs/orchestration/execution-envelope";
 import {
 	executionFailureEvidence,
 	databaseConflictRetryFor,
 } from "@repo/jobs/orchestration/execution-recovery";
-import {
-	parseEventDeliveryResult,
-	parseTaskRequest,
-	taskDefinition,
-} from "@repo/jobs/orchestration/registry";
 import { logTaskStarted } from "@repo/jobs/orchestration/task-timing";
 
 export interface WorkerExecutionOptions {
@@ -78,74 +70,15 @@ export function createWorkerExecutionHandler(options: WorkerExecutionOptions) {
 		} catch {
 			return respond(413, { status: "invalid_body" });
 		}
-		let request: TaskRequest;
-		let context: TaskExecutionContext;
-		let definition: ReturnType<typeof taskDefinition>;
-		let waitForCapacityMs: number;
-		let supportsImmediatePolling: boolean;
-		let supportsDatabaseConflictRetry: boolean;
+		let envelope: ReturnType<typeof parseExecutionEnvelope>;
 		try {
-			const value = JSON.parse(body);
-			if (
-				!value ||
-				typeof value !== "object" ||
-				Array.isArray(value) ||
-				Object.keys(value).some(
-					(key) =>
-						![
-							"request",
-							"context",
-							"waitForCapacityMs",
-							"supportsImmediatePolling",
-							"supportsDatabaseConflictRetry",
-						].includes(key),
-				)
-			)
-				throw new Error("INVALID_EXECUTION_ENVELOPE");
-			waitForCapacityMs = parseCapacityWait(value.waitForCapacityMs);
-			supportsImmediatePolling = value.supportsImmediatePolling === true;
-			supportsDatabaseConflictRetry = value.supportsDatabaseConflictRetry === true;
-			request = parseTaskRequest(value.request);
-			if (options.acceptsTask && !options.acceptsTask(request))
+			envelope = parseExecutionEnvelope(body, options.env);
+			if (options.acceptsTask && !options.acceptsTask(envelope.request))
 				throw new Error("WRONG_TASK_EXECUTOR");
-			definition = taskDefinition(request.taskId, options.env ?? process.env);
-			context = value.context;
-			if (
-				!context ||
-				typeof context !== "object" ||
-				Array.isArray(context) ||
-				Object.keys(context).some(
-					(key) => !["attempt", "maxAttempts", "runId", "workflowId", "phaseOwner"].includes(key),
-				)
-			)
-				throw new Error("INVALID_TASK_CONTEXT");
-			if (context?.workflowId !== undefined) {
-				if (
-					typeof context.workflowId !== "string" ||
-					!/^[a-zA-Z0-9_-]{1,128}$/.test(context.workflowId) ||
-					context.workflowId !== context.runId
-				)
-					throw new Error("INVALID_WORKFLOW_OWNER");
-				if (context.phaseOwner !== undefined) {
-					context.phaseOwner = parseImagePhaseOwner(context.phaseOwner);
-					if (context.phaseOwner.workflowId !== context.workflowId)
-						throw new Error("INVALID_WORKFLOW_OWNER");
-				}
-			} else if (context?.phaseOwner !== undefined) throw new Error("INVALID_WORKFLOW_OWNER");
-			if (
-				!context ||
-				!Number.isSafeInteger(context.attempt) ||
-				context.attempt < 1 ||
-				context.attempt > definition.maxAttempts ||
-				context.maxAttempts !== definition.maxAttempts ||
-				typeof context.runId !== "string" ||
-				!context.runId.trim() ||
-				context.runId.length > 256
-			)
-				throw new Error("INVALID_TASK_CONTEXT");
 		} catch {
 			return respond(400, { status: "invalid_task" });
 		}
+		const { request, context, definition, waitForCapacityMs } = envelope;
 		const identity = { taskId: request.taskId, runId: context.runId, maximum };
 		const requestedAt = Date.now();
 		const admission = capacity
@@ -174,45 +107,7 @@ export function createWorkerExecutionHandler(options: WorkerExecutionOptions) {
 		logTaskStarted(request, context, startedAt);
 		let outcome: "ok" | "failed" | "rerouted" = "ok";
 		try {
-			// Deadlines belong to bounded I/O and Workflow delivery. Releasing this
-			// slot on a raced timeout would allow abandoned execution to overlap.
-			if (request.taskId === "media-poll-generation") {
-				const poll = serializePollingTickResult(
-					await options.poll({ attemptId: request.payload.attemptId as string }, context),
-					supportsImmediatePolling,
-					5,
-				);
-				return respond(200, { status: "ok", poll });
-			}
-			const result = await options.execute(request, context);
-			const delivery = parseEventDeliveryResult(request, result);
-			const continuation = parseTaskContinuation(
-				(result as { continuation?: unknown } | null)?.continuation,
-			);
-			const continuations = parseTaskContinuations(
-				(result as { continuations?: unknown } | null)?.continuations,
-			);
-			if (request.taskId === "media-verify-upload")
-				return respond(200, {
-					status: "ok",
-					poll: serializePollingTickResult(result, supportsImmediatePolling, 1),
-					...delivery,
-				});
-			if (request.taskId === "media-finalize-generation") {
-				const outputReview = parseOutputReviewContinuation(result);
-				return respond(200, {
-					status: "ok",
-					...delivery,
-					...(outputReview ? { outputReview } : {}),
-					...(continuation ? { continuation } : {}),
-				});
-			}
-			return respond(200, {
-				status: "ok",
-				...delivery,
-				...(continuation ? { continuation } : {}),
-				...(continuations ? { continuations } : {}),
-			});
+			return respond(200, await executeForWorkflow(options, request, context));
 		} catch (error) {
 			if (
 				options.streamingTransfersOnly &&
@@ -223,7 +118,7 @@ export function createWorkerExecutionHandler(options: WorkerExecutionOptions) {
 				return respond(409, { status: "reroute", executor: "heavy" });
 			}
 			outcome = "failed";
-			const retry = databaseConflictRetryFor(error, request, supportsDatabaseConflictRetry);
+			const retry = databaseConflictRetryFor(error, request);
 			process.stderr.write(
 				JSON.stringify({
 					event: "job_execution_failed",

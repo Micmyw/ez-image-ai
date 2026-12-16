@@ -13,7 +13,7 @@ import {
 	type PublicPhotoStyle,
 } from "../../../landing/lib/quick-start-ideas";
 import type { GenerationFormValues } from "../../lib/form-schema";
-import { IMAGE_UPLOAD_ACCEPT } from "../../lib/image-upload-formats";
+import { IMAGE_FILE_ACCEPT, imageSelectionError } from "../../lib/image-upload-formats";
 
 export function GuestNextPhoto({
 	values,
@@ -54,6 +54,8 @@ export function GuestNextPhoto({
 		try {
 			const { saveAuthDraft, AUTH_DRAFT_MAX_FILE_BYTES } =
 				await import("@auth/lib/auth-draft-storage");
+			const error = imageSelectionError(file, AUTH_DRAFT_MAX_FILE_BYTES);
+			if (error) throw new Error(error);
 			const { prepareImageUpload } = await import("../../lib/prepare-image-upload");
 			const prepared = await prepareImageUpload(file, AUTH_DRAFT_MAX_FILE_BYTES);
 			const draft = await saveAuthDraft({
@@ -93,7 +95,7 @@ export function GuestNextPhoto({
 						ref={input}
 						type="file"
 						hidden
-						accept={Object.entries(IMAGE_UPLOAD_ACCEPT).flat().join(",")}
+						accept={IMAGE_FILE_ACCEPT}
 						onChange={(event) => {
 							const file = event.currentTarget.files?.[0];
 							event.currentTarget.value = "";

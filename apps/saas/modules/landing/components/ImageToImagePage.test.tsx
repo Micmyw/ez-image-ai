@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 vi.mock("@auth/lib/server", () => ({ getSession: session }));
+vi.mock("next/headers", () => ({
+	headers: async () => new Headers({ "x-next-intl-locale": "en" }),
+}));
 vi.mock("@shared/lib/base-url", () => ({ getBaseUrl: () => "https://ezimageai.test" }));
 vi.mock("next-intl/server", () => ({
 	getTranslations: async () => (key: string) => key,

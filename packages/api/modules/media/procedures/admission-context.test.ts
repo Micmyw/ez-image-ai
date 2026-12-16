@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock("@repo/database/client", () => ({ db: {} }));
@@ -6,9 +6,11 @@ vi.mock("@repo/jobs", () => ({ resolveDatabaseDispatchRoute: vi.fn() }));
 vi.mock("@repo/logs", () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 
+import { guardGenerationRequest } from "../lib/generation-authorization";
 import { buildMediaQuote } from "../lib/quote";
-import { createGenerationFromApprovedQuote } from "./create-generation";
-import { createQuoteForUser } from "./create-quote";
+import { createGenerationForUser } from "./create-generation";
+import { createQuoteForUser, preparableQuoteInputSchema } from "./create-quote";
+import { submitGenerationInputSchema } from "./submit-generation";
 
 const routeGraphOptions = { enabledProviders: new Set(["kie" as const]), generationEnabled: true };
 const input = {
@@ -21,61 +23,92 @@ const input = {
 	},
 };
 
+function approvedQuote() {
+	return {
+		...buildMediaQuote(input, routeGraphOptions),
+		quoteId: "quote-1",
+		ownerType: "USER" as const,
+		ownerId: "owner",
+		submittedByUserId: "owner",
+		inputSnapshot: input.input,
+		expiresAt: new Date(Date.now() + 60_000),
+		moderation: {
+			decision: "ALLOW" as const,
+			provider: "test",
+			ruleVersion: "rule",
+			reasonCode: "NO_POLICY_MATCH",
+			inputFingerprint: "a".repeat(64),
+		},
+	};
+}
+
 describe("request-local generation admission", () => {
+	afterEach(() => vi.unstubAllEnvs());
+	it("requires the current price and request identity and rejects retired flags", () => {
+		const preparation = { idempotencyKey: "request-1", expectedCredits: "5" };
+		expect(preparableQuoteInputSchema.safeParse(input).success).toBe(false);
+		expect(preparableQuoteInputSchema.safeParse({ ...input, preparation }).success).toBe(true);
+		expect(
+			preparableQuoteInputSchema.safeParse({ ...input, preparation, includePromptMatch: true })
+				.success,
+		).toBe(false);
+		expect(submitGenerationInputSchema.safeParse({ ...input, ...preparation }).success).toBe(true);
+		expect(
+			submitGenerationInputSchema.safeParse({ ...input, ...preparation, quoteId: "retired" })
+				.success,
+		).toBe(false);
+		expect(
+			submitGenerationInputSchema.safeParse({
+				...input,
+				idempotencyKey: preparation.idempotencyKey,
+			}).success,
+		).toBe(false);
+	});
 	it("uses the text-approved snapshot while delegating mutable rechecks to the job transaction", async () => {
-		const quote = {
-			...buildMediaQuote(input, routeGraphOptions),
-			id: "quote-1",
-			inputSnapshot: input.input,
-			expiresAt: new Date(Date.now() + 60_000),
-		};
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
+		const preparedQuote = approvedQuote();
 		const createGenerationJob = vi.fn(async () => ({
-			job: { id: "job-1", status: "RESERVED", version: 0, creditsReserved: 5n },
+			job: {
+				id: "job-1",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: 5n,
+			},
 			replayed: false,
+			continuationEventIds: ["dispatch"],
 		}));
 		const dependencies = {
 			now: () => new Date(),
 			createGenerationJob,
-			findQuote: vi.fn(),
 			getRouteGraphOptions: vi.fn(),
-			loadEntitlement: vi.fn(),
 			assertAllowed: vi.fn(),
 		};
-		await createGenerationFromApprovedQuote(
+		await createGenerationForUser(
 			"owner",
-			{ quoteId: quote.id, idempotencyKey: "request-1" },
-			{ ownerId: "owner", quote, routeGraphOptions },
+			{ quoteId: preparedQuote.quoteId, idempotencyKey: "request-1" },
+			{ preparedQuote, routeGraphOptions },
 			dependencies,
 		);
 		expect(createGenerationJob).toHaveBeenCalledWith(
 			expect.objectContaining({
 				validateCurrentEligibility: true,
-				quoteId: quote.id,
+				quoteId: preparedQuote.quoteId,
+				preparedQuote,
 				ownerId: "owner",
 				maximumDailyCostMicros: expect.any(BigInt),
 			}),
 		);
-		for (const method of [
-			dependencies.findQuote,
-			dependencies.getRouteGraphOptions,
-			dependencies.loadEntitlement,
-			dependencies.assertAllowed,
-		])
+		for (const method of [dependencies.getRouteGraphOptions, dependencies.assertAllowed])
 			expect(method).not.toHaveBeenCalled();
 	});
 	it("does not reuse a prepared quote for another submission identity", async () => {
-		const quote = {
-			...buildMediaQuote(input, routeGraphOptions),
-			id: "quote-1",
-			inputSnapshot: input.input,
-			expiresAt: new Date(Date.now() + 60_000),
-		};
 		const createGenerationJob = vi.fn();
 		await expect(
-			createGenerationFromApprovedQuote(
+			createGenerationForUser(
 				"owner",
 				{ quoteId: "other-quote", idempotencyKey: "request-1" },
-				{ ownerId: "owner", quote, routeGraphOptions },
+				{ preparedQuote: approvedQuote(), routeGraphOptions },
 				{ now: () => new Date(), createGenerationJob } as never,
 			),
 		).rejects.toThrow("NOT_FOUND");
@@ -102,20 +135,23 @@ describe("request-local generation admission", () => {
 					},
 				}),
 				persistApproved: async (quote) => {
+					expect(quote.inputSnapshot).toMatchObject({ submissionFingerprint: "fingerprint" });
 					order.push("quoteTransaction");
 					return { ...quote, id: "quote-1" };
 				},
 				recordDenied: vi.fn(),
 			},
-			{ quoteId: "quote-1", fingerprint: "fingerprint", expectedCredits: "5" },
+			{
+				quoteId: "quote-1",
+				fingerprint: "fingerprint",
+				expectedCredits: "5",
+				mode: "prepare",
+				rateLimitReceipt: (
+					await guardGenerationRequest("owner", async () => undefined, "media:quote")
+				).receipt,
+			},
 		);
 		expect(order).toEqual(["qualification", "waffo", "quoteTransaction"]);
-		expect(result.admission).toMatchObject({
-			quote: {
-				id: "quote-1",
-				inputSnapshot: expect.objectContaining({ submissionFingerprint: "fingerprint" }),
-			},
-			routeGraphOptions,
-		});
+		expect(result.admission).toBeUndefined();
 	});
 });

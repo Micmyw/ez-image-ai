@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { CREDIT_PACK_KEYS } from "@repo/config/client";
+
+import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const pendingCheckoutFixture = {
 	id: "pending-1",
@@ -17,9 +20,11 @@ type BillingFixtures = {
 	pending?: boolean;
 	unavailable?: boolean;
 	subscribed?: boolean;
+	loseCheckInResponse?: boolean;
 };
 
 async function mockBilling(page: Page, options: BillingFixtures = {}) {
+	if (options.registered !== false) await addSessionCookieHint(page);
 	let checkedIn = false;
 	const checkInDay = new Date().toISOString().slice(0, 10);
 	await page.context().addCookies([
@@ -65,12 +70,20 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 				version: 1,
 			};
 		else if (path.endsWith("getDailyCheckIn") || path.endsWith("claimDailyCheckIn")) {
-			if (path.endsWith("claimDailyCheckIn")) checkedIn = true;
+			if (path.endsWith("claimDailyCheckIn")) {
+				checkedIn = true;
+				if (options.loseCheckInResponse) return route.abort();
+			}
 			json = { day: checkInDay, checkedIn, streakDays: checkedIn ? 3 : 2, rewardCredits: 4 };
-		} else if (
-			path.endsWith("getProviderAvailability") ||
-			path.endsWith("getCreditPackProviderAvailability")
-		)
+		} else if (path.endsWith("getCreditPackProviderAvailability")) {
+			json = {
+				providers: options.unavailable
+					? []
+					: CREDIT_PACK_KEYS.flatMap((packKey) =>
+							["paypal", "waffo"].map((name) => ({ packKey, name })),
+						),
+			};
+		} else if (path.endsWith("getProviderAvailability"))
 			json = {
 				providers: options.unavailable
 					? []
@@ -98,7 +111,6 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 		else if (path.endsWith("getPendingSubscriptionCheckout"))
 			json = options.pending ? pendingCheckoutFixture : null;
 		else if (path.endsWith("unreadCount")) json = { count: 0 };
-		else if (path.endsWith("getPublicCatalog")) json = { products: [] };
 		else if (path.endsWith("createCheckoutLink") || path.endsWith("createCreditPackCheckout"))
 			throw new Error("Test must intercept checkout; never call a real payment provider");
 		else
@@ -112,7 +124,12 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 	await page.route("**/api/media/guest-capability", (route) =>
 		route.fulfill({
 			contentType: "application/json",
-			body: JSON.stringify({ enabled: false, products: [], reason: "GUEST_ENVIRONMENT_DISABLED" }),
+			body: JSON.stringify({
+				version: "v1",
+				enabled: false,
+				disabledProducts: [],
+				reason: "GUEST_ENVIRONMENT_DISABLED",
+			}),
 		}),
 	);
 }
@@ -125,6 +142,10 @@ test("daily check-in from the header awards the third-day bonus and refreshes th
 	await page.goto("/pricing");
 	const credits = page.locator('[data-test="header-credits"]');
 	await expect(credits).toHaveText("1,250");
+	let dailyReads = 0;
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname.endsWith("/getDailyCheckIn")) dailyReads++;
+	});
 	await credits.click();
 	const card = page.getByRole("region", { name: "Daily check-in", exact: true });
 	await expect(card.getByText("2 days in a row")).toBeVisible();
@@ -142,9 +163,30 @@ test("daily check-in from the header awards the third-day bonus and refreshes th
 	await expect(card.getByRole("button", { name: "Claimed 4 credits" })).toBeDisabled();
 	await page.keyboard.press("Escape");
 	await expect(credits).toHaveText("1,254");
+	expect(dailyReads).toBe(1);
 	await page.reload();
 	await credits.click();
 	await expect(card.getByRole("button", { name: "Claimed 4 credits" })).toBeDisabled();
+});
+
+test("a lost check-in response refreshes the receipt and balance without a second grant", async ({
+	page,
+}) => {
+	await mockBilling(page, { loseCheckInResponse: true });
+	const requests: string[] = [];
+	page.on("request", (request) => {
+		const name = new URL(request.url()).pathname.split("/").pop();
+		if (name === "getDailyCheckIn" || name === "claimDailyCheckIn") requests.push(name);
+	});
+	await page.goto("/pricing");
+	const credits = page.locator('[data-test="header-credits"]');
+	await expect(credits).toHaveText("1,250");
+	await credits.click();
+	await page.getByRole("button", { name: "Claim 4 credits" }).click();
+	await expect(page.getByRole("button", { name: "Claimed 4 credits" })).toBeDisabled();
+	await page.keyboard.press("Escape");
+	await expect(credits).toHaveText("1,254");
+	expect(requests).toEqual(["getDailyCheckIn", "claimDailyCheckIn", "getDailyCheckIn"]);
 });
 
 test("header shows real available credits and opens the upgrade picker at desktop and mobile widths", async ({
@@ -164,13 +206,19 @@ test("header shows real available credits and opens the upgrade picker at deskto
 	]) {
 		const { width } = viewport;
 		await page.setViewportSize(viewport);
-		await expect(page.locator('[data-test="header-upgrade"]')).toBeVisible();
-		await expect(page.getByRole("button", { name: "Language", exact: true })).toBeVisible();
+		const compact = width <= 1200;
+		const drawer = page.locator('[data-test="header-navigation-drawer"]');
+		if (compact) await page.locator('[data-test="header-navigation-trigger"]').click();
+		const actions = compact ? drawer : page.getByRole("banner");
+		const upgrade = actions.locator('[data-test="header-upgrade"]');
+		await expect(upgrade).toBeVisible();
+		await expect(actions.getByRole("button", { name: "Language", exact: true })).toBeVisible();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
 			true,
 		);
 		await page.screenshot({ path: test.info().outputPath(`header-${width}.png`) });
-		await page.locator('[data-test="header-upgrade"]').click();
+		await upgrade.click();
+		if (compact) await expect(drawer).not.toBeVisible();
 		const dialog = page.getByRole("dialog");
 		await expect(dialog).toBeVisible();
 		await expect(dialog.locator('input[value="ultimate"]')).toBeChecked();
@@ -276,6 +324,7 @@ test("credit-pack payment locks every pack and restores retry after failure", as
 	const dialog = page.getByRole("dialog");
 	const buttons = dialog.getByRole("button", { name: "Buy credits", exact: true });
 	await expect(buttons).toHaveCount(4);
+	await expect(buttons.first()).toBeEnabled();
 	await buttons.first().evaluate((button: HTMLButtonElement) => {
 		button.click();
 		button.click();
@@ -371,6 +420,9 @@ test("failed checkout unlocks retry and reuses the same idempotency key", async 
 	await expect(dialog.getByRole("alert")).toBeVisible();
 	await expect(pay).toBeEnabled();
 	await expect(dialog.getByRole("alert")).toBeInViewport({ ratio: 1 });
+	await dialog.getByRole("button", { name: "Credit Packs", exact: true }).click();
+	await dialog.getByRole("button", { name: "Plans", exact: true }).click();
+	await expect(dialog.locator('input[value="studio"]')).toBeChecked();
 	await pay.click();
 	await expect.poll(() => keys.length).toBe(2);
 	expect(keys[0]).toBeTruthy();
@@ -428,15 +480,17 @@ test("language selection updates public UI and uses translated canonical indexin
 	page,
 }) => {
 	await mockBilling(page, { registered: false });
-	const sessionReady = page.waitForResponse((response) =>
-		new URL(response.url()).pathname.endsWith("/api/auth/get-session"),
+	await page.route("**/api/analytics/policy", (route) =>
+		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
 	);
+	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 	await page.goto("/");
-	await sessionReady;
+	const preview = page.locator('[data-test="homepage-showcase"]');
+	await page.addLocatorHandler(preview, () => preview.locator("[data-showcase-close]").click());
 	await page.getByRole("button", { name: "Language", exact: true }).click();
 	await page.getByRole("menuitemradio", { name: "Deutsch", exact: true }).click();
+	await page.waitForURL(/lang=de/);
 	await expect(page.locator("html")).toHaveAttribute("lang", "de");
-	await expect(page).toHaveURL(/lang=de/);
 	await page.locator('[data-test="header-upgrade"]').click();
 	await expect(page.getByRole("dialog")).toContainText("Mehr Raum für deine Ideen");
 	await page.keyboard.press("Escape");
@@ -568,25 +622,26 @@ test("plan changes retain methods while validating the selected SKU and reject s
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeEnabled();
 });
 
-test("credit packs share a warmed payment selector and enforce provider availability per pack", async ({
+test("checks only the selected plan and reads all visible credit packs in one request", async ({
 	page,
 }) => {
 	await mockBilling(page);
-	const lookups = new Map<string, number>();
+	let lookups = 0;
+	const planLookups: unknown[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("getProviderAvailability"))
+			planLookups.push(request.postDataJSON().json);
+	});
 	await page.route("**/api/rpc/payments/getCreditPackProviderAvailability**", async (route) => {
-		const { packKey } = (
-			route.request().method() === "GET"
-				? JSON.parse(new URL(route.request().url()).searchParams.get("data")!)
-				: route.request().postDataJSON()
-		).json;
-		lookups.set(packKey, (lookups.get(packKey) ?? 0) + 1);
-		const names = packKey === "credits-1500" ? ["paypal"] : ["paypal", "waffo"];
-		await route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({
-				json: { providers: names.map((name) => ({ name, capabilities: { checkout: true } })) },
-			}),
-		});
+		lookups++;
+		expect(route.request().postDataJSON().json).toEqual({});
+		const providers = CREDIT_PACK_KEYS.flatMap((packKey) =>
+			(packKey === "credits-1500" ? ["paypal"] : ["paypal", "waffo"]).map((name) => ({
+				name,
+				packKey,
+			})),
+		);
+		await route.fulfill({ json: { json: { providers } } });
 	});
 	let selected: { provider: string; packKey: string } | undefined;
 	await page.route("**/api/rpc/payments/createCreditPackCheckout", (route) => {
@@ -602,7 +657,8 @@ test("credit packs share a warmed payment selector and enforce provider availabi
 	await page.goto("/pricing?plan=creator&interval=year");
 	const dialog = page.getByRole("dialog");
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeEnabled();
-	await expect.poll(() => lookups.size).toBe(4);
+	expect(lookups).toBe(0);
+	expect(planLookups).toEqual([{ planId: "creator", interval: "year" }]);
 	await dialog.getByRole("button", { name: "Credit Packs", exact: true }).click();
 	await expect(dialog.getByRole("radio", { name: "PayPal", exact: true })).toHaveCount(1);
 	await expect(dialog.getByRole("button", { name: "Buy credits", exact: true })).toHaveCount(4);
@@ -620,7 +676,8 @@ test("credit packs share a warmed payment selector and enforce provider availabi
 	await dialog.getByRole("button", { name: "Plans", exact: true }).click();
 	await dialog.getByRole("button", { name: "Credit Packs", exact: true }).click();
 	await expect(dialog.getByRole("radio", { name: "Waffo", exact: true })).toBeChecked();
-	expect([...lookups.values()].every((count) => count === 1)).toBe(true);
+	expect(lookups).toBe(1);
+	expect(planLookups).toHaveLength(1);
 });
 
 for (const status of ["PAID", "CLOSED"] as const) {
@@ -688,7 +745,7 @@ for (const status of ["PAID", "CLOSED"] as const) {
 	});
 }
 
-test("credit-pack methods settle together when one availability response is slow", async ({
+test("keeps all packs disabled until the shared check resolves and skips invisible plans", async ({
 	page,
 }) => {
 	await mockBilling(page);
@@ -696,9 +753,17 @@ test("credit-pack methods settle together when one availability response is slow
 	const gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
+	const unrelated: string[] = [];
+	page.on("request", (request) => {
+		if (
+			/payments\/(getProviderAvailability|getPendingSubscriptionCheckout|getSubscriptionCompensation)$/.test(
+				request.url(),
+			)
+		)
+			unrelated.push(request.url());
+	});
 	await page.route("**/api/rpc/payments/getCreditPackProviderAvailability**", async (route) => {
-		const { packKey } = route.request().postDataJSON().json;
-		if (packKey === "credits-8000") await gate;
+		await gate;
 		return route.fallback();
 	});
 	await page.goto("/pricing?plan=studio&interval=year&view=credit-packs");
@@ -713,4 +778,5 @@ test("credit-pack methods settle together when one availability response is slow
 	release();
 	await expect(dialog.getByRole("radio", { name: "PayPal", exact: true })).toBeChecked();
 	for (const button of await buttons.all()) await expect(button).toBeEnabled();
+	expect(unrelated).toEqual([]);
 });

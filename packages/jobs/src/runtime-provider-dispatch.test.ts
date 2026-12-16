@@ -3,11 +3,8 @@ import { IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY } from "@repo/config/image-pass"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dispatchOrder = vi.hoisted(() => [] as string[]);
-vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/database", async (importOriginal) => ({
-	prepareGenerationSubmissionInTransaction: (
-		await importOriginal<typeof import("@repo/database")>()
-	).prepareGenerationSubmissionInTransaction,
+	...(await importOriginal<typeof import("@repo/database")>()),
 	getImagePhaseOwner: async () => undefined,
 	runReadCommitted: async (
 		database: { $transaction(operation: unknown, options: unknown): Promise<unknown> },
@@ -19,7 +16,6 @@ vi.mock("@repo/database", async (importOriginal) => ({
 			timeout: 20_000,
 		}),
 	PROVIDER_DISPATCH_RETRY_MS: 5_000,
-	resolveGuestRuntimeConfigOverride: vi.fn(async () => true),
 	expireGuestJobBeforeProvider: vi.fn(async (input: { jobId: string }) => ({
 		outcome: "EXPIRED",
 		jobId: input.jobId,
@@ -27,7 +23,7 @@ vi.mock("@repo/database", async (importOriginal) => ({
 }));
 
 import { dispatchGeneration } from "./handlers/dispatch-generation";
-import { createDatabaseDispatchStore, createDatabaseGuestAdmissionDependencies } from "./runtime";
+import { createDatabaseDispatchStore } from "./runtime";
 
 const now = new Date("2026-10-19T12:00:00Z");
 const route = {
@@ -41,6 +37,7 @@ function fixture(guest = false, databaseClock = () => new Date()) {
 	const job = {
 		id: "provider-queue-job",
 		version: 4,
+		rowVersion: "100",
 		ownerType: "USER",
 		ownerId: "funded-owner",
 		status: "DISPATCH_QUEUED",
@@ -93,26 +90,58 @@ function fixture(guest = false, databaseClock = () => new Date()) {
 		});
 	}
 	const events = new Map<string, { id: string; availableAt: Date; payload: unknown }>();
+	const prepared = vi.fn((..._values: unknown[]) => {});
+	const consumeTrial = vi.fn();
 	const tx = {
 		$executeRaw: vi.fn(async (_query: unknown, key: string) => {
 			dispatchOrder.push(`lock:${key}`);
 			return 0;
 		}),
-		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ..._values: unknown[]) =>
-			sql.join("?").includes("clock_timestamp()")
-				? [{ now: databaseClock() }]
-				: sql.join("?").includes('UPDATE "generation_attempt" AS attempt')
-					? [{ attemptRowVersion: "101", jobRowVersion: "101" }]
-					: [{ id: "guest-trial" }],
-		),
-		generationJob: {
-			findUnique: vi.fn(async () => job),
-			count: vi.fn(async () => 0),
-			findFirst: vi.fn(async (args: { select?: unknown }) => {
-				if (args.select) return null;
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			const statement = sql.join("?");
+			if (statement.includes('AS "disabled"')) {
 				dispatchOrder.push("read-job");
-				return job;
-			}),
+				return [
+					{
+						...job,
+						...job.quote,
+						existing: job.attempts[0],
+						disabled: false,
+						now: databaseClock(),
+						guestPeriod: guest ? "queue-test" : null,
+					},
+				];
+			}
+			if (statement.includes('AS "checkedAt"'))
+				return job.guestTrial
+					? [
+							Object.assign(
+								{
+									checkedAt: databaseClock(),
+									value: true,
+									version: 7,
+									createdAt: now,
+									riskExpiresAt: new Date(now.getTime() + 60_000),
+									reservedMicros: 20_000n,
+									consumedMicros: 0n,
+									hardLimitMicros: 250_000n,
+								},
+								job.guestTrial,
+							),
+						]
+					: [];
+			if (statement.includes("INSERT INTO generation_attempt AS a")) {
+				prepared(...values);
+				return [{ attemptRowVersion: "101", jobRowVersion: "101" }];
+			}
+			if (statement.includes("UPDATE guest_risk_budget_bucket")) {
+				expect(statement).toContain("UPDATE guest_media_trial");
+				consumeTrial();
+				return [{ committed: true, consumed: true }];
+			}
+			return [{ id: "guest-trial" }];
+		}),
+		generationJob: {
 			updateMany: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
 				if (data.dispatchEligibleAt) job.dispatchEligibleAt = data.dispatchEligibleAt as Date;
 				if (typeof data.status === "string") job.status = data.status;
@@ -120,20 +149,8 @@ function fixture(guest = false, databaseClock = () => new Date()) {
 			}),
 		},
 		generationAttempt: {
-			create: vi.fn(async () => ({ id: "attempt-1", attemptNumber: 1 })),
 			update: vi.fn(async () => ({})),
 		},
-		guestRiskBudgetBucket: {
-			findUnique: vi.fn(async () => ({
-				expiresAt: new Date(now.getTime() + 60_000),
-				reservedMicros: 20_000n,
-				consumedMicros: 0n,
-				hardLimitMicros: 250_000n,
-			})),
-			updateMany: vi.fn(async () => ({ count: 1 })),
-		},
-		guestMediaTrial: { updateMany: vi.fn(async () => ({ count: 1 })) },
-		runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
 		outboxEvent: {
 			upsert: vi.fn(async ({ where, create }) => {
 				if (!events.has(where.dedupeKey)) {
@@ -159,7 +176,7 @@ function fixture(guest = false, databaseClock = () => new Date()) {
 		enabledProviders: new Set(["kie"] as const),
 	};
 	const store = createDatabaseDispatchStore(database as never, options);
-	return { job, tx, database, store, events, options };
+	return { job, tx, database, store, events, options, prepared, consumeTrial };
 }
 
 describe("durable provider dispatch waiting", () => {
@@ -176,7 +193,7 @@ describe("durable provider dispatch waiting", () => {
 			const f = fixture();
 			f.job.quote.moderationDecision = moderationDecision;
 			expect(await f.store.claimDispatch({ jobId: f.job.id, version: f.job.version })).toBeNull();
-			expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+			expect(f.prepared).not.toHaveBeenCalled();
 		},
 	);
 
@@ -212,13 +229,12 @@ describe("durable provider dispatch waiting", () => {
 			fixtures.map((f) => f.store.claimDispatch({ jobId: f.job.id, version: 4 })),
 		);
 		for (const [index, claim] of claims.entries()) {
-			expect(claim).toMatchObject({ attemptId: "attempt-1", provider: "kie" });
-			expect(fixtures[index]!.tx.generationAttempt.create).toHaveBeenCalledOnce();
-			const preparation = fixtures[index]!.tx.$queryRaw.mock.calls.find(([sql]) =>
-				sql.join("?").includes('UPDATE "generation_attempt" AS attempt'),
-			);
-			expect(preparation?.[0].join("?")).toContain('"uncertainSubmission" = true');
-			expect(JSON.parse(preparation?.[3] as string)).toMatchObject({ submissionPhase: "pre_send" });
+			expect(claim).toMatchObject({ attemptId: expect.any(String), provider: "kie" });
+			const { prepared } = fixtures[index]!;
+			expect(prepared).toHaveBeenCalledOnce();
+			expect(JSON.parse(prepared.mock.calls[0]![10] as string)).toMatchObject({
+				submissionPhase: "pre_send",
+			});
 			expect(fixtures[index]!.tx.generationAttempt.update).not.toHaveBeenCalled();
 		}
 		expect(dispatchOrder.filter((value) => value.startsWith("lock:"))).toEqual(
@@ -266,23 +282,28 @@ describe("durable provider dispatch waiting", () => {
 			const frozenInput = structuredClone(f.job.inputSnapshot);
 			const frozenPricing = structuredClone(f.job.pricingSnapshot);
 			await expect(f.store.claimDispatch({ jobId: f.job.id, version: 4 })).resolves.toMatchObject({
-				attemptId: "attempt-1",
+				attemptId: expect.any(String),
 				provider: "kie",
 				providerModelId,
 				input: frozenInput,
 			});
-			expect(f.tx.generationAttempt.create).toHaveBeenCalledExactlyOnceWith({
-				data: expect.objectContaining({ jobId: f.job.id, attemptNumber: 1, providerModelId }),
-			});
-			const preparation = f.tx.$queryRaw.mock.calls.find(([sql]) =>
-				sql.join("?").includes('UPDATE "generation_attempt" AS attempt'),
-			);
-			expect(JSON.parse(preparation?.[8] as string)).toEqual(frozenInput);
-			expect(JSON.parse(preparation?.[9] as string)).toEqual(frozenPricing);
+			expect(f.prepared).toHaveBeenCalledOnce();
+			const preparation = f.prepared.mock.calls[0]!;
+			expect(preparation.slice(0, 8)).toEqual([
+				f.job.id,
+				4,
+				f.job.status,
+				f.job.rowVersion,
+				expect.any(String),
+				1,
+				"kie",
+				providerModelId,
+			]);
+			expect(preparation).not.toContain(JSON.stringify(frozenInput));
+			expect(preparation).not.toContain(JSON.stringify(frozenPricing));
 			expect(f.job.inputSnapshot).toEqual(frozenInput);
 			expect(f.job.pricingSnapshot).toEqual(frozenPricing);
-			expect(f.tx.guestRiskBudgetBucket.updateMany).not.toHaveBeenCalled();
-			expect(f.tx.guestMediaTrial.updateMany).not.toHaveBeenCalled();
+			expect(f.consumeTrial).not.toHaveBeenCalled();
 		},
 	);
 
@@ -303,10 +324,9 @@ describe("durable provider dispatch waiting", () => {
 				payload: { jobId: f.job.id, version: 4 },
 			}),
 		]);
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		expect(f.prepared).not.toHaveBeenCalled();
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
-		expect(f.tx.guestRiskBudgetBucket.updateMany).not.toHaveBeenCalled();
-		expect(f.tx.guestMediaTrial.updateMany).not.toHaveBeenCalled();
+		expect(f.consumeTrial).not.toHaveBeenCalled();
 		expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
 		expect(dispatchOrder).toEqual([`lock:generation-dispatch:${f.job.id}`, "read-job"]);
 		expect(f.database.$transaction).toHaveBeenCalledWith(expect.any(Function), {
@@ -322,9 +342,8 @@ describe("durable provider dispatch waiting", () => {
 		expect(await f.store.claimDispatch({ jobId: f.job.id, version: 4 })).toMatchObject({
 			deferred: true,
 		});
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
-		expect(f.tx.guestRiskBudgetBucket.updateMany).not.toHaveBeenCalled();
-		expect(f.tx.guestMediaTrial.updateMany).not.toHaveBeenCalled();
+		expect(f.prepared).not.toHaveBeenCalled();
+		expect(f.consumeTrial).not.toHaveBeenCalled();
 		expect(f.job).toMatchObject({
 			guestTrial: { eligibility: "IN_FLIGHT", riskState: "HELD", consumedJobId: null },
 		});
@@ -341,14 +360,14 @@ describe("durable provider dispatch waiting", () => {
 			continuation: { eventIds: ["event-1"], notBefore: now.getTime() + 5_000 },
 		});
 		expect(f.events.size).toBe(1);
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		expect(f.prepared).not.toHaveBeenCalled();
 		vi.setSystemTime(new Date(now.getTime() + 5_000));
 		const restartedStore = createDatabaseDispatchStore(f.database as never, f.options);
 		expect(await restartedStore.claimDispatch({ jobId: f.job.id, version: 4 })).toMatchObject({
-			attemptId: "attempt-1",
+			attemptId: expect.any(String),
 			provider: "kie",
 		});
-		expect(f.tx.generationAttempt.create).toHaveBeenCalledOnce();
+		expect(f.prepared).toHaveBeenCalledOnce();
 	});
 
 	it("validates the pinned route from one authoritative read under the job lock", async () => {
@@ -380,62 +399,31 @@ describe("durable provider dispatch waiting", () => {
 			...evidence,
 		});
 		expect(await f.store.claimDispatch({ jobId: f.job.id, version: 4 })).toBeNull();
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		expect(f.prepared).not.toHaveBeenCalled();
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
 	});
 
-	it("allows a queued guest to reach provider scheduling while another guest is active", async () => {
-		const f = fixture(true);
-		f.job.status = "RESERVED";
-		f.tx.generationJob.findFirst.mockImplementation(
-			async () => ({ id: "another-active-guest" }) as never,
-		);
-		const admission = createDatabaseGuestAdmissionDependencies(f.database as never, f.options);
-		await expect(
-			admission.admit({ jobId: f.job.id, trialId: "guest-trial", now }),
-		).resolves.toMatchObject({ outcome: "ADMITTED" });
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
-		expect(f.tx.generationJob.findFirst).not.toHaveBeenCalled();
-	});
-
-	it("keeps a provider-waiting guest after ten minutes while the real trial is valid", async () => {
-		const f = fixture(true);
-		Object.assign(f.job, { status: "RESERVED", createdAt: new Date(now.getTime() - 15 * 60_000) });
-		const admission = createDatabaseGuestAdmissionDependencies(f.database as never, f.options);
-		await expect(
-			admission.admit({ jobId: f.job.id, trialId: "guest-trial", now }),
-		).resolves.toMatchObject({ outcome: "ADMITTED" });
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
-	});
-
-	it("does not inherit a historical estimate as a pre-provider scheduling delay", async () => {
-		const f = fixture(true);
-		f.job.status = "RESERVED";
-		f.job.dispatchEligibleAt = new Date(now.getTime() + 30_000);
-		const admission = createDatabaseGuestAdmissionDependencies(f.database as never, f.options);
-		await expect(
-			admission.admit({ jobId: f.job.id, trialId: "guest-trial", now }),
-		).resolves.toMatchObject({ outcome: "ADMITTED" });
-		expect(f.job.dispatchEligibleAt).toEqual(now);
-		await expect(
-			admission.admit({ jobId: f.job.id, trialId: "guest-trial", now }),
-		).resolves.toMatchObject({ outcome: "SKIPPED" });
-		expect(f.events.size).toBe(1);
+	it("uses the locked trial and database time even if the executor's clock is behind", async () => {
+		const f = fixture(true, () => new Date(now.getTime() + 60_001));
+		expect(await f.store.claimDispatch({ jobId: f.job.id, version: 4 })).toBeNull();
+		expect(f.prepared).not.toHaveBeenCalled();
+		expect(f.consumeTrial).not.toHaveBeenCalled();
+		expect(dispatchOrder).toEqual([
+			`lock:generation-dispatch:${f.job.id}`,
+			"read-job",
+			"lock:guest-owner-promotion:guest-owner:queue-test",
+		]);
 	});
 
 	it("does not suppress provider dispatch just because another guest has unfinished work", async () => {
 		const f = fixture(true);
-		f.tx.generationJob.findFirst.mockImplementation(async (args: { select?: unknown }) => {
-			if (args.select) return { id: "another-active-guest" } as never;
-			return f.job;
-		});
+		Object.assign(f.job, { createdAt: new Date(now.getTime() - 15 * 60_000) });
 		await expect(f.store.claimDispatch({ jobId: f.job.id, version: 4 })).resolves.toMatchObject({
-			attemptId: "attempt-1",
+			attemptId: expect.any(String),
 			provider: "kie",
 		});
-		expect(f.tx.generationAttempt.create).toHaveBeenCalledOnce();
-		expect(f.tx.guestRiskBudgetBucket.updateMany).toHaveBeenCalledOnce();
-		expect(f.tx.guestMediaTrial.updateMany).toHaveBeenCalledOnce();
+		expect(f.prepared).toHaveBeenCalledOnce();
+		expect(f.consumeTrial).toHaveBeenCalledOnce();
 	});
 });

@@ -84,18 +84,16 @@ describe("effect editor selection", () => {
 		expect(hasEffectPresetChanges({ ...unchanged, outputFormat: "png" }, preset)).toBe(true);
 	});
 	it("scopes restored registered drafts to the same effect and selected preset", () => {
-		expect(effectWorkspacePath("/effects/1980s-ai-photo", "studio-portrait")).not.toBe(
-			effectWorkspacePath("/effects/1980s-ai-photo", "family-snapshot"),
+		expect(effectWorkspacePath("/blog/1980s-ai-photo", "studio-portrait")).not.toBe(
+			effectWorkspacePath("/blog/1980s-ai-photo", "family-snapshot"),
 		);
 	});
 	it.each([
 		"/blog/1980s-ai-photo?preset=studio-portrait",
 		"/blog/1980s-ai-photo?preset=studio-portrait&resume=text",
-		"/effects/1980s-ai-photo?preset=studio-portrait",
-		"/effects/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
-		"/effects/1980s-ai-photo?preset=studio-portrait&resume=text",
+		"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
 	])("accepts a bounded effect recovery path %s", (path) =>
-		expect(sanitizeEffectEditorReturnPath(path)).toBe(path.replace("/effects/", "/blog/")),
+		expect(sanitizeEffectEditorReturnPath(path)).toBe(path),
 	);
 	it.each([
 		"/blog/private-image-editing-workflow?preset=studio-portrait",
@@ -103,12 +101,12 @@ describe("effect editor selection", () => {
 		"/blog/1980s-ai-photo?preset=studio-portrait&private=secret",
 		"/blog/1980s-ai-photo?preset=studio-portrait#private",
 		"//evil.test/effects/test?preset=studio-portrait",
-		"/effects/category?preset=studio-portrait",
-		"/effects/1980s-ai-photo?preset=studio-portrait&prompt=private",
-		"/effects/1980s-ai-photo?preset=studio-portrait&asset=private",
-		"/effects/1980s-ai-photo?preset=studio-portrait&preset=family-snapshot",
+		"/effects/1980s-ai-photo?preset=studio-portrait",
+		"/blog/1980s-ai-photo?preset=studio-portrait&prompt=private",
+		"/blog/1980s-ai-photo?preset=studio-portrait&asset=private",
+		"/blog/1980s-ai-photo?preset=studio-portrait&preset=family-snapshot",
 		"/effects/1980s-ai-photo?preset=studio-portrait#secret",
-		"/effects/1980s-ai-photo?preset=studio-portrait&upgrade=complete&resume=text",
+		"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete&resume=text",
 		"/effects/1980s-ai-photo",
 	])("rejects unsafe or ambiguous effect recovery state %s", (path) =>
 		expect(sanitizeEffectEditorReturnPath(path)).toBeNull(),

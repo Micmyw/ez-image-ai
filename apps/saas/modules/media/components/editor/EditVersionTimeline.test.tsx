@@ -25,6 +25,7 @@ vi.mock("@shared/lib/orpc-client", () => ({
 	orpcClient: { media: { getAssetAccessUrl: vi.fn(), renameEditSession: vi.fn() } },
 }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.useQuery }));
+vi.mock("@auth/hooks/use-session", () => ({ useSession: () => ({ user: { id: "owner" } }) }));
 vi.mock("next-intl", () => ({
 	useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
 		const translations: Record<string, string> = {
@@ -155,6 +156,8 @@ describe("EditVersionTimeline", () => {
 		expect(markup).not.toContain("parentJob=job-legacy");
 		expect(markup).toContain('src="https://private.invalid/short-lived"');
 		expect(markup).toContain('loading="lazy"');
+		for (const [options] of mocks.useQuery.mock.calls)
+			expect(options.queryKey).toEqual(["media-asset-preview", expect.any(String), "owner"]);
 		expect(markup).toContain('decoding="async"');
 		expect(visible).not.toMatch(/provider|video|text-to-image|cost|kie|image-quality/i);
 	});

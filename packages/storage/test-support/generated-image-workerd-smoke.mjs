@@ -19,7 +19,27 @@ const wasm = storageRequire.resolve("@resvg/resvg-wasm/index_bg.wasm");
 await copyFile(wasm, path.join(output, "svg.wasm"));
 const built = await build({
 	stdin: {
-		contents: `export default { async fetch(request) { const { svgReviewPng, gifReviewPng } = await import(${JSON.stringify(path.join(root, "packages/storage/image-processing/generated-image-review.ts"))}); const bytes = new Uint8Array(await request.arrayBuffer()); try { const png = request.headers.get('content-type') === 'image/gif' ? gifReviewPng(bytes) : await svgReviewPng(bytes); return new Response(png, { headers: { 'content-type': 'image/png' } }); } catch(error) { return Response.json({code: error.code, message: error.message}, {status: 422}); } } };`,
+		contents: `import {decodeInlineBase64MediaOutput} from "./packages/storage/lib/media-signatures";
+		import {isCanonicalBase64} from "./packages/utils/lib/base64";
+		export default { async fetch(request) {
+			try {
+				const url = new URL(request.url);
+				if (url.pathname === "/validate") {
+					if (typeof Uint8Array.prototype.setFromBase64 !== "function") throw Error("No strict decoder");
+					return Response.json(isCanonicalBase64(await request.text(), Number(url.searchParams.get("limit"))));
+				}
+				if (url.pathname === "/inline") {
+					const {body} = decodeInlineBase64MediaOutput({mimeType: "image/png", data: await request.text()});
+					return new Response(body);
+				}
+				const { svgReviewPng, gifReviewPng } = await import(${JSON.stringify(path.join(root, "packages/storage/image-processing/generated-image-review.ts"))});
+				const bytes = new Uint8Array(await request.arrayBuffer());
+				const png = request.headers.get('content-type') === 'image/gif' ? gifReviewPng(bytes) : await svgReviewPng(bytes);
+				return new Response(png, { headers: { 'content-type': 'image/png' } });
+			} catch(error) {
+				return Response.json({code: error.code, message: error.message}, {status: 422});
+			}
+		} };`,
 		resolveDir: root,
 		sourcefile: "generated-image-smoke.ts",
 		loader: "ts",
@@ -60,6 +80,56 @@ const runtime = new Miniflare(
 );
 process.stdout.write(`Generated-image smoke launcher PID ${process.pid}\n`);
 try {
+	const inline = (body) =>
+		runtime.dispatchFetch("http://fixture.test/inline", { method: "POST", body });
+	const valid = async (body, limit = 4194304) => {
+		const response = await runtime.dispatchFetch(`http://fixture.test/validate?limit=${limit}`, {
+			method: "POST",
+			body,
+		});
+		assert.equal(response.status, 200);
+		return response.json();
+	};
+	const image = Buffer.alloc(4 * 1024 * 1024);
+	Buffer.from("89504e470d0a1a0a", "hex").copy(image);
+	const encoded = image.toString("base64");
+	assert.equal(await valid(encoded), true);
+	assert.equal(await valid(encoded, image.length - 1), false);
+	const decoded = await inline(encoded);
+	assert.equal(decoded.status, 200);
+	assert(Buffer.from(await decoded.arrayBuffer()).equals(image));
+	const header = image.subarray(0, 12).toString("base64");
+	const chunk = header + "A".repeat(65536 - header.length);
+	for (const prefix of [header, chunk.slice(0, -4), chunk]) {
+		for (const tail of ["AA==", "AAA=", "AAAA"]) {
+			const body = prefix + tail;
+			const length = Buffer.byteLength(body, "base64");
+			assert.equal(await valid(body, length), true);
+			assert.equal(await valid(body, length - 1), false);
+			assert(
+				Buffer.from(await (await inline(body)).arrayBuffer()).equals(Buffer.from(body, "base64")),
+			);
+		}
+	}
+	for (const tail of [
+		"AB==",
+		"AAB=",
+		"AAAA    ",
+		" A A A A",
+		"A===",
+		"AA-_",
+		"AAA\u0141",
+		" AAA",
+		"AAA",
+		"AA==AAAA",
+	]) {
+		assert.equal(await valid(chunk + tail), false);
+		assert.equal(await valid(chunk.slice(0, -4) + tail + "AAAA"), false);
+		const result = await inline(header + tail);
+		assert.equal(result.status, 422);
+		assert.equal((await result.json()).code, "OUTPUT_INLINE_BASE64_INVALID");
+	}
+	console.log("Workers inline image size, bytes, alphabet and padding checks passed");
 	const source =
 		'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="red"/></svg>';
 	const svg = await runtime.dispatchFetch("http://fixture.test/svg", {

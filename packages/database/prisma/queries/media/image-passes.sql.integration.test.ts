@@ -1,3 +1,4 @@
+import { sqltag } from "@prisma/client/runtime/client";
 import { IMAGE_SKU_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config";
 import {
 	getImagePassOfferSnapshot,
@@ -16,11 +17,13 @@ import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import {
 	fulfillImagePassPurchaseInTransaction,
 	getImagePassBalance,
+	getImageFundingBalance,
 	reserveImagePassForJobInTransaction,
 	finalizeImagePassReservationInTransaction,
 	revokeImagePassPurchaseInTransaction,
 } from "./image-passes";
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("explicit test transport required");
 	},
@@ -52,149 +55,15 @@ export async function sqlTransaction<T>(
 ): Promise<T> {
 	if (!pool) throw new Error("ISOLATED_IMAGE_PASS_DATABASE_REQUIRED");
 	const c = await pool.connect();
-	const query = async (parts: TemplateStringsArray, ...values: unknown[]) =>
-		c.query(
-			parts.reduce((text, part, i) => text + (i ? `$${i}` : "") + part, ""),
-			values,
-		);
+	const query = (parts: TemplateStringsArray, ...values: unknown[]) => {
+		const statement = sqltag(parts, ...values);
+		return c.query(statement.text, statement.values);
+	};
 	const tx = {
 		$queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) =>
 			(await query(parts, ...values)).rows,
 		$executeRaw: async (parts: TemplateStringsArray, ...values: unknown[]) =>
 			(await query(parts, ...values)).rowCount,
-		generationQuote: {
-			findUnique: async ({ where }: any) =>
-				(await c.query(`SELECT * FROM generation_quote WHERE id=$1`, [where.id])).rows[0] ?? null,
-		},
-		generationJob: {
-			findUnique: async ({ where }: any) => {
-				const key = where.ownerType_ownerId_idempotencyKey;
-				const row = (
-					await c.query(
-						`SELECT * FROM generation_job WHERE "ownerType"=$1 AND "ownerId"=$2 AND "idempotencyKey"=$3`,
-						[key.ownerType, key.ownerId, key.idempotencyKey],
-					)
-				).rows[0];
-				return row ? { ...row, reservation: null, editSession: null } : null;
-			},
-			count: async ({ where }: any) =>
-				Number(
-					(
-						await c.query(
-							`SELECT count(*) FROM generation_job WHERE "ownerType"=$1 AND "ownerId"=$2 AND status=ANY($3::"GenerationJobStatus"[])`,
-							[where.ownerType, where.ownerId, where.status.in],
-						)
-					).rows[0].count,
-				),
-			create: async ({ data }: any) => {
-				const value: Record<string, unknown> = {
-					id: crypto.randomUUID(),
-					...data,
-					updatedAt: new Date(),
-				};
-				const keys = Object.keys(value);
-				return (
-					await c.query(
-						`INSERT INTO generation_job (${keys.map((key) => `"${key}"`).join(",")}) VALUES (${keys.map((_, index) => `$${index + 1}`).join(",")}) RETURNING *`,
-						keys.map((key) =>
-							["inputSnapshot", "pricingSnapshot"].includes(key)
-								? JSON.stringify(value[key])
-								: value[key],
-						),
-					)
-				).rows[0];
-			},
-		},
-		runtimeConfigOverride: {
-			findMany: async ({ where }: any) =>
-				(
-					await c.query(
-						`SELECT "configKey" FROM runtime_config_override WHERE active AND value='false'::jsonb AND "configKey"=ANY($1::text[])`,
-						[where.configKey.in],
-					)
-				).rows,
-		},
-		subscription: {
-			findMany: async ({ where }: any) => {
-				const now = where.OR?.[0]?.currentPeriodStart?.lte ?? new Date();
-				const rows = (
-					await c.query(
-						`SELECT s.*, jsonb_build_object('metadata',p.metadata,'name',p.name,'productKind',p."productKind") AS plan
-					FROM subscription s JOIN billing_plan p ON p.id=s."planId"
-					WHERE s."ownerType"=$1 AND s."ownerId"=$2 AND s."refundTerminationRequestedAt" IS NULL
-					AND ((s.status IN ('ACTIVE','CANCELED') AND s."currentPeriodStart"<=$3 AND s."currentPeriodEnd">$3
-					AND EXISTS (SELECT 1 FROM billing_period b WHERE b."subscriptionId"=s.id AND b."startsAt"<=$3 AND b."endsAt">$3 AND b."paidAmount">0 AND b."refundedAmount"<b."paidAmount" AND b.status<>'VOID'))
-					OR (s.status='PAST_DUE' AND s."graceEndsAt">$3 AND EXISTS (SELECT 1 FROM billing_period b WHERE b."subscriptionId"=s.id AND b."startsAt"<=$3 AND b."paidAmount">0 AND b.status<>'VOID')))
-					ORDER BY s."updatedAt" DESC,s.id DESC`,
-						[where.ownerType, where.ownerId, now],
-					)
-				).rows;
-				for (const row of rows)
-					row.periods = (
-						await c.query(
-							`SELECT "paidAmount","refundedAmount","providerInvoiceId" FROM billing_period WHERE "subscriptionId"=$1 AND "startsAt"<=$2 AND "paidAmount">0 AND status<>'VOID' ORDER BY "startsAt" DESC LIMIT 1`,
-							[row.id, now],
-						)
-					).rows;
-				return rows;
-			},
-		},
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
-		creditAccount: {
-			findUnique: async ({ where }: any) =>
-				(
-					await c.query(`SELECT * FROM credit_account WHERE "ownerType"=$1 AND "ownerId"=$2`, [
-						where.ownerType_ownerId.ownerType,
-						where.ownerType_ownerId.ownerId,
-					])
-				).rows[0] ?? null,
-		},
-		generationJobAsset: {
-			findMany: async ({ where }: any) =>
-				(
-					await c.query(`SELECT * FROM generation_job_asset WHERE "jobId"=$1 AND role=$2`, [
-						where.jobId,
-						where.role,
-					])
-				).rows,
-		},
-		storageUsageReservation: {
-			aggregate: async ({ where }: any) => ({
-				_sum: {
-					bytes: (
-						await c.query(
-							`SELECT SUM(bytes) AS total FROM storage_usage_reservation WHERE "ownerType"=$1 AND "ownerId"=$2 AND status=ANY($3::"StorageReservationStatus"[])`,
-							[where.ownerType, where.ownerId, where.status.in],
-						)
-					).rows[0].total,
-				},
-			}),
-		},
-		outboxEvent: {
-			create: async ({ data }: any) => {
-				await c.query(
-					`INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload) VALUES ($1,$2,$3,$4,$5,$6)`,
-					[
-						crypto.randomUUID(),
-						data.eventType,
-						data.aggregateType,
-						data.aggregateId,
-						data.dedupeKey,
-						JSON.stringify(data.payload),
-					],
-				);
-				return {};
-			},
-			findMany: async ({ where }: any) => {
-				const q = where.AND[0];
-				return (
-					await c.query(
-						`SELECT id FROM outbox_event WHERE "aggregateType"=$1 AND "aggregateId"=$2 AND "eventType"=ANY($3::text[]) AND status IN ('PENDING','LEASED')`,
-						[q.aggregateType, q.aggregateId, q.eventType.in],
-					)
-				).rows;
-			},
-		},
 	};
 	if (
 		options?.isolationLevel &&
@@ -370,6 +239,55 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 	});
 	afterAll(async () => {
 		await pool?.end();
+	});
+	it("reads multiple pass grants and credit lots in one owner snapshot without fan-out", async () => {
+		const f = await paymentFixture(undefined, "current");
+		const ownerId = f.ownerId;
+		const balance = () => sqlTransaction((tx) => getImageFundingBalance(ownerId, tx));
+		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
+		expect(await balance()).toMatchObject({
+			spendableCredits: 0n,
+			hasPaidCredits: false,
+			paidPlan: null,
+			version: 0,
+			imagePass: { available: 3, reserved: 0 },
+		});
+		const more = await paymentFixture(ownerId, "legacy");
+		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(more, tx));
+		const accountId = crypto.randomUUID();
+		await pool!.query(
+			`INSERT INTO credit_account (id,"ownerType","ownerId","spendableCredits",version,"updatedAt")
+    VALUES ($1,'USER',$2,13,4,now())`,
+			[accountId, ownerId],
+		);
+		await pool!.query(
+			`INSERT INTO credit_lot (id,"accountId","grantReferenceKey","grantedAmount","remainingAmount","expiresAt")
+     VALUES ($1,$4,$1,5,5,null),($2,$4,$2,8,8,now()+interval '1 day'),($3,$4,$3,30,30,now()-interval '1 hour')`,
+			[crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), accountId],
+		);
+		const result = await balance();
+		expect(result).toMatchObject({
+			spendableCredits: 13n,
+			hasPaidCredits: false,
+			version: 4,
+			imagePass: { available: 6, reserved: 0 },
+		});
+		expect(result.imagePass).toEqual(
+			await sqlTransaction((tx) => getImagePassBalance({ ownerId }, tx)),
+		);
+		expect(result.imagePass.subscriptionFreeSkuKeys).toEqual([...IMAGE_SKU_KEYS].sort());
+		await paidSubscriptionFixture(ownerId);
+		expect(await balance()).toMatchObject({
+			paidPlan: { name: "creator", productKind: "PLAN", metadata: {} },
+			spendableCredits: 13n,
+		});
+		expect(
+			await sqlTransaction((tx) => getImageFundingBalance(crypto.randomUUID(), tx)),
+		).toMatchObject({
+			paidPlan: null,
+			spendableCredits: 0n,
+			imagePass: { available: 0, availableSkuKeys: [], subscriptionFreeSkuKeys: [] },
+		});
 	});
 	it.each(["legacy", "standard", "current"] as const)(
 		"fulfills the frozen %s price as exactly three independent units and no ordinary credits",

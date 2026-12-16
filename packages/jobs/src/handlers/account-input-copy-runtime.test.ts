@@ -5,6 +5,8 @@ import {
 } from "@repo/ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { observedAsset } from "./verification-runtime.fixture";
+
 const mocks = vi.hoisted(() => ({
 	reconcile: vi.fn(),
 	claim: vi.fn(),
@@ -16,10 +18,11 @@ const mocks = vi.hoisted(() => ({
 	orphan: vi.fn(),
 	pass: vi.fn(),
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	...(await import("./verification-runtime.fixture")).verificationWrites,
 	getImagePhaseOwner: async () => undefined,
-	lockAssetPromptReview: async () => false,
+	lockAssetAndPromptReviews: async () => false,
 	recordModerationOutcome: async () => undefined,
 	recordLockedAssetModerationOutcome: async () => undefined,
 }));
@@ -74,9 +77,15 @@ function verificationFixture(
 	const update = async ({ data }: { data: Record<string, unknown> }) => Object.assign(asset, data);
 	const tx = {
 		$executeRaw: async () => 1,
-		$queryRaw: async () => [
-			{ current: asset.status === "VERIFYING" && !!asset.verificationLeaseToken },
-		],
+		$queryRaw: async (query: TemplateStringsArray) =>
+			query.join("").includes("AS retryable")
+				? [{ total: 4, retryable: 4 }]
+				: query.join("").includes('AS "hasAccountInputCopy"')
+					? [observedAsset(asset, true)]
+					: query.join("").includes('AS "settlementId"')
+						? []
+						: [{ current: asset.status === "VERIFYING" && !!asset.verificationLeaseToken }],
+		generationJob: {},
 		mediaAsset: {
 			findUnique: async () => ({ ...asset }),
 			findUniqueOrThrow: async () => ({ ...asset }),
@@ -94,10 +103,8 @@ function verificationFixture(
 				evidence.push(data);
 				return { count: 1 };
 			},
-			count: async () => (decision === "ERROR" ? 4 : 0),
 		},
 		moderationReview: { updateMany: async () => ({ count: 0 }), findUnique: async () => null },
-		generationJobAsset: { findMany: async () => [] },
 	};
 	const database = {
 		...tx,
@@ -182,11 +189,11 @@ describe("account-copy production runtime boundaries", () => {
 		}
 	});
 
-	it("rejects terminal copy targets before explicit legacy re-verification can reset them", async () => {
+	it("never restarts verification for a quarantined terminal copy", async () => {
 		const state = verificationFixture("QUARANTINED");
 		mocks.reconcile.mockResolvedValue({ terminal: true });
 		const before = structuredClone(state.asset);
-		await state.deps.verify(state.asset.id, { allowQuarantinedReverification: true });
+		await state.deps.verify(state.asset.id);
 		expect(state.asset).toEqual(before);
 		expect(mocks.reconcile).toHaveBeenCalledWith({ assetId: state.asset.id }, state.tx);
 	});

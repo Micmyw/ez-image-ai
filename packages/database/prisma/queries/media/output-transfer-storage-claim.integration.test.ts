@@ -8,7 +8,8 @@ import {
 	GenerationOutputStorageError,
 	reserveGenerationOutputStorageTransaction,
 	type ClaimGenerationOutputTransferInput,
-} from "./assets";
+} from "./output-transfer";
+import { readImageOutputUsage } from "./storage-quota";
 import { isDatabaseSerializationConflict } from "./types";
 
 let client: PrismaClient;
@@ -337,11 +338,11 @@ describe.each([false, true])(
 			const input = await fixture();
 			const failingClient = client.$extends({
 				query: {
-					storageUsageReservation: {
-						async upsert({ args, query }) {
-							await query(args);
+					async $executeRaw({ args, query }) {
+						const result = await query(args);
+						if (args.sql.includes("INSERT INTO storage_usage_reservation"))
 							throw new Error("INTENTIONAL_AFTER_RESERVATION_WRITE");
-						},
+						return result;
 					},
 				},
 			});
@@ -352,6 +353,45 @@ describe.each([false, true])(
 			expect(await client.mediaOwnerStorageFence.count({ where: { ownerId: input.ownerId } })).toBe(
 				0,
 			);
+		});
+
+		it("counts expired temporary bytes during the deletion pause", async () => {
+			const input = await fixture();
+			await client.storageUsageReservation.create({
+				data: {
+					ownerType: "USER",
+					ownerId: input.ownerId,
+					status: "ACTIVE",
+					bytes: 5n,
+					expiresAt: new Date(0),
+					referenceKey: `temporary-reference:${input.jobId}`,
+				},
+			});
+			vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+			await expect(claimGenerationOutputTransferTransaction(input, client)).rejects.toBeInstanceOf(
+				GenerationOutputStorageError,
+			);
+			await assertNoClaim(input);
+			vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
+			await expect(claimGenerationOutputTransferTransaction(input, client)).resolves.toMatchObject({
+				reservedStorageBytes: 6n,
+			});
+		});
+
+		it("rejects an invalid frozen policy even when current usage fits", async () => {
+			const input = await fixture();
+			await client.generationJob.update({
+				where: { id: input.jobId },
+				data: {
+					pricingSnapshot: {
+						aggregateStoragePolicy: { schemaVersion: 1, maximumBytes: "unlimited" },
+					},
+				},
+			});
+			await expect(claimGenerationOutputTransferTransaction(input, client)).rejects.toThrow(
+				"AGGREGATE_STORAGE_POLICY_INVALID",
+			);
+			await assertNoClaim(input);
 		});
 
 		it("preserves the admitted unlimited storage policy while continuing to meter bytes", async () => {
@@ -368,6 +408,14 @@ describe.each([false, true])(
 					client,
 				),
 			).resolves.toMatchObject({ outcome: "CLAIMED", reservedStorageBytes: 6n });
+			const referenceKey = `generation-output:${input.assetId}`;
+			const other = { ownerId: "different", ownerType: "USER" as const, id: input.assetId };
+			await expect(readImageOutputUsage(other, "unknown", client)).resolves.toMatchObject({
+				unlimited: false,
+			});
+			await expect(readImageOutputUsage(other, referenceKey, client)).rejects.toThrow(
+				"GENERATION_OUTPUT_STORAGE_RESERVATION_OWNER_CONFLICT",
+			);
 			expect(
 				await client.storageUsageReservation.aggregate({
 					where: { ownerId: input.ownerId },

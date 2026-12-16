@@ -1,12 +1,63 @@
 import { describe, expect, it } from "vitest";
 
 import { getImageGenerationCredits } from "./image-generation-pricing";
-import { parseImageSelection } from "./image-product-contract";
+import { IMAGE_PRODUCT_SELECTION_CONTRACTS, parseImageSelection } from "./image-product-contract";
+import { EZPIC_PRODUCT_KEYS, isImageGifFrameCount, isImageGifFrameDurationMs } from "./product";
+import {
+	imageSkuKeySchema,
+	imageAspectRatioSchema,
+	imageGifFrameCountSchema,
+	imageGifFrameDurationMsSchema,
+} from "./product-schemas";
 
 const product = "image-gpt-image-2-6-flare";
 const selection = { skuKey: "gpt-image-2-6-flare-1k", aspectRatio: "1:1" } as const;
 
 describe("GPT Image 2.6 format selection and fixed credit prices", () => {
+	it("keeps the local picker and admission validators in sync across every tier", () => {
+		for (const key of EZPIC_PRODUCT_KEYS) {
+			for (const { skuKey, aspectRatios } of IMAGE_PRODUCT_SELECTION_CONTRACTS[key].cells) {
+				expect(imageSkuKeySchema.parse(skuKey)).toBe(skuKey);
+				for (const aspectRatio of aspectRatios) {
+					expect(imageAspectRatioSchema.parse(aspectRatio)).toBe(aspectRatio);
+					expect(parseImageSelection(key, { skuKey, aspectRatio })).toEqual({
+						skuKey,
+						aspectRatio,
+					});
+				}
+			}
+		}
+		for (const value of [
+			null,
+			undefined,
+			"10",
+			true,
+			NaN,
+			Infinity,
+			-1,
+			0,
+			1,
+			2,
+			2.5,
+			9,
+			15,
+			16,
+			17,
+			19,
+			20,
+			21,
+			30,
+			200,
+			1990,
+			2000,
+			2010,
+		]) {
+			expect(isImageGifFrameCount(value)).toBe(imageGifFrameCountSchema.safeParse(value).success);
+			expect(isImageGifFrameDurationMs(value)).toBe(
+				imageGifFrameDurationMsSchema.safeParse(value).success,
+			);
+		}
+	});
 	it.each([
 		[2, 40],
 		[8, 40],

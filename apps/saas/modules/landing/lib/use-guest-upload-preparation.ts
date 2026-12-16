@@ -1,5 +1,6 @@
 "use client";
 
+import { GUEST_UPLOAD_MAX_BYTES } from "@repo/config/guest-trial";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -22,7 +23,9 @@ export function createGuestPreparationController(
 ) {
 	let current: PreparationSession | null = null;
 	let preparationTail: Promise<void> | null = null;
+	let retryAt = 0;
 	return {
+		retryAt: () => retryAt,
 		select(file: File | null) {
 			if (current?.file === file) return current;
 			current = file
@@ -35,7 +38,12 @@ export function createGuestPreparationController(
 			if (current?.file === file) current.checkpoint = checkpoint;
 		},
 		ensure(
-			input: Omit<GuestUploadPreparationInput, "checkpoint" | "onCheckpoint">,
+			{
+				consumeTurnstileToken,
+				...input
+			}: Omit<GuestUploadPreparationInput, "checkpoint" | "onCheckpoint" | "turnstileToken"> & {
+				consumeTurnstileToken: () => string;
+			},
 			callbacks: {
 				onChange?: () => void;
 				onSealed?: (checkpoint: GuestDraftUploadCheckpoint) => void;
@@ -46,6 +54,16 @@ export function createGuestPreparationController(
 			if (!session || session.file !== input.file)
 				return Promise.reject(new Error("GUEST_UPLOAD_REPLACED"));
 			if (session.inFlight) return session.inFlight;
+			// A sealed selection needs only a fresh expiry and request-identity check.
+			// Avoid starting another preparation and rerendering a sealed selection.
+			const { checkpoint } = session;
+			if (
+				checkpoint?.receipt &&
+				checkpoint.capabilityVersion === input.capabilityVersion &&
+				checkpoint.preparedFile.size <= (input.maximumBytes ?? GUEST_UPLOAD_MAX_BYTES) &&
+				Date.parse(checkpoint.receipt.expiresAt) > Date.now()
+			)
+				return Promise.resolve(checkpoint);
 			session.started = true;
 			const active = () => current === session;
 			const previousPreparation = preparationTail;
@@ -54,20 +72,22 @@ export function createGuestPreparationController(
 				// the older immutable attempt to finish sealing under the bounded upload limit.
 				if (previousPreparation) await previousPreparation;
 				if (!active()) throw new Error("GUEST_UPLOAD_REPLACED");
+				// A replacement can already be waiting behind a rate-limited transfer.
+				if (retryAt > Date.now()) throw new Error("GUEST_UPLOAD_RATE_LIMITED");
+				const turnstileToken = session.checkpoint?.receipt ? "" : consumeTurnstileToken();
+				if (!session.checkpoint?.receipt && !turnstileToken)
+					throw new Error("GUEST_TURNSTILE_REQUIRED");
 				return prepare({
 					...input,
+					turnstileToken,
 					checkpoint: session.checkpoint,
 					onCheckpoint(checkpoint) {
 						session.checkpoint = checkpoint;
-						if (active()) callbacks.onChange?.();
+						if (checkpoint.retryUploadAt) retryAt = checkpoint.retryUploadAt;
+						if (active() || checkpoint.retryUploadAt) callbacks.onChange?.();
 					},
-					onStage(stage) {
-						if (!active()) return;
-						if (stage === "uploading") callbacks.onStart?.();
-						input.onStage?.(stage);
-					},
-					onProgress(progress) {
-						if (active()) input.onProgress?.(progress);
+					onUploadStart() {
+						if (active()) callbacks.onStart?.();
 					},
 				});
 			};
@@ -114,6 +134,14 @@ export function useGuestUploadPreparation(input: {
 	controllerRef.current ??= createGuestPreparationController();
 	const controller = controllerRef.current;
 	controller.select(input.file);
+	const retryAt = controller.retryAt();
+	const rateLimited =
+		retryAt > 0 && retryAt > Date.now() && !controller.read()?.checkpoint?.receipt;
+	useEffect(() => {
+		if (!rateLimited) return;
+		const timer = setTimeout(() => setRevision((value) => value + 1), retryAt - Date.now() + 25);
+		return () => clearTimeout(timer);
+	}, [rateLimited, retryAt]);
 	const optionsRef = useRef(input);
 	optionsRef.current = input;
 	function ensurePrepared() {
@@ -122,16 +150,13 @@ export function useGuestUploadPreparation(input: {
 		if (!options.file || !options.capabilityVersion || !options.productKey || !options.enabled)
 			return Promise.reject(new Error("GUEST_CAPABILITY_UNAVAILABLE"));
 		if (session?.inFlight) return session.inFlight;
-		const token = session?.checkpoint?.intent ? "" : options.consumeTurnstileToken();
-		if (!session?.checkpoint?.intent && !token)
-			return Promise.reject(new Error("GUEST_TURNSTILE_REQUIRED"));
 		return controller.ensure(
 			{
 				file: options.file,
 				capabilityVersion: options.capabilityVersion,
 				productKey: options.productKey,
 				maximumBytes: options.maximumBytes,
-				turnstileToken: token,
+				consumeTurnstileToken: () => optionsRef.current.consumeTurnstileToken(),
 				journey: options.journey,
 			},
 			{
@@ -154,6 +179,7 @@ export function useGuestUploadPreparation(input: {
 		if (
 			!session ||
 			session.started ||
+			rateLimited ||
 			!input.enabled ||
 			!input.capabilityVersion ||
 			!input.productKey ||
@@ -166,6 +192,7 @@ export function useGuestUploadPreparation(input: {
 		});
 	}, [
 		controller,
+		rateLimited,
 		input.file,
 		input.enabled,
 		input.capabilityVersion,
@@ -179,6 +206,8 @@ export function useGuestUploadPreparation(input: {
 		};
 	}, []);
 	return {
+		rateLimited,
+		retryAt: controller.retryAt,
 		checkpoint: controller.read()?.checkpoint ?? null,
 		inFlight: Boolean(controller.read()?.inFlight),
 		started: controller.read()?.started ?? false,

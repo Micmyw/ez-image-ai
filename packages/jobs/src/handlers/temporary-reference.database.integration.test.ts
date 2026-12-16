@@ -16,8 +16,8 @@ import {
 	createCreditGrant,
 	createGenerationJobTransaction,
 	createModeratedGenerationQuoteTransaction,
-	finalizeStorageUsageReservation,
 	fingerprintGenerationQuoteSecurityPayload,
+	getAssetGenerationContinuation,
 	reserveTemporaryReference,
 	unexpiredStorageReservations,
 } from "@repo/database";
@@ -103,22 +103,24 @@ async function fixture(
 		},
 		client,
 	);
-	const prepare = () =>
+	const prepare = (review = true) =>
 		commitTemporaryReferenceVerificationTransaction(
 			{
 				ownerId,
 				reservationId: storageReservation.id,
 				reference,
-				verification: {
-					provider: "seeapi",
-					ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-					policyVersion: verificationPolicyVersion,
-				},
+				verification: review
+					? {
+							provider: "seeapi",
+							ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+							policyVersion: verificationPolicyVersion,
+						}
+					: null,
 			},
 			client,
 		);
-	const preparation = preReview ? await prepare() : undefined;
-	if (!preReview) await finalizeStorageUsageReservation(storageReservation.id, "COMMITTED", client);
+	const preparation = await prepare(preReview);
+	if (!preReview) expect(preparation.continuationEventIds).toEqual([]);
 	const account = await client.creditAccount.create({ data: { ownerType: "USER", ownerId } });
 	await createCreditGrant(
 		{ accountId: account.id, amount: 100n, referenceKey: `temporary-grant:${ownerId}` },
@@ -185,10 +187,10 @@ async function fixture(
 				quoteId: quote.id,
 				idempotencyKey: `temporary-job:${assetId}`,
 				inputAssetIds: [assetId],
-				maximumConcurrentJobs: 2,
 				maximumStorageBytes: 10_000_000n,
 				expectedModerationRuleVersion: "TEST_REFERENCE_V1",
 				expectedModerationProvider: "waffo",
+				expectedAssetModerationProvider: "seeapi",
 				expectedAssetModerationRuleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 				expectedAssetModerationPolicyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 				edit: { kind: "ROOT", rootAssetId: assetId },
@@ -267,7 +269,7 @@ describe("temporary reference generation boundary", () => {
 				where: { id: { in: continuationEventIds } },
 				select: { eventType: true },
 			}),
-		).toEqual([{ eventType: "JOB_CREATED" }]);
+		).toEqual([{ eventType: "GENERATION_DISPATCH" }]);
 		await verifier.verify(f.assetId);
 		expect(moderate).toHaveBeenCalledOnce();
 		expect(await client.mediaAsset.findUnique({ where: { id: f.assetId } })).toMatchObject({
@@ -304,7 +306,17 @@ describe("temporary reference generation boundary", () => {
 		const reviewing = await client.mediaAsset.findUniqueOrThrow({ where: { id: f.assetId } });
 		expect(reviewing.verificationProviderTaskId).toBe(`pre-review-${f.assetId}`);
 		expect(await f.prepare()).toMatchObject({ continuationEventIds: [] });
-		const { job } = await f.create();
+		const { job, continuationEventIds } = await f.create();
+		expect(continuationEventIds).toEqual(f.preparation!.continuationEventIds);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: f.assetId, eventType: "MEDIA_ASSET_VERIFY" },
+			}),
+		).toBe(1);
+		const intent = await client.outboxEvent.findUniqueOrThrow({
+			where: { dedupeKey: `generation-dispatch:${job.id}:0` },
+		});
+		expect((await getAssetGenerationContinuation(f.assetId, client)).eventIds).toEqual([]);
 		expect(await client.mediaAsset.findUnique({ where: { id: f.assetId } })).toMatchObject({
 			verificationGeneration: reviewing.verificationGeneration,
 			verificationProviderTaskId: reviewing.verificationProviderTaskId,
@@ -316,13 +328,47 @@ describe("temporary reference generation boundary", () => {
 			where: { id: f.assetId },
 			data: { verificationNextAttemptAt: new Date(0) },
 		});
-		await verifier.verify(f.assetId);
+		const completed = await verifier.verify(f.assetId);
+		expect(completed?.verificationCommit?.eventIds).toEqual([intent.id]);
+		expect((await getAssetGenerationContinuation(f.assetId, client)).eventIds).toEqual([intent.id]);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: job.id, eventType: "GENERATION_DISPATCH" },
+			}),
+		).toBe(1);
 		expect(submitImage).toHaveBeenCalledOnce();
 		expect(retrieveImage).toHaveBeenCalledTimes(2);
 		expect(
 			await dispatchStore().claimDispatch({ jobId: job.id, version: job.version }),
 		).not.toBeNull();
 	});
+	it.each(["LEASED", "PROCESSED"] as const)(
+		"publishes a fresh wake if the initial dispatch is already %s",
+		async (status) => {
+			const f = await fixture();
+			const { job } = await f.create();
+			const intent = await client.outboxEvent.update({
+				where: { dedupeKey: `generation-dispatch:${job.id}:0` },
+				data: {
+					status,
+					attempts: 1,
+					...(status === "LEASED"
+						? {
+								leaseOwner: "scanning",
+								leaseToken: crypto.randomUUID(),
+								leasedUntil: new Date(Date.now() + 60000),
+							}
+						: { processedAt: new Date() }),
+				},
+			});
+			const completed = await verification(new TestMediaSafetyAdapter("ALLOW")).verify(f.assetId);
+			const wake = await client.outboxEvent.findUniqueOrThrow({
+				where: { dedupeKey: `generation-dispatch-after-verification:${job.id}:${f.assetId}:g1` },
+			});
+			expect(completed?.verificationCommit?.eventIds).toEqual([wake.id]);
+			expect(await client.outboxEvent.findUnique({ where: { id: intent.id } })).toEqual(intent);
+		},
+	);
 	it("rejects a complete historical approval under the old policy before reserving credits", async () => {
 		const oldPolicy = "media-policy-2026-09-08.1";
 		const f = await fixture(86_400_000, true, oldPolicy);
@@ -617,6 +663,11 @@ describe("temporary reference generation boundary", () => {
 			expect(await client.generationAttempt.count({ where: { jobId: job.id } })).toBe(0);
 			const current = await client.generationJob.findUniqueOrThrow({ where: { id: job.id } });
 			expect(current.status).toBe("FINALIZING");
+			expect(
+				await client.outboxEvent.findUnique({
+					where: { dedupeKey: `generation-dispatch:${job.id}:0` },
+				}),
+			).toMatchObject({ status: "PROCESSED", attempts: 0 });
 			await settleGeneration(
 				{ jobId: job.id, version: current.version },
 				{ store: createDatabaseSettlementStore(client) },

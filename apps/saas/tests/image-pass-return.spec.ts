@@ -66,33 +66,30 @@ const test = base.extend<{ paymentMock: PaymentMock }>({
 				});
 				return;
 			}
-			if (path === "/api/rpc/media/getImagePassBalance") {
-				mock.balanceReads++;
-				await route.fulfill({
-					json: {
-						json: {
-							available: mock.available,
-							reserved: mock.reserved,
-							consumed: 0,
-							revoked: 0,
-							availableSkuKeys: mock.available > 0 ? IMAGE_SKU_KEYS : [],
-							subscriptionFreeSkuKeys: mock.available > 0 ? IMAGE_SKU_KEYS : [],
-						},
-					},
-				});
-				return;
-			}
-			if (path === "/api/rpc/media/checkDuplicatePrompt") {
-				await route.fulfill({ json: { json: { match: null } } });
+			if (path === "/api/rpc/payments/getImagePassOffer") {
+				await route.fulfill({ json: { json: { available: true } } });
 				return;
 			}
 			if (
-				path === "/api/rpc/payments/getImagePassOffer" ||
-				path === "/api/payments/image-pass-offer"
+				path === "/api/rpc/media/getCreditAccount" ||
+				path === "/api/rpc/media/getImagePassBalance"
 			) {
-				await route.fulfill({
-					json: path.includes("/rpc/") ? { json: { available: true } } : { available: true },
-				});
+				mock.balanceReads++;
+				const imagePass = {
+					available: mock.available,
+					reserved: mock.reserved,
+					consumed: 0,
+					revoked: 0,
+					availableSkuKeys: mock.available > 0 ? IMAGE_SKU_KEYS : [],
+					subscriptionFreeSkuKeys: mock.available > 0 ? IMAGE_SKU_KEYS : [],
+				};
+				if (path.endsWith("/getCreditAccount")) {
+					const response = await route.fetch({ maxRedirects: 0 });
+					expect(response.ok()).toBe(true);
+					const snapshot = await response.json();
+					snapshot.json.imagePass = imagePass;
+					await route.fulfill({ response, json: snapshot });
+				} else await route.fulfill({ json: { json: imagePass } });
 				return;
 			}
 			if (path === "/api/rpc/payments/getImagePassCheckoutState") {
@@ -200,16 +197,19 @@ for (const viewport of [
 			await openCreator(page);
 			const selector = page.locator('[data-test="image-funding-selector"]');
 			const banner = page.locator('[data-test="image-pass-banner"]');
-			await expect.poll(() => paymentMock.balanceReads).toBeGreaterThan(0);
 			await expect(selector).toHaveCount(0);
 			await expect(banner).toBeVisible();
+			// The initial account and zero balance are already in the document.
+			expect(paymentMock.balanceReads).toBe(0);
 			await expect(banner.locator('a[href="/image-pass"]')).toBeVisible();
 			await expectNoHorizontalOverflow(page);
 			await page.screenshot({ path: testInfo.outputPath("empty-funding.png") });
 
 			paymentMock.reserved = 1;
+			await expireAccountSnapshot(page);
 			await page.reload();
 			await expect(selector).toBeVisible();
+			expect(paymentMock.balanceReads).toBeGreaterThan(0);
 			await expect(selector).toContainText("1 in progress");
 			await expect(selector.locator('input[value="CREDITS"]')).toBeChecked();
 			await expect(selector.locator('input[value="IMAGE_PASS"]')).toBeDisabled();
@@ -238,12 +238,14 @@ for (const viewport of [
 			paymentMock,
 		}) => {
 			paymentMock.available = 1;
+			await expireAccountSnapshot(page);
 			await openCreator(page, "/create?model=image-nano-banana-2-lite");
 			const form = page.locator('[data-test="registered-generator"]');
 			const pass = form.locator('input[name="image-funding"][value="IMAGE_PASS"]');
+			await expect(pass).toBeEnabled();
 			await pass.check();
 			await form
-				.getByLabel(/edit instruction|image prompt/i)
+				.getByRole("textbox", { name: /edit instruction|image prompt/i })
 				.fill("A ceramic vase in soft daylight");
 			const submit = form.locator('[data-test="generation-submit"]');
 			await expect(submit).toBeEnabled();
@@ -336,9 +338,13 @@ for (const viewport of [
 			}, testInfo) => {
 				const draft = `Image-pass browser Back draft (${viewport.name}, ${editorPath})`;
 				paymentMock.available = 2;
+				await expireAccountSnapshot(page);
 				await openCreator(page, editorPath);
-				await page.locator('[data-test="registered-generator"] input[value="IMAGE_PASS"]').check();
-				await page.getByLabel(/edit instruction|image prompt/i).fill(draft);
+				const pass = page.locator('[data-test="registered-generator"] input[value="IMAGE_PASS"]');
+				await expect(pass).toBeEnabled();
+				await pass.check();
+				await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(draft);
+				await page.locator("[data-image-pass-slot]").scrollIntoViewIfNeeded();
 				await page.locator('[data-test="image-pass-banner"] a[href="/image-pass"]').click();
 				const buy = page.getByTestId("image-pass-buy");
 				await expect(buy).toBeEnabled();
@@ -381,7 +387,9 @@ for (const viewport of [
 					.poll(() => new URL(page.url()).searchParams.get("example"))
 					.toBe(expectedEditorUrl.searchParams.get("example"));
 				await expect.poll(() => new URL(page.url()).searchParams.has("resume")).toBe(false);
-				await expect(page.getByLabel(/edit instruction|image prompt/i)).toHaveValue(draft);
+				await expect(
+					page.getByRole("textbox", { name: /edit instruction|image prompt/i }),
+				).toHaveValue(draft);
 				await expect(
 					page.locator('[data-test="registered-generator"] input[value="IMAGE_PASS"]'),
 				).toBeChecked();
@@ -390,6 +398,12 @@ for (const viewport of [
 			});
 		}
 	});
+}
+
+// Simulate returning to a stale editor after the pass balance changed elsewhere.
+// Only the browser clock advances. No payment, grant or server clock is modified.
+async function expireAccountSnapshot(page: Page) {
+	await page.clock.setFixedTime(Date.now() + 120_000);
 }
 
 async function openCreator(page: Page, path = "/create") {

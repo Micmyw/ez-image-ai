@@ -3,11 +3,19 @@ import { temporaryReferenceObjectKey, type TemporaryReference } from "@repo/conf
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+	createLazyDatabaseClient,
+	createSnapshotReader,
+	getRequestSqlDatabase,
+	runWithDatabaseClient,
+} from "../../client";
 import { PrismaClient, type Prisma } from "../../generated/client";
+import type { SqlDatabase } from "../../request-sql";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
 import { lockOwnerStorageUsage } from "./storage-usage-locks";
 import {
 	commitTemporaryReferenceVerificationTransaction,
+	readTemporaryUpload,
 	reserveTemporaryReference,
 } from "./temporary-references";
 import { runReadCommitted, runSerializable, type MediaTransactionClient } from "./types";
@@ -67,11 +75,7 @@ async function expiringReference() {
 	return value;
 }
 
-function reserve(
-	value: TemporaryReference,
-	db: MediaTransactionClient = client,
-	maximumBytes = 100n,
-) {
+function reserve(value: TemporaryReference, db: SqlDatabase = client, maximumBytes = 100n) {
 	return reserveTemporaryReference(
 		{
 			ownerId: value.ownerId,
@@ -84,11 +88,7 @@ function reserve(
 	);
 }
 
-function commit(
-	value: TemporaryReference,
-	reservationId: string,
-	db: MediaTransactionClient = client,
-) {
+function commit(value: TemporaryReference, reservationId: string, db: SqlDatabase = client) {
 	return commitTemporaryReferenceVerificationTransaction(
 		{
 			ownerId: value.ownerId,
@@ -217,6 +217,155 @@ describe("temporary reference transactions with real PostgreSQL contention", () 
 		await observer?.end();
 	});
 
+	it.each(["false", "true"])(
+		"uses the upload SQL boundary for the exact owner, object and decision (fresh=%s)",
+		async (enabled) => {
+			vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", enabled);
+			const reader = createSnapshotReader(isolatedUrl());
+			try {
+				await runWithDatabaseClient(
+					createLazyDatabaseClient(() => {
+						throw new Error("unexpected Prisma initialization");
+					}),
+					async () => {
+						const db = getRequestSqlDatabase();
+						const value = reference();
+						await expect(readTemporaryUpload(value, db)).resolves.toBeUndefined();
+						const reserved = await reserve(value, db);
+						await expect(readTemporaryUpload(value, db)).resolves.toMatchObject({
+							id: reserved.id,
+							expiresAt: new Date(value.expiresAt),
+							writable: true,
+							committed: false,
+							checksum: null,
+						});
+						await expect(
+							readTemporaryUpload({ ...value, ownerId: "another-owner" }, db),
+						).resolves.toBeUndefined();
+						await expect(readTemporaryUpload({ ...value, bytes: 61 }, db)).rejects.toThrow(
+							"TEMPORARY_REFERENCE_INVALID",
+						);
+						expect(reserved.bytes).toBe(60n);
+						await expect(reserve(reference(value.ownerId), db)).rejects.toThrow(
+							"STORAGE_QUOTA_EXCEEDED",
+						);
+						await expect(commit({ ...value, bytes: 59 }, reserved.id, db)).rejects.toThrow(
+							"TEMPORARY_REFERENCE_INVALID",
+						);
+						await expect(commit({ ...value, ownerId: "other" }, reserved.id, db)).rejects.toThrow(
+							"TEMPORARY_REFERENCE_INVALID",
+						);
+						await expectNoPreparedReview(value, reserved.id);
+						const first = await commit(value, reserved.id, db);
+						expect(first.continuationEventIds).toHaveLength(1);
+						await expect(readTemporaryUpload(value, db)).resolves.toMatchObject({
+							id: reserved.id,
+							expiresAt: new Date(value.expiresAt),
+							writable: false,
+							committed: true,
+							checksum: value.checksum,
+						});
+						await expect(
+							readTemporaryUpload({ ...value, checksum: "b".repeat(64) }, db),
+						).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+						await expect(
+							readTemporaryUpload({ ...value, contentType: "image/jpeg" }, db),
+						).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+						await expect(commit(value, reserved.id, db)).resolves.toMatchObject({
+							continuationEventIds: [],
+						});
+						await expect(
+							commit({ ...value, checksum: "b".repeat(64) }, reserved.id, db),
+						).rejects.toThrow("ASSET_NOT_READY");
+						await expect(
+							commitTemporaryReferenceVerificationTransaction(
+								{
+									ownerId: value.ownerId,
+									reservationId: reserved.id,
+									reference: value,
+									verification: { ...verification, ruleVersion: "stale" },
+								},
+								db,
+							),
+						).rejects.toThrow("ASSET_MODERATION_EVIDENCE_STALE");
+						expect(
+							await client.outboxEvent.findMany({ where: { aggregateId: value.assetId } }),
+						).toMatchObject([
+							{
+								id: first.continuationEventIds[0],
+								eventType: "MEDIA_ASSET_VERIFY",
+								dedupeKey: "media-asset-verify:" + value.assetId + ":g1:poll",
+								payload: { assetId: value.assetId },
+							},
+						]);
+						expect(
+							await client.mediaAsset.findUniqueOrThrow({ where: { id: value.assetId } }),
+						).toMatchObject({
+							ownerId: value.ownerId,
+							kind: "INPUT",
+							status: "VERIFYING",
+							retentionClass: "ACCOUNT",
+							byteSize: 60n,
+							checksum: value.checksum,
+							objectKey: temporaryReferenceObjectKey(value),
+							verificationGeneration: 1,
+							verificationProvider: verification.provider,
+							verificationPolicyVersion: verification.policyVersion,
+							verificationRuleVersion: verification.ruleVersion,
+							deleteAfter: new Date(value.expiresAt),
+						});
+					},
+					reader,
+				);
+			} finally {
+				await reader.$disconnect();
+			}
+		},
+	);
+	it("recovers a completed transfer beyond the retry window but never reopens a closed receipt", async () => {
+		const value = reference();
+		const { id } = await reserve(value);
+		await client.storageUsageReservation.update({
+			where: { id },
+			data: { createdAt: new Date(Date.now() - 16 * 60_000) },
+		});
+		await expect(readTemporaryUpload(value, client)).resolves.toMatchObject({
+			id,
+			writable: false,
+			committed: false,
+			checksum: null,
+		});
+		await commit(value, id);
+		await expect(readTemporaryUpload(value, client)).resolves.toMatchObject({
+			id,
+			writable: false,
+			committed: true,
+			checksum: value.checksum,
+		});
+		await client.mediaAsset.update({
+			where: { id: value.assetId },
+			data: { status: "DELETED", deletedAt: new Date() },
+		});
+		await expect(readTemporaryUpload(value, client)).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+	});
+	it.each(["expired", "released"])(
+		"cannot restore an %s upload without an asset",
+		async (reason) => {
+			const value = reference();
+			const { id } = await reserve(value);
+			await client.storageUsageReservation.update({
+				where: { id },
+				data:
+					reason === "released"
+						? { status: "RELEASED", releasedAt: new Date() }
+						: { expiresAt: new Date(Date.now() - 5000) },
+			});
+			await expect(readTemporaryUpload(value, client)).rejects.toThrow(
+				"TEMPORARY_REFERENCE_INVALID",
+			);
+			expect(await client.outboxEvent.count({ where: { aggregateId: value.assetId } })).toBe(0);
+		},
+	);
 	it("reserves and prepares all 50 independent owners once without serialization retries", async () => {
 		const references = Array.from({ length: 50 }, () => reference());
 		const isolation: string[][] = references.map(() => []);

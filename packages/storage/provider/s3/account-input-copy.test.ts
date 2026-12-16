@@ -182,6 +182,43 @@ beforeEach(() => {
 });
 
 describe("account copy through real immutable S3 command paths with a simulated store", () => {
+	it("stops a signed range read on the last requested byte and cancels a stalled upstream", async () => {
+		const key = "provider-original-v1/users/guest/assets/range/original.png";
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "fixture-only-secret-at-least-32-characters");
+		const cancel = vi.fn();
+		const fetcher = vi.fn(
+			async () =>
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.enqueue(new Uint8Array([1, 2]));
+							controller.enqueue(new Uint8Array([3, 4, 5]));
+							controller.enqueue(new Uint8Array([6, 7, 8, 9]));
+						},
+						cancel,
+					}),
+				),
+		);
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			const input = { bucket: "media" as const, key, range: { start: 3, end: 6 } };
+			const range = await readPrivateMediaStream(input);
+			expect(range.contentLength).toBe(4);
+			expect([...new Uint8Array(await new Response(range.body).arrayBuffer())]).toEqual([
+				4, 5, 6, 7,
+			]);
+			expect(cancel).toHaveBeenCalledOnce();
+			for (const end of [2, 1.1, Number.MAX_SAFE_INTEGER])
+				await expect(
+					readPrivateMediaStream({ ...input, range: { start: 3, end } }),
+				).rejects.toThrow("INVALID_MEDIA_RANGE");
+			expect(fetcher).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+			vi.unstubAllEnvs();
+		}
+	});
 	it("reads, inspects and copies an approved provider original before its archive exists", async () => {
 		const storage = storageFixture();
 		const key = "provider-original-v1/users/guest/assets/original/original.png";

@@ -1,17 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
-// Only isolate process-global client construction; exercise real transactions,
-// subscription eligibility, quota resolution, metering and reservation writes.
+import { Prisma } from "#prisma-runtime-client";
+
+// The PostgreSQL suite checks actual usage, subscription expiry, concurrency,
+// and the absence of all writes after a denial. Check the request boundaries here.
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("explicit client required");
 	},
 }));
 
-import {
-	createMediaUploadSessionTransaction,
-	reserveGenerationOutputStorageTransaction,
-} from "./assets";
+import { createMediaUploadSessionTransaction } from "./assets";
+import { reserveGenerationOutputStorageTransaction } from "./output-transfer";
 import { reserveTemporaryReference } from "./temporary-references";
 
 const upload = {
@@ -31,33 +32,33 @@ const upload = {
 };
 
 describe("subscriber storage transaction boundaries", () => {
-	it("meters uploads above the free quota for a paid owner", async () => {
-		const f = fixture(true);
+	it("makes all session writes depend on a metered reservation after taking the owner lock", async () => {
+		const f = fixture();
 		await createMediaUploadSessionTransaction(upload, f.client as never);
-		expect(f.reservations).toEqual([
-			expect.objectContaining({
-				ownerId: "owner-a",
-				bytes: 60n,
-				referenceKey: "media-upload:session-a",
-			}),
-		]);
-	});
-	it("keeps the free upload aggregate quota", async () => {
-		const f = fixture(false);
-		await expect(createMediaUploadSessionTransaction(upload, f.client as never)).rejects.toThrow(
-			"STORAGE_QUOTA_EXCEEDED",
+		const { text, values } = f.statements[0]!;
+		expect(f.statements).toHaveLength(1);
+		expect(values).toEqual(
+			expect.arrayContaining([
+				upload.ownerId,
+				upload.expectedBytes,
+				"media-upload:session-a",
+				upload.limits.maximumReservedBytes,
+			]),
 		);
-		expect(f.reservations).toEqual([]);
+		expect(text).toContain("FROM admission WHERE denial IS NULL");
+		expect(text.match(/FROM reserved/g)).toHaveLength(3);
+		expect(text.indexOf("usage.used")).toBeLessThan(text.indexOf("FROM subscription"));
+		expect(text).toContain("s.status='PENDING'");
 	});
-	it("still refuses excess pending uploads for subscribers", async () => {
-		const f = fixture(true, 5);
+	it("never creates an upload without a confirmed receipt", async () => {
+		const f = fixture();
+		f.tx.$queryRaw = async () => [];
 		await expect(createMediaUploadSessionTransaction(upload, f.client as never)).rejects.toThrow(
-			"ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED",
+			"UPLOAD_SESSION_NOT_CREATED",
 		);
-		expect(f.reservations).toEqual([]);
 	});
 	it("still refuses zero-byte uploads and non-USER owners", async () => {
-		const f = fixture(true);
+		const f = fixture();
 		await expect(
 			createMediaUploadSessionTransaction({ ...upload, expectedBytes: 0n }, f.client as never),
 		).rejects.toThrow("Expected upload bytes must be positive");
@@ -68,40 +69,63 @@ describe("subscriber storage transaction boundaries", () => {
 			),
 		).rejects.toThrow("USER owners only");
 	});
-	it.each([true, false])("temporary references keep byte accounting (paid=%s)", async (paid) => {
-		const f = fixture(paid);
-		const request = reserveTemporaryReference(
-			{
-				ownerId: "owner-a",
-				assetId: "asset-a",
-				bytes: 60,
-				expiresAt: upload.expiresAt,
-				maximumBytes: 100n,
-			},
-			f.client as never,
+	it("binds the temporary reservation to its exact owner, bytes, expiry and reference", async () => {
+		const f = fixture();
+		const value = {
+			ownerId: upload.ownerId,
+			assetId: "asset-a",
+			bytes: 60,
+			expiresAt: upload.expiresAt,
+			maximumBytes: 100n,
+		};
+		await expect(reserveTemporaryReference(value, f.client as never)).resolves.toEqual({
+			id: "reservation",
+			bytes: 60n,
+		});
+		const { text, values } = f.statements[0]!;
+		expect(f.statements).toHaveLength(1);
+		expect(values).toEqual(
+			expect.arrayContaining([
+				upload.ownerId,
+				60n,
+				"temporary-reference:asset-a",
+				upload.expiresAt,
+				100n,
+			]),
 		);
-		if (paid) {
-			await request;
-			expect(f.reservations).toEqual([expect.objectContaining({ bytes: 60n, ownerId: "owner-a" })]);
-		} else await expect(request).rejects.toThrow("STORAGE_QUOTA_EXCEEDED");
-	});
-	it("temporary references keep their pending limit for subscribers", async () => {
-		const f = fixture(true, 5);
+		expect(text).toContain("TEMPORARY_REFERENCE_EXPIRED");
+		expect(text).toContain("INTERVAL '15 minutes'");
+		expect(text).not.toContain("media_upload_session");
 		await expect(
-			reserveTemporaryReference(
-				{
-					ownerId: "owner-a",
-					assetId: "asset-a",
-					bytes: 60,
-					expiresAt: upload.expiresAt,
-					maximumBytes: 100n,
-				},
-				f.client as never,
-			),
-		).rejects.toThrow("ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED");
+			reserveTemporaryReference({ ...value, maximumBytes: 0n }, f.client as never),
+		).rejects.toThrow("MEDIA_STORAGE_QUOTA_INVALID");
 	});
+	it.each(["ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED", "STORAGE_QUOTA_EXCEEDED"])(
+		"propagates %s without a second write",
+		async (denial) => {
+			const f = fixture();
+			const check = vi.fn().mockResolvedValue([{ denial }]);
+			f.tx.$queryRaw = check;
+			await expect(createMediaUploadSessionTransaction(upload, f.client as never)).rejects.toThrow(
+				denial,
+			);
+			await expect(
+				reserveTemporaryReference(
+					{
+						ownerId: upload.ownerId,
+						assetId: "ref",
+						bytes: 60,
+						expiresAt: upload.expiresAt,
+						maximumBytes: 100n,
+					},
+					f.client as never,
+				),
+			).rejects.toThrow(denial);
+			expect(check).toHaveBeenCalledTimes(2);
+		},
+	);
 	it("finishes metered output admitted while subscribed after subscription expiry", async () => {
-		const f = fixture(false);
+		const f = fixture();
 		await expect(
 			reserveGenerationOutputStorageTransaction(
 				{
@@ -120,28 +144,46 @@ describe("subscriber storage transaction boundaries", () => {
 	});
 });
 
-function fixture(paid: boolean, pending = 0) {
+function fixture() {
 	const reservations: Record<string, unknown>[] = [];
+	const statements: Prisma.Sql[] = [];
 	const tx = {
-		$executeRaw: async () => 1,
-		$queryRaw: async () => [{ now: new Date() }],
-		subscription: {
-			findMany: async () =>
-				paid
-					? [
-							{
-								id: "subscription-a",
-								provider: "paypal",
-								status: "ACTIVE",
-								periods: [{ paidAmount: 100n, refundedAmount: 0n }],
-							},
-						]
-					: [],
+		$executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			if (sql.join("?").trimStart().startsWith("INSERT INTO storage_usage_reservation")) {
+				const [ownerType, ownerId, bytes, referenceKey] = values;
+				reservations.push({ ownerType, ownerId, bytes, referenceKey, status: "ACTIVE" });
+			}
+			return 1;
 		},
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
-		mediaUploadSession: {
-			count: async () => pending,
-			create: async ({ data }: { data: Record<string, unknown> }) => data,
+		$queryRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			if (sql.join("?").includes("WITH locked_transfer"))
+				return [
+					{
+						...(await tx.mediaAsset.findFirst()),
+						kind: "OUTPUT",
+						verificationEngine: "legacy",
+						observedAt: new Date(),
+					},
+				];
+			if (sql.join("?").includes("FROM admission LEFT JOIN")) {
+				statements.push(Prisma.sql(sql, ...values));
+				return [
+					{
+						id: sql.join("?").includes("media_upload_session") ? upload.sessionId : "reservation",
+						bytes: 60n,
+						denial: null,
+					},
+				];
+			}
+			if (sql.join("?").includes("WITH quota AS MATERIALIZED"))
+				return [
+					{
+						status: null,
+						reserved: 0n,
+						snapshot: { aggregateStoragePolicy: { schemaVersion: 1, maximumBytes: null } },
+					},
+				];
+			throw new Error("unexpected query");
 		},
 		mediaAsset: {
 			create: async ({ data }: { data: Record<string, unknown> }) => data,
@@ -155,30 +197,11 @@ function fixture(paid: boolean, pending = 0) {
 				outputStagingObjectKey: "staging-output",
 			}),
 		},
-		generationJobAsset: {
-			findFirst: async () => ({
-				job: {
-					pricingSnapshot: { aggregateStoragePolicy: { schemaVersion: 1, maximumBytes: null } },
-				},
-			}),
-		},
-		storageUsageReservation: {
-			aggregate: async () => ({ _sum: { bytes: 1_000_000_000_000n } }),
-			count: async () => pending,
-			findUnique: async () => null,
-			create: async ({ data }: { data: Record<string, unknown> }) => {
-				reservations.push(data);
-				return data;
-			},
-			upsert: async ({ create }: { create: Record<string, unknown> }) => {
-				reservations.push(create);
-				return create;
-			},
-		},
-		auditLog: { create: async () => ({}) },
 	};
 	return {
+		statements,
 		reservations,
+		tx,
 		client: {
 			$transaction: async (operation: (value: typeof tx) => Promise<unknown>) => operation(tx),
 		},

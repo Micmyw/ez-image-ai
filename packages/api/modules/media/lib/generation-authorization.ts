@@ -1,9 +1,9 @@
+import { getExecutableCatalogEntry } from "@repo/ai/media/catalog/catalog";
 import {
-	createExecutableRouteGraph,
-	executableRouteGraphOptionsFromEnvironment,
+	configuredRouteGraphOptionsFromEnvironment,
 	type ExecutableRouteGraphOptions,
-	type MediaModelInput,
-} from "@repo/ai";
+} from "@repo/ai/media/catalog/routing";
+import type { MediaModelInput } from "@repo/ai/media/catalog/schemas";
 import {
 	DEFAULT_PRODUCT_CONFIG,
 	acceptsNanoBanana3Reference,
@@ -15,10 +15,9 @@ import {
 	type PlanId,
 	type ProductModelKey,
 } from "@repo/config";
-import { unexpiredStorageReservations } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { readGenerationPreflight } from "@repo/database/media-generation-preflight";
 import { loadImageAdminTestSkuKeys } from "@repo/database/media-image-admin-test-access";
-import { hasSpendablePurchasedImageCredits } from "@repo/database/media-image-credit-access";
 import {
 	assertImagePassAvailable,
 	assertImagePassSelection,
@@ -26,10 +25,11 @@ import {
 	generationFundingSource,
 	type GenerationFundingSource,
 } from "@repo/database/media-image-passes";
+import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
 
-import { ensureFreePlanCreditsForGeneration } from "./free-plan-credits";
+import { grantMissingLoginBonus } from "./free-plan-credits";
 import { generationEligibilityRejection } from "./generation-eligibility-reason";
-import { loadUserPlanAccess } from "./plan-entitlement";
+import { resolvePlanAccess } from "./plan-entitlement";
 import { publicToolPrompt } from "./public-tool-prompt";
 import { enforceMediaRateLimit } from "./rate-limit";
 import { maximumMediaStorageBytes } from "./storage-limits";
@@ -44,15 +44,15 @@ const rateLimitReceiptOwners = new WeakMap<
 >();
 
 /** Issued only after this incoming request passes the real flood guard. Never serialized. */
-export async function createGenerationRateLimitReceipt(
+export async function guardGenerationRequest<T>(
 	userId: string,
-	enforceRateLimit: typeof enforceMediaRateLimit = enforceMediaRateLimit,
+	read: (userId: string, action: "media:generation" | "media:quote") => Promise<T>,
 	action: "media:generation" | "media:quote" = "media:generation",
-): Promise<GenerationRateLimitReceipt> {
-	await enforceRateLimit(userId, action);
+): Promise<{ receipt: GenerationRateLimitReceipt; value: T }> {
+	const value = await read(userId, action);
 	const receipt = Object.freeze({ [rateLimitReceiptBrand]: true as const });
 	rateLimitReceiptOwners.set(receipt, { userId, action });
-	return receipt;
+	return { receipt, value };
 }
 
 export interface GenerationAccessSnapshot {
@@ -66,6 +66,7 @@ export interface GenerationAccessSnapshot {
 	generationEnabled: boolean;
 	modelDisabled: boolean;
 	spendableCredits: bigint;
+	needsLoginBonus?: boolean;
 	creditDebt: bigint;
 	dailyCostMicros: bigint;
 	storageUsageBytes: bigint;
@@ -103,124 +104,58 @@ interface GenerationAuthorizationDependencies {
 	enforceRateLimit(userId: string, action: string): Promise<void>;
 	isEnvironmentGenerationEnabled?(): boolean;
 	ensureFreeCredits?(userId: string): Promise<unknown>;
-	loadAccess(input: GenerationAuthorizationInput): Promise<GenerationAccessSnapshot>;
+	loadAccess(
+		input: GenerationAuthorizationInput,
+		paidTool: boolean,
+	): Promise<GenerationAccessSnapshot>;
 }
 
 const productionDependencies: GenerationAuthorizationDependencies = {
 	enforceRateLimit: enforceMediaRateLimit,
-	ensureFreeCredits: ensureFreePlanCreditsForGeneration,
-	async loadAccess(input) {
+	ensureFreeCredits: grantMissingLoginBonus,
+	async loadAccess(input, paidTool) {
+		const reader = getSnapshotReader();
 		const now = new Date();
-		const startOfDay = new Date(now);
-		startOfDay.setUTCHours(0, 0, 0, 0);
 		const sourceAssetId = "sourceAssetId" in input.input ? input.input.sourceAssetId : undefined;
 		if (input.temporaryReference)
 			assertTemporaryReferenceUsable(input.temporaryReference, input.userId, sourceAssetId ?? "");
-		const [
-			blocked,
-			modelDisabled,
-			account,
-			spendableLots,
-			dailyCost,
-			storageUsage,
-			planAccess,
-			sourceAsset,
-		] = await Promise.all([
-			// The request's route graph already includes these runtime overrides.
-			input.routeGraphOptions
-				? Promise.resolve(
-						input.routeGraphOptions.generationEnabled === false ? { blocked: true } : null,
-					)
-				: db.runtimeConfigOverride.findFirst({
-						where: {
-							active: true,
-							configKey: "media.generation.enabled",
-							value: { equals: false },
-						},
-					}),
-			input.routeGraphOptions
-				? Promise.resolve(
-						input.routeGraphOptions.disabledProductKeys?.has(input.productKey)
-							? { blocked: true }
-							: null,
-					)
-				: db.runtimeConfigOverride.findFirst({
-						where: {
-							active: true,
-							configKey: `media.model.${input.productKey}.enabled`,
-							value: { equals: false },
-						},
-					}),
-			db.creditAccount.findUnique({
-				where: { ownerType_ownerId: { ownerType: "USER", ownerId: input.userId } },
-			}),
-			db.creditLot.aggregate({
-				where: {
-					account: { ownerType: "USER", ownerId: input.userId },
-					remainingAmount: { gt: 0n },
-					OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-				},
-				_sum: { remainingAmount: true },
-			}),
-			db.generationQuote.aggregate({
-				where: {
-					ownerType: "USER",
-					ownerId: input.userId,
-					job: { isNot: null },
-					createdAt: { gte: startOfDay },
-				},
-				_sum: { costMicros: true },
-			}),
-			db.storageUsageReservation.aggregate({
-				where: {
-					ownerType: "USER",
-					ownerId: input.userId,
-					status: { in: ["ACTIVE", "COMMITTED"] },
-					...unexpiredStorageReservations(now),
-				},
-				_sum: { bytes: true },
-			}),
-			loadUserPlanAccess(input.userId, { now }),
-			input.temporaryReference
-				? Promise.resolve({
-						mimeType: input.temporaryReference.contentType,
-						byteSize: BigInt(input.temporaryReference.bytes),
-					})
-				: sourceAssetId
-					? db.mediaAsset.findFirst({
-							where: {
-								id: sourceAssetId,
-								ownerType: "USER",
-								ownerId: input.userId,
-								status: "READY",
-								deletedAt: null,
-								OR: [{ deleteAfter: null }, { deleteAfter: { gt: now } }],
-							},
-							select: { mimeType: true, byteSize: true },
-						})
-					: Promise.resolve(null),
-		]);
+		const graph = input.routeGraphOptions;
+		const access = await readGenerationPreflight(
+			{
+				ownerId: input.userId,
+				now,
+				checkDailyCost: input.enforceProspectiveDailyBudget !== false,
+				imagePass: input.fundingSource === "IMAGE_PASS",
+				...(!paidTool && input.fundingSource !== "IMAGE_PASS" && canReceiveNewFreeAllowance()
+					? { loginBonusBelow: input.credits }
+					: {}),
+				checkProduct: graph ? undefined : input.productKey,
+				sourceAssetId: input.temporaryReference ? undefined : sourceAssetId,
+			},
+			reader,
+		);
+		const planAccess = resolvePlanAccess(access.paidPlan);
+		const sourceAsset = input.temporaryReference
+			? {
+					mimeType: input.temporaryReference.contentType,
+					byteSize: BigInt(input.temporaryReference.bytes),
+				}
+			: access.mimeType
+				? { mimeType: access.mimeType, byteSize: access.byteSize }
+				: null;
 		const skuKey = "skuKey" in input.input ? input.input.skuKey : undefined;
 		const planIncludesSelection = planIncludesImageSelection(
 			planAccess.entitlement,
 			input.productKey,
 			skuKey,
 		);
-		const hasPaidImageAccess =
-			planAccess.hasEffectivePaidSubscription ||
-			(input.fundingSource !== "IMAGE_PASS" &&
-				(!planIncludesSelection ||
-					input.requiresPaidImageAccess ||
-					Boolean(publicToolPrompt(input.input.prompt))) &&
-				(await hasSpendablePurchasedImageCredits(input.userId, db)));
-		const requiresIndependentPassAccess =
-			(input.requiresPaidImageAccess || Boolean(publicToolPrompt(input.input.prompt))) &&
-			!hasPaidImageAccess;
+		const hasPaidImageAccess = planAccess.hasEffectivePaidSubscription || access.hasPaidCredits;
+		const requiresIndependentPassAccess = paidTool && !hasPaidImageAccess;
 		const adminTestIncludesSelection =
 			input.fundingSource !== "IMAGE_PASS" &&
 			!hasPaidImageAccess &&
 			!planIncludesSelection &&
-			(await loadImageAdminTestSkuKeys(input.userId, db)).some((sku) => sku === skuKey);
+			(await loadImageAdminTestSkuKeys(input.userId, reader)).some((sku) => sku === skuKey);
 		return {
 			hasPaidImageAccess,
 			adminTestIncludesSelection,
@@ -236,17 +171,18 @@ const productionDependencies: GenerationAuthorizationDependencies = {
 								requestedOutputCount: 1,
 								requireModelAccess: !planIncludesSelection || requiresIndependentPassAccess,
 							},
-							db,
+							reader,
 						).then(() => true),
 						imagePassIncludesModelAccess: !planIncludesSelection || requiresIndependentPassAccess,
 					}
 				: {}),
-			generationEnabled: !blocked,
-			modelDisabled: Boolean(modelDisabled),
-			spendableCredits: spendableLots._sum.remainingAmount ?? 0n,
-			creditDebt: account?.creditDebt ?? 0n,
-			dailyCostMicros: dailyCost._sum.costMicros ?? 0n,
-			storageUsageBytes: storageUsage._sum.bytes ?? 0n,
+			generationEnabled: graph?.generationEnabled !== false,
+			modelDisabled: access.disabled || Boolean(graph?.disabledProductKeys?.has(input.productKey)),
+			spendableCredits: access.spendableCredits,
+			needsLoginBonus: access.needsLoginBonus,
+			creditDebt: access.creditDebt,
+			dailyCostMicros: access.dailyCostMicros,
+			storageUsageBytes: access.storageUsageBytes,
 			maximumStorageBytes: planAccess.hasEffectivePaidSubscription
 				? null
 				: maximumMediaStorageBytes(),
@@ -298,17 +234,18 @@ export async function assertGenerationAllowed(
 		throw generationEligibilityRejection("PRICE_CHANGED");
 	}
 	const paidTool = input.requiresPaidImageAccess || Boolean(publicToolPrompt(input.input.prompt));
-	let access = await dependencies.loadAccess(input);
-	// Login and the editor's balance read already issue the lifetime allowance.
-	// Only an unfunded credit request needs the existing issuance-recovery path.
+	let access = await dependencies.loadAccess(input, paidTool);
+	// Only a missing lifetime receipt can change a short balance. The locked
+	// grant rechecks ownership and the receipt before writing.
 	if (
 		fundingSource === "CREDITS" &&
 		!paidTool &&
+		access.needsLoginBonus &&
 		access.spendableCredits < input.credits &&
 		dependencies.ensureFreeCredits
 	) {
 		await dependencies.ensureFreeCredits(input.userId);
-		access = await dependencies.loadAccess(input);
+		access = await dependencies.loadAccess(input, paidTool);
 	}
 	if (
 		!access.generationEnabled ||
@@ -381,11 +318,9 @@ export async function assertGenerationAllowed(
 export function isCatalogModelEnabled(
 	productKey: ProductModelKey,
 	modelDisabled: boolean,
-	routeGraphOptions: ExecutableRouteGraphOptions = executableRouteGraphOptionsFromEnvironment(),
+	routeGraphOptions: ExecutableRouteGraphOptions = configuredRouteGraphOptionsFromEnvironment(),
 ): boolean {
-	return (
-		!modelDisabled && Boolean(createExecutableRouteGraph(routeGraphOptions).getEntry(productKey))
-	);
+	return !modelDisabled && Boolean(getExecutableCatalogEntry(productKey, routeGraphOptions));
 }
 
 export function isUsableGenerationSourceAsset(

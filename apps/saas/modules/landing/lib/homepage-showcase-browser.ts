@@ -43,7 +43,8 @@ export function mountHomepageShowcase(
 	let timer: number | undefined;
 	let closeTimer: number | undefined;
 	let consentTimer: number | undefined;
-	let autoPending = options.earliestOpen !== null;
+	const editorSelector = '[data-generator-panel="image"]';
+	const automatic = options.earliestOpen !== null ? new AbortController() : undefined;
 	let originalReady = false;
 	let previousFocus: HTMLElement | null = null;
 	let outsidePointerDown = false;
@@ -96,7 +97,12 @@ export function mountHomepageShowcase(
 		);
 	}
 
-	function open(automatic = false) {
+	function cancelAutomatic() {
+		window.clearTimeout(timer);
+		automatic?.abort();
+	}
+
+	function open(auto = false) {
 		if (!canOpen()) return;
 		prepareComparison();
 		const active = document.activeElement;
@@ -106,10 +112,9 @@ export function mountHomepageShowcase(
 			active !== document.documentElement
 				? active
 				: trigger;
-		dialog.toggleAttribute("data-showcase-auto-open", automatic);
+		dialog.toggleAttribute("data-showcase-auto-open", auto);
 		dialog.showModal();
-		autoPending = false;
-		window.clearTimeout(timer);
+		cancelAutomatic();
 		title()?.focus({ preventScroll: true });
 		if (onOpenChange) onOpenChange(true);
 		else watchConsent.observe(document.body, { childList: true, subtree: true });
@@ -148,7 +153,7 @@ export function mountHomepageShowcase(
 			return false;
 		// Keep this click and the native FileList on the same editor until React takes over.
 		input.dataset.showcasePrompt = prompt;
-		const panel = input.closest('[data-generator-panel="image"]');
+		const panel = input.closest(editorSelector);
 		const textarea = panel?.querySelector<HTMLTextAreaElement>("textarea");
 		if (textarea) textarea.value = prompt;
 		if (!input.files?.length && !input.closest('[data-source-selected="true"]')) input.click();
@@ -177,7 +182,8 @@ export function mountHomepageShowcase(
 	function reveal() {
 		window.clearTimeout(timer);
 		if (
-			!autoPending ||
+			!automatic ||
+			automatic.signal.aborted ||
 			!dialog.isConnected ||
 			!originalReady ||
 			location.href !== entryHref ||
@@ -187,6 +193,19 @@ export function mountHomepageShowcase(
 		const wait = (options.earliestOpen ?? 0) - performance.now();
 		if (wait > 0) {
 			timer = window.setTimeout(reveal, wait);
+			return;
+		}
+		// Input may precede this script or come from a restored draft. Focus alone
+		// disappears when the picker closes or Generate replaces the composer.
+		const editor = document.querySelector(editorSelector);
+		if (
+			editor?.querySelector<HTMLTextAreaElement>("textarea")?.value ||
+			editor?.querySelector<HTMLInputElement>('input[type="file"]')?.files?.length ||
+			editor?.querySelector(
+				'[data-source-selected="true"], [data-guidance="busy"], [data-guest-results], [data-result-preview]',
+			)
+		) {
+			cancelAutomatic();
 			return;
 		}
 		// A reload can restore the scroll position of the previous showcase trigger.
@@ -202,7 +221,7 @@ export function mountHomepageShowcase(
 			demo.top < innerHeight * 0.8 &&
 			demo.bottom > 0
 		) {
-			autoPending = false;
+			cancelAutomatic();
 			return;
 		}
 		if (hasActiveInteraction() || !canOpen()) {
@@ -220,13 +239,31 @@ export function mountHomepageShowcase(
 	}
 
 	function useSlider(event: Event) {
-		const input = event.target;
+		const target = event.target;
+		if (!(target instanceof Element)) return;
+		const stop = target.closest<HTMLElement>("[data-showcase-stop]");
+		const input = stop?.closest(".homepage-showcase-comparison")?.querySelector("input") ?? target;
 		if (!(input instanceof HTMLInputElement) || input.type !== "range") return;
+		if (stop) {
+			if (event.type !== "click") return;
+			input.value = stop.dataset.showcaseStop!;
+		}
 		const scene = input.closest<HTMLElement>(".homepage-showcase-comparison");
 		if (!scene) return;
 		scene.dataset.reveal = "manual";
 		scene.style.setProperty("--showcase-position", `${input.value}%`);
 		input.setAttribute("aria-valuetext", `${input.dataset.showcaseAfter} ${input.value}%`);
+		for (const control of scene.querySelectorAll<HTMLElement>("[data-showcase-stop]")) {
+			const value = Number(control.dataset.showcaseStop);
+			control.setAttribute(
+				"aria-pressed",
+				String(
+					value === 50
+						? input.valueAsNumber > 0 && input.valueAsNumber < 100
+						: input.valueAsNumber === value,
+				),
+			);
+		}
 	}
 
 	dialog.addEventListener(
@@ -267,6 +304,10 @@ export function mountHomepageShowcase(
 				close();
 				return;
 			}
+			if (event.target.closest("[data-showcase-stop]")) {
+				useSlider(event);
+				return;
+			}
 			const link = event.target.closest<HTMLAnchorElement>("[data-showcase-create]");
 			if (!link) return;
 			if (closeTimer !== undefined) {
@@ -301,28 +342,34 @@ export function mountHomepageShowcase(
 		},
 		capture,
 	);
-	document.addEventListener("visibilitychange", reveal, events);
 	function cancelStaleEntry() {
 		if (location.href !== entryHref) {
-			autoPending = false;
-			window.clearTimeout(timer);
+			cancelAutomatic();
 			close({ immediate: true, restoreFocus: false });
 		}
 	}
 	window.addEventListener("hashchange", cancelStaleEntry, events);
 	window.addEventListener("popstate", cancelStaleEntry, events);
 
-	if (autoPending && typeof dialog.showModal === "function") {
+	if (automatic && typeof dialog.showModal === "function") {
+		const whilePending = { capture: true, signal: automatic.signal };
+		const edited = (event: Event) => {
+			if (event.target instanceof Element && event.target.closest(editorSelector))
+				cancelAutomatic();
+		};
+		for (const type of ["click", "input", "change", "drop", "submit"])
+			window.addEventListener(type, edited, whilePending);
+		document.addEventListener("visibilitychange", reveal, whilePending);
 		const original = prepareComparison();
 		void original?.decode().then(
 			() => {
-				if (signal.signal.aborted) return;
+				if (automatic.signal.aborted) return;
 				originalReady = true;
 				reveal();
 			},
 			() => {
 				// The regular trigger still works if the automatic preview's images are unavailable.
-				autoPending = false;
+				cancelAutomatic();
 			},
 		);
 	}
@@ -344,7 +391,7 @@ export function mountHomepageShowcase(
 				// Strict Mode can reconnect the existing dialog. Only tear down a removed page.
 				queueMicrotask(() => {
 					if (dialog.isConnected) return;
-					window.clearTimeout(timer);
+					cancelAutomatic();
 					window.clearTimeout(closeTimer);
 					window.clearTimeout(consentTimer);
 					watchConsent.disconnect();

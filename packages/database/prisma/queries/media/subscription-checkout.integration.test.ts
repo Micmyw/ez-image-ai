@@ -11,6 +11,8 @@ import {
 	readCheckoutRecovery,
 	resolveCheckoutReview,
 	recoverPendingCheckouts,
+	getPendingCheckoutForOwner,
+	checkoutRecoveryView,
 } from "../checkout-recovery";
 import {
 	assertPaymentSubscriptionCheckoutAllowed,
@@ -123,6 +125,21 @@ describe("account-wide subscription checkout admission", () => {
 			now,
 		};
 	}
+	it("reads only the current owner's pending summary and drops settled checkouts", async () => {
+		const { ownerId, ownerType, id } = await openCheckout();
+		const read = () => getPendingCheckoutForOwner({ ownerType, ownerId }, client);
+		const pending = await read();
+		expect(pending).not.toHaveProperty("billingPlan");
+		expect(pending).not.toHaveProperty("attribution");
+		expect(checkoutRecoveryView(pending!)).toMatchObject({ id, canChange: true });
+		expect(
+			await getPendingCheckoutForOwner({ ownerType: "ORGANIZATION", ownerId }, client),
+		).toBeNull();
+		expect(await getPendingCheckoutForOwner({ ownerType, ownerId: owner() }, client)).toBeNull();
+		await client.paymentCheckoutIntent.update({ where: { id }, data: { status: "CANCELED" } });
+		expect(await read()).toBeNull();
+	});
+
 	async function legacyReview() {
 		const pending = await openCheckout();
 		const current = await client.paymentCheckoutIntent.update({

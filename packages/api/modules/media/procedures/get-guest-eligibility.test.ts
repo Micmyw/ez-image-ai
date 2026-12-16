@@ -1,90 +1,114 @@
-import { call as callActual } from "@orpc/server";
-import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
-function call(
-	procedure: typeof getGuestEligibility,
-	input: { deviceId: string } | undefined,
-	options: { context: { headers: Headers; responseHeaders?: Headers } },
-) {
-	return runWithCloudflareFreeEligibility("US", () => callActual(procedure, input, options));
-}
-vi.mock("../lib/guest-browser", () => ({ readGuestBrowserSubject: () => "b".repeat(64) }));
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const databaseMocks = vi.hoisted(() => ({
-	guestTrialEntitlement: { findFirst: vi.fn() },
-	guestMediaTrial: { findFirst: vi.fn(), count: vi.fn() },
-	generationJob: { findFirst: vi.fn() },
-	guestLinkIntent: { findUnique: vi.fn() },
-	guestSessionBootstrap: { findFirst: vi.fn() },
-}));
-const capabilityMocks = vi.hoisted(() => ({ loadGuestCapability: vi.fn() }));
-
-vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database/client", () => ({ db: databaseMocks }));
-vi.mock("../lib/guest-capability", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../lib/guest-capability")>()),
-	...capabilityMocks,
-}));
-
+import { call } from "@orpc/server";
 import { auth } from "@repo/auth";
+import type { GuestEligibilitySnapshot } from "@repo/database";
+import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getGuestEligibility } from "./get-guest-eligibility";
 
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	job: vi.fn(),
+	readGuestBrowserSubject: vi.fn(),
+	resolveGuestCapability: vi.fn(),
+}));
+
+vi.mock("@repo/database/media-guest-job-status", () => ({ getGuestJobSnapshot: mocks.job }));
+vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
+vi.mock("@repo/database/client", () => ({ getSnapshotReader: () => ({ $queryRaw: mocks.query }) }));
+vi.mock("../lib/guest-browser", () => ({ readGuestBrowserSubject: mocks.readGuestBrowserSubject }));
+vi.mock("../lib/guest-capability", () => ({
+	resolveGuestCapability: mocks.resolveGuestCapability,
+}));
+
+function snapshot(change: Partial<GuestEligibilitySnapshot> = {}) {
+	mocks.query.mockResolvedValue([
+		{
+			trialUsed: false,
+			linkInProgress: false,
+			activeJobId: null,
+			trialJobId: null,
+			draft: validDraft(),
+			...change,
+		} satisfies GuestEligibilitySnapshot,
+	]);
+}
+
+function validDraft() {
+	return {
+		sourceAssetId: "guest-source-1",
+		productKey: "image-nano-banana-2-lite",
+		prompt: "Replace the background with a violet studio",
+		skuKey: "nano-banana-2-lite-1k",
+		aspectRatio: "16:9",
+		background: null,
+	};
+}
+
+function request(country: string | undefined, responseHeaders = new Headers()) {
+	return runWithCloudflareFreeEligibility(country, () =>
+		call(
+			getGuestEligibility,
+			{},
+			{
+				context: { headers: new Headers({ "cf-ipcountry": "US" }), responseHeaders },
+			},
+		),
+	);
+}
+
 describe("getGuestEligibility claimed draft recovery", () => {
+	afterEach(() => vi.unstubAllEnvs());
 	beforeEach(() => {
+		vi.stubEnv("GUEST_MEDIA_ENABLED", "true");
+		vi.stubEnv("GUEST_PROMOTION_PERIOD", "launch-1");
 		vi.clearAllMocks();
-		databaseMocks.guestTrialEntitlement.findFirst.mockResolvedValue(null);
+		mocks.job.mockImplementation(async ({ jobId, ownerId }) => {
+			expect(ownerId).toBe("guest-1");
+			return {
+				jobId,
+				stage: "WAITING",
+				projectedDispatchAt: new Date(),
+				estimateExpiresAt: new Date(),
+				resultExpiresAt: new Date(Date.now() + 120_000),
+				approvedResult: null,
+				trialConsumed: true,
+				linkReady: false,
+			};
+		});
 		vi.mocked(auth.api.getSession).mockResolvedValue({
 			user: { id: "guest-1", isAnonymous: true },
 			session: { id: "guest-session-1", userId: "guest-1" },
 		} as never);
-		capabilityMocks.loadGuestCapability.mockResolvedValue({
-			config: {
+		mocks.resolveGuestCapability.mockReturnValue({
+			config: { enabled: true, promotionPeriod: "launch-1" },
+			snapshot: {
+				version: "guest-v7",
 				enabled: true,
-				promotionPeriod: "launch-1",
-				limits: {
-					maximumAcceptedTrialsPerSessionPerDay: 2,
-					maximumAcceptedTrialsPerDevicePerDay: 2,
-				},
-				abuseHmac: { secretKey: "test-secret", keyVersion: "test-v1" },
+				disabledProducts: ["image-minimax-h3"],
 			},
-			snapshot: { version: "guest-v7" },
 		});
-		databaseMocks.guestMediaTrial.findFirst.mockResolvedValue(null);
-		databaseMocks.guestMediaTrial.count.mockResolvedValue(0);
-		databaseMocks.generationJob.findFirst.mockResolvedValue(null);
-		databaseMocks.guestLinkIntent.findUnique.mockResolvedValue(null);
-		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue(validBootstrap());
+		mocks.readGuestBrowserSubject.mockReturnValue("b".repeat(64));
+		snapshot();
 	});
 
 	it.each(["CN", "BR", "IN", undefined])(
 		"withholds new eligibility in %s but returns the existing result and draft",
 		async (country) => {
-			databaseMocks.guestMediaTrial.findFirst.mockResolvedValue({
-				currentJobId: null,
-				consumedJobId: "existing-result",
-			});
-			await expect(
-				runWithCloudflareFreeEligibility(country, () =>
-					callActual(getGuestEligibility, undefined, {
-						context: { headers: new Headers({ "cf-ipcountry": "US" }) },
-					}),
-				),
-			).resolves.toMatchObject({
+			snapshot({ trialUsed: true, trialJobId: "existing-result" });
+			await expect(request(country)).resolves.toMatchObject({
 				eligible: false,
 				reason: country ? "REGION_EXCLUDED" : "REGION_UNVERIFIED",
-				existingJobId: "existing-result",
+				job: { jobId: "existing-result", stage: "WAITING" },
 				trialAllowance: { remaining: 0 },
 				claimedDraft: { sourceAssetId: "guest-source-1" },
 			});
 		},
 	);
 
-	it("returns only the owner-scoped guest source, prompt, SKU, and aspect ratio", async () => {
-		const result = await call(getGuestEligibility, undefined, {
-			context: { headers: new Headers() },
-		});
-
+	it("returns public draft fields from just one owner and signed browser query", async () => {
+		const responseHeaders = new Headers();
+		const result = await request("US", responseHeaders);
 		expect(result).toMatchObject({
 			eligible: true,
 			reason: "AVAILABLE",
@@ -95,176 +119,139 @@ describe("getGuestEligibility claimed draft recovery", () => {
 				aspectRatio: "16:9",
 			},
 		});
+		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
 		expect(JSON.stringify(result)).not.toMatch(
 			/claimHash|claimToken|objectKey|signed|raw|provider/i,
+		);
+		expect(mocks.query).toHaveBeenCalledOnce();
+		expect(mocks.job).not.toHaveBeenCalled();
+		expect(mocks.query.mock.calls[0]).toEqual(
+			expect.arrayContaining([
+				"guest-1",
+				"launch-1",
+				[`browser:${"b".repeat(64)}`, "owner:guest-1"],
+			]),
 		);
 	});
 
 	it("restores the selected GPT Image 2 1K background without making higher tiers guest eligible", async () => {
-		const draft = validBootstrap({ productKey: "image-gpt-image-2", skuKey: "gpt-image-2-1k" });
-		const inputSnapshot = { ...draft.claimedDraft.inputSnapshot, background: "transparent" };
-		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue({
-			...draft,
-			claimedDraft: { ...draft.claimedDraft, inputSnapshot },
-		});
-		const context = { headers: new Headers() };
-		await expect(call(getGuestEligibility, undefined, { context })).resolves.toMatchObject({
-			eligible: true,
-			claimedDraft: {
-				productKey: "image-gpt-image-2",
-				skuKey: "gpt-image-2-1k",
-				background: "transparent",
-			},
-		});
-		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue({
-			...draft,
-			claimedDraft: {
-				...draft.claimedDraft,
-				inputSnapshot: { ...inputSnapshot, skuKey: "gpt-image-2-2k" },
-			},
-		});
-		await expect(call(getGuestEligibility, undefined, { context })).resolves.toMatchObject({
-			claimedDraft: null,
-		});
-	});
-	it("projects a legacy Standard draft onto the fixed Nano Banana 2 Lite guest SKU", async () => {
-		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue(
-			validBootstrap({ productKey: "image-fast", skuKey: null }),
-		);
-
-		await expect(
-			call(getGuestEligibility, undefined, { context: { headers: new Headers() } }),
-		).resolves.toMatchObject({
-			claimedDraft: {
-				sourceAssetId: "guest-source-1",
-				skuKey: "nano-banana-2-lite-1k",
-				aspectRatio: "16:9",
-			},
-		});
-	});
-
-	it("returns the consumed job so a completed guest result can recover after reload", async () => {
-		databaseMocks.guestMediaTrial.count.mockResolvedValue(2);
-		databaseMocks.guestMediaTrial.findFirst.mockResolvedValue({
-			currentJobId: null,
-			consumedJobId: "job-consumed-1",
-		});
-
-		await expect(
-			call(getGuestEligibility, undefined, { context: { headers: new Headers() } }),
-		).resolves.toMatchObject({
-			eligible: false,
-			reason: "EXISTING_TRIAL",
-			existingJobId: "job-consumed-1",
-		});
-	});
-
-	it("keeps the lifetime trial used while preserving an unused draft for account continuation", async () => {
-		databaseMocks.guestMediaTrial.count.mockResolvedValue(1);
-		databaseMocks.guestMediaTrial.findFirst.mockResolvedValue({
-			currentJobId: null,
-			consumedJobId: "first-job",
-		});
-		await expect(
-			call(
-				getGuestEligibility,
-				{ deviceId: "6fcb957d-4be6-4f92-8d53-2b93ee9755e2" },
-				{ context: { headers: new Headers() } },
-			),
-		).resolves.toMatchObject({
-			eligible: false,
-			existingJobId: "first-job",
-			trialAllowance: { limit: 1, remaining: 0, resetsAt: null },
-		});
-		expect(databaseMocks.guestSessionBootstrap.findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({ guestMediaTrial: { is: null } }),
-				orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-			}),
-		);
-	});
-
-	it("keeps the previous active edit recoverable even after midnight", async () => {
-		databaseMocks.generationJob.findFirst.mockResolvedValue({ id: "active-yesterday" });
-		await expect(
-			call(getGuestEligibility, undefined, { context: { headers: new Headers() } }),
-		).resolves.toMatchObject({
-			eligible: false,
-			existingJobId: "active-yesterday",
-			trialAllowance: { limit: 1, remaining: 1, resetsAt: null },
-		});
+		const draft = {
+			...validDraft(),
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
+			background: "transparent",
+		};
+		snapshot({ draft });
+		await expect(request("US")).resolves.toMatchObject({ eligible: true, claimedDraft: draft });
+		snapshot({ draft: { ...draft, skuKey: "gpt-image-2-2k" } });
+		await expect(request("US")).resolves.toMatchObject({ claimedDraft: null });
 	});
 
 	it.each([
-		["owner mismatch", { ownerId: "guest-other" }],
-		["submitter mismatch", { submittedByUserId: "guest-other" }],
-		["expired bootstrap", { bootstrapExpiresAt: "2026-08-27T00:00:00.000Z" }],
-		["incomplete bootstrap", { completedAt: null }],
-		["draft not submitted", { status: "ACTIVE" }],
+		[
+			{ trialUsed: true, trialJobId: "consumed", linkInProgress: true },
+			"EXISTING_TRIAL",
+			"consumed",
+			0,
+		],
+		[{ trialUsed: true }, "EXISTING_TRIAL", null, 0],
+		[{ activeJobId: "yesterday", trialJobId: "older" }, "EXISTING_TRIAL", "yesterday", 1],
+		[{ linkInProgress: true }, "LINK_IN_PROGRESS", null, 1],
+	] as const)(
+		"preserves recovery and refusal precedence for %j",
+		async (change, reason, existingJobId, remaining) => {
+			snapshot(change);
+			await expect(request("US")).resolves.toMatchObject({
+				eligible: false,
+				reason,
+				job: existingJobId ? { jobId: existingJobId } : null,
+				trialAllowance: { limit: 1, remaining, resetsAt: null },
+				claimedDraft: { sourceAssetId: "guest-source-1" },
+			});
+		},
+	);
+
+	it("uses just the authenticated owner when the browser is unverified", async () => {
+		mocks.readGuestBrowserSubject.mockReturnValue(null);
+		snapshot({ trialUsed: true, trialJobId: "own" });
+		await expect(request("US")).resolves.toMatchObject({
+			eligible: false,
+			reason: "BROWSER_UNVERIFIED",
+			job: { jobId: "own", stage: "WAITING" },
+		});
+		expect(mocks.query.mock.calls[0]).toContainEqual(["owner:guest-1"]);
+	});
+
+	it.each([
+		["retired model", { productKey: "image-fast", skuKey: null }],
 		["legacy paid product", { productKey: "image-quality" }],
 		["current paid product", { productKey: "image-gpt-image-2" }],
 		["wrong current SKU", { skuKey: "gpt-image-2-2k" }],
 		["missing current SKU", { skuKey: null }],
 		["aspect ratio outside the Nano matrix", { aspectRatio: "2:1" }],
-		["source mismatch", { assetId: "guest-source-other" }],
-		["expired draft", { draftExpiresAt: "2026-08-27T00:00:00.000Z" }],
+		["missing source", { sourceAssetId: "" }],
+		["empty prompt", { prompt: "   " }],
+		["invalid prompt", { prompt: 42 }],
+		["unsupported background", { background: "transparent" }],
 	] as const)("does not expose an invalid claimed draft: %s", async (_case, override) => {
-		databaseMocks.guestSessionBootstrap.findFirst.mockResolvedValue(validBootstrap(override));
-
-		await expect(
-			call(getGuestEligibility, undefined, { context: { headers: new Headers() } }),
-		).resolves.toMatchObject({ claimedDraft: null });
+		snapshot({ draft: { ...validDraft(), ...override } });
+		await expect(request("US")).resolves.toMatchObject({ claimedDraft: null });
 	});
 
-	it("returns a disabled snapshot without loading a draft", async () => {
-		capabilityMocks.loadGuestCapability.mockResolvedValue({
-			config: { enabled: false, promotionPeriod: null },
-			snapshot: { version: "guest-v7" },
+	it("never offers a trial for an unavailable selection but still restores the owner's accepted job", async () => {
+		mocks.resolveGuestCapability.mockReturnValue({
+			config: { enabled: true, promotionPeriod: "launch-1" },
+			snapshot: {
+				version: "only-gpt",
+				enabled: true,
+				disabledProducts: ["image-nano-banana-2-lite", "image-minimax-h3"],
+			},
 		});
+		await expect(request("US")).resolves.toMatchObject({
+			eligible: false,
+			reason: "DISABLED",
+			trialAllowance: { remaining: 0 },
+			claimedDraft: { productKey: "image-nano-banana-2-lite" },
+		});
+		snapshot({ draft: null, trialUsed: true, trialJobId: "accepted" });
+		mocks.resolveGuestCapability.mockReturnValue({
+			config: { enabled: true, promotionPeriod: "launch-1" },
+			snapshot: { version: "closed", enabled: false, disabledProducts: [] },
+		});
+		await expect(request("US")).resolves.toMatchObject({
+			eligible: false,
+			job: { jobId: "accepted", stage: "WAITING" },
+			trialAllowance: { remaining: 0 },
+		});
+	});
 
-		await expect(
-			call(getGuestEligibility, undefined, { context: { headers: new Headers() } }),
-		).resolves.toMatchObject({ reason: "DISABLED", claimedDraft: null });
-		expect(databaseMocks.guestSessionBootstrap.findFirst).not.toHaveBeenCalled();
+	it("withholds the owner's result and draft on a runtime shutdown", async () => {
+		mocks.resolveGuestCapability.mockReturnValue({
+			config: { enabled: false, promotionPeriod: "launch-1" },
+		});
+		snapshot({ trialJobId: "private-job", draft: validDraft() });
+		await expect(request("US")).resolves.toMatchObject({
+			reason: "DISABLED",
+			job: null,
+			claimedDraft: null,
+		});
+	});
+
+	it("does not return an inaccessible job or probe another reader", async () => {
+		snapshot({ trialUsed: true, trialJobId: "withdrawn" });
+		mocks.job.mockResolvedValueOnce(null);
+		await expect(request("US")).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect(mocks.job).toHaveBeenCalledOnce();
+	});
+
+	it("rejects a principal no longer anonymous at the time of the read", async () => {
+		mocks.query.mockResolvedValue([]);
+		await expect(request("US")).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+	});
+	it("returns a disabled snapshot without loading a draft", async () => {
+		vi.stubEnv("GUEST_MEDIA_ENABLED", "false");
+		await expect(request("US")).resolves.toMatchObject({ reason: "DISABLED", claimedDraft: null });
+		expect(mocks.query).not.toHaveBeenCalled();
+		expect(mocks.resolveGuestCapability).not.toHaveBeenCalled();
 	});
 });
-
-function validBootstrap(
-	override: Partial<{
-		ownerId: string;
-		submittedByUserId: string;
-		bootstrapExpiresAt: string;
-		completedAt: string | null;
-		status: string;
-		productKey: string;
-		skuKey: string | null;
-		aspectRatio: string;
-		assetId: string;
-		draftExpiresAt: string;
-	}> = {},
-) {
-	return {
-		ownerId: "guest-1",
-		sourceAssetId: "guest-source-1",
-		completedAt:
-			override.completedAt === undefined
-				? new Date("2026-08-28T00:00:00.000Z")
-				: override.completedAt,
-		expiresAt: new Date(override.bootstrapExpiresAt ?? "2099-08-29T00:00:00.000Z"),
-		claimedDraft: {
-			ownerType: "USER",
-			ownerId: override.ownerId ?? "guest-1",
-			submittedByUserId: override.submittedByUserId ?? "guest-1",
-			status: override.status ?? "SUBMITTED",
-			productKey: override.productKey ?? "image-nano-banana-2-lite",
-			assetId: override.assetId ?? "guest-source-1",
-			expiresAt: new Date(override.draftExpiresAt ?? "2099-08-29T00:00:00.000Z"),
-			inputSnapshot: {
-				kind: "image-to-image",
-				prompt: "Replace the background with a violet studio",
-				...(override.skuKey === null ? {} : { skuKey: override.skuKey ?? "nano-banana-2-lite-1k" }),
-				aspectRatio: override.aspectRatio ?? "16:9",
-			},
-		},
-	};
-}

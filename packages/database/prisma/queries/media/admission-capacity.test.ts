@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("./generation-preflight", () => ({
+	readCurrentGenerationPolicy: async () => {
+		throw reached;
+	},
+}));
+
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");
 	},
@@ -16,6 +23,7 @@ import { createGenerationJobTransaction } from "./jobs";
 import { fingerprintGenerationQuoteSecurityPayload } from "./quotes";
 import { createVideoJobRecord } from "./video-v1";
 
+const reached = new Error("STORAGE_CHECK_REACHED");
 afterEach(() => vi.unstubAllEnvs());
 
 describe("funded generation admission without account concurrency caps", () => {
@@ -23,7 +31,6 @@ describe("funded generation admission without account concurrency caps", () => {
 		"allows another image request with %i unfinished owner jobs",
 		async (ownerActive) => {
 			vi.stubEnv("VIDEO_V1_PROVIDER_CONCURRENCY", "1");
-			const nextBoundary = new Error("STORAGE_CHECK_REACHED");
 			const quote = {
 				id: "quote-1",
 				ownerType: "USER" as const,
@@ -44,13 +51,11 @@ describe("funded generation admission without account concurrency caps", () => {
 			};
 			const tx = {
 				$executeRaw: vi.fn().mockResolvedValue(1),
-				$queryRaw: vi.fn().mockResolvedValue([{ now: new Date() }]),
-				generationQuote: {
-					findUnique: vi.fn().mockResolvedValue({
-						...quote,
-						inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote),
-					}),
-				},
+				$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+					sql.join("?").includes("FROM generation_quote")
+						? [{ ...quote, inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote) }]
+						: [{ now: new Date() }],
+				),
 				generationJob: {
 					findUnique: vi.fn().mockResolvedValue(null),
 					// Six other owners' queued/uncertain jobs must not consume this owner's plan slot.
@@ -58,9 +63,6 @@ describe("funded generation admission without account concurrency caps", () => {
 						where.ownerId === "owner" ? ownerActive : 6,
 					),
 				},
-				subscription: { findMany: vi.fn(async () => []) },
-				billingPeriod: { fields: { paidAmount: "paidAmount" } },
-				storageUsageReservation: { aggregate: vi.fn().mockRejectedValue(nextBoundary) },
 			};
 			const client = { $transaction: vi.fn(async (operation) => operation(tx)) };
 			const attempt = createGenerationJobTransaction(
@@ -72,12 +74,11 @@ describe("funded generation admission without account concurrency caps", () => {
 					idempotencyKey: "request-1",
 					inputAssetIds: [],
 					expectedModerationRuleVersion: "rule",
-					maximumConcurrentJobs: 1,
 					maximumStorageBytes: 1000n,
 				},
 				client as never,
 			);
-			await expect(attempt).rejects.toBe(nextBoundary);
+			await expect(attempt).rejects.toBe(reached);
 			expect(tx.generationJob.count).not.toHaveBeenCalled();
 		},
 	);

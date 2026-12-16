@@ -17,30 +17,86 @@ import { FigurineStudioMessages } from "../../figurine/components/FigurineStudio
 import { ExploreModels } from "../../models/components/ExploreModels";
 import { PhotoIdeaRecommendations } from "../../public-content/components/PhotoIdeaRecommendations";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
-import { HOME_FAQ_KEYS } from "../lib/faq";
+import { publicPagePath } from "../../public-content/lib/indexing";
+import { CREATE_FAQ_KEYS, HOME_FAQ_KEYS } from "../lib/faq";
+import { SHOWCASE_ITEMS } from "../lib/showcase-items";
 import { BeforeAfterDemo } from "./BeforeAfterDemo";
 import { EditingUseCases } from "./EditingUseCases";
 import { HomepageHeadline } from "./HomepageHeadline";
+import { ImageDiscovery } from "./ImageDiscovery";
+import { LandingArtwork } from "./LandingArtwork";
 import { LandingGenerator } from "./LandingGenerator";
+import { PortraitReel } from "./PortraitReel";
+import { ProductScene } from "./ProductScene";
 import { QuickStartIdeas } from "./QuickStartIdeas";
 import { ShowcaseSection } from "./ShowcaseSection";
+import { TextToImageExamples } from "./TextToImageExamples";
 import { VideoTemplateRecommendations } from "./VideoTemplateRecommendations";
+
+import "./home-studio.css";
+
+const textExamples = [
+	["portrait", "nano-portrait"],
+	["city", "seedream-pro-undersea-city"],
+	["product", "gpt-campaign"],
+] as const;
+
+const editingIdeas = [
+	["birthdayPortrait", "Birthday portrait"],
+	["tangerineCamera", "Recolor a product"],
+	["lunarGreenhouse", "Moonlit scene"],
+	["mediterranean", "Restyle a room"],
+] as const;
 
 export async function LandingPage({
 	editor,
 	workspace = false,
 }: { editor?: ReactNode; workspace?: boolean } = {}) {
 	const locale = await getLocale();
+	const showImageDiscovery = !workspace && locale === "en";
 	const t = await getTranslations();
 	const publicConfig = getPublicConfig();
+	const copy = workspace ? "home.create" : "home";
+	const faqKeys = workspace ? CREATE_FAQ_KEYS : HOME_FAQ_KEYS;
+	const guides = workspace
+		? ([
+				[publicPagePath("/image-to-image", locale), t("home.create.referenceGuide")],
+				[publicPagePath("/examples", locale), t("home.create.editExamples")],
+			] as const)
+		: ([
+				["/docs/quick-start", t("home.guides.quickStart")],
+				["/blog/ai-image-editing-prompts", t("home.guides.prompts")],
+				["/blog/private-image-editing-workflow", t("home.guides.privacy")],
+			] as const);
+	const portraitCopy = (key: "orbit" | "reef" | "ink") => ({
+		label: t(`home.portraitReel.${key}.label`),
+		alt: t(`home.portraitReel.${key}.alt`),
+		prompt: t(`home.portraitReel.${key}.prompt`),
+	});
 	return (
 		<StudioShell>
-			<main className="studio-home relative bg-[radial-gradient(circle_at_50%_-8rem,rgba(169,139,255,0.17),transparent_34rem),radial-gradient(circle_at_94%_42%,rgba(255,183,124,0.08),transparent_32rem),radial-gradient(circle_at_4%_72%,rgba(108,77,255,0.08),transparent_34rem)]">
+			<main
+				data-home-studio={!workspace || undefined}
+				className="studio-home relative bg-[radial-gradient(circle_at_50%_-8rem,rgba(169,139,255,0.17),transparent_34rem),radial-gradient(circle_at_94%_42%,rgba(255,183,124,0.08),transparent_32rem),radial-gradient(circle_at_4%_72%,rgba(108,77,255,0.08),transparent_34rem)]"
+			>
 				{workspace && <ImagePassBanner />}
 				<section
 					id="image-editor"
 					className={`studio-hero scroll-mt-16${workspace ? " studio-hero-with-image-pass" : ""}`}
 				>
+					{!workspace && (
+						<PortraitReel
+							copy={{
+								group: t("home.portraitReel.group"),
+								sourceAlt: t("home.portraitReel.sourceAlt"),
+								orbit: portraitCopy("orbit"),
+								reef: portraitCopy("reef"),
+								ink: portraitCopy("ink"),
+							}}
+							original={t("imageToImage.examples.before")}
+							action={t("studio.photoStyles.useMyPhoto")}
+						/>
+					)}
 					<div className="container">
 						<GenerationWorkspaceHeading
 							imageTitle={
@@ -58,14 +114,18 @@ export async function LandingPage({
 								)
 							}
 							imageDescription={
-								editor || workspace ? t("studio.subtitle") : t("home.imageEditorHero.subtitle")
+								workspace
+									? t("home.create.subtitle")
+									: editor
+										? t("studio.subtitle")
+										: t("home.imageEditorHero.subtitle")
 							}
 							videoTitle={t("videoV1.title")}
 							videoDescription={t("videoV1.description")}
 						/>
 
 						<GenerationWorkspace>{editor ?? <LandingGenerator />}</GenerationWorkspace>
-						<div className="mt-4 flex justify-center">
+						<div className="studio-safety mt-4 flex justify-center">
 							<a
 								href="/terms#prohibited-content"
 								target="_blank"
@@ -82,20 +142,77 @@ export async function LandingPage({
 					</div>
 				</section>
 
+				{showImageDiscovery && (
+					<ImageDiscovery
+						total={SHOWCASE_ITEMS.length}
+						ideas={editingIdeas.map(([key, label]) => ({
+							key,
+							label,
+							artwork: (
+								<LandingArtwork
+									src={SHOWCASE_ITEMS.find((item) => item.key === key)!.image}
+									alt={t(`home.showcase.items.${key}.alt`)}
+									sizes="(max-width: 640px) 45vw, (min-width: 1540px) 331px, 22vw"
+								/>
+							),
+						}))}
+					/>
+				)}
+				{workspace ? (
+					<TextToImageExamples
+						title={t("home.create.examples.title")}
+						description={t("home.create.examples.description")}
+						action={t("home.showcase.usePrompt")}
+						examples={textExamples.map(([key, image]) => ({
+							src: `/images/models/${image}.webp`,
+							title: t(`home.create.examples.${key}.title`),
+							alt: t(`home.create.examples.${key}.alt`),
+							prompt: t(`home.create.examples.${key}.prompt`),
+						}))}
+					/>
+				) : (
+					<ProductScene
+						copy={{
+							title: t("home.productScene.title"),
+							hint: t("home.productScene.hint"),
+							original: t("home.productScene.original"),
+							edited: t("home.productScene.edited"),
+							prompt: t("home.productScene.prompt"),
+							before: t("imageToImage.examples.before"),
+							after: t("home.showcasePopup.after"),
+							compare: t("imageToImage.examples.compare"),
+							drag: t("imageToImage.examples.drag"),
+							action: t("home.showcase.usePrompt"),
+						}}
+					/>
+				)}
 				{!workspace && (
-					<>
+					<div className="home-features container">
 						<FigurineStudioMessages studio={t.raw("figurine.studio")}>
 							<FigurineStudio variant="home" locale={locale} />
 						</FigurineStudioMessages>
 						<QuickStartIdeas />
+					</div>
+				)}
+				{!showImageDiscovery && <ExploreModels showFeaturedExample={!workspace} />}
+				{workspace ? (
+					<BeforeAfterDemo />
+				) : (
+					<>
+						<ShowcaseSection
+							filters={{
+								all: t("home.promptGroups.all"),
+								portraits: t("home.promptGroups.portraits"),
+								objects: t("home.promptGroups.objects"),
+								places: t("home.promptGroups.places"),
+								illustration: t("home.promptGroups.illustration"),
+							}}
+						/>
+						<EditingUseCases />
+						<PhotoIdeaRecommendations featured />
+						<VideoTemplateRecommendations />
 					</>
 				)}
-				<ExploreModels showFeaturedExample={!workspace} />
-				<ShowcaseSection />
-				<BeforeAfterDemo />
-				<EditingUseCases />
-				{!workspace && <PhotoIdeaRecommendations featured />}
-				{!workspace && <VideoTemplateRecommendations />}
 
 				<section id="how-it-works" className="scroll-mt-20 py-20 text-white sm:py-28">
 					<div className="container">
@@ -104,10 +221,10 @@ export async function LandingPage({
 								{t("home.howItWorks.eyebrow")}
 							</p>
 							<h2 className="mt-3 text-3xl font-semibold sm:text-4xl tracking-[-0.035em]">
-								{t("home.howItWorks.title")}
+								{t(`${copy}.howItWorks.title`)}
 							</h2>
 							<p className="mt-4 text-base leading-7 text-slate-300">
-								{t("home.howItWorks.description")}
+								{t(`${copy}.howItWorks.description`)}
 							</p>
 						</div>
 						<div className="mt-12 gap-5 md:grid-cols-3 grid">
@@ -120,33 +237,25 @@ export async function LandingPage({
 										0{index + 1}
 									</span>
 									<h3 className="mt-4 text-xl font-semibold">
-										{t(`home.howItWorks.steps.${key}.title`)}
+										{t(`${copy}.howItWorks.steps.${key}.title`)}
 									</h3>
 									<p className="mt-3 text-sm leading-6 text-slate-300">
-										{t(`home.howItWorks.steps.${key}.description`)}
+										{t(`${copy}.howItWorks.steps.${key}.description`)}
 									</p>
 								</article>
 							))}
 						</div>
 						<div className="mt-8 gap-x-6 gap-y-3 text-sm text-violet-200 flex flex-wrap justify-center">
-							<Link
-								href="/docs/quick-start"
-								className="hover:text-white underline underline-offset-4"
-							>
-								{t("home.guides.quickStart")}
-							</Link>
-							<Link
-								href="/blog/ai-image-editing-prompts"
-								className="hover:text-white underline underline-offset-4"
-							>
-								{t("home.guides.prompts")}
-							</Link>
-							<Link
-								href="/blog/private-image-editing-workflow"
-								className="hover:text-white underline underline-offset-4"
-							>
-								{t("home.guides.privacy")}
-							</Link>
+							{guides.map(([href, label]) => (
+								<Link
+									prefetch={false}
+									key={href}
+									href={href}
+									className="hover:text-white underline underline-offset-4"
+								>
+									{label}
+								</Link>
+							))}
 						</div>
 					</div>
 				</section>
@@ -155,7 +264,7 @@ export async function LandingPage({
 					<div className="container">
 						<div className="max-w-3xl mx-auto text-center">
 							<h2 className="text-4xl font-semibold text-white sm:text-5xl tracking-[-0.045em]">
-								{t("home.pricing.title")}
+								{t(workspace ? "home.create.pricingTitle" : "home.pricing.title")}
 							</h2>
 							<p className="mt-5 text-base leading-7 sm:text-lg text-[#b7acbf]">
 								{t("home.pricing.description")}
@@ -174,14 +283,16 @@ export async function LandingPage({
 					<div className="max-w-3xl container">
 						<div className="text-center">
 							<h2 className="text-3xl font-semibold text-white sm:text-4xl tracking-[-0.035em]">
-								{t("home.faq.title")}
+								{t(`${copy}.faq.title`)}
 							</h2>
-							<p className="mt-3 text-base leading-7 text-slate-300">{t("home.faq.description")}</p>
+							<p className="mt-3 text-base leading-7 text-slate-300">
+								{t(`${copy}.faq.description`)}
+							</p>
 						</div>
 						<div className="mt-8 space-y-3">
-							{HOME_FAQ_KEYS.map((key) => {
+							{faqKeys.map((key) => {
 								const namespace =
-									key === "guestAvailability" || key === "guestVsFree"
+									!workspace && (key === "guestAvailability" || key === "guestVsFree")
 										? (`home.faq.items.${key}` as const)
 										: (`faq.items.${key}` as const);
 								return (
@@ -211,18 +322,18 @@ export async function LandingPage({
 						<div className="gap-6 border-violet-300/20 px-6 py-9 md:flex-row md:px-9 md:text-left lg:px-12 relative flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border bg-[radial-gradient(circle_at_12%_0%,rgba(108,77,255,0.42),transparent_24rem),radial-gradient(circle_at_92%_120%,rgba(255,182,122,0.22),transparent_22rem),#1b1430] text-center shadow-[0_28px_90px_-48px_rgba(108,77,255,0.8)]">
 							<div>
 								<p className="text-xs font-bold text-violet-200 tracking-[0.16em] uppercase">
-									{t("home.finalCta.eyebrow")}
+									{t(`${copy}.finalCta.eyebrow`)}
 								</p>
-								<h2 className="mt-2 text-3xl font-semibold">{t("home.finalCta.title")}</h2>
+								<h2 className="mt-2 text-3xl font-semibold">{t(`${copy}.finalCta.title`)}</h2>
 								<p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">
-									{t("home.finalCta.description")}
+									{t(`${copy}.finalCta.description`)}
 								</p>
 							</div>
 							<a
 								href="#image-editor"
 								className="min-h-12 px-5 text-sm font-semibold hover:bg-white focus-visible:outline-orange-200 inline-flex shrink-0 items-center rounded-xl bg-[#f7f3ff] text-[#34246f] shadow-[0_12px_36px_-18px_rgba(255,255,255,0.8)] transition focus-visible:outline-2 focus-visible:outline-offset-4"
 							>
-								{t("home.finalCta.button")}
+								{t(`${copy}.finalCta.button`)}
 								<ArrowRightIcon className="ml-2 size-4" aria-hidden="true" />
 							</a>
 						</div>
@@ -243,12 +354,14 @@ export async function LandingPage({
 					</div>
 					<div className="gap-4 text-sm font-medium text-slate-300 flex flex-wrap items-center justify-center">
 						<Link
+							prefetch={false}
 							href={editor ? "/settings/general" : "/login"}
 							className="rounded hover:text-white focus-visible:outline-violet-300 focus-visible:outline-2 focus-visible:outline-offset-4"
 						>
 							{editor ? t("studio.panels.general") : t("common.menu.login")}
 						</Link>
 						<Link
+							prefetch={false}
 							href={editor ? "#image-editor" : "/signup"}
 							className="rounded hover:text-white focus-visible:outline-violet-300 focus-visible:outline-2 focus-visible:outline-offset-4"
 						>

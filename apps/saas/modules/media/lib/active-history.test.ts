@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { mergeActiveHistory, readActiveHistory } from "./active-history";
+import { activeHistoryIds, mergeActiveHistory, readActiveHistory } from "./active-history";
 
 const item = (id: string, status = "RUNNING") => ({ id, status });
 const getId = (value: ReturnType<typeof item>) => value.id;
@@ -16,6 +16,11 @@ describe("targeted history updates", () => {
 			],
 			pageParams: [null, "page-2", "page-3"],
 		};
+		expect(activeHistoryIds(data, getId, (value) => value.status === "RUNNING")).toEqual([
+			"first",
+			"middle",
+			"old",
+		]);
 		const updates = await readActiveHistory({
 			data,
 			getId,

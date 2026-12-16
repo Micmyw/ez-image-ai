@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
 	createScanlessRequestDefer,
+	drainScanlessWork,
 	resolveScanlessMeasurementModes,
 	scanlessMeasurementTimeline,
 } from "./scanless-measurement-modes";
@@ -89,6 +90,31 @@ void test("defer owns the existing promise without serializing the response behi
 	await Promise.all(pending);
 	assert.equal(pending.size, 0);
 	assert.deepEqual(events, ["started", "registered", "fulfilled"]);
+});
+
+void test("a scheduled callback and its deferred child settle before the accounting report", async () => {
+	const pending = new Set<Promise<void>>();
+	const defer = createScanlessRequestDefer({ mode: "deferred", pending, onError: assert.fail })!;
+	const events: string[] = [];
+	defer(
+		new Promise<void>((resolve) => {
+			setTimeout(() => {
+				events.push("callback");
+				defer(
+					new Promise<void>((done) =>
+						setTimeout(() => {
+							events.push("persisted");
+							done();
+						}, 1),
+					),
+				);
+				resolve();
+			}, 1);
+		}),
+	);
+	await drainScanlessWork(pending);
+	assert.deepEqual(events, ["callback", "persisted"]);
+	assert.equal(pending.size, 0);
 });
 
 void test("deferred failures are retained and drained rather than becoming silent success", async () => {

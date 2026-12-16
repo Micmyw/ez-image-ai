@@ -1,9 +1,13 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { createSnapshotReader, runWithDatabaseClient } from "../../client";
 import { PrismaClient } from "../../generated/client";
+import { countUnreadNotificationsForUser } from "../notifications";
 import { createCreditGrant, getCreditInvariantReport } from "./credits";
 import { ensureFreeMonthlyCreditGrant } from "./free-plan-credits";
+import { readGenerationPreflight } from "./generation-preflight";
+import { getImageFundingBalance } from "./image-passes";
 import { ensureOneTimeLoginCreditGrant } from "./login-bonus";
 
 const prefix = `login-bonus-test-${crypto.randomUUID()}`;
@@ -45,10 +49,84 @@ describe("one-time login bonus on disposable PostgreSQL", () => {
 		return ownerId;
 	}
 
+	const preflight = (ownerId: string, loginBonusBelow?: bigint) =>
+		readGenerationPreflight(
+			{ ownerId, loginBonusBelow, checkDailyCost: false, imagePass: false, now: new Date() },
+			client,
+		);
+
+	it("only looks for a missing allowance when the amount is short and the country qualifies", async () => {
+		const ownerId = await user("missing");
+		expect((await preflight(ownerId)).needsLoginBonus).toBe(false);
+		expect((await preflight(ownerId, 5n)).needsLoginBonus).toBe(true);
+		expect(
+			(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).needsLoginBonus,
+		).toBe(true);
+		await ensureOneTimeLoginCreditGrant({ ownerId, receiptChecked: true }, client);
+		expect(
+			(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).needsLoginBonus,
+		).toBe(false);
+		const current = await preflight(ownerId, 9n);
+		expect(current).toMatchObject({ needsLoginBonus: false, spendableCredits: 8n });
+		expect(current).not.toHaveProperty("metadata");
+		expect((await preflight(ownerId, 8n)).needsLoginBonus).toBe(false);
+	});
+
+	it("reads only the owner’s initial counters alongside funding and skips them on later balance reads", async () => {
+		const ownerId = await user("editor");
+		const other = await user("other");
+		const read = () =>
+			getImageFundingBalance(ownerId, client, { checkLoginBonus: true, editor: true });
+		const purchase = (userId: string) =>
+			client.purchase.create({
+				data: {
+					userId,
+					provider: "paypal",
+					customerId: "private",
+					priceId: "private",
+					type: "ONE_TIME",
+					productKind: "CREDIT_PACK",
+				},
+			});
+		await purchase(other);
+		await client.notification.createMany({
+			data: [
+				{ userId: other, type: "WELCOME" },
+				{ userId: ownerId, type: "APP_UPDATE", read: true },
+				{ userId: ownerId, type: "WELCOME" },
+			],
+		});
+		const first = await read();
+		expect(first.navigation).toEqual({ unread: 1, hasPurchases: false, hasJobs: false });
+		const reader = createSnapshotReader(process.env.TEST_DATABASE_URL!);
+		try {
+			await runWithDatabaseClient(
+				client,
+				async () => {
+					expect(await countUnreadNotificationsForUser(ownerId)).toBe(1);
+					expect(await countUnreadNotificationsForUser("unknown")).toBe(0);
+				},
+				reader,
+			);
+		} finally {
+			await reader.$disconnect();
+		}
+		expect(first.needsLoginBonus).toBe(true);
+		await purchase(ownerId);
+		await client.notification.updateMany({ where: { userId: ownerId }, data: { read: true } });
+		expect((await read()).navigation).toEqual({ unread: 0, hasPurchases: true, hasJobs: false });
+		expect((await getImageFundingBalance(ownerId, client)).navigation).toBeUndefined();
+		expect(await client.creditAccount.count({ where: { ownerId } })).toBe(0);
+	});
 	it("24 concurrent claims create one eight-credit grant, lot and ledger entry", async () => {
 		const ownerId = await user("concurrent");
 		const results = await Promise.all(
-			Array.from({ length: 24 }, () => ensureOneTimeLoginCreditGrant({ ownerId }, client)),
+			Array.from({ length: 24 }, (_, i) =>
+				ensureOneTimeLoginCreditGrant(
+					i % 2 ? { ownerId, receiptChecked: true } : { ownerId },
+					client,
+				),
+			),
 		);
 		expect(results.filter(({ status }) => status === "GRANTED")).toHaveLength(1);
 		const account = await client.creditAccount.findUniqueOrThrow({
@@ -97,6 +175,10 @@ describe("one-time login bonus on disposable PostgreSQL", () => {
 				},
 				client,
 			);
+			expect((await preflight(ownerId, amount + 1n)).needsLoginBonus).toBe(false);
+			expect(
+				(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).needsLoginBonus,
+			).toBe(false);
 			const ledgerBefore = await client.creditLedgerEntry.findMany({
 				where: { accountId: account.id },
 			});
@@ -114,14 +196,19 @@ describe("one-time login bonus on disposable PostgreSQL", () => {
 		},
 	);
 
-	it("rejects anonymous or absent identities without creating a credit account", async () => {
-		const ownerId = await user("anonymous", true);
-		await expect(ensureOneTimeLoginCreditGrant({ ownerId }, client)).resolves.toEqual({
-			status: "ANONYMOUS_USER",
-		});
-		await expect(
-			ensureOneTimeLoginCreditGrant({ ownerId: `${prefix}-missing` }, client),
-		).resolves.toEqual({ status: "USER_NOT_FOUND" });
-		expect(await client.creditAccount.count({ where: { ownerType: "USER", ownerId } })).toBe(0);
-	});
+	it.each([true, undefined] as const)(
+		"rejects anonymous or absent identities when the unlocked read is skipped=%s",
+		async (receiptChecked) => {
+			const ownerId = await user(`anonymous-${receiptChecked ? "pending" : "unchecked"}`, true);
+			await expect(
+				ensureOneTimeLoginCreditGrant({ ownerId, receiptChecked }, client),
+			).resolves.toEqual({
+				status: "ANONYMOUS_USER",
+			});
+			await expect(
+				ensureOneTimeLoginCreditGrant({ ownerId: `${prefix}-absent`, receiptChecked }, client),
+			).resolves.toEqual({ status: "USER_NOT_FOUND" });
+			expect(await client.creditAccount.count({ where: { ownerType: "USER", ownerId } })).toBe(0);
+		},
+	);
 });

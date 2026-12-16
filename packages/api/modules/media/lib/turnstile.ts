@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
 
 import { ORPCError } from "@orpc/server";
-import { consumeGuestTurnstileTokenHash } from "@repo/database";
-import { db } from "@repo/database/client";
 
 export type GuestTurnstileAction = "guest_upload" | "guest_generate";
 
@@ -100,13 +98,6 @@ function turnstileIdempotencyKey(tokenHash: string): string {
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function databaseTurnstileTokenConsumer(
-	tokenHash: string,
-	evidence: { challengeTimestamp: Date; expiresAt: Date },
-): Promise<boolean> {
-	return consumeGuestTurnstileTokenHash({ tokenHash, ...evidence }, db);
-}
-
 export function cloudflareTurnstileVerifier(secretKey: string) {
 	return async (input: {
 		token: string;
@@ -121,6 +112,7 @@ export function cloudflareTurnstileVerifier(secretKey: string) {
 		});
 		const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
 			method: "POST",
+			signal: AbortSignal.timeout(10_000),
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body,
 		});

@@ -27,7 +27,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
 	const products = useTranslations("media.create.products");
 	const skus = useTranslations("media.create.skus");
 	const outputSettings = useTranslations("media.create.outputSettings");
-	const job = useJob(jobId);
+	const job = useJob(jobId, { preview: false });
 	if (job.isError && !job.data) return <JobDetailUnavailable />;
 	if (!job.data) return <div aria-busy="true">{t("loading")}</div>;
 	const presentation = getJobPresentation({
@@ -44,7 +44,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
 	const canReuse = Boolean(editorProductKey && skuKey && aspectRatio);
 	return (
 		<div>
-			<Link href="/history" className="text-sm text-muted-foreground">
+			<Link prefetch={false} href="/history" className="text-sm text-muted-foreground">
 				← {t("back")}
 			</Link>
 			<div className="mt-5 p-5 md:p-8 rounded-2xl border bg-background">
@@ -100,7 +100,9 @@ export function JobDetail({ jobId }: { jobId: string }) {
 					{canReuse && (
 						<Button
 							variant="primary"
-							render={(props) => <Link {...props} href={`/create?reuseJob=${jobId}`} />}
+							render={(props) => (
+								<Link {...props} prefetch={false} href={`/create?reuseJob=${jobId}`} />
+							)}
 						>
 							{t("reuse")}
 						</Button>
@@ -109,6 +111,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
 						<RetryGenerationButton
 							key={jobId}
 							jobId={jobId}
+							credits={job.data.creditsReserved}
 							fundingSource={job.data.fundingSource ?? "CREDITS"}
 						/>
 					)}
@@ -126,7 +129,7 @@ function JobDetailUnavailable() {
 	const t = useTranslations("media.detail");
 	return (
 		<div>
-			<Link href="/history" className="text-sm text-muted-foreground">
+			<Link prefetch={false} href="/history" className="text-sm text-muted-foreground">
 				← {t("back")}
 			</Link>
 			<div className="mt-5 p-5 md:p-8 rounded-2xl border bg-background">

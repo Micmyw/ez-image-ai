@@ -51,6 +51,22 @@ const featured = [
 	}),
 ];
 
+function FeaturedModelExample() {
+	return (
+		<ModelExampleCard
+			example={{ ...citrusPool, category: citrusPool.model }}
+			featured
+			artwork={
+				<LandingArtwork
+					src={citrusPool.image.src}
+					alt={citrusPool.image.alt}
+					sizes="(min-width: 1280px) 1248px, calc(100vw - 32px)"
+				/>
+			}
+		/>
+	);
+}
+
 export function ExploreModels({ showFeaturedExample = false }: { showFeaturedExample?: boolean }) {
 	return (
 		<section
@@ -78,19 +94,7 @@ export function ExploreModels({ showFeaturedExample = false }: { showFeaturedExa
 					Explore image models <span aria-hidden="true">↗</span>
 				</Link>
 			</div>
-			{showFeaturedExample && (
-				<ModelExampleCard
-					example={{ ...citrusPool, category: citrusPool.model }}
-					featured
-					artwork={
-						<LandingArtwork
-							src={citrusPool.image.src}
-							alt={citrusPool.image.alt}
-							sizes="(min-width: 1280px) 1248px, calc(100vw - 32px)"
-						/>
-					}
-				/>
-			)}
+			{showFeaturedExample && <FeaturedModelExample />}
 			<div className="gap-x-6 gap-y-10 md:grid-cols-3 grid">
 				{featured.map((model) =>
 					model.href === "/gpt-image-2-6-sunburst" ? (

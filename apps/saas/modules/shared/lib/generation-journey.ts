@@ -1,8 +1,5 @@
-import {
-	GENERATION_JOURNEY_OBSERVED,
-	generationJourneyObservationSchema,
-	type GenerationJourneyObservation,
-} from "@repo/config/generation-journey";
+import { GENERATION_JOURNEY_OBSERVED } from "@repo/config/client";
+import type { GenerationJourneyObservation } from "@repo/config/generation-journey";
 import { browserAnalyticsPrivacySignal } from "@repo/utils/lib/analytics-policy";
 import {
 	growthConsentRevision,
@@ -101,11 +98,11 @@ export async function trackGenerationJourney(
 				("prerendering" in document && document.prerendering === true))
 		)
 			return "blocked" as const;
-		const parsed = generationJourneyObservationSchema.safeParse({ ...input, version: 1 });
-		if (!parsed.success) return "rejected" as const;
+		// The consent-gated dispatcher validates the whole event (including the strict
+		// journey schema) before deduplication, CustomEvent or network delivery.
 		const identity = input.actionRef ?? input.draftRef;
 		return await trackBrowserGrowthEvent(
-			{ name: GENERATION_JOURNEY_OBSERVED, properties: { journey: parsed.data } },
+			{ name: GENERATION_JOURNEY_OBSERVED, properties: { journey: { ...input, version: 1 } } },
 			{
 				...(options?.jobKey ? { taskKey: options.jobKey } : {}),
 				...(options?.dedupeKey || identity

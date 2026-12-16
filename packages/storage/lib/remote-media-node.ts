@@ -35,7 +35,9 @@ export function requestRemoteHttps(
 						clearTimeout(firstByteTimer);
 						clearTimeout(totalTimer);
 					};
-					response.once("data", () => clearTimeout(firstByteTimer));
+					// A data listener switches to flowing mode before the caller owns
+					// the response and can discard a fast first chunk.
+					response.once("readable", () => clearTimeout(firstByteTimer));
 					response.once("end", clearTimers);
 					response.once("close", clearTimers);
 					const headers: Record<string, string | undefined> = {};

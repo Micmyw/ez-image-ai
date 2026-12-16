@@ -1,4 +1,4 @@
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 
@@ -15,5 +15,5 @@ export default async function Layout({
 	if (!modelPageForSlug((await params).slug)) notFound();
 	// Loading and streamed content share the same session observer. A second shell
 	// could hydrate against a session already fetched by the loading shell.
-	return <StudioShell>{children}</StudioShell>;
+	return <ImageStudioShell>{children}</ImageStudioShell>;
 }

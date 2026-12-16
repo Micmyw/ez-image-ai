@@ -9,6 +9,7 @@ import { DeferredRegisteredWorkspaceProviders } from "./DeferredRegisteredWorksp
 
 const mocks = vi.hoisted(() => ({
 	getSession: vi.fn(),
+	getEditorAccount: vi.fn(),
 	getMessages: vi.fn(),
 	getServerQueryClient: vi.fn(),
 	messages: vi.fn(),
@@ -23,12 +24,16 @@ vi.mock("@auth/lib/server", () => ({
 	getSession: mocks.getSession,
 	getOrganizationList: mocks.getOrganizationList,
 }));
+vi.mock("@media/lib/editor-account.server", () => ({ getEditorAccount: mocks.getEditorAccount }));
 vi.mock("@organizations/lib/api", () => ({ organizationListQueryKey: ["organizations"] }));
 vi.mock("@payments/lib/server", () => ({ listPurchases: mocks.listPurchases }));
 vi.mock("@repo/auth/config", () => ({ config: { organizations: mocks.organizations } }));
 vi.mock("@repo/payments/config", () => ({ config: mocks.payments }));
 vi.mock("@shared/lib/orpc-query-utils", () => ({
-	orpc: { payments: { listPurchases: { queryKey: () => ["purchases"] } } },
+	orpc: {
+		notifications: { unreadCount: { queryKey: () => ["unread"] } },
+		payments: { listPurchases: { queryKey: () => ["purchases"] } },
+	},
 }));
 vi.mock("@shared/lib/server", () => ({ getServerQueryClient: mocks.getServerQueryClient }));
 vi.mock("next-intl/server", () => ({ getMessages: mocks.getMessages }));
@@ -74,6 +79,17 @@ describe("registered workspace private media messages", () => {
 		mocks.getServerQueryClient.mockImplementation(() => new QueryClient());
 	});
 
+	it("skips the desktop sidebar on the signed-in homepage", async () => {
+		mocks.getSession.mockResolvedValue({ user: { id: "member", isAnonymous: false } });
+		mocks.getMessages.mockResolvedValue(await getUnifiedMessagesForLocale("en"));
+		mocks.getEditorAccount.mockResolvedValue({ account: {}, needsLoginBonus: false });
+		await RegisteredWorkspaceBoundary({
+			children: "Homepage",
+			imageEditor: true,
+			withSidebar: false,
+		});
+		expect(mocks.getEditorAccount).toHaveBeenCalledExactlyOnceWith(false);
+	});
 	it("starts independent account reads together after authentication", async () => {
 		mocks.organizations.enable = true;
 		mocks.payments.billingAttachedTo = "user";
@@ -98,6 +114,72 @@ describe("registered workspace private media messages", () => {
 			await boundary;
 		}
 	});
+
+	it.each([
+		{ hasPurchases: true, hasJobs: false },
+		{ hasPurchases: false, hasJobs: true },
+		{ hasPurchases: false, hasJobs: undefined },
+	])(
+		"hydrates counters and only proven empty owner lists for %j",
+		async ({ hasPurchases, hasJobs }) => {
+			mocks.payments.billingAttachedTo = "user";
+			mocks.getSession.mockResolvedValue({ user: { id: "member", isAnonymous: false } });
+			mocks.getMessages.mockResolvedValue(await getUnifiedMessagesForLocale("en"));
+			mocks.getEditorAccount.mockResolvedValue({
+				account: {},
+				needsLoginBonus: true,
+				navigation: { unread: 3, hasPurchases, hasJobs },
+				videoAvailability: { available: hasPurchases },
+			});
+			const client = new QueryClient();
+			mocks.getServerQueryClient.mockReturnValue(client);
+			await RegisteredWorkspaceBoundary({ children: "Editor", imageEditor: true });
+			expect(client.getQueryData(["unread"])).toEqual({ count: 3 });
+			expect(client.getQueryData(["video-v1", "availability", "member"])).toEqual({
+				available: hasPurchases,
+			});
+			expect(client.getQueryData(["video-v1", "availability", "other"])).toBeUndefined();
+			expect(client.getQueryData(["purchases"])).toEqual(hasPurchases ? undefined : []);
+			expect(client.getQueryData(["media-jobs", { recent: true }, "member"])).toEqual(
+				hasJobs === false
+					? { pages: [{ items: [], nextCursor: null }], pageParams: [undefined] }
+					: undefined,
+			);
+			expect(client.getQueryData(["media-jobs", { recent: true }, "other"])).toBeUndefined();
+			expect(client.getQueryData(["media-jobs", {}, "member"])).toBeUndefined();
+			expect(client.getQueryData(["media-credit-account", "member"])).toBeUndefined();
+			expect(mocks.listPurchases).not.toHaveBeenCalled();
+		},
+	);
+	it.each([true, false])(
+		"hydrates one owner balance only when no sign-in grant is pending (%s)",
+		async (needsLoginBonus) => {
+			mocks.organizations.enable = true;
+			mocks.payments.billingAttachedTo = "user";
+			mocks.getSession.mockResolvedValue({ user: { id: "member", isAnonymous: false } });
+			mocks.getMessages.mockResolvedValue(await getUnifiedMessagesForLocale("en"));
+			const account = { spendableCredits: "8", imagePass: { available: 0 } };
+			mocks.getEditorAccount.mockResolvedValue({ account, needsLoginBonus });
+			const client = new QueryClient();
+			mocks.getServerQueryClient.mockReturnValue(client);
+			await RegisteredWorkspaceBoundary({ children: "Editor", imageEditor: true });
+			expect(mocks.getEditorAccount).toHaveBeenCalledExactlyOnceWith(true);
+			expect(mocks.getOrganizationList).not.toHaveBeenCalled();
+			expect(mocks.listPurchases).not.toHaveBeenCalled();
+			expect(client.getQueryData(["media-credit-account", "member"])).toEqual(
+				needsLoginBonus ? undefined : account,
+			);
+			expect(client.getQueryData(["media-credit-account", "other"])).toBeUndefined();
+			expect(
+				JSON.stringify(
+					client
+						.getQueryCache()
+						.getAll()
+						.map((q) => q.state.data),
+				),
+			).not.toContain("needsLoginBonus");
+		},
+	);
 
 	it.each(["en", "de", "es", "fr"] as const)(
 		"restores complete %s media while retaining the parent message namespaces",
@@ -174,10 +256,11 @@ describe("registered workspace private media messages", () => {
 	])("never fetches private messages for a nonregistered session (%j)", async (session, path) => {
 		mocks.getSession.mockResolvedValue(session);
 		await expect(
-			RegisteredWorkspaceBoundary({ children: "Private workspace" }),
+			RegisteredWorkspaceBoundary({ children: "Private workspace", imageEditor: true }),
 		).rejects.toMatchObject({
 			digest: `NEXT_REDIRECT;replace;${path};307;`,
 		});
+		expect(mocks.getEditorAccount).not.toHaveBeenCalled();
 		expect(mocks.getMessages).not.toHaveBeenCalled();
 		expect(mocks.getServerQueryClient).not.toHaveBeenCalled();
 	});

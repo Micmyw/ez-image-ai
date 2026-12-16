@@ -1,10 +1,8 @@
 import { readBoundedBody, verifyRequest } from "@repo/jobs/orchestration/auth";
 import { mediaJobEventsStub, type MediaJobEventsNamespace } from "@repo/jobs/realtime/context";
-import { MEDIA_JOB_EVENTS_PATH, readMediaJobNotification } from "@repo/jobs/realtime/contracts";
+import { MEDIA_JOB_EVENTS_PATH, readMediaJobHint } from "@repo/jobs/realtime/contracts";
 
-export function isJobEventsRequest(request: Request): boolean {
-	return new URL(request.url).pathname === MEDIA_JOB_EVENTS_PATH;
-}
+export { MEDIA_JOB_EVENTS_PATH };
 
 export async function handleJobEventsRequest(
 	request: Request,
@@ -36,25 +34,29 @@ export async function handleJobEventsRequest(
 			/^[\w-]{1,128}$/.test(input.jobId)
 		) {
 			if (!environment.MEDIA_JOB_EVENTS) return new Response("Unavailable", { status: 503 });
-			return mediaJobEventsStub(environment.MEDIA_JOB_EVENTS, input.jobId).fetch(
-				new Request("https://media-job-events.internal/image-result", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body,
-				}),
-			);
+			const result = await mediaJobEventsStub(
+				environment.MEDIA_JOB_EVENTS,
+				input.jobId,
+			).imageResult(input.jobId, input);
+			return result.receipt
+				? Response.json(result.receipt, {
+						status: result.status,
+						headers: { "Cache-Control": "private, no-store" },
+					})
+				: new Response(null, { status: result.status });
 		}
-		if (body.length > 2_048) return new Response("Invalid notification", { status: 400 });
-		notification = readMediaJobNotification(input);
+		if (new TextEncoder().encode(body).byteLength > 2_048)
+			return new Response("Invalid notification", { status: 400 });
+		notification = readMediaJobHint(input);
 	} catch {
 		return new Response("Invalid notification", { status: 400 });
 	}
 	if (!environment.MEDIA_JOB_EVENTS) return new Response("Unavailable", { status: 503 });
-	return mediaJobEventsStub(environment.MEDIA_JOB_EVENTS, notification.jobId).fetch(
-		new Request("https://media-job-events.internal/publish", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(notification),
-		}),
-	);
+	const eventId = await mediaJobEventsStub(
+		environment.MEDIA_JOB_EVENTS,
+		notification.jobId,
+	).publish(notification);
+	return eventId === notification.eventId
+		? Response.json({ persisted: true, eventId })
+		: new Response(null, { status: 409 });
 }

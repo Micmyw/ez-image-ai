@@ -28,11 +28,10 @@ vi.mock("next-intl", () => ({
 }));
 vi.mock("../hooks/use-media-upload", () => ({
 	useMediaUpload: () => ({
-		addFiles: vi.fn(),
-		items: [],
+		upload: vi.fn(),
+		item: null,
 		pause: vi.fn(),
 		remove: vi.fn(),
-		resume: vi.fn(),
 		retry: vi.fn(),
 	}),
 }));

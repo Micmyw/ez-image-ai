@@ -6,7 +6,10 @@ import {
 
 type BrowserGrowthModule = Pick<typeof GrowthAnalytics, "trackBrowserGrowthEvent">;
 type Track = typeof GrowthAnalytics.trackBrowserGrowthEvent;
-let activeModule: BrowserGrowthModule | undefined;
+type LoadedGrowthModule = BrowserGrowthModule & {
+	generationDiagnosticsSchema: typeof import("./generation-diagnostics").generationDiagnosticsSchema;
+};
+let activeModule: LoadedGrowthModule | undefined;
 let consentRevision = 0;
 export const growthConsentRevision = () => consentRevision;
 
@@ -15,8 +18,14 @@ export function invalidatePendingBrowserGrowthAnalytics() {
 }
 
 /** Reuse an already-loaded dispatcher synchronously, including its active content context. */
-export function registerBrowserGrowthAnalytics(module: BrowserGrowthModule) {
+export function registerBrowserGrowthAnalytics(module: LoadedGrowthModule) {
 	activeModule = module;
+}
+
+// The real dispatcher registers before emitting events. Ignore unsolicited
+// diagnostics before that point and validate untrusted DOM events independently.
+export function readBrowserGenerationDiagnostics(value: unknown) {
+	return activeModule?.generationDiagnosticsSchema.safeParse(value).data;
 }
 
 export function createLazyBrowserGrowthTracker(runtime: {

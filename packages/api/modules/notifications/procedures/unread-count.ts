@@ -15,7 +15,8 @@ export const unreadCount = protectedProcedure
 			count: z.number().int().nonnegative(),
 		}),
 	)
-	.handler(async ({ context: { user } }) => {
+	.handler(async ({ context: { user, responseHeaders } }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
 		const count = await countUnreadNotificationsForUser(user.id);
 		return { count };
 	});

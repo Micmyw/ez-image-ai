@@ -7,16 +7,18 @@ vi.mock("@repo/auth", () => ({
 	auth: { api: { getSession: vi.fn() } },
 }));
 
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-editor", () => ({
 	beginGuestLinkIntentTransaction: vi.fn(),
 	completeGuestLinkIntentTransaction: vi.fn(),
 	resolveGuestRuntimeConfigOverride: vi.fn(),
 }));
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({}) }));
+const snapshot = vi.hoisted(() => vi.fn());
+vi.mock("@repo/database/media-guest-job-status", () => ({ getGuestJobSnapshot: snapshot }));
 
 import { auth } from "@repo/auth";
-import { completeGuestLinkIntentTransaction } from "@repo/database";
+import { completeGuestLinkIntentTransaction } from "@repo/database/media-editor";
 
 import { completeGuestLinkIntent } from "./complete-guest-link-intent";
 
@@ -89,7 +91,17 @@ describe("completeGuestLinkIntent", () => {
 			mode: "RESULT",
 			jobId: "guest-job-1",
 			returnPath: "/try",
-			expiresAt: new Date("2026-10-01T00:00:00.000Z"),
+			expiresAt: new Date(Date.now() + 60_000),
+		});
+		snapshot.mockResolvedValueOnce({
+			jobId: "guest-job-1",
+			stage: "EDITING",
+			projectedDispatchAt: new Date(),
+			estimateExpiresAt: new Date(),
+			resultExpiresAt: new Date(Date.now() + 60_000),
+			approvedResult: null,
+			trialConsumed: true,
+			linkReady: false,
 		});
 		const responseHeaders = new Headers();
 		const result = await call(
@@ -102,9 +114,42 @@ describe("completeGuestLinkIntent", () => {
 				},
 			},
 		);
-		expect(result).toMatchObject({ mode: "RESULT", jobId: "guest-job-1", returnPath: "/try" });
+		expect(result).toMatchObject({
+			mode: "RESULT",
+			job: { jobId: "guest-job-1", stage: "EDITING" },
+			returnPath: "/try",
+		});
+		expect(snapshot).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ jobId: "guest-job-1", registeredUserId: "registered-user" }),
+			expect.anything(),
+		);
+		expect(responseHeaders.get("set-cookie")).toContain("Max-Age=0");
 		expect(responseHeaders.getSetCookie().join("\n")).not.toContain("media_claimed_draft");
 	});
+	it("leaves a committed grant retryable when its first read fails", async () => {
+		vi.mocked(completeGuestLinkIntentTransaction).mockResolvedValueOnce({
+			mode: "RESULT",
+			jobId: "guest-job-1",
+			returnPath: "/try",
+			expiresAt: new Date(Date.now() + 60_000),
+		});
+		snapshot.mockRejectedValueOnce(new Error("unreachable"));
+		const responseHeaders = new Headers();
+		await expect(
+			call(
+				completeGuestLinkIntent,
+				{},
+				{
+					context: {
+						headers: new Headers({ cookie: `media_guest_link_intent=${linkToken}` }),
+						responseHeaders,
+					},
+				},
+			),
+		).rejects.toThrow("unreachable");
+		expect(responseHeaders.get("set-cookie")).toBeNull();
+	});
+
 	it("retains only the public preparation state when linking a pending input draft", async () => {
 		const preparation = { promotionId: "copy-1", status: "COPYING" as const };
 		vi.mocked(completeGuestLinkIntentTransaction).mockResolvedValue({

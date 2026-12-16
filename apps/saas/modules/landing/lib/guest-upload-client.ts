@@ -1,182 +1,110 @@
-import type {
-	ImageAspectRatio,
-	ImageBackground,
-	ImageOutputFormat,
-	ImageSkuKey,
-} from "@repo/config/client";
+import {
+	type GuestDraftHandoff,
+	GUEST_DRAFT_HANDOFFS,
+	isGuestTrialModel,
+	GUEST_UPLOAD_MAX_BYTES,
+	GUEST_UPLOAD_PATH,
+} from "@repo/config/guest-trial";
 
-import { prepareImageUpload } from "../../media/lib/prepare-image-upload";
+import { imageUploadChecksum, prepareImageUpload } from "../../media/lib/prepare-image-upload";
 import type {
-	GuestDraftHandoff,
 	GuestDraftUploadCheckpoint,
-	GuestDraftUploadInput,
+	GuestDraftSubmission,
 	GuestUploadPreparationInput,
-	GuestProductKey,
-	GuestUploadIntent,
-	GuestUploadIntentInput,
-	LandingImageContentType,
+	GuestUploadReceipt,
 } from "./guest-draft-client";
 import { validateLandingImageFile } from "./guest-draft-client";
-import { isProductAccessHintForKey } from "./guest-draft-shared";
 
-export async function createGuestDraftUploadIntent(
-	input: GuestUploadIntentInput,
-	fetcher: typeof fetch = fetch,
-): Promise<GuestUploadIntent> {
-	const response = await fetcher("/api/media/guest-drafts/upload-intents", {
-		method: "POST",
-		credentials: "same-origin",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
-		signal: AbortSignal.timeout(45_000),
-	});
-	if (!response.ok) {
-		const failure = (await response.json().catch(() => null)) as { message?: unknown } | null;
-		if (
-			failure?.message === "GUEST_UPLOAD_PREVIOUS_PENDING" ||
-			failure?.message === "GUEST_BROWSER_COOKIE_REQUIRED"
-		)
-			throw new Error(failure.message);
-		if (response.status === 429) throw new Error("GUEST_UPLOAD_RATE_LIMITED");
-		throw new Error("GUEST_UPLOAD_INTENT_FAILED");
-	}
-	const result = (await response.json()) as GuestUploadIntent;
-	if (
-		!result.sessionId ||
-		!result.assetId ||
-		!isAllowedSignedUploadUrl(result.uploadUrl) ||
-		!/^[A-Za-z0-9_-]{43}$/.test(result.completionToken) ||
-		Number.isNaN(new Date(result.expiresAt).getTime())
-	) {
-		throw new Error("GUEST_UPLOAD_INTENT_INVALID");
-	}
-	return result;
+export async function prepareGuestPhoto(source: File, maximumBytes = GUEST_UPLOAD_MAX_BYTES) {
+	const file = await prepareImageUpload(source, maximumBytes, { checksum: true });
+	validateLandingImageFile(file, maximumBytes);
+	return file;
 }
 
 export async function prepareGuestDraftUpload(
 	input: GuestUploadPreparationInput,
 	options: {
 		fetcher?: typeof fetch;
-		uploadFile?: typeof uploadGuestFile;
 		preparation?: { maximumAttempts?: number; wait?: (milliseconds: number) => Promise<void> };
 		now?: () => number;
 	} = {},
 ): Promise<GuestDraftUploadCheckpoint> {
 	let checkpoint = input.checkpoint;
-	const file = await prepareImageUpload(input.file, input.maximumBytes);
-	validateLandingImageFile(file, input.maximumBytes ?? 10 * 1024 * 1024);
-	const sha256 = checkpoint?.preparedFile === file ? checkpoint.sha256 : await sha256File(file);
-	const fileFingerprint = JSON.stringify([sha256, file.type, file.size]);
+	if (checkpoint?.retryUploadAt && checkpoint.retryUploadAt > (options.now ?? Date.now)())
+		throw new Error("GUEST_UPLOAD_RATE_LIMITED");
+	const file = await prepareGuestPhoto(input.file, input.maximumBytes);
+	const sha256 =
+		checkpoint?.preparedFile === file ? checkpoint.sha256 : await imageUploadChecksum(file);
 	if (
 		checkpoint &&
-		(checkpoint.fileFingerprint !== fileFingerprint ||
+		(checkpoint.sha256 !== sha256 ||
+			checkpoint.preparedFile.type !== file.type ||
+			checkpoint.preparedFile.size !== file.size ||
 			checkpoint.capabilityVersion !== input.capabilityVersion)
 	) {
 		throw new Error("GUEST_UPLOAD_RETRY_INPUT_CHANGED");
 	}
 	checkpoint ??= {
-		fileFingerprint,
 		preparedFile: file,
 		sha256,
 		requestId: crypto.randomUUID(),
 		capabilityVersion: input.capabilityVersion,
 		intentProductKey: input.productKey,
-		uploaded: false,
-		sealed: false,
 	};
-	// Save the request identity before the HTTP boundary, including an unknown intent response.
-	input.onCheckpoint?.(checkpoint);
-	if (!checkpoint.intent) {
-		const intent = await createGuestDraftUploadIntent(
-			{
-				requestId: checkpoint.requestId,
-				capabilityVersion: checkpoint.capabilityVersion,
-				productKey: checkpoint.intentProductKey,
-				contentType: file.type as LandingImageContentType,
-				bytes: file.size,
-				sha256,
-				turnstileToken: input.turnstileToken,
-			},
-			options.fetcher,
-		);
-		checkpoint = { ...checkpoint, intent };
+	if (!checkpoint.receipt) {
+		// From the moment a retry starts, a lost reply must be probed again.
+		if (checkpoint.retryUploadAt) checkpoint = { ...checkpoint, retryUploadAt: undefined };
+		input.onCheckpoint?.(checkpoint);
+		input.onUploadStart?.();
+		const receipt = await uploadReference(checkpoint, input, options);
+		checkpoint = { ...checkpoint, receipt };
 		input.onCheckpoint?.(checkpoint);
 	}
-	const intent = checkpoint.intent!;
-	if (new Date(intent.expiresAt).getTime() <= (options.now ?? Date.now)())
+	if (Date.parse(checkpoint.receipt!.expiresAt) <= (options.now ?? Date.now)())
 		throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
-	if (checkpoint.sealed) return checkpoint;
-	if (!checkpoint.uploaded) {
-		input.onStage?.("uploading");
-		await (options.uploadFile ?? uploadGuestFile)(intent.uploadUrl, file, input.onProgress);
-		checkpoint = { ...checkpoint, uploaded: true };
-		input.onCheckpoint?.(checkpoint);
-	}
-	await sealGuestDraftUpload(
-		{
-			sessionId: intent.sessionId,
-			completionToken: intent.completionToken,
-			capabilityVersion: checkpoint.capabilityVersion,
-			sha256,
-			...(input.journey ? { journey: input.journey } : {}),
-		},
-		{ ...options.preparation, fetcher: options.fetcher },
-	);
-	checkpoint = { ...checkpoint, sealed: true };
-	input.onCheckpoint?.(checkpoint);
 	return checkpoint;
 }
 
-export async function uploadGuestDraft(
-	input: GuestDraftUploadInput,
+export async function submitPreparedGuestDraft(
+	input: GuestDraftSubmission,
 	options: {
 		fetcher?: typeof fetch;
-		uploadFile?: typeof uploadGuestFile;
-		completion?: Parameters<typeof completeGuestDraftUpload>[1];
-		now?: () => number;
+		maximumAttempts?: number;
+		wait?: (milliseconds: number) => Promise<void>;
 	} = {},
-): Promise<GuestDraftHandoff> {
+): Promise<{ handoff: GuestDraftHandoff; sourceAssetId: string }> {
 	const prompt = input.prompt.trim();
 	if (!prompt) throw new Error("PROMPT_REQUIRED");
-	let checkpoint = await prepareGuestDraftUpload(input, options);
-	const requestFingerprint = JSON.stringify([
-		input.capabilityVersion,
-		input.productKey,
-		input.skuKey,
-		checkpoint.fileFingerprint,
-		prompt,
-		input.aspectRatio,
-		input.outputFormat ?? null,
-		input.background ?? null,
-		input.frameCount ?? null,
-		input.frameDurationMs ?? null,
-	]);
-	if (checkpoint.requestFingerprint && checkpoint.requestFingerprint !== requestFingerprint) {
+	const { checkpoint } = input;
+	if (!checkpoint.receipt || !(Date.parse(checkpoint.receipt.expiresAt) > Date.now()))
+		throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
+	if (input.capabilityVersion !== checkpoint.capabilityVersion)
 		throw new Error("GUEST_UPLOAD_RETRY_INPUT_CHANGED");
-	}
-	if (checkpoint.handoff) return checkpoint.handoff;
-	const recoveringSubmission = Boolean(checkpoint.requestFingerprint);
-	checkpoint = { ...checkpoint, requestFingerprint };
-	input.onCheckpoint?.(checkpoint);
-	input.onStage?.("verifying");
-	const intent = checkpoint.intent!;
-	const handoff = await completeGuestDraftUpload(
-		{
-			sessionId: intent.sessionId,
-			completionToken: intent.completionToken,
-			capabilityVersion: input.capabilityVersion,
-			productKey: input.productKey,
-			skuKey: input.skuKey,
-			sha256: checkpoint.sha256,
-			prompt,
-			aspectRatio: input.aspectRatio,
-			...(input.outputFormat ? { outputFormat: input.outputFormat } : {}),
-			...(input.background ? { background: input.background } : {}),
-			...(input.frameCount !== undefined ? { frameCount: input.frameCount } : {}),
-			...(input.frameDurationMs !== undefined ? { frameDurationMs: input.frameDurationMs } : {}),
-		},
-		{ ...options.completion, fetcher: options.completion?.fetcher ?? options.fetcher },
-		{ requestId: checkpoint.requestId, recoveringSubmission },
+	// The exact wire body is also the retry identity. Construct it once and
+	// never send browser-only state, raw files or challenge tokens at this step.
+	const body = JSON.stringify({
+		requestId: checkpoint.requestId,
+		accountOnly: input.accountOnly || undefined,
+		returnTo: input.returnTo || undefined,
+		capabilityVersion: input.capabilityVersion,
+		productKey: input.productKey,
+		skuKey: input.skuKey,
+		sha256: checkpoint.sha256,
+		prompt,
+		aspectRatio: input.aspectRatio,
+		outputFormat: input.outputFormat,
+		background: input.background,
+		frameCount: input.frameCount,
+		frameDurationMs: input.frameDurationMs,
+	});
+	if (checkpoint.requestFingerprint && checkpoint.requestFingerprint !== body)
+		throw new Error("GUEST_UPLOAD_RETRY_INPUT_CHANGED");
+	input.onCheckpoint?.({ ...checkpoint, requestFingerprint: body });
+	const handoff = await requestHandoff(
+		body,
+		!input.accountOnly && isGuestTrialModel(input.productKey, input.skuKey),
+		options,
+		Boolean(checkpoint.requestFingerprint),
 	).catch((error: unknown) => {
 		if (
 			error instanceof Error &&
@@ -193,143 +121,161 @@ export async function uploadGuestDraft(
 		}
 		throw error;
 	});
-	input.onCheckpoint?.({ ...checkpoint, handoff });
-	return handoff;
+	return { handoff, sourceAssetId: checkpoint.receipt.assetId };
 }
 
-async function sealGuestDraftUpload(
-	input: {
-		sessionId: string;
-		completionToken: string;
-		capabilityVersion: string;
-		sha256: string;
-		journey?: GuestDraftUploadInput["journey"];
-	},
+async function uploadReference(
+	checkpoint: GuestDraftUploadCheckpoint,
+	input: GuestUploadPreparationInput,
 	options: {
 		fetcher?: typeof fetch;
-		maximumAttempts?: number;
-		wait?: (milliseconds: number) => Promise<void>;
+		preparation?: { maximumAttempts?: number; wait?: (milliseconds: number) => Promise<void> };
 	},
-): Promise<void> {
-	const maximumAttempts = options.maximumAttempts ?? 60;
-	if (!Number.isInteger(maximumAttempts) || maximumAttempts < 1 || maximumAttempts > 60)
-		throw new Error("GUEST_UPLOAD_PREPARATION_OPTIONS_INVALID");
-	const fetcher = options.fetcher ?? fetch;
-	for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
-		const response = await fetcher("/api/media/guest-drafts/upload-preparations", {
-			method: "POST",
-			credentials: "same-origin",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(input),
-			signal: AbortSignal.timeout(45_000),
-		});
-		if (!response.ok) throw new Error("GUEST_UPLOAD_PREPARATION_FAILED");
-		const result = (await response.json()) as { status?: unknown; retryAfterMs?: unknown };
-		if (result.status === "SEALED") return;
-		if (result.status === "INVALID_IMAGE") throw new Error("GUEST_UPLOAD_INVALID_IMAGE");
-		if (
-			result.status !== "PENDING" ||
-			typeof result.retryAfterMs !== "number" ||
-			!Number.isInteger(result.retryAfterMs) ||
-			result.retryAfterMs < 100 ||
-			result.retryAfterMs > 5_000
-		)
-			throw new Error("GUEST_UPLOAD_PREPARATION_INVALID");
-		if (attempt === maximumAttempts) throw new Error("GUEST_UPLOAD_PREPARATION_TIMEOUT");
-		await (options.wait ?? delay)(result.retryAfterMs);
-	}
-}
-
-export async function uploadGuestFile(
-	uploadUrl: string,
-	file: File,
-	onProgress?: GuestDraftUploadInput["onProgress"],
-): Promise<void> {
-	await new Promise<void>((resolve, reject) => {
-		const request = new XMLHttpRequest();
-		request.open("PUT", uploadUrl);
-		request.timeout = 120_000;
-		request.setRequestHeader("Content-Type", file.type);
-		request.upload.onprogress = (event) => {
-			if (!event.lengthComputable || event.total <= 0) return;
-			onProgress?.({
-				loaded: event.loaded,
-				total: event.total,
-				percentage: Math.round((event.loaded / event.total) * 100),
-			});
-		};
-		request.onerror = () => reject(new Error("GUEST_UPLOAD_FAILED"));
-		request.ontimeout = () => reject(new Error("GUEST_UPLOAD_FAILED"));
-		request.onabort = () => reject(new Error("GUEST_UPLOAD_FAILED"));
-		request.onload = () => {
-			if (request.status >= 200 && request.status < 300) resolve();
-			else reject(new Error("GUEST_UPLOAD_FAILED"));
-		};
-		request.send(file);
+): Promise<GuestUploadReceipt> {
+	const {
+		preparedFile: file,
+		requestId,
+		capabilityVersion,
+		intentProductKey: productKey,
+		sha256,
+	} = checkpoint;
+	const metadata = JSON.stringify({
+		requestId,
+		capabilityVersion,
+		productKey,
+		sha256,
+		contentType: file.type,
+		bytes: file.size,
+		journey: input.journey,
 	});
+	const maximum = options.preparation?.maximumAttempts ?? 60;
+	if (!Number.isInteger(maximum) || maximum < 1 || maximum > 60)
+		throw new Error("GUEST_UPLOAD_PREPARATION_OPTIONS_INVALID");
+	let probe = Boolean(input.checkpoint && !input.checkpoint.retryUploadAt);
+	let interrupted = false;
+	for (let attempt = 1; attempt <= maximum; attempt++) {
+		const headers: Record<string, string> = { "x-ezpic-upload": metadata };
+		if (probe) headers["x-ezpic-upload-status"] = "1";
+		else {
+			headers["Content-Type"] = file.type;
+			headers["x-turnstile-token"] = input.turnstileToken;
+		}
+		let response: Response | undefined;
+		let reply: Partial<GuestUploadReceipt> & {
+			status?: unknown;
+			retryAfterMs?: unknown;
+			message?: unknown;
+		};
+		try {
+			response = await (options.fetcher ?? fetch)(GUEST_UPLOAD_PATH, {
+				method: "POST",
+				credentials: "same-origin",
+				redirect: "error",
+				headers,
+				body: probe ? undefined : file,
+				signal: AbortSignal.timeout(120_000),
+			});
+			if (!response.ok) {
+				const failure = (await response.json().catch(() => null)) as { message?: unknown } | null;
+				if (
+					(response.status === 400 && failure?.message === "GUEST_UPLOAD_INVALID_IMAGE") ||
+					failure?.message === "GUEST_UPLOAD_PREVIOUS_PENDING" ||
+					failure?.message === "GUEST_BROWSER_COOKIE_REQUIRED"
+				)
+					throw new Error(failure.message);
+				if (response.status === 429) {
+					const seconds = Number(response.headers.get("Retry-After"));
+					if (
+						!probe &&
+						failure?.message === "GUEST_UPLOAD_RATE_LIMITED" &&
+						Number.isSafeInteger(seconds) &&
+						seconds > 0 &&
+						seconds <= 3600
+					)
+						input.onCheckpoint?.({ ...checkpoint, retryUploadAt: Date.now() + seconds * 1000 });
+					throw new Error("GUEST_UPLOAD_RATE_LIMITED");
+				}
+				throw new Error("GUEST_UPLOAD_PREPARATION_FAILED");
+			}
+			reply = await response.json();
+		} catch (error) {
+			// Never resend an interrupted transfer speculatively. Probe this exact
+			// browser/request/file first, without another file or challenge.
+			if (interrupted || attempt === maximum || !isInterruptedCompletion(response, error))
+				throw error;
+			interrupted = true;
+			probe = true;
+			continue;
+		}
+		if (
+			reply?.status === "SEALED" &&
+			typeof reply.assetId === "string" &&
+			reply.assetId &&
+			typeof reply.expiresAt === "string" &&
+			Number.isFinite(Date.parse(reply.expiresAt))
+		) {
+			return { assetId: reply.assetId, expiresAt: reply.expiresAt };
+		}
+		if (probe && reply?.status === "RETRY" && !interrupted) {
+			probe = false;
+			continue;
+		}
+		if (
+			reply?.status !== "PENDING" ||
+			typeof reply.retryAfterMs !== "number" ||
+			!Number.isInteger(reply.retryAfterMs) ||
+			reply.retryAfterMs < 100 ||
+			reply.retryAfterMs > 5000
+		)
+			throw new Error("GUEST_UPLOAD_PREPARATION_FAILED");
+		probe = true;
+		if (attempt < maximum) await (options.preparation?.wait ?? delay)(reply.retryAfterMs);
+	}
+	throw new Error("GUEST_UPLOAD_PREPARATION_TIMEOUT");
 }
 
-export async function completeGuestDraftUpload(
-	input: {
-		sessionId: string;
-		completionToken: string;
-		capabilityVersion: string;
-		productKey: GuestProductKey;
-		skuKey: ImageSkuKey;
-		sha256: string;
-		prompt: string;
-		aspectRatio?: ImageAspectRatio;
-		outputFormat?: ImageOutputFormat;
-		background?: ImageBackground;
-		frameCount?: number;
-		frameDurationMs?: number;
-	},
-	options: {
-		maximumAttempts?: number;
-		wait?: (milliseconds: number) => Promise<void>;
-		fetcher?: typeof fetch;
-	} = {},
-	recovery?: { requestId: string; recoveringSubmission: boolean },
+async function requestHandoff(
+	body: string,
+	guestEligible: boolean,
+	options: NonNullable<Parameters<typeof submitPreparedGuestDraft>[1]>,
+	recoveringSubmission: boolean,
 ): Promise<GuestDraftHandoff> {
+	// A single pending response may already include several server-side reads.
+	const deadline = Date.now() + 30000;
 	const maximumAttempts = options.maximumAttempts ?? 60;
 	if (!Number.isInteger(maximumAttempts) || maximumAttempts < 1 || maximumAttempts > 60) {
 		throw new Error("GUEST_UPLOAD_COMPLETION_OPTIONS_INVALID");
 	}
 	const wait = options.wait ?? delay;
 	const fetcher = options.fetcher ?? fetch;
-	const body = JSON.stringify({ ...input, aspectRatio: input.aspectRatio ?? "auto" });
 	let retriedInterruption = false;
 	for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
 		let response: Response | undefined;
 		let result: {
 			status?: unknown;
 			retryAfterMs?: unknown;
-			claimToken?: unknown;
-			continueUrl?: unknown;
-			productKey?: unknown;
-			skuKey?: unknown;
-			accessHint?: unknown;
+			handoff?: unknown;
 			code?: unknown;
 			moderationReason?: unknown;
 		};
 		try {
-			const headers: Record<string, string> = { "Content-Type": "application/json" };
-			if (recovery && (retriedInterruption || recovery.recoveringSubmission))
-				headers["x-ezpic-upload-request"] = recovery.requestId;
 			response = await fetcher("/api/media/guest-drafts/upload-completions", {
 				method: "POST",
 				credentials: "same-origin",
-				headers,
+				headers: { "Content-Type": "application/json" },
+				redirect: "error",
 				body,
 				signal: AbortSignal.timeout(45_000),
 			});
+			if (response.status === 409) throw new Error("DRAFT_RETRY_REQUIRED");
+			if (response.status === 410) throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
+			if (response.status === 429) throw new Error("GUEST_UPLOAD_RATE_LIMITED");
 			if (!response.ok) throw new Error("GUEST_UPLOAD_COMPLETION_FAILED");
 			result = await response.json();
 		} catch (error) {
 			// Retry only the original submission. If it committed, the server can
 			// return that same unclaimed draft to the browser that created it.
 			if (
-				(attempt === 1 && !recovery) ||
 				attempt === maximumAttempts ||
 				retriedInterruption ||
 				!isInterruptedCompletion(response, error)
@@ -365,10 +311,10 @@ export async function completeGuestDraftUpload(
 			) {
 				throw new Error("GUEST_UPLOAD_COMPLETION_INVALID");
 			}
-			if (attempt === maximumAttempts) {
+			if (attempt === maximumAttempts || Date.now() + result.retryAfterMs >= deadline) {
 				// A prior interrupted request may still own the one-use claim.
 				throw new Error(
-					retriedInterruption || recovery?.recoveringSubmission
+					retriedInterruption || recoveringSubmission
 						? "GUEST_UPLOAD_COMPLETION_FAILED"
 						: "GUEST_UPLOAD_COMPLETION_TIMEOUT",
 				);
@@ -376,24 +322,10 @@ export async function completeGuestDraftUpload(
 			await wait(result.retryAfterMs);
 			continue;
 		}
-		if (
-			result.status !== "READY" ||
-			typeof result.claimToken !== "string" ||
-			!/^[A-Za-z0-9_-]{43}$/.test(result.claimToken) ||
-			result.continueUrl !== "/draft/continue" ||
-			result.productKey !== input.productKey ||
-			result.skuKey !== input.skuKey ||
-			!isProductAccessHintForKey(result.accessHint, input.productKey, input.skuKey)
-		) {
+		const handoff = GUEST_DRAFT_HANDOFFS.find((value) => value === result.handoff);
+		if (result.status !== "READY" || !handoff || (handoff === "SESSION_READY" && !guestEligible))
 			throw new Error("GUEST_UPLOAD_COMPLETION_INVALID");
-		}
-		return {
-			action: "/draft/continue",
-			claimToken: result.claimToken,
-			productKey: input.productKey,
-			skuKey: input.skuKey,
-			accessHint: result.accessHint,
-		};
+		return handoff;
 	}
 	throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
 }
@@ -410,28 +342,6 @@ function isInterruptedCompletion(response: Response | undefined, error: unknown)
 		(response?.ok && error instanceof SyntaxError) === true ||
 		(error instanceof DOMException &&
 			(error.name === "TimeoutError" || error.name === "AbortError"))
-	);
-}
-
-function isAllowedSignedUploadUrl(value: string): boolean {
-	try {
-		const url = new URL(value);
-		if (url.username || url.password) return false;
-		if (url.protocol === "https:") return true;
-		return (
-			url.protocol === "http:" &&
-			["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname.toLowerCase())
-		);
-	} catch {
-		return false;
-	}
-}
-
-async function sha256File(file: File): Promise<string> {
-	const bytes = await file.arrayBuffer();
-	const digest = await crypto.subtle.digest("SHA-256", bytes);
-	return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join(
-		"",
 	);
 }
 

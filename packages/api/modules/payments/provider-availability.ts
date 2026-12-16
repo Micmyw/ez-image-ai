@@ -5,14 +5,18 @@ import {
 	resolvePlanEntitlement,
 } from "@repo/config";
 import { createCreditPackCheckoutSnapshot } from "@repo/config/server";
-import { findPriceByPlanId, resolvePaymentProvider } from "@repo/payments";
+import { findPriceByPlanId, resolvePaymentProvider } from "@repo/payments/catalog";
 import type { PaymentProviderName } from "@repo/payments/types";
 import { isWaffoBillingPlanReference } from "@repo/payments/waffo-price-reference";
 
-import { isNewBillingEnabled } from "./billing-gate";
+import {
+	isNewBillingEnabled,
+	isBillingPlanEnvironmentCompatible,
+	metadataString,
+} from "./billing-gate";
 
 type CheckoutPaymentProviderName = Extract<PaymentProviderName, "paypal" | "waffo">;
-const checkoutPaymentProviderNames = [
+export const checkoutPaymentProviderNames = [
 	"paypal",
 	"waffo",
 ] as const satisfies readonly CheckoutPaymentProviderName[];
@@ -183,28 +187,8 @@ export function isExactCreditPackBillingPlanSnapshot(
 	);
 }
 
-export function isBillingPlanEnvironmentCompatible(
-	metadata: unknown,
-	provider: PaymentProviderName,
-): boolean {
-	if (provider === "stripe") return true;
-	const configured =
-		process.env[provider === "paypal" ? "PAYPAL_ENVIRONMENT" : "WAFFO_ENVIRONMENT"];
-	const recorded = metadataString(metadata, "providerEnvironment");
-	// Legacy sandbox snapshots can still service existing test integrations.
-	// Every live snapshot must explicitly belong to that provider environment.
-	if (configured === "live" || configured === "prod") return recorded === configured;
-	return recorded === null || recorded === configured;
-}
-
 function metadataInteger(value: unknown, key: string): number | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const candidate = (value as Record<string, unknown>)[key];
 	return typeof candidate === "number" && Number.isInteger(candidate) ? candidate : null;
-}
-
-function metadataString(value: unknown, key: string): string | null {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-	const candidate = (value as Record<string, unknown>)[key];
-	return typeof candidate === "string" ? candidate : null;
 }

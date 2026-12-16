@@ -1,33 +1,9 @@
 import { createHash } from "node:crypto";
 
 import type { Prisma } from "../../generated/client";
+import type { SqlExecutor } from "../../request-sql";
+import { mediaRateLimitSql } from "./rate-limit";
 import type { MediaDatabaseClient } from "./types";
-
-/** Bounded, owner-scoped advisory check; never authorizes or submits a generation. */
-export async function findRecentGenerationPromptMatch(
-	input: { ownerId: string; prompt: string },
-	client: MediaDatabaseClient,
-): Promise<{ jobId: string } | null> {
-	const normalize = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
-	const prompt = normalize(input.prompt);
-	if (!prompt) return null;
-	const jobs = await client.generationJob.findMany({
-		where: { ownerType: "USER", ownerId: input.ownerId, executionEngine: "legacy" },
-		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-		take: 20,
-		select: { id: true, inputSnapshot: true },
-	});
-	const match = jobs.find(({ inputSnapshot }) => {
-		if (!inputSnapshot || typeof inputSnapshot !== "object" || Array.isArray(inputSnapshot))
-			return false;
-		return (
-			(inputSnapshot.kind === "text-to-image" || inputSnapshot.kind === "image-to-image") &&
-			typeof inputSnapshot.prompt === "string" &&
-			normalize(inputSnapshot.prompt) === prompt
-		);
-	});
-	return match ? { jobId: match.id } : null;
-}
 
 export interface MediaPromptRecord {
 	id: string;
@@ -47,47 +23,46 @@ export async function saveReferencePromptRecord(
 		prompt: string;
 		captureId: string;
 	},
-	client: MediaDatabaseClient,
+	client: SqlExecutor,
 ) {
 	if (!input.prompt.trim() || input.prompt.length > 10_000) throw new Error("INVALID_PROMPT");
-	const asset = await client.mediaAsset.findFirst({
-		where: {
-			id: input.assetId,
-			ownerType: "USER",
-			ownerId: input.ownerId,
-			kind: { in: ["INPUT", "OUTPUT"] },
-			mimeType: { startsWith: "image/" },
-			deletedAt: null,
-			finalizedAt: { not: null },
-			status: { not: "DELETED" },
-		},
-		select: { id: true },
-	});
-	if (!asset) throw new Error("NOT_FOUND");
 	const id = `prompt_${digest([input.ownerId, input.captureId])}`;
 	const fingerprint = digest([input.assetId, input.productKey, input.prompt]);
-	const saved = await client.auditLog.upsert({
-		where: { id },
-		create: {
-			id,
-			actorUserId: input.ownerId,
-			action: "MEDIA_REFERENCE_PROMPT_SAVED",
-			targetType: "MEDIA_ASSET",
-			targetId: asset.id,
-			metadata: {
-				schemaVersion: 1,
-				source: "REFERENCE_DRAFT",
-				prompt: input.prompt,
-				productKey: input.productKey,
-				fingerprint,
-			},
-		},
-		// Replays never rewrite a previously captured prompt or its timestamp.
-		update: {},
-		select: { id: true, metadata: true },
+	const metadata = JSON.stringify({
+		schemaVersion: 1,
+		source: "REFERENCE_DRAFT",
+		prompt: input.prompt,
+		productKey: input.productKey,
+		fingerprint,
 	});
-	if (object(saved.metadata)?.fingerprint !== fingerprint) throw new Error("IDEMPOTENCY_CONFLICT");
-	return { id: saved.id };
+	// Keep the independent per-minute guard even for a missing asset or a replay.
+	// Never return draft text to the Worker, and never update an audit row.
+	const [result] = await client.$queryRaw<
+		Array<{ allowed: boolean; owned: boolean; created: boolean }>
+	>`
+		WITH guard AS (${mediaRateLimitSql(input.ownerId, "media:reference-prompt")}),
+		target AS (
+			SELECT a.id FROM media_asset a, guard
+			WHERE guard.allowed AND a.id=${input.assetId} AND a."ownerType"='USER' AND a."ownerId"=${input.ownerId}
+				AND a.kind IN ('INPUT','OUTPUT') AND starts_with(a."mimeType",'image/')
+				AND a."deletedAt" IS NULL AND a."finalizedAt" IS NOT NULL AND a.status<>'DELETED'
+		), saved AS (
+			INSERT INTO audit_log (id,"actorUserId",action,"targetType","targetId",metadata)
+			SELECT ${id},${input.ownerId},'MEDIA_REFERENCE_PROMPT_SAVED','MEDIA_ASSET',id,${metadata}::jsonb
+			FROM target ON CONFLICT (id) DO NOTHING RETURNING id
+		)
+		SELECT allowed,EXISTS(SELECT FROM target) AS owned,EXISTS(SELECT FROM saved) AS created FROM guard`;
+	if (!result?.allowed) throw new Error("RATE_LIMITED");
+	if (!result.owned) throw new Error("NOT_FOUND");
+	if (!result.created) {
+		// The winning insert may have committed after the first snapshot.
+		const [same] = await client.$queryRaw<{ id: string }[]>`
+			SELECT id FROM audit_log WHERE id=${id} AND "actorUserId"=${input.ownerId}
+			AND action='MEDIA_REFERENCE_PROMPT_SAVED' AND "targetType"='MEDIA_ASSET'
+			AND "targetId"=${input.assetId} AND metadata->>'fingerprint'=${fingerprint}`;
+		if (!same) throw new Error("IDEMPOTENCY_CONFLICT");
+	}
+	return { id };
 }
 
 export async function getAssetPromptRecords(assetId: string, client: MediaDatabaseClient) {

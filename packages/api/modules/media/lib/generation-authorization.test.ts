@@ -17,28 +17,18 @@ const production = vi.hoisted(() => ({
 	planAccess: vi.fn(),
 	adminTestSkus: vi.fn(async () => [] as string[]),
 	rateLimit: vi.fn(),
-	db: {
-		$queryRaw: vi.fn(async () => []),
-		runtimeConfigOverride: { findFirst: vi.fn() },
-		creditAccount: { findUnique: vi.fn() },
-		creditLot: { aggregate: vi.fn() },
-		generationQuote: { aggregate: vi.fn() },
-		storageUsageReservation: { aggregate: vi.fn() },
-	},
+	preflight: vi.fn(),
 }));
-vi.mock("@repo/database/client", () => ({ db: production.db }));
-// All DB calls below already use production.db; retain the real pure storage filter
-// without loading the generated-client barrel in this unit test.
-vi.mock("@repo/database", async () => ({
-	unexpiredStorageReservations: (
-		await import("../../../../database/prisma/queries/media/temporary-references")
-	).unexpiredStorageReservations,
-	effectiveMediaStorageLimit: async (_owner: unknown, maximum: bigint) => maximum,
+vi.mock("@repo/database/client", () => ({ getSnapshotReader: () => ({}), db: {} }));
+vi.mock("@repo/database/media-generation-preflight", () => ({
+	readGenerationPreflight: production.preflight,
 }));
 vi.mock("./free-plan-credits", () => ({
-	ensureFreePlanCreditsForGeneration: production.freeCredits,
+	grantMissingLoginBonus: production.freeCredits,
 }));
-vi.mock("./plan-entitlement", () => ({ loadUserPlanAccess: production.planAccess }));
+vi.mock("@repo/database/media-effective-subscription", () => ({
+	findEffectivePaidSubscription: production.planAccess,
+}));
 vi.mock("@repo/database/media-image-admin-test-access", () => ({
 	loadImageAdminTestSkuKeys: production.adminTestSkus,
 }));
@@ -47,7 +37,7 @@ vi.mock("./rate-limit", () => ({ enforceMediaRateLimit: production.rateLimit }))
 import { createFlowTiming } from "./flow-timing";
 import {
 	assertGenerationAllowed,
-	createGenerationRateLimitReceipt,
+	guardGenerationRequest,
 	isCatalogModelEnabled,
 	isUsableGenerationSourceAsset,
 	type GenerationAccessSnapshot,
@@ -660,13 +650,16 @@ describe("generation authorization", () => {
 		async (budget) => {
 			vi.clearAllMocks();
 			vi.stubEnv("MEDIA_DAILY_PROVIDER_COST_BUDGET_MICROS", budget);
-			production.db.creditAccount.findUnique.mockResolvedValue({ creditDebt: 0n });
-			production.db.creditLot.aggregate.mockResolvedValue({ _sum: { remainingAmount: 100n } });
-			production.db.generationQuote.aggregate.mockResolvedValue({ _sum: { costMicros: 0n } });
-			production.db.storageUsageReservation.aggregate.mockResolvedValue({ _sum: { bytes: 0n } });
-			production.planAccess.mockResolvedValue({
-				entitlement: { id: "free", allowedProducts: [FREE_IMAGE_PRODUCT] },
-				hasEffectivePaidSubscription: false,
+			production.preflight.mockResolvedValue({
+				creditDebt: 0n,
+				spendableCredits: 100n,
+				hasPaidCredits: false,
+				dailyCostMicros: 0n,
+				storageUsageBytes: 0n,
+				paidPlan: null,
+				disabled: false,
+				mimeType: null,
+				byteSize: null,
 			});
 			const check = assertGenerationAllowed({
 				userId: "user-1",
@@ -683,11 +676,18 @@ describe("generation authorization", () => {
 			});
 			await expect(check).resolves.toBeUndefined();
 			expect(production.freeCredits).not.toHaveBeenCalled();
-			expect(production.db.generationQuote.aggregate).toHaveBeenCalledTimes(1);
-			const globalCalls = production.db.generationQuote.aggregate.mock.calls.filter(
-				([input]) => input.where.ownerId === undefined,
+			expect(production.preflight).toHaveBeenCalledExactlyOnceWith(
+				{
+					ownerId: "user-1",
+					now: expect.any(Date),
+					checkDailyCost: true,
+					imagePass: false,
+					checkProduct: undefined,
+					sourceAssetId: undefined,
+				},
+				{},
 			);
-			expect(globalCalls).toHaveLength(0);
+			expect(production.planAccess).not.toHaveBeenCalled();
 			vi.unstubAllEnvs();
 		},
 	);
@@ -753,6 +753,34 @@ describe("generation authorization", () => {
 		},
 	);
 
+	it("does not repeat preflight when the short balance cannot receive another allowance", async () => {
+		const loadAccess = vi.fn(async () => ({
+			...BASE_SNAPSHOT,
+			spendableCredits: 3n,
+			needsLoginBonus: false,
+		}));
+		const ensureFreeCredits = vi.fn();
+		await expect(
+			assertGenerationAllowed(
+				{
+					userId: "user-1",
+					productKey: FREE_IMAGE_PRODUCT,
+					credits: 5n,
+					costMicros: 20_000n,
+					input: IMAGE_EDIT_INPUT,
+				},
+				{
+					enforceRateLimit: vi.fn(),
+					isEnvironmentGenerationEnabled: () => true,
+					ensureFreeCredits,
+					loadAccess,
+				},
+			),
+		).rejects.toThrow("INSUFFICIENT_CREDITS");
+		expect(loadAccess).toHaveBeenCalledOnce();
+		expect(ensureFreeCredits).not.toHaveBeenCalled();
+	});
+
 	it("recovers a missing Free grant only when the current balance is insufficient", async () => {
 		const callOrder: string[] = [];
 		const ensureFreeCredits = vi.fn(async () => {
@@ -760,7 +788,11 @@ describe("generation authorization", () => {
 		});
 		const loadAccess = vi.fn(async () => {
 			callOrder.push("access");
-			return { ...BASE_SNAPSHOT, spendableCredits: callOrder.includes("grant") ? 8n : 0n };
+			return {
+				...BASE_SNAPSHOT,
+				needsLoginBonus: !callOrder.includes("grant"),
+				spendableCredits: callOrder.includes("grant") ? 8n : 0n,
+			};
 		});
 
 		await assertGenerationAllowed(
@@ -1018,7 +1050,7 @@ describe("server generation flood receipt", () => {
 	}
 	it("issues only after the guard succeeds and rechecks mutable eligibility on every use", async () => {
 		const deps = dependencies();
-		const receipt = await createGenerationRateLimitReceipt("owner", deps.enforceRateLimit);
+		const { receipt } = await guardGenerationRequest("owner", deps.enforceRateLimit);
 		expect(Object.isFrozen(receipt)).toBe(true);
 		await assertGenerationAllowed({ ...input, rateLimitReceipt: receipt }, deps);
 		await assertGenerationAllowed({ ...input, rateLimitReceipt: receipt }, deps);
@@ -1035,7 +1067,7 @@ describe("server generation flood receipt", () => {
 			maximumStorageBytes: null,
 		};
 		const deps = dependencies(snapshot);
-		const receipt = await createGenerationRateLimitReceipt("owner", deps.enforceRateLimit);
+		const { receipt } = await guardGenerationRequest("owner", deps.enforceRateLimit);
 		const request = {
 			...input,
 			productKey: "image-nano-banana-pro" as const,
@@ -1064,15 +1096,13 @@ describe("server generation flood receipt", () => {
 		const enforce = vi.fn(async () => {
 			throw new Error("RATE_LIMITED");
 		});
-		await expect(createGenerationRateLimitReceipt("owner", enforce)).rejects.toThrow(
-			"RATE_LIMITED",
-		);
+		await expect(guardGenerationRequest("owner", enforce)).rejects.toThrow("RATE_LIMITED");
 		expect(enforce).toHaveBeenCalledExactlyOnceWith("owner", "media:generation");
 	});
 	it("rejects JSON copies, symbol copies and another owner's receipt before loading eligibility", async () => {
 		const deps = dependencies();
-		const receipt = await createGenerationRateLimitReceipt("other-owner", deps.enforceRateLimit);
-		const ownerReceipt = await createGenerationRateLimitReceipt("owner", deps.enforceRateLimit);
+		const { receipt } = await guardGenerationRequest("other-owner", deps.enforceRateLimit);
+		const { receipt: ownerReceipt } = await guardGenerationRequest("owner", deps.enforceRateLimit);
 		for (const invalid of [
 			receipt,
 			JSON.parse(JSON.stringify(ownerReceipt)),
@@ -1087,7 +1117,7 @@ describe("server generation flood receipt", () => {
 	});
 	it("does not reuse a generation receipt to bypass the independent quote flood guard", async () => {
 		const deps = dependencies();
-		const receipt = await createGenerationRateLimitReceipt("owner", deps.enforceRateLimit);
+		const { receipt } = await guardGenerationRequest("owner", deps.enforceRateLimit);
 		await expect(
 			assertGenerationAllowed(
 				{ ...input, rateLimitAction: "media:quote", rateLimitReceipt: receipt },
@@ -1104,7 +1134,7 @@ describe("server generation flood receipt", () => {
 		[{ storageUsageBytes: BASE_SNAPSHOT.maximumStorageBytes }, "STORAGE_QUOTA_EXCEEDED"],
 	] as const)("keeps the %s eligibility check after a valid receipt", async (snapshot, code) => {
 		const deps = dependencies(snapshot);
-		const receipt = await createGenerationRateLimitReceipt("owner", deps.enforceRateLimit);
+		const { receipt } = await guardGenerationRequest("owner", deps.enforceRateLimit);
 		await expect(
 			assertGenerationAllowed({ ...input, rateLimitReceipt: receipt }, deps),
 		).rejects.toThrow(code);

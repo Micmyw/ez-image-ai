@@ -15,6 +15,17 @@ export const HOME_FAQ_KEYS = [
 	"commercialUse",
 ] as const;
 
+export const CREATE_FAQ_KEYS = [
+	"formats",
+	"guestVsFree",
+	"editTiers",
+	"creditReservation",
+	"failedEdits",
+	"privateUploads",
+	"outputBehavior",
+	"commercialUse",
+] as const satisfies readonly (typeof HOME_FAQ_KEYS)[number][];
+
 export const PRICING_FAQ_KEYS = [
 	"guestVsFree",
 	"editTiers",

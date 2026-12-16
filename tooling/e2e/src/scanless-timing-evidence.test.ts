@@ -19,6 +19,34 @@ function log(...entries: Array<[string, EvidenceRow]>) {
 	return entries.map(([tag, row]) => `${tag} ${inspect(row, { compact: false })}`).join("\n");
 }
 
+void test("verification timing attributes all stages only to the enclosing asset", () => {
+	const log = `media.upload.verification ${JSON.stringify({
+		assetId: "asset",
+		stages: [
+			{ stage: "claimed", at: 1, stageMs: 1 },
+			{
+				tag: "job.executor",
+				assetId: "other",
+				stage: "verdict_committed",
+				at: 3,
+				stageMs: 2,
+				status: "READY",
+			},
+		],
+	})}`;
+	assert.deepEqual(parseRuntimeEvidence(log), [
+		{ tag: "media.upload.verification", assetId: "asset", stage: "claimed", at: 1, stageMs: 1 },
+		{
+			tag: "media.upload.verification",
+			assetId: "asset",
+			stage: "verdict_committed",
+			at: 3,
+			stageMs: 2,
+			status: "READY",
+		},
+	]);
+});
+
 void test("offline timing keeps real-upload preparation beside click-only latency", () => {
 	const report = {
 		concurrency: 2,
@@ -56,7 +84,7 @@ void test("compact query telemetry preserves every field and order alongside leg
 		durationMs: 10.5,
 		clientScope: "request:client",
 		runId: "run-1",
-		taskId: "media-prepare-event",
+		taskId: "media-execute-event",
 		jobId: "job-1",
 		assetId: "asset-1",
 	};
@@ -177,16 +205,16 @@ function noOpWakeContinuationEvidence() {
 			jobId: item.jobId,
 			outboxEventId: item.eventId,
 		},
-		{ tag: "media.task.started", taskId: "media-prepare-event", runId: item.runId },
+		{ tag: "media.task.started", taskId: "media-execute-event", runId: item.runId },
 		{
 			tag: "media.database.query",
-			taskId: "media-prepare-event",
+			taskId: "media-execute-event",
 			runId: item.runId,
 			durationMs: 7,
 		},
 		{
 			tag: "job.executor",
-			taskId: "media-prepare-event",
+			taskId: "media-execute-event",
 			runId: item.runId,
 			phase: "completed",
 			outcome: "ok",
@@ -926,10 +954,20 @@ void test("invalid explicit holds cannot fall back to an executor envelope", () 
 
 void test("notification transport time is matched to the output READY version", () => {
 	const { report, events } = example();
+	const eventId = `mju_${"a".repeat(64)}`;
+	(report as EvidenceRow).notifications = {
+		events: [
+			{
+				id: eventId,
+				status: "PROCESSED",
+				payload: { jobId: "job", eventId, version: "asset:output:g1:ready" },
+			},
+		],
+	};
 	(report.browserTimes as EvidenceRow).notifications = [
 		{ type: "ready", jobId: "job", receivedAt: 65 },
-		{ type: "job-updated", jobId: "job", version: "job:1", receivedAt: 70 },
-		{ type: "job-updated", jobId: "job", version: "asset:output:g1:ready", receivedAt: 275 },
+		{ type: "job-updated", jobId: "job", eventId: `mju_${"b".repeat(64)}`, receivedAt: 70 },
+		{ type: "job-updated", jobId: "job", eventId, receivedAt: 275 },
 	];
 	const result = analyzeScanlessTiming(report, log(...events));
 	assert.equal(result.milliseconds.readyCommitToBrowserNotification, 5);

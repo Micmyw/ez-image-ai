@@ -9,6 +9,7 @@ import {
 	HOMEPAGE_SHOWCASE_MEDIA,
 	HOMEPAGE_SHOWCASE_SEEN_KEY,
 } from "../modules/landing/lib/homepage-showcase";
+import { disabledExcept } from "./fixtures/image-availability";
 import { captureConsentedGrowthEvents, type CapturedGrowthEvent } from "./growth-events";
 
 const { before, poster } = HOMEPAGE_SHOWCASE_MEDIA[HOMEPAGE_SHOWCASE_KEYS[0]];
@@ -35,53 +36,13 @@ test.use({
 });
 test.beforeEach(async ({ page }) => {
 	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
-	const product = {
-		key: "image-nano-banana-2-lite",
-		label: "Nano Banana 2 Lite",
-		description: "Fast private image editing",
-		credits: "5",
-		accessHint: "guest-trial",
-		aspectRatios: ["auto", "1:1"],
-		skuMatrix: {
-			defaultSkuKey: "nano-banana-2-lite-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "nano-banana-2-lite-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 5,
-					aspectRatios: ["auto", "1:1"],
-					controls: [],
-				},
-			],
-		},
-	};
 	await page.route("**/api/media/guest-capability", (route) =>
 		route.fulfill({
 			json: {
 				version: "showcase-e2e",
 				enabled: true,
 				reason: null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				products: [product],
-				queueEstimate: { kind: "capacity" },
-			},
-		}),
-	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "showcase-e2e",
-					pricingVersion: "showcase-e2e",
-					products: [{ ...product, inputKinds: ["text-to-image", "image-to-image"] }],
-				},
+				disabledProducts: disabledExcept("image-nano-banana-2-lite"),
 			},
 		}),
 	);
@@ -358,6 +319,45 @@ for (const action of ["close button", "Escape"] as const) {
 		await expect(
 			dialog.getByRole("button", { name: "Vintage portrait", exact: true }),
 		).toBeVisible();
+	});
+}
+
+for (const action of ["edit then clear", "choose a photo", "restore a draft"] as const) {
+	test(`the automatic showcase stays out of the editor after ${action}`, async ({ page }) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.clock.install();
+		const release = await holdRequests(page, `**${HOMEPAGE_SHOWCASE_COMPACT_COMPARISON.before}`);
+		const dialog = page.locator(showcaseSelector);
+		try {
+			await page.goto("/", { waitUntil: "domcontentloaded" });
+			await expect(page.locator(enhancedShowcaseSelector)).toBeAttached();
+			const prompt = page.locator('[data-generator-panel="image"] textarea').first();
+			if (action === "choose a photo") {
+				await page
+					.locator("#landing-source-image")
+					.setInputFiles("public/images/branding/apple-touch-icon.png");
+				await expect(page.locator('[data-source-selected="true"]')).toBeVisible();
+			} else if (action === "edit then clear") {
+				await prompt.fill("A small blue bowl");
+				await prompt.clear();
+			} else {
+				// Restoring a value need not dispatch a DOM input event.
+				await prompt.evaluate((field: HTMLTextAreaElement) => {
+					field.value = "Restored draft";
+				});
+			}
+			await page.getByRole("heading", { level: 1 }).click();
+			release();
+			await dialog
+				.locator('img[data-showcase-source="before"]')
+				.evaluate((image: HTMLImageElement) => image.decode());
+			await page.clock.runFor(HOMEPAGE_SHOWCASE_DELAY_MS + 1_000);
+			await expect(dialog).toBeHidden();
+			await page.getByRole("button", { name: "Explore new ideas", exact: true }).click();
+			await expect(dialog).toBeVisible();
+		} finally {
+			release();
+		}
 	});
 }
 
@@ -818,7 +818,7 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 	await captureConsentedGrowthEvents(page);
 	const received: CapturedGrowthEvent[] = [];
 	await page.route("**/api/analytics/events", (route) => {
-		received.push(route.request().postDataJSON().event);
+		for (const { event } of route.request().postDataJSON().observations) received.push(event);
 		return route.fulfill({ json: { accepted: true } });
 	});
 	await page.route(/https:\/\/(?:www\.)?(?:clarity\.ms|googletagmanager\.com)\//, (route) =>

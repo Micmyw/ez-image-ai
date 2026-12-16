@@ -1,15 +1,22 @@
+import { Buffer } from "node:buffer";
 const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+// Only the resolved key is reusable. Never let a pending request or a rotated secret own the next one.
+let activeKey: { secret: string; key: CryptoKey } | undefined;
 export const MAX_DISPATCH_BYTES = 16_384;
 
 async function signingKey(secret: string) {
 	if (secret.length < 32) throw new Error("INVALID_DISPATCH_SECRET");
-	return crypto.subtle.importKey(
+	if (activeKey?.secret === secret) return activeKey.key;
+	const key = await crypto.subtle.importKey(
 		"raw",
 		encoder.encode(secret),
 		{ name: "HMAC", hash: "SHA-256" },
 		false,
 		["sign", "verify"],
 	);
+	activeKey = { secret, key };
+	return key;
 }
 
 function signedContent(method: string, path: string, timestamp: string, body: string) {
@@ -32,9 +39,7 @@ export async function signRequest(
 	return new Headers({
 		"content-type": "application/json",
 		"x-jobs-timestamp": timestamp,
-		"x-jobs-signature": Array.from(new Uint8Array(signature), (byte) =>
-			byte.toString(16).padStart(2, "0"),
-		).join(""),
+		"x-jobs-signature": Buffer.from(signature).toString("hex"),
 	});
 }
 
@@ -55,7 +60,7 @@ export async function verifyRequest(
 		!/^[a-f0-9]{64}$/.test(signature)
 	)
 		return false;
-	const bytes = Uint8Array.from(signature.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+	const bytes = Buffer.from(signature, "hex");
 	return crypto.subtle.verify(
 		"HMAC",
 		await signingKey(secret),
@@ -86,16 +91,11 @@ export async function readBoundedBody(
 	} finally {
 		reader.releaseLock();
 	}
-	const bytes = new Uint8Array(length);
-	let offset = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+	if (chunks.length === 1) return decoder.decode(chunks[0]);
+	return decoder.decode(Buffer.concat(chunks, length));
 }
 
 export async function workflowInstanceId(value: unknown): Promise<string> {
 	const hash = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(value)));
-	return `job-${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+	return `job-${Buffer.from(hash).toString("hex")}`;
 }

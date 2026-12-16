@@ -20,8 +20,8 @@ const state = vi.hoisted(() => ({
 	logger: { error: vi.fn() },
 }));
 
-vi.mock("@repo/database", () => ({
-	db: {},
+vi.mock("@repo/database/auth", () => ({
+	readRequestSession: () => undefined,
 	ensureOneTimeLoginCreditGrant: state.loginBonus,
 	getInvitationById: vi.fn(),
 	getOrganizationMembership: vi.fn(),
@@ -39,8 +39,8 @@ vi.mock("better-auth/adapters/prisma", async () => {
 	const { memoryAdapter } = await import("better-auth/adapters/memory");
 	return { prismaAdapter: () => memoryAdapter(state.memory) };
 });
-vi.mock("better-auth", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("better-auth")>();
+vi.mock("better-auth/minimal", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("better-auth/minimal")>();
 	return {
 		...actual,
 		// PostgreSQL generates IDs in production; the isolated memory fixture must do so itself.
@@ -390,16 +390,14 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 		]);
 	});
 
-	it("delegates an actual anonymous session to the authoritative no-gift boundary", async () => {
-		state.loginBonus.mockResolvedValueOnce({ status: "ANONYMOUS_USER" });
+	it("does not query registered credit grants for a new anonymous session", async () => {
 		const guest = await runAnonymousBootstrapIdentity("gift-guest@anonymous.invalid", () =>
 			post("/sign-in/anonymous", {}),
 		);
 		expect(guest.status).toBe(200);
 		const body = (await guest.json()) as { user: { id: string; isAnonymous: boolean } };
 		expect(body.user.isAnonymous).toBe(true);
-		expect(state.loginBonus).toHaveBeenCalledOnce();
-		expect(state.loginBonus).toHaveBeenCalledWith({ ownerId: body.user.id }, expect.anything());
+		expect(state.loginBonus).not.toHaveBeenCalled();
 		expect(state.logger.error).not.toHaveBeenCalled();
 	});
 

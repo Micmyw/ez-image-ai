@@ -124,9 +124,7 @@ export async function createPreReviewedAdmissionFixture(
 					eventType: "MEDIA_ASSET_VERIFY",
 					aggregateType: "MEDIA_ASSET",
 					aggregateId: asset.id,
-					dedupeKey: notStarted
-						? `temporary-reference-verify:${asset.id}:g1`
-						: `media-asset-verify:${asset.id}:g1:poll`,
+					dedupeKey: `media-asset-verify:${asset.id}:g1:poll`,
 					payload: { assetId: asset.id },
 				},
 			})
@@ -181,6 +179,7 @@ export async function createPreReviewedAdmissionFixture(
 			edit: { kind: "ROOT", rootAssetId: reference.assetId },
 			expectedModerationRuleVersion: "test-rule",
 			expectedModerationProvider: "waffo",
+			expectedAssetModerationProvider: "seeapi",
 			expectedAssetModerationRuleVersion: "test-asset-rule",
 			expectedAssetModerationPolicyVersion: "test-asset-policy",
 			maximumDailyCostMicros: 1000n,

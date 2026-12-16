@@ -1,5 +1,6 @@
 "use client";
 
+import { useNearViewport } from "@media/hooks/use-near-viewport";
 import { IMAGE_PASS_OFFER_SUMMARY } from "@repo/config/image-pass-summary";
 import { IntentPrefetchLink } from "@shared/components/IntentPrefetchLink";
 import { useQuery } from "@tanstack/react-query";
@@ -17,7 +18,9 @@ export function ImagePassBanner() {
 	const t = useTranslations("imagePass");
 	const offer = IMAGE_PASS_OFFER_SUMMARY;
 	const [dismissed, setDismissed] = useState<boolean | null>(null);
-	const availability = useQuery({ ...imagePassOfferQueryOptions(), enabled: dismissed === false });
+	const { ref, nearViewport } = useNearViewport();
+	const enabled = dismissed === false && nearViewport;
+	const availability = useQuery({ ...imagePassOfferQueryOptions(), enabled });
 	useEffect(() => {
 		try {
 			setDismissed(window.sessionStorage.getItem(dismissalKey) === "1");
@@ -35,12 +38,13 @@ export function ImagePassBanner() {
 		}
 	}
 	const showOffer =
-		dismissed === false &&
+		enabled &&
 		!availability.isError &&
 		!availability.isPending &&
+		!availability.isFetching &&
 		availability.data?.available === true;
 	return (
-		<div className={styles.slot} data-image-pass-slot="">
+		<div ref={ref} className={styles.slot} data-image-pass-slot="">
 			{showOffer && (
 				<aside
 					aria-label={t("bannerLabel")}

@@ -1,4 +1,5 @@
 import type { ImagePhaseOwner } from "../../../shared/image-phase-ownership";
+import { getSnapshotReader } from "../../client";
 import type { MediaTransactionClient } from "./types";
 
 /** Observe an exact, relinquished execution. No claim, lease release or ACK happens here. */
@@ -7,7 +8,7 @@ export async function readImageVerificationQueryRecovery(
 	client: MediaTransactionClient,
 ) {
 	const workerId = `workflow:${input.workflowId}:event:${input.eventId}`;
-	const [row] = await client.$queryRaw<
+	const [row] = await getSnapshotReader(client).$queryRaw<
 		Array<{
 			assetId: string;
 			leaseToken: string;
@@ -21,9 +22,8 @@ export async function readImageVerificationQueryRecovery(
 	  AND owner."subjectId" = asset."id" AND owner."generation" = asset."verificationGeneration"
 	  AND owner."workflowId" = ${input.workflowId} AND owner."leasedUntil" > clock_timestamp()
 	 WHERE event."id" = ${input.eventId} AND event."aggregateType" = 'MEDIA_ASSET'
-	  AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED')
-	  AND (event."payload"->>'assetId' IS NULL OR event."payload"->>'assetId' = asset."id")
-	  AND COALESCE(event."payload"->>'allowQuarantinedReverification', 'false') = 'false'
+	  AND event."eventType" = 'MEDIA_ASSET_VERIFY'
+	  AND event."payload"->>'assetId' = asset."id"
 	  AND event."status" = 'LEASED' AND event."lastError" = 'RECOVERY_REQUIRED'
 	  AND event."leaseOwner" = ${workerId} AND event."leaseToken" IS NOT NULL
 	  AND event."leasedUntil" > clock_timestamp() AND event."availableAt" <= clock_timestamp()

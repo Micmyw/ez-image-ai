@@ -11,6 +11,8 @@ const site = "rTVWLsSg";
 const property = "sc-domain:ezimageai.com";
 const clean = [{ dim: "verdict", op: "is", value: "clean" }];
 
+export { clean, domain, mcp as pvuvClient, publishedPages, site };
+
 function check(condition) {
 	if (!condition) throw new Error("Invalid source response");
 }

@@ -2,13 +2,16 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import {
-	GUEST_CAPABILITY_CATALOG_PRESENTATION,
-	GUEST_CAPABILITY_PRESENTATION_HEADER,
-	GUEST_TRIAL_ALLOWANCE_HEADER,
-} from "@repo/config/guest-trial";
+import { GUEST_TRIAL_ALLOWANCE_HEADER } from "@repo/config/guest-trial";
 
+import {
+	HOMEPAGE_SHOWCASE_KEYS,
+	HOMEPAGE_SHOWCASE_MEDIA,
+} from "../modules/landing/lib/homepage-showcase";
+import { mockGuestChallenge } from "./fixtures/guest-challenge";
+import { disabledExcept } from "./fixtures/image-availability";
 import { expectNoAdvertising, watchAdFreeBrowsing } from "./helpers/ad-free-browsing";
+import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const ONE_PIXEL_PNG =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -164,228 +167,27 @@ test("homepage quick starts return from video mode without losing the image uplo
 });
 
 const capability = {
-	version: "landing-e2e-v2",
+	version: "landing-e2e-v3",
 	enabled: true,
 	reason: null,
-	upload: {
-		mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-		maximumBytes: 10 * 1024 * 1024,
-	},
-	products: [
-		{
-			key: "image-nano-banana-2-lite",
-			label: "Nano Banana 2 Lite",
-			description: "Fast private 1K image editing",
-			credits: "5",
-			accessHint: "guest-trial",
-			aspectRatios: ["auto", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9"],
-			skuMatrix: {
-				defaultSkuKey: "nano-banana-2-lite-1k",
-				dimensions: [
-					{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-				],
-				cells: [
-					{
-						skuKey: "nano-banana-2-lite-1k",
-						label: "1K",
-						parameterValues: { resolution: "1k" },
-						credits: 5,
-						aspectRatios: ["auto", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9"],
-						controls: [],
-					},
-				],
-			},
-		},
-		{
-			key: "image-gpt-image-2",
-			label: "GPT Image 2",
-			description: "Detailed private image editing with 1K, 2K, and 4K options",
-			credits: "5",
-			accessHint: "guest-trial",
-			aspectRatios: [
-				"auto",
-				"1:1",
-				"3:2",
-				"2:3",
-				"4:3",
-				"3:4",
-				"5:4",
-				"4:5",
-				"16:9",
-				"9:16",
-				"2:1",
-				"1:2",
-				"3:1",
-				"1:3",
-				"21:9",
-				"9:21",
-			],
-			skuMatrix: {
-				defaultSkuKey: "gpt-image-2-1k",
-				dimensions: [
-					{
-						key: "resolution",
-						label: "Resolution",
-						options: [
-							{ key: "1k", label: "1K" },
-							{ key: "2k", label: "2K" },
-							{ key: "4k", label: "4K" },
-						],
-					},
-				],
-				cells: [
-					{
-						skuKey: "gpt-image-2-1k",
-						label: "1K",
-						parameterValues: { resolution: "1k" },
-						credits: 5,
-						aspectRatios: [
-							"auto",
-							"1:1",
-							"3:2",
-							"2:3",
-							"4:3",
-							"3:4",
-							"5:4",
-							"4:5",
-							"16:9",
-							"9:16",
-							"2:1",
-							"1:2",
-							"3:1",
-							"1:3",
-							"21:9",
-							"9:21",
-						],
-						controls: [
-							{
-								key: "background",
-								label: "Background",
-								defaultValue: "opaque",
-								options: [
-									{ key: "auto", label: "Automatic" },
-									{ key: "opaque", label: "Opaque" },
-									{ key: "transparent", label: "Transparent" },
-								],
-							},
-						],
-					},
-					{
-						skuKey: "gpt-image-2-2k",
-						label: "2K",
-						parameterValues: { resolution: "2k" },
-						credits: 11,
-						aspectRatios: ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "2:1", "1:2", "21:9"],
-						controls: [],
-					},
-					{
-						skuKey: "gpt-image-2-4k",
-						label: "4K",
-						parameterValues: { resolution: "4k" },
-						credits: 17,
-						aspectRatios: [
-							"3:2",
-							"2:3",
-							"4:3",
-							"3:4",
-							"4:5",
-							"5:4",
-							"16:9",
-							"9:16",
-							"2:1",
-							"1:2",
-							"21:9",
-						],
-						controls: [],
-					},
-				],
-			},
-		},
-		{
-			key: "image-seedream-5-pro",
-			label: "Seedream 5 Pro",
-			description: "Private image editing with Basic and High options",
-			credits: "8",
-			accessHint: "paid-account",
-			aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
-			skuMatrix: {
-				defaultSkuKey: "seedream-5-pro-basic-1k",
-				dimensions: [
-					{
-						key: "resolution",
-						label: "Resolution",
-						options: [
-							{ key: "1k", label: "1K" },
-							{ key: "2k", label: "2K" },
-						],
-					},
-					{
-						key: "quality",
-						label: "Quality",
-						options: [
-							{ key: "basic", label: "Basic" },
-							{ key: "high", label: "High" },
-						],
-					},
-				],
-				cells: [
-					{
-						skuKey: "seedream-5-pro-basic-1k",
-						label: "1K · Basic",
-						parameterValues: { resolution: "1k", quality: "basic" },
-						credits: 8,
-						aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
-						controls: [
-							{
-								key: "outputFormat",
-								label: "Output format",
-								defaultValue: "png",
-								options: [
-									{ key: "png", label: "PNG" },
-									{ key: "jpeg", label: "JPEG" },
-								],
-							},
-						],
-					},
-					{
-						skuKey: "seedream-5-pro-high-2k",
-						label: "2K · High",
-						parameterValues: { resolution: "2k", quality: "high" },
-						credits: 15,
-						aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
-						controls: [
-							{
-								key: "outputFormat",
-								label: "Output format",
-								defaultValue: "png",
-								options: [
-									{ key: "png", label: "PNG" },
-									{ key: "jpeg", label: "JPEG" },
-								],
-							},
-						],
-					},
-				],
-			},
-		},
-	],
-	queueEstimate: { kind: "capacity" },
+	disabledProducts: disabledExcept(
+		"image-nano-banana-2-lite",
+		"image-gpt-image-2",
+		"image-seedream-5-pro",
+	),
 } as const;
 
+// The mocked capability launches background preparation on file selection.
+// Keep those bytes on loopback. Upload and recovery tests override these routes.
 test.beforeEach(async ({ page }) => {
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
+	await mockGuestChallenge(page);
+	await page.route("**/api/media/guest-drafts/upload", (route) =>
 		route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({
-				json: {
-					catalogVersion: "2026-09-14.1",
-					pricingVersion: "2026-09-13.2",
-					products: capability.products.map((product) => ({
-						...product,
-						inputKinds: ["text-to-image", "image-to-image"],
-					})),
-				},
-			}),
+			json: {
+				status: "SEALED",
+				assetId: "editor-input",
+				expiresAt: new Date(Date.now() + 60_000).toISOString(),
+			},
 		}),
 	);
 	await page.route("**/api/media/guest-capability", async (route) => {
@@ -403,21 +205,10 @@ for (const width of [1440, 390]) {
 		// This journey compiles several routes on a fresh local Next.js dev server.
 		test.setTimeout(90_000);
 		await page.setViewportSize({ width, height: 1000 });
-		await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-			route.fulfill({
-				contentType: "application/json",
-				body: JSON.stringify({
-					json: {
-						catalogVersion: "2026-09-07.2",
-						pricingVersion: "2026-09-13.1",
-						products: capability.products.map((product) => ({
-							...product,
-							inputKinds: ["text-to-image", "image-to-image"],
-						})),
-					},
-				}),
-			}),
-		);
+		// A first Webpack compilation can trigger Fast Refresh while the link is navigating.
+		// Compile the dynamic route before the actual user journey in development only.
+		if (process.env.E2E_USE_PRODUCTION_BUILD !== "true")
+			await expect(await page.request.get("/models/gpt-image-2")).toBeOK();
 		await page.goto("/");
 		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2");
 		await expect(page.locator(".studio-sidebar")).toHaveCount(0);
@@ -572,8 +363,39 @@ test("keeps the sidebar header and account fixed while its navigation scrolls", 
 	expect(after.account?.y).toBeCloseTo(before.account?.y ?? 0, 1);
 });
 
+test("public editors skip empty session reads and recheck a returning session", async ({
+	page,
+}) => {
+	let reads = 0;
+	await page.route("**/api/auth/get-session**", (route) => {
+		reads++;
+		return route.fulfill({ json: null });
+	});
+	for (const path of ["/", "/create"]) {
+		await page.goto(path);
+		await page.locator('[data-test="studio-models-menu"]').click();
+		await expect(page.locator(".studio-navigation-popover")).toBeVisible();
+		expect(reads).toBe(0);
+	}
+	await addSessionCookieHint(page);
+	await page.reload();
+	await expect.poll(() => reads).toBe(1);
+	await expect(page.locator(".studio-header-user-controls")).toHaveCount(0);
+});
+
 test("account controls load when the browser receives a signed-in session", async ({ page }) => {
+	await addSessionCookieHint(page);
 	await page.setViewportSize({ width: 390, height: 844 });
+	const reads: string[] = [];
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (
+			/\/api\/rpc\/(notifications\/unreadCount|videoV1\/availability|payments\/listPurchases)$/.test(
+				path,
+			)
+		)
+			reads.push(path);
+	});
 	await page.route("**/api/auth/get-session**", (route) =>
 		route.fulfill({
 			contentType: "application/json",
@@ -595,10 +417,18 @@ test("account controls load when the browser receives a signed-in session", asyn
 			body: JSON.stringify({ json: { count: 0 } }),
 		}),
 	);
-	await page.goto("/");
-	// The signed-in header replaces the initial guest header when the session loads.
-	await expect(page.locator(".studio-header-user-controls")).toBeAttached();
+	await page.route("**/api/rpc/videoV1/availability**", (route) =>
+		route.fulfill({ json: { json: { available: true } } }),
+	);
+	await page.goto("/create");
+	await expect(page.locator('[data-test="header-credits"]')).toBeVisible();
+	await expect(page.locator(".studio-header-user-controls")).toHaveCount(0);
+	expect(reads).toEqual([]);
 	await page.locator('[data-test="header-navigation-trigger"]').click();
+	await expect(
+		page.locator('[data-test="header-navigation-drawer"] a[href="/video"]'),
+	).toBeVisible();
+	await expect.poll(() => reads.filter((path) => path.endsWith("/unreadCount"))).toHaveLength(1);
 	const userMenu = page
 		.locator('[data-test="header-navigation-drawer"]')
 		.getByRole("button", { name: "User menu", exact: true });
@@ -607,6 +437,7 @@ test("account controls load when the browser receives a signed-in session", asyn
 	await expect(page.getByRole("menuitem", { name: "Account settings", exact: true })).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(userMenu).toBeFocused();
+	expect(reads.filter((path) => path.endsWith("/availability"))).toHaveLength(1);
 });
 
 test("account controls preserve logout and account switching across document reloads in two tabs", async ({
@@ -615,6 +446,7 @@ test("account controls preserve logout and account switching across document rel
 }) => {
 	test.setTimeout(60_000);
 	let userId: string | null = "first-owner";
+	await addSessionCookieHint(page);
 	const peer = await context.newPage();
 	await dismissHomepagePreview(peer);
 	for (const tab of [page, peer]) {
@@ -640,7 +472,6 @@ test("account controls preserve logout and account switching across document rel
 			route.fulfill({
 				json: {
 					json: {
-						products: [],
 						items: [],
 						count: 0,
 						nextCursor: null,
@@ -788,6 +619,8 @@ test("the production homepage excludes account tools, charts, and documentation 
 		});
 	});
 	await page.setViewportSize({ width: 1350, height: 940 });
+	const requested = new Set<string>();
+	page.on("request", (resource) => requested.add(resource.url()));
 	const response = await page.goto("/");
 	await expect(stage(page, "ready")).toBeVisible();
 	expect(cspViolations, "Client validation must work without attempting unsafe-eval").toEqual([]);
@@ -828,7 +661,7 @@ test("the production homepage excludes account tools, charts, and documentation 
 	for (const marker of [
 		"/two-factor/verify-totp",
 		"ezpic.editor-upgrade.v1",
-		"/api/media/guest-drafts/upload-intents",
+		"x-ezpic-upload-status",
 		"/api/media/guest-drafts/upload-completions",
 	]) {
 		expect(
@@ -885,28 +718,24 @@ test("the production homepage excludes account tools, charts, and documentation 
 	expect(response?.headers()["content-security-policy"]).toContain(
 		"https://static.cloudflareinsights.com",
 	);
-	await expect(page.locator('link[rel="preload"][as="image"][media]')).toHaveAttribute(
-		"media",
-		"(min-width: 768px)",
-	);
-	const summary = {
-		firstPartyScripts: scripts.length,
-		javascriptBytes: scripts.reduce((total, source) => total + Buffer.byteLength(source), 0),
-		javascriptGzipBytes: scripts.reduce((total, source) => total + gzipSync(source).length, 0),
-		htmlBytes: Buffer.byteLength(html),
-		htmlGzipBytes: gzipSync(html).length,
-		stylesheets: resources.styles.length,
-		inlineStylesheets: resources.inlineStyles.length,
-		cssBytes: styles.reduce((total, source) => total + Buffer.byteLength(source), 0),
-		cssGzipBytes: styles.reduce((total, source) => total + gzipSync(source).length, 0),
-	};
-	const initialTextGzipBytes =
-		summary.javascriptGzipBytes +
-		summary.htmlGzipBytes +
-		externalStyles.reduce((total, source) => total + gzipSync(source).length, 0);
-	console.log("Homepage production resources:", JSON.stringify(summary));
+	// Preload the responsive hero and the two opening comparison photos only.
+	const portrait = page.locator('[data-portrait] img[fetchpriority="high"]');
+	const preload = page.locator('link[rel="preload"][as="image"][imagesrcset]');
+	await expect(preload).toHaveAttribute("fetchpriority", "high");
+	await expect(preload).toHaveAttribute("imagesrcset", (await portrait.getAttribute("srcset"))!);
+	await expect(preload).toHaveAttribute("imagesizes", (await portrait.getAttribute("sizes"))!);
+	const { before, poster } = HOMEPAGE_SHOWCASE_MEDIA[HOMEPAGE_SHOWCASE_KEYS[0]];
+	await expect(page.locator('link[rel="preload"][as="image"]')).toHaveCount(3);
+	for (const href of [before, poster]) {
+		await expect(page.locator(`link[rel="preload"][as="image"][href="${href}"]`)).toHaveAttribute(
+			"fetchpriority",
+			"high",
+		);
+	}
+	await expect(page.locator('#editing-ideas img[loading="lazy"]')).toHaveCount(4);
 	const resourceDetails = resources.scripts.map((url, index) => ({
 		url,
+		requested: requested.has(url),
 		gzipBytes: gzipSync(scripts[index]!).length,
 		initialHtmlScript: initialScriptUrls.has(url),
 		markers: {
@@ -916,20 +745,37 @@ test("the production homepage excludes account tools, charts, and documentation 
 			nextDynamic: scripts[index]!.includes("LoadableComponent"),
 		},
 	}));
+	const stylesheetDetails = resources.styles.map((url, index) => ({
+		url,
+		requested: requested.has(url),
+		gzipBytes: gzipSync(externalStyles[index]!).length,
+		markers: {
+			feedbackEntry: externalStyles[index]!.includes(".feedback-trigger"),
+			feedbackForm: externalStyles[index]!.includes(".feedback-dialog"),
+		},
+	}));
+	// The full budget includes declared nomodule bundles. Track what the browser requested separately.
+	const htmlGzipBytes = gzipSync(html).length;
+	const gzipTotal = (items: { gzipBytes: number }[]) =>
+		items.reduce((total, item) => total + item.gzipBytes, 0);
+	const assets = [...resourceDetails, ...stylesheetDetails];
+	const initialTextGzipBytes = htmlGzipBytes + gzipTotal(assets);
+	const summary = {
+		firstPartyScripts: scripts.length,
+		javascriptBytes: scripts.reduce((total, source) => total + Buffer.byteLength(source), 0),
+		javascriptGzipBytes: gzipTotal(resourceDetails),
+		htmlBytes: Buffer.byteLength(html),
+		htmlGzipBytes,
+		stylesheets: resources.styles.length,
+		inlineStylesheets: resources.inlineStyles.length,
+		cssBytes: styles.reduce((total, source) => total + Buffer.byteLength(source), 0),
+		cssGzipBytes: gzipTotal(stylesheetDetails),
+		initialTextGzipBytes,
+		requestedTextGzipBytes: htmlGzipBytes + gzipTotal(assets.filter((item) => item.requested)),
+	};
+	console.log("Homepage production resources:", JSON.stringify(summary));
 	console.log("Homepage production resource details:", JSON.stringify(resourceDetails));
-	console.log(
-		"Homepage production stylesheet details:",
-		JSON.stringify(
-			resources.styles.map((url, index) => ({
-				url,
-				gzipBytes: gzipSync(externalStyles[index]!).length,
-				markers: {
-					feedbackEntry: externalStyles[index]!.includes(".feedback-trigger"),
-					feedbackForm: externalStyles[index]!.includes(".feedback-dialog"),
-				},
-			})),
-		),
-	);
+	console.log("Homepage production stylesheet details:", JSON.stringify(stylesheetDetails));
 	await testInfo.attach("homepage-resources.json", {
 		body: JSON.stringify(summary, null, 2),
 		contentType: "application/json",
@@ -966,64 +812,72 @@ test("the production homepage excludes account tools, charts, and documentation 
 	await page.screenshot({ path: testInfo.outputPath("documentation-desktop.png") });
 });
 
-test("the homepage shares one model catalog request between navigation and both editor inputs", async ({
+test("the homepage uses local models and makes one private check per selected photo", async ({
 	page,
 }) => {
 	let catalogRequests = 0;
 	let capabilityRequests = 0;
-	let allowanceRequests = 0;
-	const revision = "a".repeat(64);
-	const { products, ...details } = capability;
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "2026-09-14.1",
-					pricingVersion: "2026-09-13.2",
-					revision,
-					products: products.map((product) => ({
-						...product,
-						credits: Number(product.credits),
-						inputKinds: ["text-to-image", "image-to-image"],
-					})),
-				},
-			},
-		}),
-	);
+	let offerRequests = 0;
 	await page.route("**/api/media/guest-capability", (route) => {
 		const headers = route.request().headers();
 		const checkingAllowance = headers[GUEST_TRIAL_ALLOWANCE_HEADER] === "1";
-		if (checkingAllowance) allowanceRequests += 1;
-		else capabilityRequests += 1;
-		expect(headers[GUEST_CAPABILITY_PRESENTATION_HEADER]).toBe(
-			GUEST_CAPABILITY_CATALOG_PRESENTATION,
-		);
+		capabilityRequests += 1;
+		expect(checkingAllowance).toBe(true);
 		return route.fulfill({
 			json: {
-				...details,
-				reason: checkingAllowance ? "TRIAL_AVAILABLE" : null,
-				catalogRevision: revision,
+				...capability,
+				disabledProducts: [],
+				reason: capabilityRequests === 1 ? "TRIAL_AVAILABLE" : "TRIAL_USED",
 			},
 		});
 	});
 	page.on("request", (request) => {
-		if (request.url().includes("/api/rpc/media/getPublicCatalog")) catalogRequests += 1;
+		const path = new URL(request.url()).pathname;
+		if (path === "/api/rpc/media/getPublicCatalog" || path === "/api/media/catalog")
+			catalogRequests++;
+		if (path === "/api/rpc/payments/getImagePassOffer") offerRequests++;
 	});
 	await page.goto("/");
 	await expect(stage(page, "ready")).toBeVisible();
 	await page.locator('[data-test="studio-models-menu"]').click();
 	await expect(page.locator(".studio-navigation-popover")).toBeVisible();
 	await page.keyboard.press("Escape");
-	expect(allowanceRequests).toBe(0);
-	await page.locator("#landing-source-image").setInputFiles(pngFile("shared-catalog.png"));
+	expect(capabilityRequests).toBe(0);
+	expect(offerRequests).toBe(0);
+	expect(catalogRequests).toBe(0);
+	const upload = page.locator('[data-test="landing-source-panel"] [data-reference-upload]');
+	const transfer = await page.evaluateHandle(() => {
+		const data = new DataTransfer();
+		data.items.add(new File(["preview"], "preview.png", { type: "image/png" }));
+		return data;
+	});
+	await upload.dispatchEvent("dragover", { dataTransfer: transfer });
+	await upload.dispatchEvent("dragleave", { dataTransfer: transfer });
+	await transfer.dispose();
+	const canceled = page.waitForEvent("filechooser");
+	await upload.click();
+	await (await canceled).setFiles([]);
+	const picker = page.waitForEvent("filechooser");
+	await upload.click();
+	const chooser = await picker;
+	expect(capabilityRequests).toBe(0);
+	await chooser.setFiles(pngFile("shared-catalog.png"));
+	await expect.poll(() => capabilityRequests).toBe(1);
 	await expect(stage(page, "ready")).toBeVisible();
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
 	await expect(page.locator('[data-test="landing-generate"]')).toHaveAccessibleName(
 		"Try one free edit",
 	);
-	expect(catalogRequests).toBe(1);
+	expect(catalogRequests).toBe(0);
 	expect(capabilityRequests).toBe(1);
-	expect(allowanceRequests).toBe(1);
+	expect(offerRequests).toBe(0);
+	// Another tab consumed the trial before this replacement was selected.
+	await dropPng(page, upload, "next-photo.png");
+	await expect(page.locator('[data-test="landing-generate"]')).toHaveAccessibleName(
+		/Sign in to continue with this photo/,
+	);
+	expect(capabilityRequests).toBe(2);
+	expect(catalogRequests).toBe(0);
 });
 
 test("a guest text prompt is saved before sign-in navigation", async ({ page }) => {
@@ -1035,7 +889,8 @@ test("a guest text prompt is saved before sign-in navigation", async ({ page }) 
 	const prompt = "A blue ceramic vase in warm afternoon light";
 	await page.getByRole("textbox", { name: "Image prompt", exact: true }).fill(prompt);
 	await page.getByRole("button", { name: /sign in to generate/i }).click();
-	await expect(page).toHaveURL(/\/login\?redirectTo=/);
+	// Waiting for the navigation itself avoids re-entering the preview handler on the old page.
+	await page.waitForURL(/\/login\?redirectTo=/);
 	const draft = await page.evaluate(() =>
 		JSON.parse(window.sessionStorage.getItem("ezpic.editor-upgrade.v1") ?? "null"),
 	);
@@ -1119,34 +974,23 @@ test("text editing does not wait for guest upload availability", async ({ page }
 	}
 });
 
-test("reference editing does not wait for the text catalog", async ({ page }) => {
-	const catalogGate = deferred<void>();
-	const { products: _products, ...details } = capability;
-	let fallbackRequests = 0;
+test("uses the local picker and one availability check when a product is disabled", async ({
+	page,
+}) => {
+	let checks = 0;
 	await page.route("**/api/media/guest-capability", (route) => {
-		const presentation = route.request().headers()[GUEST_CAPABILITY_PRESENTATION_HEADER];
-		if (presentation === GUEST_CAPABILITY_CATALOG_PRESENTATION) {
-			return route.fulfill({ json: { ...details, catalogRevision: "a".repeat(64) } });
-		}
-		fallbackRequests += 1;
-		return route.fulfill({ json: capability });
+		checks++;
+		return route.fulfill({ json: { ...capability, disabledProducts: ["image-gpt-image-2"] } });
 	});
-	await page.route("**/api/rpc/media/getPublicCatalog**", async (route) => {
-		await catalogGate.promise;
-		await route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({ json: { products: [] } }),
-		});
-	});
-	try {
-		await page.goto("/");
-		await page.locator("#landing-source-image").setInputFiles(pngFile("reference-source.png"));
-		await expect(stage(page, "ready")).toBeVisible();
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
-		expect(fallbackRequests).toBe(1);
-	} finally {
-		catalogGate.resolve();
-	}
+	await page.goto("/");
+	await page.locator("#landing-source-image").setInputFiles(pngFile("reference-source.png"));
+	await expect.poll(() => checks).toBe(1);
+	await expect(stage(page, "ready")).toBeVisible();
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
+	await expect(page.locator('[data-test="landing-model-trigger"]')).not.toContainText(
+		"GPT Image 2",
+	);
+	expect(checks).toBe(1);
 });
 
 for (const viewport of [
@@ -1163,22 +1007,6 @@ for (const viewport of [
 		await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 		let attempts = 0;
 		let allowCapability = false;
-		await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-			route.fulfill({
-				status: allowCapability ? 200 : 503,
-				contentType: "application/json",
-				body: JSON.stringify({
-					json: {
-						products: allowCapability
-							? capability.products.map((product) => ({
-									...product,
-									inputKinds: ["text-to-image", "image-to-image"],
-								}))
-							: [],
-					},
-				}),
-			}),
-		);
 		await page.route("**/api/media/guest-capability", async (route) => {
 			attempts += 1;
 			if (!allowCapability) {
@@ -1195,6 +1023,9 @@ for (const viewport of [
 		}
 		const privacy = page.getByRole("region", { name: "We value your privacy" });
 		await expect(privacy).toBeInViewport();
+		await expect(stage(page, "ready")).toBeVisible();
+		expect(attempts).toBe(0);
+		await page.locator("#landing-source-image").setInputFiles(pngFile("failed-availability.png"));
 		await expect(stage(page, "failed")).toBeVisible();
 		const retryName = /check availability/i;
 		await expect(
@@ -1229,23 +1060,21 @@ for (const viewport of [
 	});
 }
 
-test("an inconsistent enabled capability without products fails closed", async ({ page }) => {
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({ json: { products: [] } }),
-		}),
-	);
+test("an enabled capability disabling every product fails closed", async ({ page }) => {
 	await page.route("**/api/media/guest-capability", async (route) => {
 		await route.fulfill({
 			contentType: "application/json",
-			body: JSON.stringify({ ...capability, products: [] }),
+			body: JSON.stringify({
+				...capability,
+				disabledProducts: disabledExcept(),
+			}),
 		});
 	});
 
 	await page.goto("/");
-	await expect(stage(page, "ready")).toBeVisible();
+	await page.locator("#landing-source-image").setInputFiles(pngFile("no-products.png"));
 	await expect(page.getByText(/generation is unavailable right now/i)).toBeVisible();
+	await expect(stage(page, "failed")).toBeVisible();
 	await expect(page.getByRole("group", { name: /image model/i })).toHaveCount(0);
 	await expect(page.getByRole("button", { name: /check availability/i })).toBeEnabled();
 	await expect(page.getByRole("button", { name: "Try one free edit", exact: true })).toHaveCount(0);
@@ -1286,10 +1115,12 @@ test("the public root exposes the image editor before authentication", async ({ 
 			.evaluateAll((sections) => sections.map((section) => section.id)),
 	).toEqual([
 		"image-editor",
-		"quick-start",
+		"image-tools",
 		"models",
-		"examples",
+		"editing-ideas",
 		"before-after",
+		"quick-start",
+		"examples",
 		"how-it-works",
 		"pricing",
 		"faq",
@@ -1545,63 +1376,41 @@ test("the landing generator supports model and SKU choice plus drop, replace, an
 test("the selected model and SKU cross each private-upload stage without leaking routing details", async ({
 	page,
 }) => {
-	const intentGate = deferred<void>();
 	const uploadGate = deferred<void>();
 	const verificationGate = deferred<void>();
-	const intentRequested = deferred<void>();
+
 	const uploadRequested = deferred<void>();
 	const verificationRequested = deferred<void>();
 	const handoffRequested = deferred<void>();
-	let intentBody: Record<string, unknown> | undefined;
+	let uploadMetadata: Record<string, unknown> | undefined;
 	let completionBody: Record<string, unknown> | undefined;
-	let handoffBody = "";
-	let intentCount = 0;
-	let preparationCount = 0;
-
-	await page.route("**/api/media/guest-drafts/upload-intents", async (route) => {
-		intentCount += 1;
-		intentBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
-		intentRequested.resolve();
-		await intentGate.promise;
-		const appOrigin = new URL(route.request().url()).origin;
-		await route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({
-				sessionId: "landing-session",
-				assetId: "landing-asset",
-				uploadUrl: `${appOrigin}/__landing-upload/source`,
-				completionToken: "c".repeat(43),
-				expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
-			}),
-		});
-	});
-	await page.route("**/__landing-upload/source", async (route) => {
+	let loginRequest: { url: string; method: string; body: string | null } | undefined;
+	let uploadCount = 0;
+	await page.route("**/api/media/guest-drafts/upload", async (route) => {
+		uploadCount++;
+		expect(route.request().method()).toBe("POST");
+		uploadMetadata = JSON.parse(route.request().headers()["x-ezpic-upload"]!);
 		uploadRequested.resolve();
 		await uploadGate.promise;
-		await route.fulfill({ status: 200, body: "" });
-	});
-	await page.route("**/api/media/guest-drafts/upload-preparations", async (route) => {
-		preparationCount += 1;
-		await route.fulfill({ json: { status: "SEALED" } });
+		await route.fulfill({
+			json: {
+				status: "SEALED",
+				assetId: "landing-asset",
+				expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+			},
+		});
 	});
 	await page.route("**/api/media/guest-drafts/upload-completions", async (route) => {
 		completionBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
 		verificationRequested.resolve();
 		await verificationGate.promise;
 		await route.fulfill({
-			contentType: "application/json",
-			body: JSON.stringify({
-				status: "READY",
-				claimToken: "d".repeat(43),
-				continueUrl: "/draft/continue",
-				productKey: "image-gpt-image-2",
-				skuKey: "gpt-image-2-4k",
-				accessHint: "paid-account",
-			}),
+			json: { status: "READY", handoff: "LOGIN_REQUIRED" },
 		});
 	});
-	await page.route("**/draft/continue", async (route) => {
-		handoffBody = route.request().postData() ?? "";
+	await page.route(/\/login\?redirectTo=/, async (route) => {
+		const request = route.request();
+		loginRequest = { url: request.url(), method: request.method(), body: request.postData() };
 		handoffRequested.resolve();
 		await route.fulfill({ status: 204 });
 	});
@@ -1622,15 +1431,13 @@ test("the selected model and SKU cross each private-upload stage without leaking
 	await expect(settings).toBeHidden();
 	await page.locator("#landing-source-image").setInputFiles(pngFile("gpt-source.png"));
 	// Upload begins on selection while the visitor can still edit the prompt.
-	await intentRequested.promise;
+	await uploadRequested.promise;
 	await expect(stage(page, "ready")).toBeVisible();
 	await page
 		.getByRole("textbox", { name: "Edit instruction", exact: true })
 		.fill("Preserve the product details");
-	expect(intentBody).toMatchObject({ productKey: "image-gpt-image-2" });
-	intentGate.resolve();
+	expect(uploadMetadata).toMatchObject({ productKey: "image-gpt-image-2" });
 
-	await uploadRequested.promise;
 	await expect(page.getByRole("textbox", { name: "Edit instruction", exact: true })).toBeEnabled();
 	await page.getByRole("button", { name: /continue/i }).click();
 	await expect(stage(page, "preparing")).toBeVisible();
@@ -1638,8 +1445,8 @@ test("the selected model and SKU cross each private-upload stage without leaking
 
 	await verificationRequested.promise;
 	await expect(stage(page, "verifying")).toBeVisible();
-	expect(intentCount).toBe(1);
-	expect(preparationCount).toBe(1);
+	expect(uploadCount).toBe(1);
+	expect(completionBody?.requestId).toBe(uploadMetadata?.requestId);
 	expect(completionBody).toMatchObject({
 		productKey: "image-gpt-image-2",
 		skuKey: "gpt-image-2-4k",
@@ -1653,19 +1460,25 @@ test("the selected model and SKU cross each private-upload stage without leaking
 
 	await handoffRequested.promise;
 	await expect(stage(page, "handoff")).toBeVisible();
-	expect(handoffBody).toContain("intent=continue-account-draft");
+	expect(loginRequest).toEqual({
+		method: "GET",
+		body: null,
+		url: new URL("/login?redirectTo=%2Fdraft%2Fcontinue", page.url()).href,
+	});
+	expect(completionBody).not.toHaveProperty("claimToken");
 });
 
 test("a retryable failure preserves the image, prompt, and selected model", async ({ page }) => {
 	let attempts = 0;
 	const secondAttempt = deferred<Record<string, unknown>>();
-	await page.route("**/api/media/guest-drafts/upload-intents", async (route) => {
+	await page.route("**/api/media/guest-drafts/upload", async (route) => {
 		attempts += 1;
-		if (attempts === 2) {
-			secondAttempt.resolve(
-				JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>,
-			);
+		if (route.request().headers()["x-ezpic-upload-status"] === "1") {
+			await route.fulfill({ json: { status: "RETRY" } });
+			return;
 		}
+		if (attempts > 1)
+			secondAttempt.resolve(JSON.parse(route.request().headers()["x-ezpic-upload"]!));
 		await route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
 	});
 
@@ -1691,7 +1504,7 @@ test("a guest upload limit explains the wait and preserves the draft without aut
 	page,
 }) => {
 	let attempts = 0;
-	await page.route("**/api/media/guest-drafts/upload-intents", async (route) => {
+	await page.route("**/api/media/guest-drafts/upload", async (route) => {
 		attempts += 1;
 		await route.fulfill({
 			status: 429,
@@ -1717,37 +1530,215 @@ test("a guest upload limit explains the wait and preserves the draft without aut
 	expect(attempts).toBe(2);
 });
 
-test("the landing page shows the original artwork and interactive illustration", async ({
+test("portrait previews leave drafts alone and reuse a chosen image across video mode", async ({
 	page,
 }) => {
-	await page.goto("/");
-	const demo = page.getByRole("region", { name: "Compare an image edit before and after" });
-	const comparison = demo.getByRole("slider", {
-		name: "Compare original and edited illustration",
-	});
-	await demo.scrollIntoViewIfNeeded();
-	await expect(comparison).toBeVisible();
-	await expect(comparison).toHaveValue("52");
-	await demo.getByRole("button", { name: "Show original", exact: true }).click();
-	await expect(comparison).toHaveValue("0");
-	await demo.getByRole("button", { name: "Show edit direction", exact: true }).click();
-	await expect(comparison).toHaveValue("100");
-	await comparison.fill("36");
-	await expect(comparison).toHaveValue("36");
+	await page.goto("/#image-editor");
+	const reel = page.locator("[data-portrait]");
+	const apply = reel.getByRole("button", { name: "Use my photo" });
+	await expect(apply).toBeEnabled();
+	const prompt = page.locator("#image-editor [data-generator-panel=image] textarea").first();
+	await prompt.fill("My own draft");
+	const orbit = reel.getByRole("button", { name: "Orbit", exact: true });
+	await orbit.press("ArrowRight");
+	await expect(reel.getByRole("img", { name: /turquoise water/ })).toBeVisible();
+	const original = reel.getByRole("button", { name: "Original", exact: true });
+	await original.click();
+	await expect(reel.getByRole("img", { name: /by the harbor/ })).toBeVisible();
+	await original.click();
+	await expect(prompt).toHaveValue("My own draft");
+	const chooser = page.waitForEvent("filechooser");
+	await apply.click();
+	await (await chooser).setFiles(pngFile("private-portrait.png"));
+	await expect(prompt).toHaveValue(/glowing jellyfish/);
+	const photo = page.getByRole("img", { name: /preview of private-portrait/i });
+	await expect(photo).toBeVisible();
+	await page.locator('[data-generator-panel="image"] [data-generator-mode="video"]').click();
+	await expect(page.locator('[data-generator-panel="video"]')).toBeVisible();
+	await reel.getByRole("button", { name: "Crimson sky" }).click();
+	await apply.click();
+	await expect(prompt).toHaveValue(/Draw my portrait/);
+	await expect(prompt).toBeFocused();
+	await expect(photo).toBeVisible();
+});
 
+test("homepage previews keep the comparison keyboard operable and switch by wheel", async ({
+	page,
+	baseURL,
+}) => {
+	await page
+		.context()
+		.addCookies([{ name: "consent", value: "false", url: new URL("/", baseURL).href }]);
+	await page.setViewportSize({ width: 1440, height: 970 });
+	await page.goto("/");
+	const dialog = page.locator("[data-test=homepage-showcase][data-showcase-enhanced]");
+	await expect(dialog).toBeVisible();
+	const slider = dialog.getByRole("slider", { name: "Drag to compare" });
+	for (const [name, value] of [
+		["Original", "0"],
+		["Result", "100"],
+		["Drag to compare", "50"],
+	] as const) {
+		const button = dialog.getByRole("button", { name, exact: true });
+		await button.click();
+		await expect(slider).toHaveValue(value);
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+	}
+	await slider.press("ArrowRight");
+	await expect(slider).toHaveValue("51");
+	await dialog.locator(".homepage-showcase-media").hover();
+	await page.mouse.wheel(0, 110);
+	await expect(dialog.getByRole("button", { name: "Vintage portrait" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await dialog.getByRole("button", { name: "Vintage portrait" }).press("ArrowLeft");
+	await expect(dialog.getByRole("button", { name: "Watercolor", exact: true })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(slider).toBeVisible();
+});
+
+test.describe("touch gestures on the homepage", () => {
+	test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+	async function touchScreen(page: Page) {
+		const cdp = await page.context().newCDPSession(page);
+		return async (x: number, y: number, dx: number, dy: number) => {
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+			for (let i = 1; i <= 18; i++) {
+				const t = (1 - Math.cos((Math.PI * i) / 18)) / 2;
+				await cdp.send("Input.dispatchTouchEvent", {
+					type: "touchMove",
+					touchPoints: [{ x: x + dx * t, y: y + dy * t }],
+				});
+				await page.evaluate(() => new Promise<number>(requestAnimationFrame));
+			}
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+		};
+	}
+
+	test("homepage previews distinguish product drags from vertical scrolling", async ({ page }) => {
+		const swipe = await touchScreen(page);
+		await page.goto("/#image-editor");
+		await expect(page.locator("[data-portrait] button").last()).toBeEnabled();
+		const frame = page.locator('[data-test="before-after-frame"]');
+		const slider = frame.getByRole("slider");
+		const value = async () => Number(await slider.inputValue());
+		await frame.evaluate((el) =>
+			scrollBy({ top: el.getBoundingClientRect().top - 395, behavior: "instant" }),
+		);
+		await expect.poll(value).toBeLessThan(40);
+		await swipe(209, (await box(frame)).y + 178, 0, -206);
+		await expect.poll(value).toBeGreaterThan(60);
+		await swipe(206, (await box(frame)).y + 80, 0, 196);
+		await expect.poll(value).toBeLessThan(45);
+		await swipe(163, (await box(frame)).y + 120, 138, 0);
+		await expect.poll(value).toBeGreaterThan(75);
+		const manual = await slider.inputValue();
+		await swipe(209, (await box(frame)).y + 178, 0, -142);
+		await expect(slider).toHaveValue(manual);
+	});
+
+	test("homepage previews swipe vertically while portrait browsing swipes horizontally", async ({
+		page,
+		baseURL,
+	}) => {
+		await page
+			.context()
+			.addCookies([{ name: "consent", value: "false", url: new URL("/", baseURL).href }]);
+		const swipe = await touchScreen(page);
+		await page.goto("/");
+		const dialog = page.locator("[data-test=homepage-showcase][data-showcase-enhanced]");
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByRole("slider")).toBeVisible();
+		const media = dialog.locator(".homepage-showcase-media");
+		const first = await box(media);
+		await swipe(first.x + first.width * 0.55, first.y + first.height * 0.65, 0, -80);
+		await expect(dialog.locator(".homepage-showcase-portrait")).toBeVisible();
+		const second = await box(media);
+		await swipe(second.x + second.width * 0.55, second.y + 38, 0, 100);
+		await expect(dialog.getByRole("slider")).toBeVisible();
+		await dialog.getByRole("button", { name: "Close previews" }).click();
+		await expect(dialog).toBeHidden();
+		const reel = page.locator("[data-portrait]");
+		const rect = await box(reel);
+		await swipe(rect.x + rect.width * 0.85, rect.y + rect.height * 0.55, -125, 2);
+		await expect(reel.getByRole("img", { name: /turquoise water/ })).toBeVisible();
+		await swipe(rect.x + rect.width * 0.8, rect.y + rect.height * 0.5, 0, -110);
+		await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(15);
+		await expect(reel).toHaveAttribute("data-look", "reef");
+	});
+});
+
+test("homepage reduced motion keeps the product still until a manual edit", async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.goto("/#image-editor");
+	const scene = page.locator("#before-after");
+	const slider = scene.getByRole("slider");
+	await scene.evaluate((el) => el.scrollIntoView({ block: "start" }));
+	await expect(slider).toHaveValue("62");
+	await slider.press("End");
+	await expect(slider).toHaveValue("100");
+	await slider.press("ArrowLeft");
+	await expect(slider).toHaveValue("99");
+});
+
+test("the landing page scrolls through the product edit and respects manual comparison", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/#image-editor");
+	const demo = page.getByRole("region", { name: "From catalog to campaign" });
+	const comparison = demo.getByRole("slider", { name: "Drag to compare" });
+	const scrollScene = async (top: number) =>
+		demo.evaluate(
+			(section, y) =>
+				window.scrollBy({ top: section.getBoundingClientRect().top - y, behavior: "instant" }),
+			top,
+		);
+	const percent = async () => Number(await comparison.inputValue());
+	await page.locator("[data-portrait] button").last().waitFor();
+	await scrollScene(525);
+	await expect.poll(percent).toBeLessThan(40);
+	await scrollScene(36);
+	await expect.poll(percent).toBeGreaterThan(60);
+	await scrollScene(350);
+	await expect.poll(percent).toBeLessThan(55);
+	await scrollScene(87);
+	await expect(comparison).toBeVisible();
 	const images = demo.locator("img");
 	await expect(images).toHaveCount(2);
+	await expect(images.first()).toHaveAttribute("src", /frames\/catalog-/);
+	await expect(images.last()).toHaveAttribute("src", /frames\/ad-/);
 	await expect
 		.poll(() =>
-			images.evaluateAll((elements) =>
-				elements.every((image) => image instanceof HTMLImageElement && image.naturalWidth > 0),
+			images.evaluateAll((nodes) =>
+				nodes.every((node) => node instanceof HTMLImageElement && node.naturalWidth > 0),
 			),
 		)
 		.toBe(true);
-	await expect(images.nth(0)).toHaveAttribute("src", "/examples/studio-before.svg");
-	await expect(images.nth(1)).toHaveAttribute("src", "/examples/studio-after.svg");
-	await expect(demo).toContainText("This illustration demonstrates the interface");
+	await demo.getByRole("button", { name: "Original", exact: true }).click();
+	await expect(comparison).toHaveValue("0");
+	await demo.getByRole("button", { name: "Result", exact: true }).click();
+	await expect(comparison).toHaveValue("100");
+	await demo.getByRole("button", { name: "Compare", exact: true }).click();
+	await expect(comparison).toHaveValue("62");
+	await comparison.fill("36");
+	await scrollScene(220);
+	await comparison.press("ArrowRight");
+	await expect(comparison).toHaveValue("37");
+	await demo.getByRole("button", { name: "Use this prompt" }).click();
+	const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
+	await expect(prompt).toHaveValue(/Suspend it above dark volcanic rock/);
+	await expect(prompt).toBeFocused();
+});
 
+test("the landing page keeps image proportions and filters prompts by subject", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/#examples");
 	const gallery = page.locator("#examples");
 	await gallery.scrollIntoViewIfNeeded();
 	await expect(gallery.locator("article")).toHaveCount(13);
@@ -1772,6 +1763,25 @@ test("the landing page shows the original artwork and interactive illustration",
 		),
 		"example images preserve their original proportions",
 	).toBe(true);
+	const filters = gallery.locator(".showcase-filters");
+	for (const [label, count] of [
+		["Portraits", 3],
+		["Illustration", 3],
+		["Objects", 3],
+		["All", 13],
+		["Scenes", 4],
+	] as const) {
+		const control = filters.getByRole("button", { name: label, exact: true });
+		await control.click();
+		await expect(control).toHaveAttribute("aria-pressed", "true");
+		await expect(gallery.locator("article:visible")).toHaveCount(count);
+		if (count <= 4) {
+			const row = gallery.locator("#prompt-gallery");
+			const bounds = await row.boundingBox();
+			const last = await row.locator("article:visible").last().boundingBox();
+			expect(last!.x + last!.width).toBeCloseTo(bounds!.x + bounds!.width, 0);
+		}
+	}
 	const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
 	await gallery.getByRole("button", { name: /mediterranean quiet/i }).click();
 	await expect(prompt).toHaveValue(/sunlit mediterranean retreat/i);
@@ -1948,15 +1958,15 @@ test("the landing tool stays usable at desktop and narrow mobile widths", async 
 });
 
 test("the before-and-after control has a visible keyboard focus treatment", async ({ page }) => {
-	await page.goto("/");
-	const slider = page.getByRole("slider", {
-		name: /compare original and edited illustration/i,
+	await page.goto("/#before-after");
+	const slider = page.locator("#before-after").getByRole("slider", {
+		name: /drag to compare/i,
 	});
 	await slider.focus();
 	await expect(slider).toBeFocused();
 	const frame = page.locator('[data-test="before-after-frame"]');
 	await expect(frame).toBeVisible();
-	expect(await frame.evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe("none");
+	expect(await frame.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe("solid");
 });
 
 async function box(locator: Locator) {

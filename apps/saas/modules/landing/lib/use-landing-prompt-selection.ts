@@ -1,13 +1,20 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { generatorModeUrl } from "../../media/lib/generator-navigation";
 import {
 	LANDING_PROMPT_SELECTED_EVENT,
+	hasPromptEditor,
+	subscribePhotoEditor,
 	type LandingPromptSelectedDetail,
 } from "./prompt-selection";
+
+// A static model name can paint before the streamed editor has registered its input listener.
+export function usePromptEditorReady() {
+	return useSyncExternalStore(subscribePhotoEditor, hasPromptEditor, () => false);
+}
 
 function focusImageEditor() {
 	const editor = document.getElementById("image-editor");

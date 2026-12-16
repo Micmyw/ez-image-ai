@@ -56,7 +56,7 @@ describe("Outbox completion receipts", () => {
 			.fn<(event: OutboxLease) => Promise<void>>()
 			.mockRejectedValue(new ImageDeletionPausedError());
 		for (let pass = 0; pass < 20; pass++)
-			await dispatchOutbox({ workerId: "worker" }, { ...f, deliver });
+			await dispatchOutbox({ workerId: "worker", scope: "recovery" }, { ...f, deliver });
 		expect(f.store.complete).not.toHaveBeenCalled();
 		expect(f.store.release).not.toHaveBeenCalled();
 		expect(f.attempts()).toBe(0);
@@ -67,7 +67,9 @@ describe("Outbox completion receipts", () => {
 			}),
 		);
 		deliver.mockResolvedValueOnce(undefined);
-		expect(await dispatchOutbox({ workerId: "worker" }, { ...f, deliver })).toEqual({
+		expect(
+			await dispatchOutbox({ workerId: "worker", scope: "recovery" }, { ...f, deliver }),
+		).toEqual({
 			claimed: 1,
 			delivered: 1,
 		});
@@ -78,7 +80,7 @@ describe("Outbox completion receipts", () => {
 		async (failure) => {
 			const f = fixture("MEDIA_OBJECT_DELETE");
 			const deliver = vi.fn().mockRejectedValue(new ImageDeletionPausedError(failure));
-			await dispatchOutbox({ workerId: "worker" }, { ...f, deliver });
+			await dispatchOutbox({ workerId: "worker", scope: "recovery" }, { ...f, deliver });
 			expect(f.store.defer).toHaveBeenCalledOnce();
 			expect(f.store.defer.mock.calls[0]![0]).not.toHaveProperty("reason");
 			expect(f.store.complete).not.toHaveBeenCalled();
@@ -94,7 +96,10 @@ describe("Outbox completion receipts", () => {
 				.mockRejectedValue(new ProviderEventPhaseHeldError(599_123));
 			for (let cycle = 0; cycle < 20; cycle++) {
 				await dispatchOutbox(
-					{ workerId: "worker", ...(targeted ? { eventIds: ["outbox-payment"] } : {}) },
+					{
+						workerId: "worker",
+						...(targeted ? { eventIds: ["outbox-payment"] } : { scope: "recovery" as const }),
+					},
 					{ ...f, deliver },
 				);
 			}
@@ -105,7 +110,9 @@ describe("Outbox completion receipts", () => {
 				expect.objectContaining({ retryAt: new Date(f.now().getTime() + 599_123) }),
 			);
 			deliver.mockResolvedValueOnce(undefined);
-			expect(await dispatchOutbox({ workerId: "worker" }, { ...f, deliver })).toEqual({
+			expect(
+				await dispatchOutbox({ workerId: "worker", scope: "recovery" }, { ...f, deliver }),
+			).toEqual({
 				claimed: 1,
 				delivered: 1,
 			});
@@ -116,17 +123,11 @@ describe("Outbox completion receipts", () => {
 		async (error) => {
 			const f = fixture();
 			const deliver = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce(undefined);
-			await dispatchOutbox(
-				{ workerId: "worker", outputReviewEventId: "outbox-payment" },
-				{ ...f, deliver },
-			);
+			await dispatchOutbox({ workerId: "worker", eventIds: ["outbox-payment"] }, { ...f, deliver });
 			expect(f.store.complete).not.toHaveBeenCalled();
 			expect(f.store.release).not.toHaveBeenCalled();
 			expect(f.store.defer).toHaveBeenCalledOnce();
-			await dispatchOutbox(
-				{ workerId: "worker", outputReviewEventId: "outbox-payment" },
-				{ ...f, deliver },
-			);
+			await dispatchOutbox({ workerId: "worker", eventIds: ["outbox-payment"] }, { ...f, deliver });
 			expect(deliver.mock.calls.map(([event]) => event.attempts)).toEqual([1, 1]);
 		},
 	);
@@ -136,7 +137,7 @@ describe("Outbox completion receipts", () => {
 	])("maps known configuration failure to a safe diagnostic: %s", async (message) => {
 		const f = fixture();
 		await dispatchOutbox(
-			{ workerId: "worker-1" },
+			{ workerId: "worker-1", scope: "recovery" },
 			{
 				...f,
 				deliver: async () => {
@@ -157,7 +158,7 @@ describe("Outbox completion receipts", () => {
 	])("preserves the safe delivery diagnostic %s", async (code) => {
 		const f = fixture();
 		await dispatchOutbox(
-			{ workerId: "worker-1" },
+			{ workerId: "worker-1", scope: "recovery" },
 			{
 				...f,
 				deliver: async () => {
@@ -177,7 +178,7 @@ describe("Outbox completion receipts", () => {
 	])("redacts unrecognized delivery errors", async (error) => {
 		const f = fixture();
 		await dispatchOutbox(
-			{ workerId: "worker-1" },
+			{ workerId: "worker-1", scope: "recovery" },
 			{
 				...f,
 				deliver: async () => {
@@ -196,7 +197,9 @@ describe("Outbox completion receipts", () => {
 			.fn<(event: OutboxLease) => Promise<void>>()
 			.mockRejectedValue(new OutboxDeliveryPendingError());
 		for (let cycle = 0; cycle < 20; cycle += 1) {
-			expect(await dispatchOutbox({ workerId: "worker-1" }, { ...f, deliver })).toEqual({
+			expect(
+				await dispatchOutbox({ workerId: "worker-1", scope: "recovery" }, { ...f, deliver }),
+			).toEqual({
 				claimed: 1,
 				delivered: 0,
 			});
@@ -213,7 +216,9 @@ describe("Outbox completion receipts", () => {
 		expect(f.store.release).not.toHaveBeenCalled();
 		expect(f.attempts()).toBe(0);
 		deliver.mockResolvedValueOnce(undefined);
-		expect(await dispatchOutbox({ workerId: "worker-1" }, { ...f, deliver })).toEqual({
+		expect(
+			await dispatchOutbox({ workerId: "worker-1", scope: "recovery" }, { ...f, deliver }),
+		).toEqual({
 			claimed: 1,
 			delivered: 1,
 		});
@@ -232,7 +237,7 @@ describe("Outbox completion receipts", () => {
 			.mockRejectedValueOnce(new Error("WORKFLOW_FAILED"))
 			.mockResolvedValueOnce(undefined);
 		for (let cycle = 0; cycle < 3; cycle += 1)
-			await dispatchOutbox({ workerId: "worker-1" }, { ...f, deliver });
+			await dispatchOutbox({ workerId: "worker-1", scope: "recovery" }, { ...f, deliver });
 		expect(deliver.mock.calls.map(([event]) => event.attempts)).toEqual([1, 1, 2]);
 		expect(f.store.defer).toHaveBeenCalledTimes(1);
 		expect(f.store.release).toHaveBeenCalledExactlyOnceWith({
@@ -258,7 +263,7 @@ describe("Outbox completion receipts", () => {
 		};
 		await expect(
 			dispatchOutbox(
-				{ workerId: "worker-1" },
+				{ workerId: "worker-1", scope: "recovery" },
 				{
 					store,
 					deliver: async () => {

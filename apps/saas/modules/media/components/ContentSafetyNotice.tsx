@@ -16,6 +16,7 @@ export type SafetyBillingOutcome =
 	| "waived"
 	| "charged"
 	| "providerRejection"
+	| "pending"
 	| "returned"
 	| "noCharge"
 	| "sponsored"
@@ -92,6 +93,7 @@ export function ContentSafetyNotice({
 	const safeReason = isPublicModerationReason(reason) ? reason : "restrictedContent";
 	const blockedPrompt = blocked && stage === "prompt" && billing === "beforeGeneration";
 	const startDifferentPrompt = blockedPrompt && safeReason !== "sexualContent" && !!onNewPrompt;
+	const canRevise = blocked || outcome === "review" || outcome === "unsupportedLanguage";
 	const Icon = blocked ? ShieldAlertIcon : InfoIcon;
 	const linkClass =
 		"inline-flex min-h-8 items-center rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4";
@@ -99,7 +101,7 @@ export function ContentSafetyNotice({
 		<Alert
 			data-test="content-safety-notice"
 			variant="default"
-			className={`${blocked ? "border-amber-300/70 bg-amber-50/60 dark:border-amber-700 dark:bg-amber-950/30" : "border-border bg-muted/40"} ${className ?? ""}`}
+			className={`min-w-0 [overflow-wrap:anywhere] ${blocked ? "border-amber-500/60 bg-card text-card-foreground" : "border-border bg-muted/40"} ${className ?? ""}`}
 		>
 			<Icon aria-hidden="true" />
 			<h3 className="text-base font-semibold leading-snug">
@@ -123,6 +125,17 @@ export function ContentSafetyNotice({
 								: `summary.${stage}.${outcome}`,
 					)}
 				</p>
+				{stage === "input" && canRevise && onRevise && (
+					<Button
+						type="button"
+						size="sm"
+						variant="secondary"
+						className="min-h-11 h-auto"
+						onClick={onRevise}
+					>
+						{t("replaceImage")}
+					</Button>
+				)}
 				<dl className="space-y-3 text-sm">
 					<div>
 						<dt className="font-medium">{t("reasonLabel")}</dt>
@@ -149,9 +162,11 @@ export function ContentSafetyNotice({
 							{fundingSource === "IMAGE_PASS" ? pass("fundingPolicyTitle") : t("creditsLabel")}
 						</dt>
 						<dd className="mt-0.5">
-							{fundingSource === "IMAGE_PASS"
-								? pass("fundingPolicy")
-								: t(`billing.${billing}`, { credits })}
+							{billing === "pending"
+								? t(fundingSource === "IMAGE_PASS" ? "billing.pendingPass" : "billing.pending")
+								: fundingSource === "IMAGE_PASS"
+									? pass("fundingPolicy")
+									: t(`billing.${billing}`, { credits })}
 						</dd>
 					</div>
 					<div>
@@ -189,8 +204,9 @@ export function ContentSafetyNotice({
 				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
 					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
 				) : (
+					stage !== "input" &&
 					onRevise &&
-					(blocked || outcome === "review" || outcome === "unsupportedLanguage") && (
+					canRevise && (
 						<Button
 							type="button"
 							size="sm"
@@ -201,13 +217,7 @@ export function ContentSafetyNotice({
 								onRevise();
 							}}
 						>
-							{t(
-								startDifferentPrompt
-									? "newInstruction"
-									: stage === "input"
-										? "replaceImage"
-										: "editInstruction",
-							)}
+							{t(startDifferentPrompt ? "newInstruction" : "editInstruction")}
 						</Button>
 					)
 				)}

@@ -39,5 +39,8 @@ if (result.error) throw result.error;
 if (result.status === 0) {
 	await stageStaticMetadata(appDirectory, process.env.NEXT_PUBLIC_SAAS_URL);
 	await packWebsiteWorker(appDirectory, packageManager);
+	// Render from the finished Worker, without production secrets or database access.
+	const { stageEditorDocuments } = await import("./editor-documents.mjs");
+	await stageEditorDocuments(process.env.NEXT_PUBLIC_SAAS_URL);
 }
 process.exit(result.status ?? 1);

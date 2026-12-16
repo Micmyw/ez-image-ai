@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const record = vi.hoisted(() => vi.fn());
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({ recordAggregateTraffic: record }));
+vi.mock("@repo/database/analytics", () => ({ recordAggregateTraffic: record }));
 import { getAnalyticsPolicy } from "./policy";
 import { ingestAggregateTraffic } from "./traffic";
 

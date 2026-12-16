@@ -1,5 +1,8 @@
-import type { Prisma } from "../../generated/client";
-import { getImagePhaseOwner, type ImagePhaseOwner } from "./image-phase-ownership";
+import { Prisma as SQL } from "#prisma-runtime-client";
+
+import { getSnapshotReader, type SnapshotReader } from "../../client";
+import type { MediaAsset, Prisma } from "../../generated/client";
+import { imagePhaseIdentity, type ImagePhaseOwner } from "./image-phase-ownership";
 import type { MediaTransactionClient } from "./types";
 
 type Client = MediaTransactionClient | Prisma.TransactionClient;
@@ -22,25 +25,73 @@ export interface TerminalMediaVerificationObservation {
 	policyVersion: string;
 }
 
-export const MEDIA_VERIFICATION_OBSERVATION_SELECT = {
-	id: true,
-	kind: true,
-	status: true,
-	updatedAt: true,
-	deletedAt: true,
-	verificationEngine: true,
-	verificationGeneration: true,
-	verificationProvider: true,
-	verificationRuleVersion: true,
-	verificationPolicyVersion: true,
-	verificationSubmissionUncertain: true,
-	verificationLeaseToken: true,
-	verificationLeasedUntil: true,
-} as const satisfies Prisma.MediaAssetSelect;
+type MediaVerificationObservationAsset = Pick<
+	MediaAsset,
+	| "id"
+	| "kind"
+	| "status"
+	| "updatedAt"
+	| "deletedAt"
+	| "verificationEngine"
+	| "verificationGeneration"
+	| "verificationProvider"
+	| "verificationRuleVersion"
+	| "verificationPolicyVersion"
+	| "verificationSubmissionUncertain"
+	| "verificationLeaseToken"
+	| "verificationLeasedUntil"
+>;
 
-export type MediaVerificationObservationAsset = Prisma.MediaAssetGetPayload<{
-	select: typeof MEDIA_VERIFICATION_OBSERVATION_SELECT;
-}>;
+export async function readVerificationObservation(assetId: string, client: SnapshotReader) {
+	const [asset] = await getSnapshotReader(client).$queryRaw<MediaVerificationObservationAsset[]>`
+		SELECT id, kind, status, "updatedAt", "deletedAt", "verificationEngine", "verificationGeneration",
+			"verificationProvider", "verificationRuleVersion", "verificationPolicyVersion",
+			"verificationSubmissionUncertain", "verificationLeaseToken", "verificationLeasedUntil"
+		FROM media_asset WHERE id=${assetId}`;
+	return asset ?? null;
+}
+
+export async function readGenerationEngine(
+	identity: { jobId: string } | { attemptId: string },
+	client: SnapshotReader,
+) {
+	const db = getSnapshotReader(client);
+	const [job] =
+		"jobId" in identity
+			? await db.$queryRaw<Array<{ executionEngine: string }>>`
+			SELECT "executionEngine" FROM generation_job WHERE id=${identity.jobId}`
+			: await db.$queryRaw<Array<{ executionEngine: string }>>`
+			SELECT j."executionEngine" FROM generation_attempt a JOIN generation_job j ON j.id=a."jobId"
+			WHERE a.id=${identity.attemptId}`;
+	return job?.executionEngine;
+}
+
+export async function readVerificationEngine(assetId: string, client: SnapshotReader) {
+	const [asset] = await getSnapshotReader(client).$queryRaw<{ verificationEngine: string }[]>`
+		SELECT "verificationEngine" FROM media_asset WHERE id=${assetId}`;
+	return asset?.verificationEngine;
+}
+
+export async function readVerificationProgress(assetId: string, client: SnapshotReader) {
+	const [asset] = await getSnapshotReader(client).$queryRaw<
+		Array<
+			Pick<
+				MediaAsset,
+				| "status"
+				| "deletedAt"
+				| "verificationNextAttemptAt"
+				| "verificationLeasedUntil"
+				| "verificationLastErrorCode"
+				| "verificationProviderTaskId"
+				| "verificationSubmissionUncertain"
+			>
+		>
+	>`
+		SELECT status,"deletedAt","verificationNextAttemptAt","verificationLeasedUntil","verificationLastErrorCode",
+			"verificationProviderTaskId","verificationSubmissionUncertain"
+		FROM media_asset WHERE id=${assetId} AND "verificationEngine"='legacy'`;
+	return asset;
+}
 
 /** In-process DB admission data; never a field in the task payload or RPC schema. */
 export interface MediaVerificationAdmission {
@@ -55,10 +106,7 @@ export async function readTerminalMediaVerificationObservation(
 ): Promise<TerminalMediaVerificationObservation | undefined> {
 	const asset = admission
 		? admission.asset
-		: await client.mediaAsset.findUnique({
-				where: { id: input.assetId },
-				select: MEDIA_VERIFICATION_OBSERVATION_SELECT,
-			});
+		: await readVerificationObservation(input.assetId, client);
 	if (
 		!asset ||
 		asset.id !== input.assetId ||
@@ -91,11 +139,25 @@ export async function getObservedAssetGenerationContinuation(
 	observed: TerminalMediaVerificationObservation,
 	client: Client,
 ): Promise<GenerationContinuation | undefined> {
-	const [result] = await client.$queryRaw<Array<{ matched: boolean; eventIds: string[] }>>`
-		WITH observed AS (
-			SELECT "id", "kind", "verificationGeneration" FROM "media_asset"
-			WHERE "id" = ${observed.assetId} AND "kind"::text = ${observed.kind}
-				AND "verificationEngine" = 'legacy'
+	return assetContinuation(observed.assetId, client, observed);
+}
+
+export async function getAssetGenerationContinuation(
+	assetId: string,
+	client: Client,
+): Promise<GenerationContinuation> {
+	return (await assetContinuation(assetId, client)) ?? { eventIds: [] };
+}
+
+// A committed review and an observed terminal receipt use the same bounded
+// event keys. Observations additionally require an exact, still-terminal epoch.
+async function assetContinuation(
+	assetId: string,
+	client: Client,
+	observed?: TerminalMediaVerificationObservation,
+) {
+	const guard = observed
+		? SQL.sql`AND "kind"::text = ${observed.kind}
 				AND "verificationGeneration" = ${observed.generation}
 				AND "verificationGeneration" >= 1
 				AND "status"::text = ${observed.status}
@@ -106,12 +168,21 @@ export async function getObservedAssetGenerationContinuation(
 				AND "verificationRuleVersion" = ${observed.ruleVersion}
 				AND "verificationPolicyVersion" = ${observed.policyVersion}
 				AND "verificationSubmissionUncertain" = false
-				AND "verificationLeaseToken" IS NULL AND "verificationLeasedUntil" IS NULL
+				AND "verificationLeaseToken" IS NULL AND "verificationLeasedUntil" IS NULL`
+		: SQL.empty;
+	const [result] = await getSnapshotReader(client).$queryRaw<
+		Array<{ matched: boolean; eventIds: string[] }>
+	>`
+		WITH observed AS (
+			SELECT "id","kind","verificationGeneration",status FROM "media_asset"
+			WHERE id=${assetId} AND "verificationEngine"='legacy' ${guard}
 		), jobs AS (
-			SELECT DISTINCT binding."jobId", observed.* FROM "generation_job_asset" binding
+			SELECT DISTINCT binding."jobId", observed.*, job.version=0 AND job.status='RESERVED' AS initial FROM "generation_job_asset" binding
 			JOIN observed ON observed."id" = binding."assetId"
+			JOIN generation_job job ON job.id=binding."jobId" AND job."executionEngine"='legacy'
 		), keys AS (
 			SELECT "jobId", "kind", unnest(CASE WHEN "kind" = 'INPUT' THEN ARRAY[
+				CASE WHEN initial AND status='READY' THEN 'generation-dispatch:' || "jobId" || ':0' END,
 				'generation-dispatch-after-verification:' || "jobId" || ':' || "id" || ':g' || "verificationGeneration",
 				'generation-settle-after-input-verification:' || "jobId" || ':' || "id" || ':g' || "verificationGeneration"
 			] ELSE ARRAY[
@@ -123,7 +194,7 @@ export async function getObservedAssetGenerationContinuation(
 			SELECT event."id", event."availableAt" FROM keys
 			JOIN "outbox_event" event ON event."dedupeKey" = keys."dedupeKey"
 				AND event."aggregateId" = keys."jobId"
-			WHERE event."status"::text IN ('PENDING', 'LEASED')
+			WHERE event."status" IN ('PENDING', 'LEASED')
 				AND event."aggregateType" = 'GENERATION_JOB'
 				AND ((keys."kind" = 'INPUT' AND event."eventType" IN ('GENERATION_DISPATCH', 'GENERATION_SETTLE'))
 					OR (keys."kind" = 'OUTPUT' AND event."eventType" IN ('GENERATION_FINALIZE_RETRY', 'GENERATION_SETTLE')))
@@ -135,210 +206,152 @@ export async function getObservedAssetGenerationContinuation(
 	return result?.matched ? { eventIds: result.eventIds } : undefined;
 }
 
-/** Private continuation reads return existing rows, never fabricated event identities. */
-async function events(where: Prisma.OutboxEventWhereInput, client: Client): Promise<string[]> {
-	return (
-		await client.outboxEvent.findMany({
-			where: { AND: [where, { status: { in: ["PENDING", "LEASED"] } }] },
-			select: { id: true },
-			orderBy: [{ availableAt: "asc" }, { id: "asc" }],
-			take: 100,
-		})
-	).map(({ id }) => id);
+/** Only for a scoped, not-yet-dispatched image job. An input under review
+ * blocks dispatch even if it has no pending event or another worker owns it. */
+export function initialGenerationEventIdsSql(jobId: Prisma.Sql) {
+	return SQL.sql`ARRAY(
+		WITH waiting AS (
+			SELECT DISTINCT binding."assetId" AS id FROM generation_job_asset binding
+			JOIN media_asset asset ON asset.id=binding."assetId"
+			WHERE binding."jobId"=${jobId} AND binding.role='INPUT'
+				AND asset.status='VERIFYING' AND asset."deletedAt" IS NULL
+		), targets AS (
+			SELECT 'MEDIA_ASSET' AS kind,id FROM waiting
+			UNION ALL SELECT 'GENERATION_JOB',${jobId} WHERE NOT EXISTS(SELECT FROM waiting)
+		)
+		SELECT event.id FROM targets JOIN outbox_event event
+			ON event."aggregateType"=targets.kind AND event."aggregateId"=targets.id
+		WHERE (event.status='PENDING' OR (event.status='LEASED' AND event."leasedUntil" <= statement_timestamp())) AND
+			((targets.kind='MEDIA_ASSET' AND event."eventType" = 'MEDIA_ASSET_VERIFY')
+			OR (targets.kind='GENERATION_JOB' AND event."eventType" = 'GENERATION_DISPATCH'))
+		ORDER BY event."availableAt",event.id LIMIT 100
+	)`;
 }
 
 export async function getInitialGenerationEventIds(
 	jobId: string,
-	client: Client,
+	client: SnapshotReader,
 ): Promise<string[]> {
-	const waitingInputs = await client.generationJobAsset.findMany({
-		where: { jobId, role: "INPUT", asset: { status: "VERIFYING", deletedAt: null } },
-		select: { assetId: true },
-	});
-	return waitingInputs.length
-		? events(
-				{
-					aggregateType: "MEDIA_ASSET",
-					aggregateId: { in: waitingInputs.map(({ assetId }) => assetId) },
-					eventType: { in: ["MEDIA_ASSET_VERIFY", "MEDIA_ASSET_MODERATION_REQUESTED"] },
-				},
-				client,
-			)
-		: events(
-				{
-					aggregateType: "GENERATION_JOB",
-					aggregateId: jobId,
-					eventType: { in: ["JOB_CREATED", "GENERATION_DISPATCH"] },
-				},
-				client,
-			);
+	const [row] = await getSnapshotReader(client).$queryRaw<Array<{ ids: string[] }>>`
+		SELECT ${initialGenerationEventIdsSql(SQL.sql`job.id`)} AS ids FROM generation_job job
+		WHERE job.id=${jobId} AND job."executionEngine"='legacy' AND job.status IN ('RESERVED','DISPATCH_QUEUED')`;
+	return row?.ids ?? [];
 }
 
-export async function getAssetGenerationContinuation(
-	assetId: string,
-	client: Client,
-): Promise<GenerationContinuation> {
-	const asset = await client.mediaAsset.findUnique({
-		where: { id: assetId },
-		select: { kind: true, verificationGeneration: true },
-	});
-	if (!asset) return { eventIds: [] };
-	const bindings = await client.generationJobAsset.findMany({
-		where: { assetId },
-		select: { jobId: true },
-	});
-	if (!bindings.length) return { eventIds: [] };
-	// Look up bounded, indexed domain keys. IDs come only from committed rows.
-	const prefixes =
-		asset.kind === "INPUT"
-			? ["generation-dispatch-after-verification", "generation-settle-after-input-verification"]
-			: [
-					"generation-finalize-after-output-verification",
-					"generation-settle-after-output-verification",
-				];
-	const keys = bindings.flatMap(({ jobId }) => [
-		...prefixes.map((prefix) => `${prefix}:${jobId}:${assetId}:g${asset.verificationGeneration}`),
-		// Fully persisted images can commit finalization in the review transaction.
-		// Return its canonical settlement event now, without waiting for a separate
-		// finalize task or an unrelated provider-poll continuation to discover it.
-		...(asset.kind === "OUTPUT" ? [`generation-settle:${jobId}`] : []),
-	]);
-	return {
-		eventIds: await events(
-			{
-				aggregateType: "GENERATION_JOB",
-				eventType: {
-					in:
-						asset.kind === "INPUT"
-							? ["GENERATION_DISPATCH", "GENERATION_SETTLE"]
-							: ["GENERATION_FINALIZE_RETRY", "GENERATION_SETTLE"],
-				},
-				dedupeKey: { in: keys },
-			},
-			client,
-		),
-	};
-}
+// One attempt can wake its own finalizer and the job's single settlement.
+// For active polling the CASE in getSubmittedGenerationContinuation skips both.
+const attemptEvents = SQL.sql`ARRAY(
+	SELECT event.id FROM outbox_event event WHERE event."aggregateType"='GENERATION_JOB'
+		AND event."aggregateId"=a."jobId" AND event.status IN ('PENDING','LEASED')
+		AND event."dedupeKey" IN ('generation-finalize:'||a."jobId"||':'||a.id,'generation-settle:'||a."jobId")
+	ORDER BY event."availableAt",event.id LIMIT 100
+)`;
 
-export async function getAttemptGenerationContinuation(
-	attemptId: string,
-	client: Client,
+export function getAttemptGenerationContinuation(attemptId: string, client: SnapshotReader) {
+	return attemptContinuation(SQL.sql`a.id=${attemptId}`, client);
+}
+export function getProviderEventContinuation(eventId: string, client: Client) {
+	return attemptContinuation(
+		SQL.sql`(a.provider,a."providerTaskId")=(
+		SELECT provider,"providerTaskId" FROM provider_webhook_event WHERE id=${eventId} AND "providerTaskId"<>''
+	)`,
+		client,
+	);
+}
+async function attemptContinuation(
+	condition: Prisma.Sql,
+	client: SnapshotReader,
 ): Promise<GenerationContinuation> {
-	// Resolve the committed attempt and its bounded event keys at one fresh
-	// snapshot; no retained transaction result can hide a newly committed event.
-	const pending = await client.$queryRaw<Array<{ id: string }>>`
-		SELECT event."id" FROM "generation_attempt" attempt
-		JOIN "outbox_event" event ON event."aggregateId" = attempt."jobId"
-			AND event."dedupeKey" IN (
-				'generation-finalize:' || attempt."jobId" || ':' || attempt."id",
-				'generation-settle:' || attempt."jobId"
-			)
-		WHERE attempt."id" = ${attemptId} AND event."aggregateType" = 'GENERATION_JOB'
-			AND event."status" IN ('PENDING', 'LEASED')
-		ORDER BY event."availableAt", event."id" LIMIT 100`;
-	return { eventIds: pending.map(({ id }) => id) };
+	const [row] = await getSnapshotReader(client).$queryRaw<Array<{ eventIds: string[] }>>`
+		SELECT ${attemptEvents} AS "eventIds" FROM generation_attempt a
+		JOIN generation_job j ON j.id=a."jobId" AND j."executionEngine"='legacy'
+		WHERE ${condition}`;
+	return row ?? { eventIds: [] };
 }
 
 export async function getSubmittedGenerationContinuation(
 	jobId: string,
-	client: Client,
+	client: SnapshotReader,
 ): Promise<GenerationContinuation> {
-	const attempt = await client.generationAttempt.findFirst({
-		where: { jobId },
-		orderBy: { attemptNumber: "desc" },
-		select: { id: true, status: true, providerTaskId: true, job: { select: { status: true } } },
-	});
-	if (!attempt) return { eventIds: [] };
-	if (
-		attempt.providerTaskId &&
-		["SUBMITTED", "RUNNING", "SUBMISSION_UNCERTAIN"].includes(attempt.status) &&
-		["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"].includes(attempt.job.status)
-	) {
-		const phaseOwner = await getImagePhaseOwner(
-			{ kind: "generation", attemptId: attempt.id },
-			client,
-		);
-		return { eventIds: [], pollAttemptId: attempt.id, ...(phaseOwner ? { phaseOwner } : {}) };
-	}
-	const next = await getAttemptGenerationContinuation(attempt.id, client);
-	return {
-		eventIds: [
-			...next.eventIds,
-			...(await events(
-				{ aggregateType: "GENERATION_JOB", aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
-				client,
-			)),
-		],
-	};
+	const [row] = await getSnapshotReader(client).$queryRaw<
+		Array<{ id: string; poll: boolean; owner: ImagePhaseOwner | null; eventIds: string[] }>
+	>`
+		WITH latest AS (
+			SELECT a.id,a."jobId",CASE WHEN j.status IN ('RESERVED','DISPATCH_QUEUED') THEN j.version END AS "dispatchVersion",
+			(a."providerTaskId"<>'' AND a.status IN ('SUBMITTED','RUNNING','SUBMISSION_UNCERTAIN')
+				AND j.status IN ('SUBMITTING','PROVIDER_PENDING','PROVIDER_RUNNING')) IS TRUE AS poll
+			FROM generation_attempt a JOIN generation_job j ON j.id=a."jobId"
+			WHERE j.id=${jobId} AND j."executionEngine"='legacy'
+			ORDER BY a."attemptNumber" DESC LIMIT 1
+		)
+		SELECT a.id,a.poll,
+			CASE WHEN a.poll THEN (SELECT jsonb_build_object('phaseKey',"phaseKey",'workflowId',"workflowId",'epoch',epoch)
+				FROM media_workflow_phase_owner WHERE "phaseKind"='generation' AND "subjectId"=a.id
+				AND generation=0 AND "leasedUntil">clock_timestamp()) END AS owner,
+			CASE WHEN a.poll THEN ARRAY[]::text[] ELSE ${attemptEvents} || ARRAY(
+				SELECT id FROM outbox_event WHERE "aggregateType"='GENERATION_JOB' AND "aggregateId"=a."jobId"
+					AND "eventType"='GENERATION_DISPATCH' AND status IN ('PENDING','LEASED')
+				AND payload->'version'=to_jsonb(a."dispatchVersion")
+				ORDER BY "availableAt",id LIMIT 100
+			) END AS "eventIds" FROM latest a`;
+	if (!row?.poll) return { eventIds: row?.eventIds ?? [] };
+	imagePhaseIdentity({ kind: "generation", attemptId: row.id });
+	return { eventIds: [], pollAttemptId: row.id, ...(row.owner ? { phaseOwner: row.owner } : {}) };
 }
 
-export async function getProviderEventContinuation(
-	eventId: string,
-	client: Client,
-): Promise<GenerationContinuation> {
-	const event = await client.providerWebhookEvent.findUnique({
-		where: { id: eventId },
-		select: { provider: true, providerTaskId: true },
-	});
-	if (!event?.providerTaskId) return { eventIds: [] };
-	const attempt = await client.generationAttempt.findFirst({
-		where: { provider: event.provider, providerTaskId: event.providerTaskId },
-		select: { id: true },
-	});
-	return attempt ? getAttemptGenerationContinuation(attempt.id, client) : { eventIds: [] };
-}
-
+/** Only the exact version and retry deadline committed by this job may be
+ * resumed. Two matching candidates are ambiguous and stay with recovery. */
 export async function getFinalizationContinuation(
 	jobId: string,
 	client: Client,
-	options: { recoverRetry?: boolean; excludeEventId?: string } = {},
+	options: {
+		recoverRetry?: boolean;
+		excludeEventId?: string;
+		attemptId?: string;
+		reviewEventIds?: string[];
+	} = {},
 ): Promise<GenerationContinuation> {
-	const eventIds = await events(
-		{ aggregateType: "GENERATION_JOB", aggregateId: jobId, eventType: "GENERATION_SETTLE" },
-		client,
-	);
-	if (!options.recoverRetry) return { eventIds };
-	const job = await client.generationJob.findUnique({
-		where: { id: jobId, executionEngine: "legacy" },
-		select: {
-			status: true,
-			version: true,
-			nextFinalizeAt: true,
-			finalizationStage: true,
-			finalizationRetryCount: true,
-			finalizationErrorCode: true,
-		},
-	});
-	if (!job || job.status !== "FINALIZING" || !job.nextFinalizeAt || !job.finalizationStage)
-		return { eventIds };
-	// A lost processed response resumes only the retry matching the job's current
-	// committed schedule. Older/current receipts and other jobs cannot join it.
-	const dedupeKey = ["OUTPUT_TRANSFER_IN_PROGRESS", "OUTPUT_TRANSFER_FENCE_LOST"].includes(
-		job.finalizationErrorCode ?? "",
-	)
-		? { startsWith: `generation-finalize-transfer-wait:${jobId}:` }
-		: job.finalizationErrorCode === "STORAGE_TRANSFER_EXHAUSTED"
-			? { startsWith: `generation-finalize-after-transfer-exhaustion:${jobId}:` }
-			: `generation-finalize-retry:${jobId}:${job.finalizationStage.toLowerCase()}:${job.finalizationRetryCount}`;
-	const retry = await client.outboxEvent.findMany({
-		where: {
-			aggregateType: "GENERATION_JOB",
-			aggregateId: jobId,
-			eventType: "GENERATION_FINALIZE_RETRY",
-			dedupeKey,
-			status: { in: ["PENDING", "LEASED"] },
-			availableAt: job.nextFinalizeAt,
-			payload: { path: ["version"], equals: job.version },
-			...(options.excludeEventId ? { id: { not: options.excludeEventId } } : {}),
-		},
-		select: { id: true, availableAt: true },
-		take: 2,
-	});
-	// A legacy ambiguous schedule remains recoverable by its existing recovery
-	// policy; never guess which of two committed identities belongs to this turn.
-	if (retry.length !== 1) return { eventIds };
-	return {
-		eventIds: [...new Set([...eventIds, retry[0]!.id])],
-		notBefore: retry[0]!.availableAt.getTime(),
-	};
+	const original = options.attemptId
+		? SQL.sql`COALESCE((SELECT ${attemptEvents} FROM generation_attempt a
+		WHERE a.id=${options.attemptId} AND a."jobId"=j.id),ARRAY[]::text[]) ||`
+		: SQL.empty;
+	const reviews = options.reviewEventIds?.length
+		? SQL.sql`ARRAY(
+			SELECT e.id FROM outbox_event e JOIN generation_job_asset b ON b."jobId"=j.id AND b.role='OUTPUT' AND b."assetId"=e."aggregateId"
+			WHERE e.id IN (${SQL.join(options.reviewEventIds)}) AND e."aggregateType"='MEDIA_ASSET'
+				AND e."eventType"='MEDIA_ASSET_VERIFY' AND e.status IN ('PENDING','LEASED')
+			ORDER BY e."availableAt",e.id
+		) ||`
+		: SQL.empty;
+	const retry = options.recoverRetry
+		? SQL.sql`LEFT JOIN LATERAL(
+		SELECT min(id) AS id FROM (
+			SELECT e.id FROM outbox_event e WHERE e."aggregateType"='GENERATION_JOB' AND e."aggregateId"=j.id
+				AND j.status='FINALIZING' AND j."finalizationStage"<>'' AND e."availableAt"=j."nextFinalizeAt"
+				AND e."eventType"='GENERATION_FINALIZE_RETRY' AND e.status IN ('PENDING','LEASED')
+				AND e.payload->'version'=to_jsonb(j.version) AND e.id IS DISTINCT FROM ${options.excludeEventId ?? null}
+				AND CASE
+					WHEN j."finalizationErrorCode" IN ('OUTPUT_TRANSFER_IN_PROGRESS','OUTPUT_TRANSFER_FENCE_LOST')
+						THEN starts_with(e."dedupeKey",'generation-finalize-transfer-wait:'||j.id||':')
+					WHEN j."finalizationErrorCode"='STORAGE_TRANSFER_EXHAUSTED'
+						THEN starts_with(e."dedupeKey",'generation-finalize-after-transfer-exhaustion:'||j.id||':')
+					ELSE e."dedupeKey"='generation-finalize-retry:'||j.id||':'||lower(j."finalizationStage")||':'||j."finalizationRetryCount"
+				END LIMIT 2
+		) candidates HAVING count(*)=1
+	) retry ON true`
+		: SQL.empty;
+	const [row] = await getSnapshotReader(client).$queryRaw<
+		Array<{ eventIds: string[]; retryId?: string | null; nextFinalizeAt: Date | null }>
+	>`
+		SELECT j."nextFinalizeAt",${options.recoverRetry ? SQL.sql`retry.id AS "retryId",` : SQL.empty}
+			${original} ${reviews} ARRAY(
+				SELECT id FROM outbox_event WHERE "aggregateType"='GENERATION_JOB' AND "aggregateId"=j.id
+					AND "eventType"='GENERATION_SETTLE' AND status IN ('PENDING','LEASED')
+				ORDER BY "availableAt",id LIMIT 100
+			) AS "eventIds"
+		FROM generation_job j ${retry} WHERE j.id=${jobId} AND j."executionEngine"='legacy'`;
+	if (!row) return { eventIds: [] };
+	const eventIds = options.attemptId ? [...new Set(row.eventIds)] : row.eventIds;
+	if (!row.retryId || !row.nextFinalizeAt) return { eventIds };
+	return { eventIds: [...eventIds, row.retryId], notBefore: row.nextFinalizeAt.getTime() };
 }

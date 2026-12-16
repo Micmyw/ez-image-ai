@@ -13,6 +13,8 @@ describe("getEditorErrorKey", () => {
 		["ENTITLEMENT_REQUIRED", "qualityUnavailable"],
 		["ASSET_NOT_READY", "assetNotReady"],
 		["IMAGE_INPUT_TYPE_UNSUPPORTED", "referenceFormat"],
+		["MODEL_DISABLED", "modelUnavailable"],
+		["PROVIDER_UNAVAILABLE", "serviceUnavailable"],
 		["QUOTE_EXPIRED", "quoteExpired"],
 		["PRICE_CHANGED", "priceChanged"],
 		["CONTENT_REVIEW_REQUIRED", "contentReviewRequired"],
@@ -29,6 +31,8 @@ describe("getEditorErrorKey", () => {
 	});
 	it.each([
 		["IMAGE_INPUT_TYPE_UNSUPPORTED", "referenceFormat"],
+		["MODEL_DISABLED", "modelUnavailable"],
+		["PROVIDER_UNAVAILABLE", "serviceUnavailable"],
 		["CONCURRENT_JOB_LIMIT_REACHED", "concurrentLimit"],
 		["PROVIDER_CONCURRENT_JOB_LIMIT_REACHED", "providerBusy"],
 		["RATE_LIMITED", "rateLimited"],
@@ -53,9 +57,21 @@ describe("getEditorErrorKey", () => {
 	it.each([
 		"UNKNOWN_CONCURRENT_JOB_LIMIT_REACHED",
 		"PROVIDER_CONCURRENT_JOB_LIMIT_REACHED_UNKNOWN",
+		"diagnostic QUOTE_EXPIRED",
+		"UNKNOWN_INSUFFICIENT_CREDITS",
+		"CONTENT_NOT_ALLOWED_UNKNOWN",
+		"constructor",
+		"__proto__",
 	])("does not attribute unknown capacity %s to the account", (code) =>
 		expect(getEditorErrorKey(new Error(code))).toBe("safeError"),
 	);
+	it("does not use an unrelated message when a structured result is present", () => {
+		const error = Object.assign(new Error("CONTENT_NOT_ALLOWED"), {
+			data: { code: "UNKNOWN", moderationReason: "sexualContent" },
+		});
+		expect(getEditorErrorKey(error)).toBe("safeError");
+		expect(getModerationErrorReason(error)).toBeNull();
+	});
 
 	it("never renders an unknown provider error", () => {
 		expect(getEditorErrorKey(new Error("provider-secret raw response"))).toBe("safeError");

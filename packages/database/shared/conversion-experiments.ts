@@ -2,13 +2,14 @@ import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
 import {
 	EXPERIMENT_CONVERSION_WINDOW_MS,
 	GROWTH_EXPERIMENTS,
-	HOMEPAGE_HEADLINE_EXPERIMENT,
 	growthExperimentVariant,
+	isHomepageHeadlineExperiment,
 	type GrowthExperimentId,
 } from "@repo/config/growth-experiments";
 
 import type { AdminAnalyticsFacts } from "./admin-analytics";
 import type { ConversionEvent, ConversionJob } from "./conversion-funnel";
+import { countBrowserImageReviews, emptyImageReviews } from "./headline-image-reviews";
 
 function groupBy<T, K>(items: readonly T[], key: (item: T) => K) {
 	const groups = new Map<K, T[]>();
@@ -50,6 +51,10 @@ export function buildConversionExperiments(
 		(job) => job.userId,
 	);
 	const accounts = new Map<string, Set<string>>();
+	const jobsByAdmission = new Map<string, ConversionJob>();
+	for (const job of jobs)
+		if (job.admissionEventId && Object.hasOwn(IMAGE_SKU_KEYS_BY_PRODUCT, job.productKey))
+			jobsByAdmission.set(job.admissionEventId, job);
 	for (const e of events)
 		if (e.userId) {
 			const ids = accounts.get(e.sessionHash) ?? new Set<string>();
@@ -95,6 +100,7 @@ export function buildConversionExperiments(
 					maturePaid: 0,
 					matureNewAccounts: 0,
 					matureNewPayers: 0,
+					...(isHomepageHeadlineExperiment(experimentId) ? { nsfw: emptyImageReviews() } : {}),
 				};
 				for (const [hash, exposure] of exposures) {
 					if (
@@ -126,6 +132,7 @@ export function buildConversionExperiments(
 						row.ambiguous++;
 						continue;
 					}
+					if (row.nsfw) countBrowserImageReviews(row.nsfw, browserEvents, jobsByAdmission, after);
 					const userId = ids[0];
 					// A server-resolved account observation must exist within this conversion window.
 					if (!userId || !browserEvents.some((e) => e.userId === userId)) continue;
@@ -168,7 +175,7 @@ export function buildConversionExperiments(
 						if (mature) row.maturePaid++;
 					}
 					const joined = registeredAt.get(userId);
-					if (experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && joined && after(joined)) {
+					if (isHomepageHeadlineExperiment(experimentId) && joined && after(joined)) {
 						const end = joined.getTime() + EXPERIMENT_CONVERSION_WINDOW_MS;
 						if (end <= to.getTime()) {
 							row.matureNewAccounts++;

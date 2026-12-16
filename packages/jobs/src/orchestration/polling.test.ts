@@ -2,6 +2,7 @@ import type { MediaProviderAdapter } from "@repo/ai/media/providers/provider-ada
 import { describe, expect, it, vi } from "vitest";
 
 import type { GenerationPollingStore, ReconciliationLease } from "../contracts";
+import { parsePollingTickResult } from "./contracts";
 import { executePollingTick } from "./polling";
 
 function fixture() {
@@ -59,6 +60,24 @@ function fixture() {
 }
 
 describe("one durable polling tick", () => {
+	it("an owned due attempt validates and claims in one statement before retrieval", async () => {
+		const f = fixture();
+		const phaseOwner = { workflowId: "wf", phaseKey: crypto.randomUUID(), epoch: 3 };
+		f.store.getPollingState.mockResolvedValueOnce({
+			pollAt: new Date(f.now.getTime() + 5000),
+			phaseOwner,
+		});
+		const tick = await executePollingTick({ attemptId: "attempt-1" }, f.dependencies, {
+			workflowId: "wf",
+			phaseOwner,
+		});
+		expect(tick).toMatchObject({ done: false, waitSeconds: 5, phaseOwner });
+		expect(f.adapter.retrieve).toHaveBeenCalledOnce();
+		expect(f.store.getPollingState).toHaveBeenCalledOnce();
+		expect(f.store.claimStale.mock.invocationCallOrder[0]).toBeLessThan(
+			f.store.getPollingState.mock.invocationCallOrder[0]!,
+		);
+	});
 	it("immediately consumes a notice that became due while a successful query held the lease", async () => {
 		const f = fixture();
 		f.store.getPollingState
@@ -112,15 +131,33 @@ describe("one durable polling tick", () => {
 		expect(f.adapter.retrieve).toHaveBeenCalledOnce();
 		expect(f.store.releaseReconciliationLease).toHaveBeenCalledOnce();
 	});
-	it("retains the legacy signal when an older store does not report committed events", async () => {
-		const f = fixture();
-		f.store.recordReconciled.mockResolvedValueOnce(undefined);
-		f.store.getPollingState.mockResolvedValueOnce({ pollAt: f.now }).mockResolvedValueOnce(null);
-		expect(await executePollingTick({ attemptId: "attempt-1" }, f.dependencies)).toEqual({
-			done: true,
-			waitSeconds: 0,
-		});
-	});
+	it.each(["before", "commit", "after"])(
+		"returns a valid stop signal when the phase moves %s a poll",
+		async (when) => {
+			const f = fixture();
+			const phaseOwner = { workflowId: "new-owner", epoch: 2, phaseKey: crypto.randomUUID() };
+			const lost = { pollAt: f.now, phaseOwnershipLost: true as const, phaseOwner };
+			if (when === "before") f.store.getPollingState.mockResolvedValueOnce(lost);
+			else if (when === "commit")
+				f.store.recordReconciled.mockResolvedValueOnce({ ...lost, outboxCommitted: false });
+			else
+				f.store.getPollingState
+					.mockResolvedValueOnce({ pollAt: f.now })
+					.mockResolvedValueOnce(lost);
+			const tick = await executePollingTick({ attemptId: "attempt-1" }, f.dependencies, {
+				workflowId: "old-owner",
+			});
+			expect(parsePollingTickResult(tick)).toEqual({
+				done: false,
+				waitSeconds: 60,
+				phaseOwnershipLost: true,
+				phaseOwner,
+				outboxCommitted: false,
+			});
+			expect(f.adapter.retrieve).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+			expect(f.adapter.submit).not.toHaveBeenCalled();
+		},
+	);
 	it("distinguishes another worker's terminal update from this tick's committed event", async () => {
 		const f = fixture();
 		f.store.claimStale.mockResolvedValue([]);

@@ -1,5 +1,6 @@
-import { STATIC_DISPATCH_ROUTE_MANIFEST } from "@repo/ai/media/catalog/dispatch-manifest";
+import { dispatchRouteForTask } from "@repo/ai/media/catalog/dispatch-manifest";
 import { isMediaAssetStorageReservationReference } from "@repo/config";
+import type { ScheduledWork } from "@repo/database";
 
 import { parseMediaQueueLimits, providerQueueKey, QUEUE_NAMES } from "../queues";
 import type { TaskDefinition, TaskRequest, OutboxExecutionState } from "./contracts";
@@ -94,7 +95,6 @@ const payloadParsers = {
 	"media-recover-account-input-copies": scheduled,
 	"media-deliver-outbox": scheduled,
 	"media-deliver-cleanup-outbox": scheduled,
-	"media-deliver-output-review": strictObject({ eventId: text }),
 	"media-deliver-events": strictObject({
 		eventIds: (value) => {
 			const ids = objectKeys(value);
@@ -102,11 +102,9 @@ const payloadParsers = {
 			return [...new Set(ids)];
 		},
 	}),
-	"media-prepare-event": strictObject({ eventId: text }),
 	"media-execute-event": strictObject({ eventId: text, recoverOnly: optional(boolean) }),
-	"media-admit-guest-generation": strictObject({ jobId: text, trialId: text }),
 	"media-cancel-generation": strictObject(job),
-	"media-finalize-generation": strictObject({ ...job, deferOutputReview: optional(boolean) }),
+	"media-finalize-generation": strictObject(job),
 	"media-settle-generation": strictObject(job),
 	"media-process-payment-event": strictObject({ paymentEventId: text }),
 	"media-terminate-refunded-subscription": strictObject({ subscriptionId: text }),
@@ -119,7 +117,6 @@ const payloadParsers = {
 	"media-poll-generation": strictObject({ attemptId: text }),
 	"media-verify-upload": strictObject({
 		assetId: text,
-		allowQuarantinedReverification: optional(boolean),
 		queryOnly: optional(boolean),
 		requiresGeneratedImageProcessing: optional(boolean),
 	}),
@@ -179,9 +176,7 @@ export function parseTaskPayload<T extends keyof typeof payloadParsers>(
 	return parsed as ReturnType<(typeof payloadParsers)[T]>;
 }
 
-export function dispatchRouteForTask(taskId: string) {
-	return STATIC_DISPATCH_ROUTE_MANIFEST.find((route) => route.taskId === taskId);
-}
+export { dispatchRouteForTask };
 
 export function parseDispatchPayload(taskId: string, payload: unknown) {
 	const route = dispatchRouteForTask(taskId);
@@ -269,7 +264,7 @@ export function parseEventDeliveryResult(
 	eventRetryAt?: number;
 	deliveryState?: OutboxExecutionState;
 } {
-	if (["media-prepare-event", "media-execute-event"].includes(request.taskId)) {
+	if (request.taskId === "media-execute-event") {
 		const result = record(value);
 		const preparedEvent = parsePreparedEvent(result.preparedEvent);
 		const executedEvent =
@@ -277,24 +272,18 @@ export function parseEventDeliveryResult(
 		const recovery = result.eventRecoveryState;
 		if (
 			executedEvent !== undefined &&
-			(request.taskId !== "media-execute-event" ||
-				!executedEvent ||
+			(!executedEvent ||
 				preparedEvent !== null ||
 				request.payload.recoverOnly === true ||
 				executedEvent.outboxReceipt!.eventId !== request.payload.eventId ||
 				recovery !== undefined)
 		)
 			return invalid();
-		if (
-			request.taskId === "media-execute-event" &&
-			preparedEvent &&
-			preparedEvent.outboxReceipt!.eventId !== request.payload.eventId
-		)
+		if (preparedEvent && preparedEvent.outboxReceipt!.eventId !== request.payload.eventId)
 			return invalid();
 		if (
 			recovery !== undefined &&
-			(request.taskId !== "media-execute-event" ||
-				preparedEvent !== null ||
+			(preparedEvent !== null ||
 				executedEvent !== undefined ||
 				typeof recovery !== "string" ||
 				!["completed", "held", "missing"].includes(recovery))
@@ -306,7 +295,6 @@ export function parseEventDeliveryResult(
 				if (
 					preparedEvent.taskId !== "media-verify-upload" ||
 					preparedEvent.payload.queryOnly !== true ||
-					preparedEvent.payload.allowQuarantinedReverification === true ||
 					recovery !== undefined
 				)
 					return invalid();
@@ -321,7 +309,8 @@ export function parseEventDeliveryResult(
 		const eventRetryAfterMs = result.eventRetryAfterMs;
 		if (
 			eventRetryAfterMs !== undefined &&
-			(preparedEvent !== null ||
+			(recovery !== undefined ||
+				preparedEvent !== null ||
 				executedEvent !== undefined ||
 				eventRetryAt !== undefined ||
 				typeof eventRetryAfterMs !== "number" ||
@@ -331,7 +320,8 @@ export function parseEventDeliveryResult(
 			return invalid();
 		if (
 			eventRetryAt !== undefined &&
-			(preparedEvent !== null ||
+			(recovery !== undefined ||
+				preparedEvent !== null ||
 				executedEvent !== undefined ||
 				typeof eventRetryAt !== "number" ||
 				!Number.isSafeInteger(eventRetryAt) ||
@@ -367,12 +357,9 @@ const definitions: Record<keyof typeof payloadParsers, TaskDefinition> = {
 	"media-recover-account-input-copies": definition("media-account-input-copy-recovery", 1, 120),
 	"media-deliver-outbox": definition("media-outbox", 2, 120),
 	"media-deliver-cleanup-outbox": definition("media-cleanup-outbox", 1, 120),
-	"media-deliver-output-review": definition("media-outbox", 2, 120),
 	"media-deliver-events": definition("media-outbox", 2, 120),
-	"media-prepare-event": definition("media-event-prepare", 4, 120),
 	// A lost wrapper response is recovered read-only, never retried as another paid execution.
 	"media-execute-event": definition("media-event-execute", 4, 300, 1),
-	"media-admit-guest-generation": definition("media-guest-admission", 1, 60, 1),
 	"media-cancel-generation": definition("media-provider-cancellation", 4, 60, 5),
 	"media-finalize-generation": definition(QUEUE_NAMES.finalization, 3, 900, 5),
 	"media-archive-output": definition(QUEUE_NAMES.finalization, 3, 900, 5),
@@ -423,9 +410,9 @@ export function taskDefinition(
 	taskId: string,
 	environment: Record<string, string | undefined> = {},
 ): TaskDefinition {
-	const limits = parseMediaQueueLimits(environment);
 	const route = dispatchRouteForTask(taskId);
 	if (route) {
+		const limits = parseMediaQueueLimits(environment);
 		const concurrency =
 			limits.models[providerQueueKey(route.provider, route.providerModelId)] ??
 			limits.providers[route.provider] ??
@@ -443,30 +430,50 @@ export function taskDefinition(
 	}
 	if (!Object.hasOwn(definitions, taskId)) return invalid();
 	const value = { ...definitions[taskId as keyof typeof definitions] };
-	if (taskId === "media-finalize-generation") value.concurrency = limits.finalization;
-	if (taskId === "media-settle-generation") value.concurrency = limits.settlementRecovery;
+	if (taskId === "media-finalize-generation")
+		value.concurrency = parseMediaQueueLimits(environment).finalization;
+	if (taskId === "media-settle-generation")
+		value.concurrency = parseMediaQueueLimits(environment).settlementRecovery;
 	return value;
 }
 
-export function maintenanceTasksAt(value: number): string[] {
-	const minute = new Date(timestamp(value)).getUTCMinutes();
-	const tasks = [
-		"media-recover-account-input-copies",
-		"media-deliver-outbox",
-		"media-recover-finalizing-generations",
-		"media-recover-verifications",
-		"media-recover-payment-events",
-	];
-	if (minute % 5 === 0) tasks.push("media-reconcile-generations");
-	if (minute === 5) tasks.push("media-grant-billing-periods");
-	if (minute === 15) tasks.push("media-reconcile-subscriptions");
-	return tasks;
-}
+const scheduledChecks = strictObject({
+	copies: boolean,
+	outbox: boolean,
+	finalization: boolean,
+	verification: boolean,
+	payments: boolean,
+	reconcile: boolean,
+	guest: boolean,
+	uploads: boolean,
+	cleanup: boolean,
+});
 
-export function cleanupTasksAt(value: number): string[] {
+/** On a failed or incomplete probe, run the full schedule for this minute.
+ * Neither the database nor client input supplies executable task names. */
+export function scheduledTasksAt(value: number, checks?: ScheduledWork) {
 	const minute = new Date(timestamp(value)).getUTCMinutes();
-	const tasks: string[] = [];
-	if (minute % 5 === 0) tasks.push("media-expire-guest-media");
-	if (minute % 15 === 0) tasks.push("media-expire-uploads");
-	return [...tasks, "media-deliver-cleanup-outbox"];
+	let work: ScheduledWork | undefined;
+	try {
+		if (checks) work = scheduledChecks(checks);
+	} catch {
+		// Only a complete database snapshot may suppress a handler.
+	}
+	const maintenance: (keyof typeof payloadParsers)[] = [];
+	if (work?.copies !== false) maintenance.push("media-recover-account-input-copies");
+	if (work?.outbox !== false) maintenance.push("media-deliver-outbox");
+	if (work?.finalization !== false) maintenance.push("media-recover-finalizing-generations");
+	if (work?.verification !== false) maintenance.push("media-recover-verifications");
+	if (work?.payments !== false) maintenance.push("media-recover-payment-events");
+	if (minute % 5 === 0 && work?.reconcile !== false)
+		maintenance.push("media-reconcile-generations");
+	if (minute === 5) maintenance.push("media-grant-billing-periods");
+	if (minute === 15) maintenance.push("media-reconcile-subscriptions");
+
+	const cleanup: (keyof typeof payloadParsers)[] = [];
+	if (minute % 5 === 0 && work?.guest !== false) cleanup.push("media-expire-guest-media");
+	if (minute % 15 === 0 && work?.uploads !== false) cleanup.push("media-expire-uploads");
+	// The Workflow also drains new work reported by the expiry steps.
+	if (work?.cleanup !== false) cleanup.push("media-deliver-cleanup-outbox");
+	return { maintenance, cleanup };
 }

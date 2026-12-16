@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { buildColoringPrompt } from "../modules/coloring/lib/coloring-prompt";
+import { mockGuestChallenge } from "./fixtures/guest-challenge";
+import { disabledExcept } from "./fixtures/image-availability";
 
 const route = "/photo-to-coloring-page";
 test.setTimeout(120_000);
@@ -15,47 +17,30 @@ test.use({
 	contextOptions: { reducedMotion: "reduce" },
 });
 
-const product = {
-	key: "image-nano-banana-2-lite",
-	label: "Nano Banana 2 Lite",
-	description: "Private image editing",
-	credits: "5",
-	accessHint: "guest-trial",
-	aspectRatios: ["auto", "1:1"],
-	skuMatrix: {
-		defaultSkuKey: "nano-banana-2-lite-1k",
-		dimensions: [{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] }],
-		cells: [
-			{
-				skuKey: "nano-banana-2-lite-1k",
-				label: "1K",
-				parameterValues: { resolution: "1k" },
-				credits: 5,
-				aspectRatios: ["auto", "1:1"],
-				controls: [],
-			},
-		],
-	},
-};
+const product = { key: "image-nano-banana-2-lite", skuKey: "nano-banana-2-lite-1k" };
 
 for (const source of ["upload", "guest result"] as const) {
-	test(`passes the selected ${source} and coloring instruction through the existing handoff (local fixtures)`, async ({
+	test(`passes the selected ${source} and coloring instruction to the guest submission (local fixtures)`, async ({
 		page,
 		baseURL,
 	}, testInfo) => {
 		const photoPath = resolve(__dirname, "../public/images/coloring/dog-photo.webp");
 		const photo = readFileSync(photoPath);
 		const sha256 = createHash("sha256").update(photo).digest("hex");
+		let requests = 0;
 		let intent: Record<string, unknown> | null = null;
 		let upload: { method: string; contentType: string; bytes: number; sha256: string } | null =
 			null;
 		let completion: Record<string, unknown> | null = null;
-		let handoff = "";
-		// Receive the real browser upload locally: CDP omits file-backed XHR request bodies.
+		let submission: Record<string, unknown> | null = null;
+		// Receive the real browser upload locally: CDP omits file-backed request bodies.
 		const uploadServer = createServer((request, response) => {
 			response.setHeader("Access-Control-Allow-Origin", baseURL!);
-			response.setHeader("Access-Control-Allow-Methods", "PUT, OPTIONS");
-			response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+			response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+			response.setHeader(
+				"Access-Control-Allow-Headers",
+				"Content-Type, X-Ezpic-Upload, X-Turnstile-Token",
+			);
 			if (request.method === "OPTIONS") {
 				response.writeHead(204).end();
 				return;
@@ -70,7 +55,13 @@ for (const source of ["upload", "guest result"] as const) {
 					bytes: received.length,
 					sha256: createHash("sha256").update(received).digest("hex"),
 				};
-				response.writeHead(200).end();
+				response.writeHead(200, { "Content-Type": "application/json" }).end(
+					JSON.stringify({
+						status: "SEALED",
+						assetId: "coloring-test-asset",
+						expiresAt: new Date(Date.now() + 60_000).toISOString(),
+					}),
+				);
 			});
 		});
 		await new Promise<void>((resolve, reject) => {
@@ -79,37 +70,20 @@ for (const source of ["upload", "guest result"] as const) {
 		});
 		try {
 			const uploadUrl = `http://127.0.0.1:${(uploadServer.address() as AddressInfo).port}/upload`;
-			await page.route("**/__coloring-test-upload", (request) =>
-				request.continue({ url: uploadUrl }),
-			);
-			await page.route("**/api/media/guest-drafts/upload-intents", (request) => {
-				intent = request.request().postDataJSON();
-				return request.fulfill({
-					json: {
-						sessionId: "coloring-test-session",
-						assetId: "coloring-test-asset",
-						uploadUrl: new URL("/__coloring-test-upload", baseURL).href,
-						completionToken: "c".repeat(43),
-						expiresAt: new Date(Date.now() + 60_000).toISOString(),
-					},
-				});
+			await page.route("**/api/media/guest-drafts/upload", (request) => {
+				requests++;
+				intent = JSON.parse(request.request().headers()["x-ezpic-upload"]!);
+				return request.continue({ url: uploadUrl });
 			});
 			await page.route("**/api/media/guest-drafts/upload-completions", (request) => {
 				completion = request.request().postDataJSON();
 				return request.fulfill({
-					json: {
-						status: "READY",
-						claimToken: "d".repeat(43),
-						continueUrl: "/draft/continue",
-						productKey: product.key,
-						skuKey: product.skuMatrix.defaultSkuKey,
-						accessHint: product.accessHint,
-					},
+					json: { status: "READY", handoff: "SESSION_READY" },
 				});
 			});
-			await page.route("**/draft/continue", (request) => {
-				handoff = request.request().postData() ?? "";
-				return request.fulfill({ status: 204 });
+			await page.route("**/api/rpc/media/submitGuestGeneration", (request) => {
+				submission = request.request().postDataJSON().json;
+				return request.fulfill({ status: 503, json: { message: "LOCAL_FIXTURE" } });
 			});
 			if (source === "guest result") {
 				await page.route("**/api/rpc/media/getGuestAssetAccessUrl**", (request) => {
@@ -146,37 +120,48 @@ for (const source of ["upload", "guest result"] as const) {
 				}
 			} else {
 				await page.goto(route);
-				await expect(page.locator('[data-test="landing-generate"]')).toBeDisabled();
+				await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute(
+					"data-guidance",
+					"source",
+				);
 				await page.locator("#landing-source-image").setInputFiles(photoPath);
 			}
 			await expect(page.locator("#landing-edit-prompt")).toHaveValue(buildColoringPrompt());
 			await page.getByRole("radio", { name: "Simple", exact: true }).check();
 			await page.getByRole("button", { name: "Apply coloring settings", exact: true }).click();
 			await expect(page.locator('[data-test="landing-generate"]')).toBeEnabled();
-			expect(intent).toBeNull();
-			expect(upload).toBeNull();
-			expect(handoff).toBe("");
+			// Immutable preparation can precede Generate. The edited prompt must stay local until then.
+			await expect.poll(() => upload).not.toBeNull();
+			expect(intent).not.toHaveProperty("prompt");
+			expect(completion).toBeNull();
+			expect(submission).toBeNull();
 			await page.locator('[data-test="landing-generate"]').click();
-			await expect.poll(() => handoff).toContain("claimToken=");
+			await expect.poll(() => submission).not.toBeNull();
 			expect(intent).toMatchObject({
 				productKey: product.key,
 				contentType: "image/webp",
 				bytes: photo.length,
 				sha256,
 			});
+			expect(requests).toBe(1);
 			expect(upload).toEqual({
-				method: "PUT",
+				method: "POST",
 				contentType: "image/webp",
 				bytes: photo.length,
 				sha256,
 			});
 			expect(completion).toMatchObject({
-				sessionId: "coloring-test-session",
+				requestId: (intent as Record<string, unknown> | null)?.requestId,
 				productKey: product.key,
 				sha256,
 				prompt: buildColoringPrompt("simple", "remove"),
 			});
-			expect(handoff).toContain("intent=continue-marketing-draft");
+			expect(submission).toMatchObject({
+				sourceAssetId: "coloring-test-asset",
+				prompt: buildColoringPrompt("simple", "remove"),
+				productKey: product.key,
+				skuKey: product.skuKey,
+			});
 		} finally {
 			await new Promise<void>((resolve) => uploadServer.close(() => resolve()));
 		}
@@ -199,16 +184,22 @@ test("keeps expired guest images out of the editor and offers recovery without g
 	await expect(page.locator('[data-test="coloring-source-print"]')).toHaveCount(0);
 	await page.getByRole("button", { name: "Upload my own photo", exact: true }).click();
 	await expect(page.locator("#landing-edit-prompt")).toHaveValue(buildColoringPrompt());
-	await expect(page.locator('[data-test="landing-generate"]')).toBeDisabled();
+	await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute(
+		"data-guidance",
+		"source",
+	);
+	const chooser = page.waitForEvent("filechooser");
+	await page.locator('[data-test="landing-generate"]').click();
+	await chooser;
 });
 
 test.beforeEach(async ({ page, baseURL }) => {
+	await mockGuestChallenge(page);
 	expect(["localhost", "127.0.0.1", "[::1]"]).toContain(new URL(baseURL!).hostname);
 	await page.route("**/api/**", async (request) => {
 		const path = new URL(request.request().url()).pathname;
 		if (
 			path === "/api/media/guest-capability" ||
-			path === "/api/rpc/media/getPublicCatalog" ||
 			(path.startsWith("/api/auth/") && request.request().method() === "GET")
 		)
 			return request.continue();
@@ -220,23 +211,7 @@ test.beforeEach(async ({ page, baseURL }) => {
 				version: "coloring-local-fixture",
 				enabled: true,
 				reason: null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				products: [product],
-				queueEstimate: { kind: "capacity" },
-			},
-		}),
-	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (request) =>
-		request.fulfill({
-			json: {
-				json: {
-					catalogVersion: "coloring-local-fixture",
-					pricingVersion: "local",
-					products: [{ ...product, inputKinds: ["image-to-image", "text-to-image"] }],
-				},
+				disabledProducts: disabledExcept(product.key),
 			},
 		}),
 	);
@@ -283,8 +258,24 @@ test("uploads an existing photo and applies settings without submitting a genera
 	page,
 }) => {
 	let submissionCount = 0;
+	let uploads = 0;
+	await page.route("**/api/media/guest-drafts/upload", (req) => {
+		uploads++;
+		return req.fulfill({
+			json: {
+				status: "SEALED",
+				assetId: "coloring-test-asset",
+				expiresAt: new Date(Date.now() + 60000).toISOString(),
+			},
+		});
+	});
 	page.on("request", (request) => {
-		if (/createGeneration|upload-intent|draft\/handoff/.test(request.url())) submissionCount++;
+		if (
+			/submitGeneration|submitGuestGeneration|guest-drafts\/upload-completions|draft\/continue/.test(
+				request.url(),
+			)
+		)
+			submissionCount++;
 	});
 	await page.goto(route);
 	const prompt = page.locator("#landing-edit-prompt");
@@ -303,6 +294,7 @@ test("uploads an existing photo and applies settings without submitting a genera
 	await expect(prompt).toHaveValue(/large closed areas/);
 	await expect(prompt).toHaveValue(/Keep the recognizable scene/);
 	await expect(preview).toHaveAttribute("src", before!);
+	await expect.poll(() => uploads).toBe(1);
 	expect(submissionCount).toBe(0);
 });
 

@@ -1,151 +1,111 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-
-import { DEFAULT_PRODUCT_CONFIG, EZPIC_PRODUCT_KEYS, type ImageAspectRatio } from "@repo/config";
-import {
-	DEFAULT_IMAGE_MODEL,
-	isGuestTrialModel,
-	GUEST_TRIAL_MODELS,
-	PREVIOUS_GUEST_TRIAL_MODELS,
-} from "@repo/config/guest-trial";
-import { getGuestMediaConfig, type GuestMediaConfig } from "@repo/config/server";
-import { resolveGuestRuntimeConfigOverride } from "@repo/database";
-import { db } from "@repo/database/client";
+import { createHash, createHmac } from "node:crypto";
 
 import {
-	getCurrentPublicCatalogProjection,
-	type ExecutableEzPicProduct,
-} from "./executable-route-graph";
-
-export interface GuestCapabilityProduct {
-	key: (typeof EZPIC_PRODUCT_KEYS)[number];
-	label: string;
-	description: string;
-	credits: `${number}`;
-	accessHint: "guest-trial" | "paid-account";
-	aspectRatios: readonly ImageAspectRatio[];
-	skuMatrix: ExecutableEzPicProduct["skuMatrix"];
-}
+	applyImageProductSwitches,
+	configuredImageProductKeys,
+	DEFAULT_PRODUCT_CONFIG,
+	EZPIC_PRODUCT_KEYS,
+	IMAGE_CATALOG_SWITCH_KEYS,
+	IMAGE_SKU_CREDIT_COSTS,
+	isEzPicProductKey,
+	type EzPicProductKey,
+} from "@repo/config";
+import { getGuestMediaConfig, type GuestMediaConfig } from "@repo/config/guest-media";
+import { GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
+import { getSnapshotReader, type SnapshotReader } from "@repo/database/client";
+import {
+	readGuestRuntimeSwitches,
+	type GuestRuntimeLookup,
+	type GuestUploadMatch,
+} from "@repo/database/media-guest-runtime";
 
 export interface GuestCapabilitySnapshot {
 	version: string;
 	enabled: boolean;
 	reason: string | null;
-	upload: { mimeTypes: readonly string[]; maximumBytes: number };
-	products: readonly GuestCapabilityProduct[];
-	queueEstimate:
-		| { kind: "range"; minimumSeconds: number; maximumSeconds: number }
-		| { kind: "capacity" };
+	disabledProducts: readonly EzPicProductKey[];
 }
 
 export interface LoadedGuestCapability {
+	replay?: GuestUploadMatch;
+	trialUsed?: boolean;
 	snapshot: GuestCapabilitySnapshot;
 	config: GuestMediaConfig;
-	catalogRevision?: string;
-	/** Server-only compatibility for token-bound upload completion, not trial admission. */
-	previousUploadVersion?: string;
 }
 
 export async function loadGuestCapability(
 	environment: Record<string, unknown> = process.env,
+	lookup?: GuestRuntimeLookup,
+	reader: SnapshotReader = getSnapshotReader(),
 ): Promise<LoadedGuestCapability> {
-	let runtimeOverride: Awaited<ReturnType<typeof resolveGuestRuntimeConfigOverride>> = null;
-	try {
-		runtimeOverride = await resolveGuestRuntimeConfigOverride(db);
-	} catch {
-		// A public capability must never fail open when its persistent source is unavailable.
-	}
+	const switches = await readGuestRuntimeSwitches(reader, IMAGE_CATALOG_SWITCH_KEYS, lookup).catch(
+		() => null,
+	);
+	return resolveGuestCapability(environment, switches);
+}
+
+export function resolveGuestCapability(
+	environment: Record<string, unknown>,
+	switches: Awaited<ReturnType<typeof readGuestRuntimeSwitches>> | null,
+): LoadedGuestCapability {
+	const runtimeOverride = switches?.override ?? null;
 	const config = getGuestMediaConfig(environment, runtimeOverride);
 	const runtimeVersion = runtimeOverride?.version ?? 0;
-	let products: readonly GuestCapabilityProduct[] = [];
-	let catalogRevision: string | undefined;
-	try {
-		const projection = await getCurrentPublicCatalogProjection(
-			db,
-			environment as Record<string, string | undefined>,
-		);
-		products = Object.freeze(
-			projection.ezPicProducts.map((product) => toGuestCapabilityProduct(product, config)),
-		);
-		catalogRevision = projection.catalog.revision;
-	} catch {
-		// Catalog/runtime availability is part of the fail-closed public capability.
+	let available: readonly EzPicProductKey[] = [];
+	if (switches) {
+		try {
+			available = applyImageProductSwitches(
+				configuredImageProductKeys(environment),
+				switches.disabledKeys,
+			);
+		} catch {
+			// Invalid provider configuration cannot authorize an upload.
+		}
 	}
-	const hasExecutableProducts = products.length > 0;
-	const enabled = config.enabled && hasExecutableProducts;
-	const reason =
-		config.enabled && !hasExecutableProducts ? "GUEST_PRODUCTS_UNAVAILABLE" : config.reason;
+	if (
+		GUEST_TRIAL_MODELS.some(
+			({ productKey, skuKey }) =>
+				available.includes(productKey) &&
+				BigInt(IMAGE_SKU_CREDIT_COSTS[skuKey]) !== config.sponsorCredits,
+		)
+	)
+		available = [];
+	const disabledProducts = Object.freeze(
+		EZPIC_PRODUCT_KEYS.filter((key) => !available.includes(key)),
+	);
 	return {
 		config,
-		catalogRevision,
-		get previousUploadVersion() {
-			return enabled
-				? createGuestCapabilityVersion(
-						runtimeVersion,
-						config,
-						previousUploadProducts(products),
-						PREVIOUS_GUEST_TRIAL_MODELS,
-					)
-				: undefined;
-		},
+		trialUsed: switches?.trialUsed,
+		replay: switches?.replay,
 		snapshot: Object.freeze({
-			version: createGuestCapabilityVersion(runtimeVersion, config, products),
-			enabled,
-			reason,
-			upload: Object.freeze({
-				mimeTypes: Object.freeze([...config.mimeTypes]),
-				maximumBytes: config.maximumBytes,
-			}),
-			products,
-			// Queue timing belongs to the later admission worker. Until it supplies a
-			// bounded estimate, the public contract deliberately reports capacity only.
-			queueEstimate: Object.freeze({ kind: "capacity" as const }),
+			version: createGuestCapabilityVersion(runtimeVersion, config, disabledProducts),
+			enabled: config.enabled && available.length > 0,
+			reason: config.enabled && !available.length ? "GUEST_PRODUCTS_UNAVAILABLE" : config.reason,
+			disabledProducts,
 		}),
 	};
 }
 
-// Reconstruct the immediately preceding public projection without changing any
-// security field. Older policy, model or upload-boundary changes still fail closed.
-function previousUploadProducts(
-	products: readonly GuestCapabilityProduct[],
-): readonly GuestCapabilityProduct[] {
-	return products.map((product) =>
-		product.key === DEFAULT_IMAGE_MODEL.productKey
-			? {
-					...product,
-					credits: "7",
-					accessHint: "paid-account",
-					skuMatrix: {
-						...product.skuMatrix,
-						cells: product.skuMatrix.cells.map((cell) =>
-							cell.skuKey === DEFAULT_IMAGE_MODEL.skuKey ? { ...cell, credits: 7 } : cell,
-						),
-					},
-				}
-			: product,
-	);
-}
+// Re-read switches on every request. Retain only the last policy identity,
+// never a guest, upload, session, secret or eligibility decision.
+let lastVersion: { policy: string; value: string } | undefined;
 
 function createGuestCapabilityVersion(
 	runtimeVersion: number,
 	config: GuestMediaConfig,
-	products: readonly GuestCapabilityProduct[],
-	trialModels: readonly (typeof GUEST_TRIAL_MODELS)[number][] = GUEST_TRIAL_MODELS,
+	disabledProducts: readonly EzPicProductKey[],
 ): string {
-	const canonicalSecurityVector = [
-		"guest-capability-v3-lifetime",
-		trialModels,
+	const policy = JSON.stringify([
+		"guest-capability-v6",
+		disabledProducts,
+		GUEST_TRIAL_MODELS,
 		runtimeVersion,
 		config.enabled,
 		config.reason ?? "",
 		config.promotionPeriod ?? "",
-		// These v3 hash slots originally held the first eligible trial model.
-		// A presentation default change must not invalidate an upload already in progress.
-		GUEST_TRIAL_MODELS[0].productKey,
-		GUEST_TRIAL_MODELS[0].skuKey,
 		config.sponsorCredits.toString(),
 		DEFAULT_PRODUCT_CONFIG.catalogVersion,
 		DEFAULT_PRODUCT_CONFIG.pricingVersion,
-		products,
 		config.maximumBytes,
 		[...config.mimeTypes].sort(),
 		config.retentionMs,
@@ -153,14 +113,10 @@ function createGuestCapabilityVersion(
 		config.bootstrapTtlMs,
 		config.linkIntentTtlMs,
 		config.resultGrantTtlMs,
-		config.limits.maximumAcceptedTrialsPerSessionPerDay,
-		config.limits.maximumAcceptedTrialsPerDevicePerDay,
 		config.limits.maximumGlobalRequestsPerMinute,
 		config.limits.maximumGlobalRequestsPerHour,
 		config.limits.maximumOutstandingBootstraps,
-		// Preserve the deployed v3 hash: total occupancy is checked at sign-in, not in uploads.
-		100,
-		config.limits.maximumRequestsPerMinute,
+		config.limits.maximumTemporaryPrincipals,
 		config.riskBudgetMicros?.toString() ?? "unlimited",
 		config.productionEvidence.costEvidenceId ?? "",
 		config.productionEvidence.hardBudgetMicros?.toString() ?? "",
@@ -171,78 +127,29 @@ function createGuestCapabilityVersion(
 		config.trustedProxyPolicy.required,
 		config.abuseHmac.keyVersion ?? "",
 		config.abuseHmac.keyIdentity ?? "",
-	] as const;
-	const identity = createHash("sha256")
-		.update(JSON.stringify(canonicalSecurityVector), "utf8")
-		.digest("hex");
-	return `guest-v${runtimeVersion}-${identity}`;
-}
-
-function toGuestCapabilityProduct(
-	input: ExecutableEzPicProduct,
-	config: GuestMediaConfig,
-): GuestCapabilityProduct {
-	const defaultCell = input.skuMatrix.cells.find(
-		(cell) => cell.skuKey === input.skuMatrix.defaultSkuKey,
-	);
-	if (!defaultCell || defaultCell.credits !== input.credits) {
-		throw new Error("GUEST_PRODUCT_CONFIGURATION_INVALID");
-	}
-	const guestProduct = isGuestTrialModel(input.key, input.skuMatrix.defaultSkuKey);
-	if (
-		guestProduct &&
-		(!isGuestTrialModel(input.key, input.skuMatrix.defaultSkuKey) ||
-			BigInt(defaultCell.credits) !== config.sponsorCredits)
-	) {
-		throw new Error("GUEST_PRODUCT_CONFIGURATION_INVALID");
-	}
-	return Object.freeze({
-		...input,
-		credits: input.credits.toString() as GuestCapabilityProduct["credits"],
-		accessHint: guestProduct ? ("guest-trial" as const) : ("paid-account" as const),
-		aspectRatios: Object.freeze([...input.aspectRatios]),
-	});
+	]);
+	if (lastVersion?.policy === policy) return lastVersion.value;
+	const value = `guest-v${runtimeVersion}-${createHash("sha256").update(policy).digest("hex")}`;
+	lastVersion = { policy, value };
+	return value;
 }
 
 export function assertGuestProductAvailable(
-	snapshot: Pick<GuestCapabilitySnapshot, "products">,
+	snapshot: Pick<GuestCapabilitySnapshot, "disabledProducts">,
 	productKey: string,
-): GuestCapabilityProduct {
-	const product = snapshot.products.find((candidate) => candidate.key === productKey);
-	if (!product) throw new Error("GUEST_PRODUCT_UNAVAILABLE");
-	return product;
+): EzPicProductKey {
+	if (!isEzPicProductKey(productKey) || snapshot.disabledProducts.includes(productKey))
+		throw new Error("GUEST_PRODUCT_UNAVAILABLE");
+	return productKey;
 }
 
 function safePrivateIdentity(domain: string, value: string | null): string {
 	return value ? createHash("sha256").update(`${domain}\0${value}`, "utf8").digest("hex") : "";
 }
 
-export async function loadGuestCapabilitySnapshot(
-	environment: Record<string, unknown> = process.env,
-): Promise<GuestCapabilitySnapshot> {
-	return (await loadGuestCapability(environment)).snapshot;
-}
-
-export function assertGuestCapabilityVersion(
-	selected: string,
-	current: string,
-	previousUploadVersion?: string,
-): void {
-	if (
-		guestCapabilityVersionsMatch(selected, current) ||
-		(previousUploadVersion !== undefined &&
-			guestCapabilityVersionsMatch(selected, previousUploadVersion))
-	)
-		return;
-	throw new Error("GUEST_CAPABILITY_CHANGED");
-}
-
-function guestCapabilityVersionsMatch(selected: string, current: string): boolean {
-	const selectedBytes = Buffer.from(selected);
-	const currentBytes = Buffer.from(current);
-	return (
-		selectedBytes.length === currentBytes.length && timingSafeEqual(selectedBytes, currentBytes)
-	);
+export function assertGuestCapabilityVersion(selected: string, current: string): void {
+	// Both values are public configuration versions, never credentials.
+	if (selected !== current) throw new Error("GUEST_CAPABILITY_CHANGED");
 }
 
 export function hashGuestSecret(value: string): string {

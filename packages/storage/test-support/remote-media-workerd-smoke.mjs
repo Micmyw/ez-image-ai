@@ -22,7 +22,7 @@ await mkdir(output, { recursive: true });
 const entry = `
 import { Readable } from 'node:stream';
 import { runWithCloudflareRemoteMedia } from ${JSON.stringify(path.join(root, "packages/storage/lib/cloudflare-remote-media.ts"))};
-import { requestRemoteMediaStream, openInspectedRemoteMedia, copyRemoteStreamToMultipart } from ${JSON.stringify(path.join(root, "packages/storage/lib/stream-copy.ts"))};
+import { requestRemoteMediaStream, openInspectedRemoteBody, openInspectedRemoteMedia, copyRemoteStreamToMultipart } from ${JSON.stringify(path.join(root, "packages/storage/lib/stream-copy.ts"))};
 const settings = {
   allowedHosts: ['cdn.provider.test', 'files.provider.test', 'private.provider.test', 'localhost'],
   maxRedirects: 2, connectTimeoutMs: 1000, totalTimeoutMs: 3000,
@@ -73,6 +73,13 @@ export default { async fetch(request) {
       return Response.json(results);
     }
     const operation = async () => {
+      if (mode === 'preview' || mode === 'preview-cap') {
+        const { body, contentType, url } = await openInspectedRemoteBody('https://cdn.provider.test/redirect', {
+          ...settings, expectedKind: 'image', maximumBytes: mode === 'preview' ? 16 : 15,
+        });
+        const data = await new Response(body).arrayBuffer();
+        return Response.json({ contentType, url: url.toString(), bytes: [...new Uint8Array(data)] });
+      }
       const response = await (mode === 'inspected' ? openInspectedRemoteMedia : requestRemoteMediaStream)(
         mode === 'dns-rebinding' ? 'https://localhost/media.png' : 'https://cdn.provider.test/' + mode,
         mode === 'dns-rebinding' || mode === 'no-scope'
@@ -225,6 +232,12 @@ try {
 	const redirect = await read("mocked-provider", "redirect");
 	assert.equal(redirect.url, "https://files.provider.test/final");
 	assert.equal(redirect.bytes, 16);
+	assert.deepEqual(await read("mocked-provider", "preview"), {
+		contentType: "image/png",
+		url: redirect.url,
+		bytes: stream.parts.flat(),
+	});
+	assert.equal((await read("mocked-provider", "preview-cap")).code, "OUTPUT_MEDIA_SIZE_EXCEEDED");
 	const privateRedirect = await read("mocked-provider", "private-redirect");
 	assert.equal(privateRedirect.code, "OUTPUT_REMOTE_URL_PRIVATE_ADDRESS");
 	const capped = await read("mocked-provider", "byte-cap");
@@ -249,6 +262,7 @@ try {
 				nodeTransportExcluded: true,
 				streamedBytes: stream.bytes,
 				inspectedStreamReplayed: true,
+				inspectedPreviewReplayedAndCapped: true,
 				unusedInspectedStreamCancelled: true,
 				pendingInspectedReadCancelled: true,
 				heldInspectedErrorPropagated: true,

@@ -57,7 +57,7 @@ describe("Workers job admission", () => {
 		};
 		const execute = vi.fn().mockResolvedValue(result);
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn() });
-		const body = JSON.stringify({ request, context });
+		const body = JSON.stringify({ request, context, supportsImmediatePolling: true });
 		const response = await handler(
 			new Request("https://executor/internal/execute", {
 				method: "POST",
@@ -79,6 +79,7 @@ describe("Workers job admission", () => {
 			phaseOwner,
 		};
 		const value = {
+			supportsImmediatePolling: true,
 			request: { taskId: "media-execute-event", payload: { eventId: "event" } },
 			context,
 		};
@@ -107,7 +108,7 @@ describe("Workers job admission", () => {
 		expect(execute).not.toHaveBeenCalled();
 		expect(poll).not.toHaveBeenCalled();
 	});
-	it("offers pre-claim retries only for a nominal error, receipt and exact capability", async () => {
+	it("offers pre-claim retries only for a nominal error with a bound receipt", async () => {
 		const task = {
 			taskId: "media-finalize-generation",
 			payload: { jobId: "job", version: 0 },
@@ -115,18 +116,10 @@ describe("Workers job admission", () => {
 		};
 		const execute = vi.fn();
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn(), maxActive: 1 });
-		for (const [supportsDatabaseConflictRetry, request, error, expectedStatus] of [
-			[true, task, new OutputTransferClaimConflictError(new Error("private cause")), 503],
-			[undefined, task, new OutputTransferClaimConflictError(null), 502],
-			["true", task, new OutputTransferClaimConflictError(null), 502],
+		for (const [request, error, expectedStatus] of [
+			[task, new OutputTransferClaimConflictError(new Error("private cause")), 503],
+			[{ ...task, outboxReceipt: undefined }, new OutputTransferClaimConflictError(null), 502],
 			[
-				true,
-				{ ...task, outboxReceipt: undefined },
-				new OutputTransferClaimConflictError(null),
-				502,
-			],
-			[
-				true,
 				task,
 				Object.assign(new Error("private URL"), {
 					code: "OUTPUT_TRANSFER_CLAIM_CONFLICT",
@@ -135,7 +128,6 @@ describe("Workers job admission", () => {
 				502,
 			],
 			[
-				true,
 				{ ...task, taskId: "media-settle-generation" },
 				new OutputTransferClaimConflictError(null),
 				502,
@@ -149,7 +141,6 @@ describe("Workers job admission", () => {
 					maxAttempts: taskDefinition(request.taskId).maxAttempts,
 					runId: "run",
 				},
-				supportsDatabaseConflictRetry,
 			});
 			const response = await handler(
 				new Request("https://executor/internal/execute", {
@@ -169,9 +160,9 @@ describe("Workers job admission", () => {
 					: { status: "failed" },
 			);
 		}
-		expect(execute).toHaveBeenCalledTimes(6);
+		expect(execute).toHaveBeenCalledTimes(4);
 	});
-	it("limits settlement retries to confirmed transaction rollback and an opted-in receipt", async () => {
+	it("limits settlement retries to confirmed transaction rollback and a valid receipt", async () => {
 		const settlement = {
 			taskId: "media-settle-generation",
 			payload: { jobId: "job", version: 0 },
@@ -179,31 +170,25 @@ describe("Workers job admission", () => {
 		};
 		const execute = vi.fn();
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn() });
-		for (const [supportsDatabaseConflictRetry, request, error, expectedStatus] of [
-			[true, settlement, new SettlementTransactionConflictError({ code: "55P03" }), 503],
-			[undefined, settlement, new SettlementTransactionConflictError(null), 502],
-			[false, settlement, new SettlementTransactionConflictError(null), 502],
-			["true", settlement, new SettlementTransactionConflictError(null), 502],
+		for (const [request, error, expectedStatus] of [
+			[settlement, new SettlementTransactionConflictError({ code: "55P03" }), 503],
 			[
-				true,
 				{ ...settlement, outboxReceipt: undefined },
 				new SettlementTransactionConflictError(null),
 				502,
 			],
 			[
-				true,
 				{ ...settlement, taskId: "media-finalize-generation" },
 				new SettlementTransactionConflictError(null),
 				502,
 			],
-			[true, settlement, { code: "P2034" }, 502],
+			[settlement, { code: "P2034" }, 502],
 			[
-				true,
 				settlement,
 				{ code: "SETTLEMENT_TRANSACTION_CONFLICT", phase: "TRANSACTION_ROLLED_BACK" },
 				502,
 			],
-			[true, settlement, new Error("COMMIT response lost", { cause: { code: "ECONNRESET" } }), 502],
+			[settlement, new Error("COMMIT response lost", { cause: { code: "ECONNRESET" } }), 502],
 		] as const) {
 			execute.mockRejectedValueOnce(error);
 			const body = JSON.stringify({
@@ -213,7 +198,6 @@ describe("Workers job admission", () => {
 					maxAttempts: taskDefinition(request.taskId).maxAttempts,
 					runId: "run",
 				},
-				supportsDatabaseConflictRetry,
 			});
 			const response = await handler(
 				new Request("https://executor/internal/execute", {
@@ -233,14 +217,14 @@ describe("Workers job admission", () => {
 					: { status: "failed" },
 			);
 		}
-		expect(execute).toHaveBeenCalledTimes(9);
+		expect(execute).toHaveBeenCalledTimes(6);
 	});
 	it.each([
-		["media-poll-generation", { attemptId: "attempt" }, 5],
-		["media-verify-upload", { assetId: "asset", queryOnly: true }, 1],
+		["media-poll-generation", { attemptId: "attempt" }],
+		["media-verify-upload", { assetId: "asset", queryOnly: true }],
 	] as const)(
-		"keeps the immediate %s response compatible with old Workflow adapters",
-		async (taskId, payload, legacyWaitSeconds) => {
+		"requires signed immediate polling support before running %s",
+		async (taskId, payload) => {
 			const result = {
 				done: false,
 				waitSeconds: 0,
@@ -249,11 +233,8 @@ describe("Workers job admission", () => {
 				continuation: { eventIds: [] },
 				...(taskId === "media-verify-upload" ? { queryOnly: true } : {}),
 			};
-			const handler = createWorkerExecutionHandler({
-				secret,
-				execute: vi.fn().mockResolvedValue(result),
-				poll: vi.fn().mockResolvedValue(result),
-			});
+			const run = vi.fn().mockResolvedValue(result);
+			const handler = createWorkerExecutionHandler({ secret, execute: run, poll: run });
 			for (const supportsImmediatePolling of [undefined, false, "true", true]) {
 				const body = JSON.stringify({
 					request: { taskId, payload },
@@ -267,16 +248,14 @@ describe("Workers job admission", () => {
 						headers: await signRequest(secret, "POST", "/internal/execute", body),
 					}),
 				);
+				if (supportsImmediatePolling !== true) {
+					expect(response.status).toBe(400);
+					continue;
+				}
 				expect(response.status).toBe(200);
-				const { retryImmediately: _immediate, ...legacy } = result;
-				expect(await response.json()).toEqual({
-					status: "ok",
-					poll:
-						supportsImmediatePolling === true
-							? result
-							: { ...legacy, waitSeconds: legacyWaitSeconds },
-				});
+				expect(await response.json()).toEqual({ status: "ok", poll: result });
 			}
+			expect(run).toHaveBeenCalledOnce();
 		},
 	);
 	it("admits opted-in requests on release with no 429 or fixed retry gap", async () => {
@@ -301,7 +280,7 @@ describe("Workers job admission", () => {
 		const first = handler(await signed());
 		await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
 		const next = handler(await signed(undefined, undefined, 1_000));
-		// Confirm the legacy path still observes the occupied slot.
+		// A zero wait still observes the occupied slot.
 		expect((await handler(await signed())).status).toBe(429);
 		release();
 		expect((await first).status).toBe(200);
@@ -349,6 +328,7 @@ describe("Workers job admission", () => {
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn() });
 		const call = async (request: TaskRequest) => {
 			const body = JSON.stringify({
+				supportsImmediatePolling: true,
 				request,
 				context: {
 					attempt: 1,
@@ -365,7 +345,7 @@ describe("Workers job admission", () => {
 			);
 		};
 		expect(
-			await (await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).json(),
+			await (await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).json(),
 		).toEqual({ status: "ok", preparedEvent });
 		execute.mockResolvedValueOnce({
 			preparedEvent: null,
@@ -373,7 +353,7 @@ describe("Workers job admission", () => {
 			privateUrl: "secret",
 		});
 		expect(
-			await (await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).json(),
+			await (await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).json(),
 		).toEqual({ status: "ok", preparedEvent: null, eventRetryAfterMs: 811 });
 		execute.mockResolvedValueOnce({
 			done: false,
@@ -396,7 +376,7 @@ describe("Workers job admission", () => {
 			preparedEvent: { ...preparedEvent, payload: { assetId: "asset", providerUrl: "secret" } },
 		});
 		expect(
-			(await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).status,
+			(await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).status,
 		).toBe(502);
 		const calls = execute.mock.calls.length;
 		expect(
@@ -504,7 +484,7 @@ describe("Workers job admission", () => {
 		const execute = vi.fn().mockResolvedValue({
 			outcome: "WAITING_MODERATION",
 			readyOutputs: 0,
-			outputReviewEventIds: ["event-1"],
+			continuation: { eventIds: ["event-1"] },
 			providerTaskId: "secret-task",
 			privateUrl: "secret-url",
 		});
@@ -512,14 +492,16 @@ describe("Workers job admission", () => {
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn(), onEvent });
 		expect(await (await handler(await signed())).json()).toEqual({
 			status: "ok",
-			outputReview: { waiting: true, eventIds: ["event-1"] },
+			continuation: { eventIds: ["event-1"] },
 		});
 		expect(onEvent).toHaveBeenLastCalledWith(
 			expect.objectContaining({ phase: "completed", active: 0, outcome: "ok" }),
 		);
+		execute.mockResolvedValueOnce({ outcome: "WAITING_MODERATION", outputReviewEventIds: ["old"] });
+		expect((await handler(await signed())).status).toBe(502);
 		execute.mockResolvedValueOnce({
 			outcome: "WAITING_MODERATION",
-			outputReviewEventIds: ["https://private/token"],
+			continuation: { eventIds: ["https://private/token"] },
 		});
 		expect((await handler(await signed())).status).toBe(502);
 	});
@@ -537,6 +519,7 @@ describe("Workers job admission", () => {
 				const payload =
 					taskId === "media-poll-generation" ? { attemptId: "attempt-1" } : { assetId: "asset-1" };
 				const body = JSON.stringify({
+					supportsImmediatePolling: true,
 					request: {
 						taskId,
 						payload,
@@ -584,6 +567,7 @@ describe("Workers job admission", () => {
 		});
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn() });
 		const body = JSON.stringify({
+			supportsImmediatePolling: true,
 			request: { taskId: "media-verify-upload", payload: { assetId: "asset" } },
 			context: { attempt: 1, maxAttempts: 8, runId: "run" },
 		});
@@ -640,6 +624,7 @@ describe("Workers job admission", () => {
 			.mockResolvedValue({ done: false, waitSeconds: 3, providerSecret: "private" });
 		const handler = createWorkerExecutionHandler({ secret, execute, poll: vi.fn() });
 		const body = JSON.stringify({
+			supportsImmediatePolling: true,
 			request: { taskId: "media-verify-upload", payload: { assetId: "asset" } },
 			context: { attempt: 1, maxAttempts: 8, runId: "run" },
 		});

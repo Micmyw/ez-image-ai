@@ -1,20 +1,6 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 
-import {
-	AbortMultipartUploadCommand,
-	CompleteMultipartUploadCommand,
-	CreateMultipartUploadCommand,
-	DeleteObjectCommand,
-	GetObjectCommand,
-	HeadObjectCommand,
-	HeadBucketCommand,
-	PutObjectCommand,
-	ListMultipartUploadsCommand,
-	S3Client,
-	UploadPartCommand,
-} from "@aws-sdk/client-s3";
-import { getSignedUrl as getS3SignedUrl } from "@aws-sdk/s3-request-presigner";
 import { logger } from "@repo/logs";
 import { imageSize } from "image-size";
 
@@ -26,12 +12,19 @@ import {
 	createWatermarkStagedGuestImage,
 } from "../../lib/image-watermark";
 import { writeImmutableReference } from "../../lib/immutable-reference";
+import { mediaByteReader } from "../../lib/media-byte-reader";
 import {
 	isProviderOriginalKey,
 	createProviderOriginalReadUrl,
 } from "../../lib/provider-original-access";
 import {
+	currentPrivateImageWriter,
+	currentRemoteMediaTransport,
+	type PrivateImageWriter,
+} from "../../lib/remote-media-runtime";
+import {
 	canStreamImmutableGenerationImage,
+	putConditionalPrivateImage,
 	writeValidatedPrivateImageStream,
 } from "../../lib/streaming-private-image";
 export { canStreamImmutableGenerationImage } from "../../lib/streaming-private-image";
@@ -60,32 +53,8 @@ import type {
 	SignedUploadInput,
 } from "../../types";
 
-let s3Client: S3Client | null = null;
-let streamingS3Client: S3Client | null = null;
-
-function getS3Client(streaming = false): S3Client {
-	const existing = streaming ? streamingS3Client : s3Client;
-	if (existing) return existing;
-	const endpoint = process.env.S3_ENDPOINT;
-	const accessKeyId = process.env.S3_ACCESS_KEY_ID;
-	const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY;
-	if (!endpoint) throw new Error("Missing env variable S3_ENDPOINT");
-	if (!accessKeyId) throw new Error("Missing env variable S3_ACCESS_KEY_ID");
-	if (!secretAccessKey) throw new Error("Missing env variable S3_SECRET_ACCESS_KEY");
-	const client = new S3Client({
-		region: process.env.S3_REGION || "auto",
-		endpoint,
-		forcePathStyle: true,
-		credentials: { accessKeyId, secretAccessKey },
-		// Presigning a stream must not freeze an optional checksum for an empty
-		// command body. HTTPS protects transport; we hash every source byte and
-		// persist that identity only after the conditional PUT completes.
-		...(streaming ? { requestChecksumCalculation: "WHEN_REQUIRED" as const } : {}),
-	});
-	if (streaming) streamingS3Client = client;
-	else s3Client = client;
-	return client;
-}
+// Native R2 reads, writes and provider-original signatures never initialize the S3 SDK.
+const s3 = () => import("./client");
 
 function bucketName(bucket: keyof typeof config.bucketNames): string {
 	const value = config.bucketNames[bucket];
@@ -104,13 +73,12 @@ function mediaLocation(location: MediaObjectLocation): { Bucket: string; Key: st
 }
 
 export async function createSignedUpload(input: SignedUploadInput): Promise<string> {
-	return getS3SignedUrl(
-		getS3Client(),
-		new PutObjectCommand({
+	return (await s3()).signPut(
+		{
 			...mediaLocation(input),
 			ContentType: input.contentType,
 			ContentLength: input.contentLength,
-		}),
+		},
 		{ expiresIn: input.expiresIn ?? config.media.signedUploadExpiresSeconds },
 	);
 }
@@ -118,13 +86,12 @@ export async function createSignedUpload(input: SignedUploadInput): Promise<stri
 export async function createMultipartUpload(
 	input: MultipartUploadInput,
 ): Promise<{ uploadId: string }> {
-	const result = await getS3Client().send(
-		new CreateMultipartUploadCommand({
-			...mediaLocation(input),
-			ContentType: input.contentType,
-			...(input.metadata ? { Metadata: input.metadata } : {}),
-		}),
-	);
+	const client = await s3();
+	const result = await client.createMultipartUpload({
+		...mediaLocation(input),
+		ContentType: input.contentType,
+		...(input.metadata ? { Metadata: input.metadata } : {}),
+	});
 	if (!result.UploadId) throw new Error("Storage did not return a multipart upload ID");
 	return { uploadId: result.UploadId };
 }
@@ -141,15 +108,14 @@ export async function signMultipartPart(
 	if (!Number.isSafeInteger(input.contentLength) || input.contentLength <= 0) {
 		throw new Error("Invalid multipart part length");
 	}
-	return getS3SignedUrl(
-		getS3Client(),
-		new UploadPartCommand({
+	return (await s3()).signPart(
+		{
 			...mediaLocation(input),
 			UploadId: input.uploadId,
 			PartNumber: input.partNumber,
 			ContentLength: input.contentLength,
-		}),
-		{ expiresIn: input.expiresIn ?? config.media.signedUploadExpiresSeconds },
+		},
+		input.expiresIn ?? config.media.signedUploadExpiresSeconds,
 	);
 }
 
@@ -162,15 +128,16 @@ export async function uploadMultipartPart(
 	},
 ): Promise<string> {
 	assertPartNumber(input.partNumber);
-	const result = await getS3Client().send(
-		new UploadPartCommand({
+	const client = await s3();
+	const result = await client.uploadPart(
+		{
 			...mediaLocation(input),
 			UploadId: input.uploadId,
 			PartNumber: input.partNumber,
 			Body: input.body,
 			ContentLength: input.body.byteLength,
-		}),
-		input.signal ? { abortSignal: input.signal } : undefined,
+		},
+		input.signal,
 	);
 	if (!result.ETag) throw new Error("Storage did not return a multipart part ETag");
 	return result.ETag;
@@ -184,27 +151,25 @@ export async function completeMultipartUpload(
 	},
 ): Promise<void> {
 	if (input.parts.length === 0) throw new Error("Multipart upload has no parts");
-	await getS3Client().send(
-		new CompleteMultipartUploadCommand({
-			...mediaLocation(input),
-			UploadId: input.uploadId,
-			...(input.ifNoneMatch ? { IfNoneMatch: input.ifNoneMatch } : {}),
-			MultipartUpload: {
-				Parts: input.parts.map(({ partNumber, etag }) => ({ PartNumber: partNumber, ETag: etag })),
-			},
-		}),
-	);
+	const client = await s3();
+	await client.completeMultipartUpload({
+		...mediaLocation(input),
+		UploadId: input.uploadId,
+		...(input.ifNoneMatch ? { IfNoneMatch: input.ifNoneMatch } : {}),
+		MultipartUpload: {
+			Parts: input.parts.map(({ partNumber, etag }) => ({ PartNumber: partNumber, ETag: etag })),
+		},
+	});
 }
 
 export async function abortMultipartUpload(
 	input: MediaObjectLocation & { uploadId: string },
 ): Promise<void> {
-	await getS3Client().send(
-		new AbortMultipartUploadCommand({
-			...mediaLocation(input),
-			UploadId: input.uploadId,
-		}),
-	);
+	const client = await s3();
+	await client.abortMultipartUpload({
+		...mediaLocation(input),
+		UploadId: input.uploadId,
+	});
 }
 
 /**
@@ -214,19 +179,17 @@ export async function abortMultipartUpload(
  */
 export async function listMultipartUploads(input: MediaObjectLocation): Promise<string[]> {
 	const location = mediaLocation(input);
-	const client = getS3Client();
+	const client = await s3();
 	const uploadIds: string[] = [];
 	let keyMarker: string | undefined;
 	let uploadIdMarker: string | undefined;
 	for (;;) {
-		const result = await client.send(
-			new ListMultipartUploadsCommand({
-				...location,
-				Prefix: input.key,
-				...(keyMarker ? { KeyMarker: keyMarker } : {}),
-				...(uploadIdMarker ? { UploadIdMarker: uploadIdMarker } : {}),
-			}),
-		);
+		const result = await client.listMultipartUploads({
+			...location,
+			Prefix: input.key,
+			...(keyMarker ? { KeyMarker: keyMarker } : {}),
+			...(uploadIdMarker ? { UploadIdMarker: uploadIdMarker } : {}),
+		});
 		for (const upload of result.Uploads ?? []) {
 			if (upload.Key === input.key && upload.UploadId) uploadIds.push(upload.UploadId);
 		}
@@ -274,7 +237,20 @@ export async function headObject(input: MediaObjectLocation): Promise<MediaObjec
 			metadata: {},
 		};
 	}
-	const result = await getS3Client().send(new HeadObjectCommand(mediaLocation(input)));
+	const target = mediaLocation(input);
+	const bucket = currentRemoteMediaTransport()?.privateBucket;
+	if (bucket) {
+		const object = await bucket.head(target.Key);
+		if (!object) throw missingPrivateObject();
+		return {
+			contentLength: object.size,
+			contentType: object.httpMetadata?.contentType ?? null,
+			etag: object.httpEtag,
+			metadata: object.customMetadata ?? {},
+		};
+	}
+	const client = await s3();
+	const result = await client.headObject(target);
 	return {
 		contentLength: result.ContentLength ?? 0,
 		contentType: result.ContentType ?? null,
@@ -283,23 +259,57 @@ export async function headObject(input: MediaObjectLocation): Promise<MediaObjec
 	};
 }
 
+type MediaRange = { start: number; end: number };
+
+function validateRange({ start, end }: MediaRange) {
+	if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start)
+		throw new Error("INVALID_MEDIA_RANGE");
+}
+
+// Internal signed reads do not promise HTTP Range support. Stop as soon as
+// the requested bytes arrive, even when the rest of the image is still remote.
+async function readImageRange(body: ReadableStream<Uint8Array>, { start, end }: MediaRange) {
+	const reader = body.getReader();
+	const bytes = new Uint8Array(end - start + 1);
+	let offset = 0;
+	try {
+		while (offset <= end) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			const next = offset + value.byteLength;
+			if (next > start)
+				bytes.set(
+					value.subarray(Math.max(start - offset, 0), end - offset + 1),
+					Math.max(offset - start, 0),
+				);
+			offset = next;
+		}
+		return bytes.subarray(0, Math.max(0, offset - start));
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
+}
+
 /** Server-authorized private object read. Never buffers a video or follows a remote URL. */
 export async function readPrivateMediaStream(
-	input: MediaObjectLocation & { range?: { start: number; end: number }; ifMatch?: string },
+	input: MediaObjectLocation & { range?: MediaRange; ifMatch?: string },
 ) {
 	if (input.bucket === "media" && isProviderOriginalKey(input.key)) {
+		if (input.range) {
+			validateRange(input.range);
+			if (input.range.end >= getMediaKindByteLimit("image")) throw new Error("INVALID_MEDIA_RANGE");
+		}
 		const response = await fetch(createProviderOriginalReadUrl(input), {
 			redirect: "manual",
 			signal: AbortSignal.timeout(60_000),
 			headers: input.ifMatch ? { "If-Match": input.ifMatch } : {},
 		});
-		if (!response.ok || !response.body) throw new Error("ORIGINAL_ACCESS_UNAVAILABLE");
-		// Image readers can safely take a bounded range after the full identity has been verified.
+		if (!response.ok || !response.body) {
+			await response.body?.cancel().catch(() => {});
+			throw new Error("ORIGINAL_ACCESS_UNAVAILABLE");
+		}
 		if (input.range) {
-			const bytes = new Uint8Array(await response.arrayBuffer()).slice(
-				input.range.start,
-				input.range.end + 1,
-			);
+			const bytes = await readImageRange(response.body, input.range);
 			return {
 				body: new Blob([bytes]).stream(),
 				contentLength: bytes.length,
@@ -317,36 +327,73 @@ export async function readPrivateMediaStream(
 	return readArchivedMediaStream(input);
 }
 
+function missingPrivateObject() {
+	return Object.assign(new Error("Private object missing"), {
+		name: "NoSuchKey",
+		$metadata: { httpStatusCode: 404 },
+	});
+}
+
+// Use the same private location validation and storage binding for the write,
+// conflict inspection and authorized read. No public URL or response buffering.
+async function archivedObject(
+	input: MediaObjectLocation & { range?: MediaRange; ifMatch?: string },
+) {
+	const target = mediaLocation(input);
+	const bucket = currentRemoteMediaTransport()?.privateBucket;
+	if (!bucket)
+		return (await s3()).getObject({
+			...target,
+			...(input.ifMatch ? { IfMatch: input.ifMatch } : {}),
+			...(input.range ? { Range: `bytes=${input.range.start}-${input.range.end}` } : {}),
+		});
+	const range = input.range
+		? { offset: input.range.start, length: input.range.end - input.range.start + 1 }
+		: undefined;
+	const stored = await bucket.get(target.Key, {
+		...(input.ifMatch ? { onlyIf: new Headers({ "If-Match": input.ifMatch }) } : {}),
+		...(range ? { range } : {}),
+	});
+	if (!stored) throw missingPrivateObject();
+	if (!stored.body || (input.ifMatch && stored.httpEtag !== input.ifMatch)) {
+		await stored.body?.cancel().catch(() => {});
+		throw Object.assign(new Error("Private object changed"), {
+			name: "PreconditionFailed",
+			$metadata: { httpStatusCode: 412 },
+		});
+	}
+	return {
+		Body: stored.body,
+		ContentLength: range ? Math.min(range.length, stored.size - range.offset) : stored.size,
+		ContentType: stored.httpMetadata?.contentType,
+		ETag: stored.httpEtag,
+		VersionId: undefined,
+	};
+}
+
+function webBody(body: ReadableStream<Uint8Array> | { transformToWebStream(): unknown }) {
+	return (
+		"transformToWebStream" in body ? body.transformToWebStream() : body
+	) as ReadableStream<Uint8Array>;
+}
+
 /** Physical private storage read; does not resolve provider originals. */
 export async function readArchivedMediaStream(
-	input: MediaObjectLocation & { range?: { start: number; end: number }; ifMatch?: string },
+	input: MediaObjectLocation & { range?: MediaRange; ifMatch?: string },
 ): Promise<{
 	body: ReadableStream<Uint8Array>;
 	contentLength: number;
 	contentType: string | null;
 	etag: string | null;
 }> {
-	if (
-		input.range &&
-		(!Number.isSafeInteger(input.range.start) ||
-			!Number.isSafeInteger(input.range.end) ||
-			input.range.start < 0 ||
-			input.range.end < input.range.start)
-	) {
-		throw new Error("INVALID_MEDIA_RANGE");
-	}
-	const result = await getS3Client().send(
-		new GetObjectCommand({
-			...mediaLocation(input),
-			...(input.ifMatch ? { IfMatch: input.ifMatch } : {}),
-			...(input.range ? { Range: `bytes=${input.range.start}-${input.range.end}` } : {}),
-		}),
-	);
+	if (input.range) validateRange(input.range);
+	const result = await archivedObject(input);
 	if (!result.Body || !Number.isSafeInteger(result.ContentLength) || result.ContentLength! <= 0) {
+		await closeStorageResponse(result.Body);
 		throw new Error("PRIVATE_MEDIA_BODY_MISSING");
 	}
 	return {
-		body: result.Body.transformToWebStream() as ReadableStream<Uint8Array>,
+		body: webBody(result.Body),
 		contentLength: result.ContentLength!,
 		contentType: result.ContentType ?? null,
 		etag: result.ETag ?? null,
@@ -389,21 +436,16 @@ async function readPrivateReferenceImage(
 			: null;
 	const stored = resolved
 		? {
-				Body: { transformToWebStream: () => resolved.body },
+				Body: resolved.body,
 				ContentLength: resolved.contentLength,
 				ContentType: resolved.contentType,
 				ETag: resolved.etag,
 				VersionId: undefined,
 			}
-		: await getS3Client().send(
-				new GetObjectCommand({
-					...mediaLocation(input),
-					...(input.ifMatch ? { IfMatch: input.ifMatch } : {}),
-				}),
-			);
+		: await archivedObject(input);
 	if (!stored.Body) throw new Error("PRIVATE_MEDIA_BODY_MISSING");
-	const source = stored.Body.transformToWebStream() as ReadableStream<Uint8Array>;
-	const reader = source.getReader();
+	const source = webBody(stored.Body);
+	const reader = mediaByteReader(source);
 	try {
 		if (
 			!stored.ETag ||
@@ -582,15 +624,14 @@ export async function normalizeVideoReferenceToPng(input: {
 		const dimensions = await inspectReferenceBytes(body, "image/png");
 		assertDimensions(sourceDimensions, dimensions);
 		try {
-			const stored = await getS3Client().send(
-				new PutObjectCommand({
-					...mediaLocation(input.final),
-					Body: body,
-					ContentLength: bytes,
-					ContentType: "image/png",
-					IfNoneMatch: "*",
-				}),
-			);
+			const client = await s3();
+			const stored = await client.putObject({
+				...mediaLocation(input.final),
+				Body: body,
+				ContentLength: bytes,
+				ContentType: "image/png",
+				IfNoneMatch: "*",
+			});
 			return {
 				bytes,
 				sha256,
@@ -610,6 +651,13 @@ export async function normalizeVideoReferenceToPng(input: {
 	}
 }
 
+function stagedImageStream(body: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> {
+	// Workers already supply a web stream. Avoid an unnecessary Node stream round trip.
+	if (body instanceof ReadableStream) return body;
+	const stream = body instanceof Readable ? body : Readable.from(body);
+	return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
+}
+
 export async function promoteStagedObject(input: {
 	staging: MediaObjectLocation;
 	final: MediaObjectLocation;
@@ -623,7 +671,7 @@ export async function promoteStagedObject(input: {
 	 * remote source produced different bytes during a later retry.
 	 */
 	acceptExistingFinalIdentity?: boolean;
-	/** Bounded fast path for small, server-owned generated images. */
+	/** Bounded conditional write for small raster images. */
 	preferSinglePut?: boolean;
 	promotion?: {
 		uploadId?: string;
@@ -635,7 +683,8 @@ export async function promoteStagedObject(input: {
 	if (existing) return existing;
 
 	const resolved =
-		input.staging.bucket === "media" && isProviderOriginalKey(input.staging.key)
+		currentRemoteMediaTransport()?.privateBucket ||
+		(input.staging.bucket === "media" && isProviderOriginalKey(input.staging.key))
 			? await readPrivateMediaStream(input.staging)
 			: null;
 	const source = resolved
@@ -646,20 +695,23 @@ export async function promoteStagedObject(input: {
 				ContentLength: resolved.contentLength,
 				ContentType: resolved.contentType,
 			}
-		: await getS3Client().send(new GetObjectCommand(mediaLocation(input.staging)));
+		: await archivedObject(input.staging);
 	if (
 		!source.Body ||
 		typeof (source.Body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] !== "function"
 	) {
+		await closeStorageResponse(source.Body);
 		throw new MediaValidationError("OUTPUT_MEDIA_SIZE_EXCEEDED", "Staging object body was empty");
 	}
 	if (source.ContentLength !== input.contentLength) {
+		await closeStorageResponse(source.Body);
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_SIZE_EXCEEDED",
 			"Staging object size does not match the expected provider output",
 		);
 	}
 	if (source.ContentType !== input.contentType) {
+		await closeStorageResponse(source.Body);
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_TYPE_MISMATCH",
 			"Staging object metadata does not match the expected provider output",
@@ -683,25 +735,25 @@ export async function promoteStagedObject(input: {
 		try {
 			const copied = await writeImmutableReference(
 				{
-					body: Readable.toWeb(
-						Readable.from(source.Body as AsyncIterable<Uint8Array>),
-					) as unknown as ReadableStream<Uint8Array>,
+					body: stagedImageStream(source.Body as AsyncIterable<Uint8Array>),
 					contentLength: input.contentLength,
 					contentType: input.contentType,
 				},
 				{
 					async put(body, sha256) {
 						if (input.expectedSha256 && sha256 !== input.expectedSha256)
-							throw new Error("UPLOAD_CHECKSUM_MISMATCH");
-						const written = await getS3Client().send(
-							new PutObjectCommand({
-								...mediaLocation(input.final),
-								Body: body,
-								ContentType: input.contentType,
-								ContentLength: body.length,
-								IfNoneMatch: "*",
-							}),
-						);
+							throw new MediaValidationError(
+								"OUTPUT_MEDIA_TYPE_MISMATCH",
+								"UPLOAD_CHECKSUM_MISMATCH",
+							);
+						const client = await s3();
+						const written = await client.putObject({
+							...mediaLocation(input.final),
+							Body: body,
+							ContentType: input.contentType,
+							ContentLength: body.length,
+							IfNoneMatch: "*",
+						});
 						identity = { etag: written.ETag ?? null, versionId: written.VersionId ?? null };
 					},
 					createMultipart: unexpectedMultipart,
@@ -713,12 +765,10 @@ export async function promoteStagedObject(input: {
 			return { ...copied, ...identity };
 		} catch (error) {
 			if (!isConditionalWriteConflict(error)) throw error;
-			return inspectStoredMediaObject(
-				input.final,
-				input.contentType,
-				input.acceptExistingFinalIdentity ? undefined : input.contentLength,
-				input.expectedSha256,
-			);
+			const winner = await inspectExistingFinalObject(input);
+			// A 409 with no visible winner does not prove the staging object is absent.
+			if (!winner) throw error;
+			return winner;
 		}
 	}
 	let uploadId = input.promotion?.uploadId;
@@ -780,7 +830,7 @@ export async function promoteStagedObject(input: {
 	);
 }
 
-async function inspectExistingFinalObject(input: {
+export async function inspectExistingFinalObject(input: {
 	final: MediaObjectLocation;
 	contentType: MediaContentType;
 	contentLength: number;
@@ -865,7 +915,7 @@ async function inspectStoredMediaObject(
 	expectedSha256?: string,
 	expectedGifFrameCount?: number,
 ): Promise<{ bytes: number; sha256: string; etag: string | null; versionId: string | null }> {
-	const result = await getS3Client().send(new GetObjectCommand(mediaLocation(location)));
+	const result = await archivedObject({ bucket: location.bucket, key: location.key });
 	const body = result.Body;
 	try {
 		if (!body || typeof (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] !== "function") {
@@ -890,7 +940,7 @@ async function inspectStoredMediaObject(
 			);
 		}
 		const hash = createHash("sha256");
-		const headerChunks: Buffer[] = [];
+		const header = Buffer.allocUnsafe(64);
 		const generatedImage =
 			contentType === "image/gif" || contentType === "image/svg+xml"
 				? Buffer.alloc(storedContentLength)
@@ -898,7 +948,7 @@ async function inspectStoredMediaObject(
 		let headerBytes = 0;
 		let bytes = 0;
 		for await (const value of body as AsyncIterable<Uint8Array>) {
-			const chunk = Buffer.from(value);
+			const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 			bytes += chunk.byteLength;
 			if (bytes > storedContentLength)
 				throw new MediaValidationError(
@@ -907,11 +957,8 @@ async function inspectStoredMediaObject(
 				);
 			hash.update(chunk);
 			generatedImage?.set(chunk, bytes - chunk.byteLength);
-			if (headerBytes < 64) {
-				const slice = chunk.subarray(0, 64 - headerBytes);
-				headerChunks.push(slice);
-				headerBytes += slice.byteLength;
-			}
+			if (headerBytes < header.length)
+				headerBytes += chunk.copy(header, headerBytes, 0, header.length - headerBytes);
 		}
 		if (bytes !== storedContentLength) {
 			throw new MediaValidationError(
@@ -919,7 +966,7 @@ async function inspectStoredMediaObject(
 				"Stored object does not match the expected provider output size",
 			);
 		}
-		assertDetectedMediaType(Buffer.concat(headerChunks), contentType);
+		assertDetectedMediaType(header.subarray(0, headerBytes), contentType);
 		if (generatedImage) {
 			if (contentType === "image/svg+xml") {
 				const { validateStaticSvg } = await import("../../image-processing/static-svg");
@@ -942,31 +989,35 @@ async function inspectStoredMediaObject(
 			);
 		return { bytes, sha256, etag: result.ETag ?? null, versionId: result.VersionId ?? null };
 	} finally {
-		// Metadata rejection happens before iteration can release the SDK response.
-		// Both Node and Workers own this body; never replace the validation/read error
-		// with a cleanup failure or consume the response a second time.
-		const response = body as
-			| {
-					destroy?: () => void;
-					destroyed?: boolean;
-					cancel?: () => Promise<void>;
-					locked?: boolean;
-			  }
-			| undefined;
-		try {
-			if (typeof response?.destroy === "function") {
-				if (!response.destroyed) response.destroy();
-			} else if (typeof response?.cancel === "function" && !response.locked) {
-				await response.cancel();
-			}
-		} catch {
-			// Preserve the authoritative inspection result.
+		await closeStorageResponse(body);
+	}
+}
+
+// Metadata rejection happens before iteration can release the SDK response.
+// Never replace a validation/read error or consume the response a second time.
+async function closeStorageResponse(body: unknown) {
+	const response = body as
+		| {
+				destroy?: () => void;
+				destroyed?: boolean;
+				cancel?: () => Promise<void>;
+				locked?: boolean;
+		  }
+		| undefined;
+	try {
+		if (typeof response?.destroy === "function") {
+			if (!response.destroyed) response.destroy();
+		} else if (typeof response?.cancel === "function" && !response.locked) {
+			await response.cancel();
 		}
+	} catch {
+		// Preserve the authoritative inspection result.
 	}
 }
 
 export async function checkStorageMetadataAccess(): Promise<void> {
-	await getS3Client().send(new HeadBucketCommand({ Bucket: bucketName("media") }));
+	const client = await s3();
+	await client.headBucket({ Bucket: bucketName("media") });
 }
 
 export async function putPrivateMediaObject(
@@ -980,16 +1031,87 @@ export async function putPrivateMediaObject(
 	}
 	assertDetectedMediaType(input.body.subarray(0, 64), input.contentType);
 	const sha256 = createHash("sha256").update(input.body).digest("hex");
-	await getS3Client().send(
-		new PutObjectCommand({
-			...mediaLocation(input),
-			ContentType: input.contentType,
-			ContentLength: input.body.byteLength,
-			Body: input.body,
-			Metadata: { sha256 },
-		}),
-	);
+	const client = await s3();
+	await client.putObject({
+		...mediaLocation(input),
+		ContentType: input.contentType,
+		ContentLength: input.body.byteLength,
+		Body: input.body,
+		Metadata: { sha256 },
+	});
 	return { bytes: input.body.byteLength, sha256 };
+}
+
+async function privateImageTarget(
+	input: MediaObjectLocation & { contentType: MediaContentType },
+	length: number,
+	timeoutMs: number,
+	bucket: PrivateImageWriter | undefined,
+) {
+	const location = mediaLocation(input);
+	if (bucket) return { bucket, key: location.Key };
+	const client = await s3();
+	const url = await client.signPut(
+		{
+			...location,
+			ContentLength: length,
+			ContentType: input.contentType,
+			IfNoneMatch: "*",
+		},
+		{
+			expiresIn: Math.ceil(timeoutMs / 1000) + 60,
+			signableHeaders: new Set(["content-length", "content-type", "if-none-match"]),
+		},
+		true,
+	);
+	return { url };
+}
+
+type ReferenceUpload = MediaObjectLocation & {
+	contentType: "image/jpeg" | "image/png" | "image/webp";
+	contentLength: number;
+	body: ReadableStream<Uint8Array>;
+};
+
+async function streamReference(
+	input: ReferenceUpload,
+	bucket: PrivateImageWriter | undefined,
+	expectedSha256?: string,
+) {
+	const timeoutMs = 120_000;
+	return writeValidatedPrivateImageStream({
+		...(await privateImageTarget(input, input.contentLength, timeoutMs, bucket)),
+		source: input.body,
+		contentType: input.contentType,
+		contentLength: input.contentLength,
+		expectedSha256,
+		timeoutMs,
+	});
+}
+
+/** A browser can only supply bytes. Its private destination comes from the
+ * admitted session. Conflicts require the same object, including its digest. */
+export async function putGuestReference(input: ReferenceUpload & { expectedSha256: string }) {
+	if (
+		!/^[a-f0-9]{64}$/.test(input.expectedSha256) ||
+		!Number.isSafeInteger(input.contentLength) ||
+		input.contentLength < 1 ||
+		input.contentLength > 10 * 1024 * 1024
+	)
+		throw new Error("GUEST_UPLOAD_UNSUPPORTED");
+	try {
+		return await streamReference(input, currentPrivateImageWriter(), input.expectedSha256);
+	} catch (error) {
+		if (!isConditionalWriteConflict(error) && !isUncertainGenerationImageWrite(error)) throw error;
+		const winner = await inspectExistingFinalObject({
+			final: input,
+			contentType: input.contentType,
+			contentLength: input.contentLength,
+			expectedSha256: input.expectedSha256,
+		});
+		if (!winner) throw error;
+		return winner;
+	}
 }
 
 /** One conditional private object for ordinary images. Remote URL images stream
@@ -1001,14 +1123,16 @@ export async function tryWriteImmutableGenerationImage(
 	input: MediaObjectLocation & {
 		contentType: MediaContentType;
 		body?: Buffer;
+		/** If this buffer already backed a committed approval, it must still match before PUT. */
+		expectedBodySha256?: string;
 		sourceUrl?: string;
 		allowedHosts?: readonly string[];
 		/** Caller-owned inspected stream; a null fast-path result leaves it reusable. */
 		openedSource?: OpenedRemoteMedia;
 		/** A concurrent URL-only executor must never enter the buffered fallback. */
 		streamingOnly?: boolean;
-		/** True only when the committed transfer claim created a previously absent
-		 * asset under its job/binding locks. Missing/false keeps recovery GET-first. */
+		/** True only for a newly created output or the first locked archive claim.
+		 * Later attempts inspect the immutable winner before opening a new source. */
 		freshClaim?: boolean;
 		reserve(bytes: number): Promise<void>;
 	},
@@ -1026,26 +1150,72 @@ export async function tryWriteImmutableGenerationImage(
 	)
 		return null;
 	if (input.streamingOnly && input.body) return null;
-	if (input.freshClaim !== true) {
+	const expected = input.expectedBodySha256;
+	if (expected !== undefined && (!input.body || !/^[a-f0-9]{64}$/.test(expected)))
+		throw new Error("ORIGINAL_IDENTITY_CHANGED");
+	const bucket = currentPrivateImageWriter();
+	async function reserveWinner() {
 		const existing = await inspectExistingFinalObject({
 			final: input,
 			contentType: input.contentType,
 			contentLength: 0,
 			acceptExistingFinalIdentity: true,
 		});
-		if (existing) {
-			await input.reserve(existing.bytes);
-			return existing;
-		}
+		if (!existing) return null;
+		if (expected !== undefined && existing.sha256 !== expected)
+			throw new Error("ORIGINAL_IDENTITY_CHANGED");
+		await input.reserve(existing.bytes);
+		return existing;
 	}
-	const maximum = Math.min(10 * 1024 * 1024, getMediaByteLimit(input.contentType));
-	let stream: Readable;
-	let length: number;
-	if (input.body) {
-		length = input.body.byteLength;
-		if (length > maximum) return null;
-		stream = Readable.from([input.body]);
-	} else {
+	if (input.freshClaim !== true) {
+		const existing = await reserveWinner();
+		if (existing) return existing;
+	}
+	let stream: Readable | undefined;
+	let writeAttempted = false;
+	try {
+		// A watermark or inline result already owns the whole buffer. Validate it
+		// directly instead of streaming it into a second buffer of the same size.
+		if (input.body) {
+			const body = input.body;
+			const bytes = body.byteLength;
+			if (!bytes) throw new Error("INPUT_TOO_LARGE");
+			if (bytes > Math.min(10 * 1024 * 1024, getMediaByteLimit(input.contentType))) return null;
+			const target = mediaLocation(input);
+			assertDetectedMediaType(body.subarray(0, 64), input.contentType);
+			// A captured body already has a digest. R2 verifies it atomically at PUT,
+			// including any change while waiting for the quota reservation.
+			const sha256 =
+				bucket && expected !== undefined
+					? expected
+					: createHash("sha256").update(body).digest("hex");
+			if (expected !== undefined && sha256 !== expected)
+				throw new Error("ORIGINAL_IDENTITY_CHANGED");
+			await input.reserve(bytes);
+			if (bucket) {
+				writeAttempted = true;
+				const identity = await putConditionalPrivateImage(
+					bucket,
+					target.Key,
+					body,
+					input.contentType,
+					bytes,
+					sha256,
+				);
+				return { bytes, sha256, ...identity };
+			}
+			const client = await s3();
+			writeAttempted = true;
+			const result = await client.putObject({
+				...target,
+				Body: body,
+				ContentLength: bytes,
+				ContentType: input.contentType,
+				Metadata: { sha256 },
+				IfNoneMatch: "*",
+			});
+			return { bytes, sha256, etag: result.ETag ?? null, versionId: result.VersionId ?? null };
+		}
 		if (!input.openedSource && (!input.sourceUrl || !input.allowedHosts))
 			throw new Error("GENERATION_OUTPUT_SOURCE_REQUIRED");
 		const response =
@@ -1058,78 +1228,28 @@ export async function tryWriteImmutableGenerationImage(
 				totalTimeoutMs: config.media.remoteTotalTimeoutMs,
 				...options,
 			}));
-		stream = response.stream;
-		length = Number(response.headers["content-length"]);
+		const length = Number(response.headers["content-length"]);
 		if (
 			!canStreamImmutableGenerationImage({
 				contentType: input.contentType,
 				contentLength: response.headers["content-length"],
 			})
 		) {
-			if (!input.openedSource) stream.destroy();
+			if (!input.openedSource) response.stream.destroy();
 			return null;
 		}
-	}
-	let identity: { etag: string | null; versionId: string | null } = { etag: null, versionId: null };
-	let writeAttempted = false;
-	const unexpectedMultipart = async (): Promise<never> => {
-		throw new Error("BOUNDED_OUTPUT_MULTIPART_UNEXPECTED");
-	};
-	try {
-		if (!input.body) {
-			await input.reserve(length);
-			const url = await getS3SignedUrl(
-				getS3Client(true),
-				new PutObjectCommand({
-					...mediaLocation(input),
-					ContentLength: length,
-					ContentType: input.contentType,
-					IfNoneMatch: "*",
-				}),
-				{
-					expiresIn:
-						Math.ceil((options.totalTimeoutMs ?? config.media.remoteTotalTimeoutMs) / 1000) + 60,
-					signableHeaders: new Set(["content-length", "content-type", "if-none-match"]),
-				},
-			);
-			writeAttempted = true;
-			return await writeValidatedPrivateImageStream({
-				url,
-				source: stream,
-				contentLength: length,
-				contentType: input.contentType,
-				timeoutMs: options.totalTimeoutMs ?? config.media.remoteTotalTimeoutMs,
-			});
-		}
-		const written = await writeImmutableReference(
-			{
-				body: Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>,
-				contentLength: length,
-				contentType: input.contentType,
-			},
-			{
-				async put(body, sha256) {
-					await input.reserve(body.length);
-					writeAttempted = true;
-					const result = await getS3Client().send(
-						new PutObjectCommand({
-							...mediaLocation(input),
-							Body: body,
-							ContentLength: body.length,
-							ContentType: input.contentType,
-							Metadata: { sha256 },
-							IfNoneMatch: "*",
-						}),
-					);
-					identity = { etag: result.ETag ?? null, versionId: result.VersionId ?? null };
-				},
-				createMultipart: unexpectedMultipart,
-				uploadPart: unexpectedMultipart,
-				complete: unexpectedMultipart,
-				abort: unexpectedMultipart,
-			},
-		);
-		return { ...written, ...identity };
+		stream = response.stream;
+		await input.reserve(length);
+		const timeoutMs = options.totalTimeoutMs ?? config.media.remoteTotalTimeoutMs;
+		const target = await privateImageTarget(input, length, timeoutMs, bucket);
+		writeAttempted = true;
+		return await writeValidatedPrivateImageStream({
+			...target,
+			source: stream,
+			contentLength: length,
+			contentType: input.contentType,
+			timeoutMs,
+		});
 	} catch (error) {
 		if (
 			!isConditionalWriteConflict(error) &&
@@ -1139,17 +1259,11 @@ export async function tryWriteImmutableGenerationImage(
 		// A fresh claim does not prove that storage has no orphan or racing winner.
 		// After a conflict/uncertain PUT, consume and hash that whole immutable
 		// object. Never trust response headers as content or reopen the supplier.
-		const winner = await inspectExistingFinalObject({
-			final: input,
-			contentType: input.contentType,
-			contentLength: 0,
-			acceptExistingFinalIdentity: true,
-		});
+		const winner = await reserveWinner();
 		if (!winner) throw error;
-		await input.reserve(winner.bytes);
 		return winner;
 	} finally {
-		stream.destroy();
+		stream?.destroy();
 	}
 }
 
@@ -1246,16 +1360,15 @@ export async function storeImmutableVideoTemplateScene(
 			throw new Error("VIDEO_TEMPLATE_SCENE_ASPECT_RATIO_INVALID");
 		const sha256 = createHash("sha256").update(canonical).digest("hex");
 		try {
-			const stored = await getS3Client().send(
-				new PutObjectCommand({
-					...mediaLocation(input),
-					Body: canonical,
-					ContentLength: bytes,
-					ContentType: "image/png",
-					Metadata: { sha256 },
-					IfNoneMatch: "*",
-				}),
-			);
+			const client = await s3();
+			const stored = await client.putObject({
+				...mediaLocation(input),
+				Body: canonical,
+				ContentLength: bytes,
+				ContentType: "image/png",
+				Metadata: { sha256 },
+				IfNoneMatch: "*",
+			});
 			return {
 				bytes,
 				sha256,
@@ -1274,24 +1387,24 @@ export async function storeImmutableVideoTemplateScene(
 
 /** The key is generated by the server; clients never receive write access to it. */
 export async function putTemporaryReferenceObject(
-	input: MediaObjectLocation & {
-		contentType: "image/jpeg" | "image/png" | "image/webp";
-		contentLength: number;
-		body: ReadableStream<Uint8Array>;
-	},
+	input: ReferenceUpload,
 ): Promise<{ bytes: number; sha256: string }> {
+	const bucket = currentPrivateImageWriter();
+	if (bucket) {
+		if (input.contentLength > 20 * 1024 * 1024) throw new Error("INPUT_TOO_LARGE");
+		return streamReference(input, bucket);
+	}
 	return writeImmutableReference(input, {
 		put: async (body, sha256) => {
-			await getS3Client().send(
-				new PutObjectCommand({
-					...mediaLocation(input),
-					ContentType: input.contentType,
-					ContentLength: body.byteLength,
-					Body: body,
-					Metadata: { sha256 },
-					IfNoneMatch: "*",
-				}),
-			);
+			const client = await s3();
+			await client.putObject({
+				...mediaLocation(input),
+				ContentType: input.contentType,
+				ContentLength: body.byteLength,
+				Body: body,
+				Metadata: { sha256 },
+				IfNoneMatch: "*",
+			});
 		},
 		createMultipart: async () => (await createMultipartUpload(input)).uploadId,
 		uploadPart: (uploadId, partNumber, body) =>
@@ -1303,26 +1416,9 @@ export async function putTemporaryReferenceObject(
 }
 
 export async function readMediaHeader(input: MediaObjectLocation): Promise<Buffer> {
-	if (input.bucket === "media" && isProviderOriginalKey(input.key)) {
-		const read = await readPrivateMediaStream({ ...input, range: { start: 0, end: 63 } });
-		return Buffer.from(await new Response(read.body).arrayBuffer());
-	}
-	const result = await getS3Client().send(
-		new GetObjectCommand({
-			...mediaLocation(input),
-			Range: "bytes=0-63",
-		}),
-	);
-	if (!result.Body) throw new Error("Storage object body was empty");
-	const chunks: Buffer[] = [];
-	let bytes = 0;
-	for await (const value of result.Body as AsyncIterable<Uint8Array>) {
-		const chunk = Buffer.from(value);
-		chunks.push(chunk.subarray(0, Math.max(0, 64 - bytes)));
-		bytes += chunk.byteLength;
-		if (bytes >= 64) break;
-	}
-	return Buffer.concat(chunks);
+	const range = { start: 0, end: 63 };
+	const { body } = await readPrivateMediaStream({ ...input, range });
+	return Buffer.from(await readImageRange(body, range));
 }
 
 export async function createSignedReadUrl(input: SignedReadInput): Promise<string> {
@@ -1333,18 +1429,18 @@ export async function createSignedReadUrl(input: SignedReadInput): Promise<strin
 
 /** Physical R2 copy only; callers must authorize its exact completed archive receipt. */
 export async function createArchivedReadUrl(input: SignedReadInput): Promise<string> {
-	return getS3SignedUrl(
-		getS3Client(),
-		new GetObjectCommand({
+	return (await s3()).signGet(
+		{
 			...mediaLocation(input),
 			ResponseContentDisposition: input.responseContentDisposition ?? "inline",
-		}),
-		{ expiresIn: input.expiresIn ?? config.media.signedReadExpiresSeconds },
+		},
+		input.expiresIn ?? config.media.signedReadExpiresSeconds,
 	);
 }
 
 export async function deleteObject(input: MediaObjectLocation): Promise<void> {
-	await getS3Client().send(new DeleteObjectCommand(mediaLocation(input)));
+	const client = await s3();
+	await client.deleteObject(mediaLocation(input));
 }
 
 export const watermarkStagedGuestImage = createWatermarkStagedGuestImage({
@@ -1357,14 +1453,15 @@ async function inspectStagedGuestImage(
 	location: MediaObjectLocation,
 	contentType: ImageContentType,
 ): Promise<{ width: number; height: number }> {
-	const result = await getS3Client().send(new GetObjectCommand(mediaLocation(location)));
+	const result = await archivedObject(location);
 	if (!result.Body || result.ContentType !== contentType) {
+		await closeStorageResponse(result.Body);
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_TYPE_MISMATCH",
 			"Guest staging image metadata is invalid",
 		);
 	}
-	const source = result.Body.transformToWebStream();
+	const source = webBody(result.Body);
 	try {
 		return await getImageProcessor().inspect(source, contentType, {
 			contentLength: result.ContentLength,
@@ -1382,7 +1479,7 @@ async function transformAndStoreGuestImage(input: {
 	width: number;
 	height: number;
 }): Promise<{ bytes: number; sha256: string; etag?: string; versionId?: string }> {
-	const sourceObject = await getS3Client().send(new GetObjectCommand(mediaLocation(input.staging)));
+	const sourceObject = await archivedObject(input.staging);
 	if (
 		!sourceObject.Body ||
 		sourceObject.ContentType !== input.contentType ||
@@ -1390,13 +1487,14 @@ async function transformAndStoreGuestImage(input: {
 		!sourceObject.ContentLength ||
 		sourceObject.ContentLength > getMediaByteLimit(input.contentType)
 	) {
+		await closeStorageResponse(sourceObject.Body);
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_SIZE_EXCEEDED",
 			"Guest staging image identity is invalid",
 		);
 	}
 	let conditionalConflict = false;
-	const source = sourceObject.Body.transformToWebStream();
+	const source = webBody(sourceObject.Body);
 	let transformed: Readable | undefined;
 	let copied;
 	try {
@@ -1531,7 +1629,7 @@ function assertPartNumber(partNumber: number): void {
 	}
 }
 
-// Avatar compatibility. New media flows use the private object APIs above.
+// Avatar uploads use a separate bucket and short-lived, size-bound signatures.
 export const getSignedUploadUrl: GetSignedUploadUrlHandler = async (
 	path,
 	{ bucket, contentType, contentLength },
@@ -1545,14 +1643,14 @@ export const getSignedUploadUrl: GetSignedUploadUrlHandler = async (
 		throw new Error("Invalid avatar upload declaration");
 	}
 	try {
-		return await getS3SignedUrl(
-			getS3Client(),
-			new PutObjectCommand({
+		const client = await s3();
+		return await client.signPut(
+			{
 				Bucket: bucketName(bucket),
 				Key: path,
 				ContentType: contentType,
 				ContentLength: contentLength,
-			}),
+			},
 			{ expiresIn: 60, signableHeaders: new Set(["content-type", "content-length"]) },
 		);
 	} catch (error) {
@@ -1563,11 +1661,8 @@ export const getSignedUploadUrl: GetSignedUploadUrlHandler = async (
 
 export const getSignedUrl: GetSignedUrlHander = async (path, { bucket, expiresIn }) => {
 	try {
-		return await getS3SignedUrl(
-			getS3Client(),
-			new GetObjectCommand({ Bucket: bucketName(bucket), Key: path }),
-			{ expiresIn },
-		);
+		const client = await s3();
+		return await client.signGet({ Bucket: bucketName(bucket), Key: path }, expiresIn);
 	} catch (error) {
 		logger.error(error);
 		throw new Error("Could not get signed url");

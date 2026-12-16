@@ -1,13 +1,14 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { getPublicProductCatalog } from "../../../packages/ai/media/catalog/public";
 import {
+	BANANA_ART,
+	BANANA_INSPIRATION,
 	NANO_BANANA_3_CUP,
 	NANO_BANANA_3_PATH as path,
 } from "../modules/image-tools/lib/nano-banana-3";
+import { mockGuestChallenge } from "./fixtures/guest-challenge";
 
 const productKey = "image-nano-banana-3";
-const revision = "a".repeat(64);
 const locales = {
 	en: {
 		title: "Nano Banana 3 Image Generator",
@@ -50,35 +51,8 @@ const locales = {
 test.setTimeout(180_000);
 test.use({ contextOptions: { reducedMotion: "reduce" } });
 
-async function serveLocalCatalog(page: Page, enabled = true) {
-	const catalog = getPublicProductCatalog({
-		enabledProviders: new Set(["kie"]),
-		generationEnabled: true,
-		disabledProductKeys: new Set(enabled ? [] : [productKey]),
-	});
-	await page.route("**/api/media/guest-capability**", (route) =>
-		route.fulfill({
-			json: {
-				version: "local-browser-fixture",
-				enabled: true,
-				reason: null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				catalogRevision: revision,
-				queueEstimate: { kind: "capacity" },
-			},
-		}),
-	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: { json: { ...catalog, revision } },
-		}),
-	);
-}
-
 test.beforeEach(async ({ page, baseURL }) => {
+	await mockGuestChallenge(page);
 	expect(["localhost", "127.0.0.1", "[::1]"]).toContain(new URL(baseURL!).hostname);
 	await page.route("**/api/**", (route) =>
 		route.fulfill({
@@ -93,7 +67,6 @@ test("serves the four localized pages, original image, prices and canonical link
 	request,
 	baseURL,
 }, testInfo) => {
-	await serveLocalCatalog(page);
 	const sitemap = await (await request.get("/sitemap.xml")).text();
 	for (const [lang, copy] of Object.entries(locales)) {
 		const href = path + (lang === "en" ? "" : "?lang=" + lang);
@@ -176,7 +149,6 @@ test("switches languages in the model page menu and retains its localized addres
 	page,
 	baseURL,
 }) => {
-	await serveLocalCatalog(page);
 	await page.goto(path);
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
 	const trigger = page.locator("button.studio-language:visible");
@@ -197,17 +169,46 @@ test("switches languages in the model page menu and retains its localized addres
 	}
 });
 
+test("loads the artwork prompts and their ratios on mobile without submitting a job", async ({
+	page,
+}) => {
+	const submissions: string[] = [];
+	page.on("request", (request) => {
+		const { pathname } = new URL(request.url());
+		if (request.method() === "POST" && pathname.startsWith("/api/rpc/media/")) {
+			submissions.push(pathname);
+		}
+	});
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(path);
+	const editor = page.locator("#image-editor");
+	for (const item of [BANANA_ART, ...BANANA_INSPIRATION, NANO_BANANA_3_CUP]) {
+		const src = "image" in item ? item.image.src : item.src;
+		const image = page.locator(`main img[src="${src}"]`);
+		await image.scrollIntoViewIfNeeded();
+		await image.evaluate((element: HTMLImageElement) => element.decode());
+		await image.locator("..").getByRole("button").click();
+		await expect(editor.locator("#landing-edit-prompt")).toHaveValue(item.prompt);
+		await expect(editor.locator('[data-test="landing-output-settings-trigger"]')).toContainText(
+			"image" in item ? /1:1.*1K.*JPEG/ : /3:2.*1K.*JPEG/,
+		);
+	}
+	expect(submissions).toEqual([]);
+});
+
 test("selects Nano Banana 3, applies a preset and retains the edited 8K draft through sign-in", async ({
 	page,
 	baseURL,
 }) => {
-	await serveLocalCatalog(page);
 	await page.goto(path + "?lang=fr");
 	const editor = page.locator("#image-editor");
 	await expect(editor.locator('[data-test="landing-model-trigger"]')).toContainText(
 		"Nano Banana 3",
 	);
 	const sticker = page.locator('main article[data-prompt="sticker"]');
+	await expect(sticker.locator("p")).toBeHidden();
+	await sticker.locator("summary").click();
+	await expect(sticker.locator("p")).toBeVisible();
 	await sticker.getByRole("button").click();
 	await expect(page.locator("#landing-edit-prompt")).toHaveValue(
 		await sticker.locator("p").innerText(),
@@ -261,17 +262,33 @@ test("selects Nano Banana 3, applies a preset and retains the edited 8K draft th
 });
 
 test("keeps an unavailable model from silently submitting another model", async ({ page }) => {
-	await serveLocalCatalog(page, false);
+	// An upload can discover a model switch newer than the local picker.
+	let checks = 0;
+	await page.route("**/api/media/guest-capability", (route) => {
+		checks++;
+		return route.fulfill({
+			json: {
+				version: "model-disabled",
+				enabled: true,
+				reason: null,
+				disabledProducts: ["image-nano-banana-3"],
+			},
+		});
+	});
 	await page.goto(path);
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("Nano Banana 3");
 	await page.locator("#landing-edit-prompt").fill("Photograph a teacup.");
+	await page
+		.locator("#landing-source-image")
+		.setInputFiles("public/images/coloring/dog-photo.webp");
 	await expect(
 		page.locator("#image-editor").getByText(/requested model.*unavailable/i),
 	).toBeVisible();
 	await expect(page.locator('[data-test="landing-generate"]')).toBeDisabled();
+	expect(checks).toBe(1);
 });
 
 test("fits the generator and image on desktop and narrow phones", async ({ page }, testInfo) => {
-	await serveLocalCatalog(page);
 	for (const [width, height] of [
 		[1440, 1000],
 		[390, 844],

@@ -2,8 +2,16 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
+import { createSnapshotReader } from "../../client";
 import { PrismaClient, type Prisma } from "../../generated/client";
-import { findEffectivePaidSubscription } from "./billing";
+import { findEffectivePaidSubscription } from "./effective-subscription";
+import { readGenerationPreflight } from "./generation-preflight";
+import { getImageFundingBalance } from "./image-passes";
+import {
+	readVideoCatalogEligibility,
+	resolveVideoRetailEligibility,
+	videoEligibility,
+} from "./video-retail-eligibility";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -55,6 +63,120 @@ describe("effective paid subscription", () => {
 			throw new Error("PR6_EFFECTIVE_SUBSCRIPTION_FIXTURE_CLEANUP_FAILED");
 		}
 		await client.$disconnect();
+	});
+
+	it("reads current model switches and the same owner’s yearly qualification together", async () => {
+		const plan = await client.billingPlan.create({
+			data: {
+				provider: PLAN_PROVIDER,
+				providerPriceId: crypto.randomUUID(),
+				name: "creator",
+				creditsPerPeriod: 1000n,
+				priceMicros: 190_000_000n,
+				currency: "USD",
+				metadata: { planId: "creator", interval: "year" },
+			},
+		});
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		const ownerId = `${OWNER_PREFIX}-annual`;
+		const end = new Date("2027-01-01T00:00:00Z");
+		const startsAt = new Date("2026-01-01T00:00:00Z");
+		try {
+			const subscription = await client.subscription.create({
+				data: {
+					ownerType: "USER",
+					ownerId,
+					planId: plan.id,
+					provider: "paypal",
+					providerSubscriptionId: crypto.randomUUID(),
+					status: "ACTIVE",
+					currentPeriodStart: startsAt,
+					currentPeriodEnd: end,
+					periods: {
+						create: {
+							startsAt,
+							endsAt: end,
+							status: "ACTIVE",
+							paidAmount: 190_000_000n,
+							creditAmount: 1000n,
+						},
+					},
+				},
+			});
+			const model = "media.model.video-test.enabled";
+			const input = {
+				ownerId,
+				checkEligibility: true,
+				catalogKeys: [model, "media.generation.enabled"],
+			};
+			try {
+				const expected = await resolveVideoRetailEligibility(ownerId, client, NOW);
+				// Desktop display must see the same current switches and effective
+				// payment as the standalone catalog. No additional subscription read.
+				const opts = { editor: true, videoKeys: input.catalogKeys, checkLoginBonus: true };
+				for (const [id, at] of [
+					[ownerId, NOW],
+					["missing", NOW],
+					[ownerId, end],
+				] as const) {
+					const account = await getImageFundingBalance(id, reader, opts, at);
+					const current = await readVideoCatalogEligibility({ ...input, ownerId: id }, reader, at);
+					const snapshot = account.video!;
+					expect(snapshot.ownerId).toBe(id);
+					expect(snapshot.disabledKeys).toEqual(current.disabledKeys);
+					expect(videoEligibility(id, snapshot.subscription, snapshot.now)).toEqual(
+						current.eligibility,
+					);
+					expect(account.paidPlan).toEqual(snapshot.subscription?.plan ?? null);
+					expect(account.needsLoginBonus).toBe(true);
+				}
+				expect(
+					(await getImageFundingBalance(ownerId, reader, { editor: true }, NOW)).video,
+				).toBeUndefined();
+				expect(
+					(await getImageFundingBalance(ownerId, reader, { videoKeys: input.catalogKeys }, NOW))
+						.video,
+				).toBeUndefined();
+				expect(expected).toMatchObject({ audience: "annual", validUntil: end.toISOString() });
+				expect((await readVideoCatalogEligibility(input, reader, NOW)).eligibility).toEqual(
+					expected,
+				);
+				expect(
+					(await readVideoCatalogEligibility({ ...input, ownerId: "missing" }, reader, NOW))
+						.eligibility?.audience,
+				).toBe("standard");
+				expect(
+					(await readVideoCatalogEligibility({ ...input, catalogKeys: [] }, reader, end))
+						.eligibility?.audience,
+				).toBe("standard");
+				await client.$transaction(async (tx) => {
+					await tx.$executeRaw`CREATE TEMP TABLE runtime_config_override("configKey" text, active boolean, value jsonb) ON COMMIT DROP`;
+					await tx.$executeRaw`INSERT INTO runtime_config_override VALUES
+						(${model},true,'false'), ('media.generation.enabled',false,'false'),
+						('media.generation.enabled',true,'"false"'), ('unrelated',true,'false')`;
+					expect(await readVideoCatalogEligibility(input, tx, NOW)).toEqual({
+						disabledKeys: new Set([model]),
+						eligibility: expected,
+					});
+					expect(
+						(await getImageFundingBalance(ownerId, tx, opts, NOW)).video?.disabledKeys,
+					).toEqual(new Set([model]));
+					await tx.$executeRaw`UPDATE runtime_config_override SET active=false`;
+					expect(
+						(await getImageFundingBalance(ownerId, tx, opts, NOW)).video?.disabledKeys,
+					).toEqual(new Set());
+					expect(
+						await readVideoCatalogEligibility({ ...input, checkEligibility: false }, tx, NOW),
+					).toEqual({ disabledKeys: new Set(), eligibility: undefined });
+				});
+			} finally {
+				await client.billingPeriod.deleteMany({ where: { subscriptionId: subscription.id } });
+				await client.subscription.delete({ where: { id: subscription.id } });
+			}
+		} finally {
+			await reader.$disconnect();
+			await client.billingPlan.delete({ where: { id: plan.id } });
+		}
 	});
 
 	it.each([
@@ -129,6 +251,12 @@ describe("effective paid subscription", () => {
 			{ ownerType: "USER", ownerId, now: NOW },
 			client,
 		);
+
+		const preflight = await readGenerationPreflight(
+			{ ownerId, now: NOW, checkDailyCost: false, imagePass: false },
+			client,
+		);
+		expect(preflight.paidPlan).toEqual(effectiveSubscription?.plan ?? null);
 
 		if (!scenario.effective) {
 			expect(effectiveSubscription).toBeNull();
@@ -281,18 +409,57 @@ describe("effective paid subscription", () => {
 				graceEndsAt: new Date("2027-01-08T00:00:00Z"),
 			},
 		});
-		const result = await findEffectivePaidSubscription(
-			{
-				ownerType: "USER",
-				ownerId: subscription.ownerId,
-				now: new Date(
-					scenario.status === "PAST_DUE" ? "2027-01-02T00:00:00Z" : "2026-02-15T00:00:00Z",
-				),
-			},
-			client,
+		const now = new Date(
+			scenario.status === "PAST_DUE" ? "2027-01-02T00:00:00Z" : "2026-02-15T00:00:00Z",
 		);
+		const ownerId = subscription.ownerId;
+		const result = await findEffectivePaidSubscription({ ownerType: "USER", ownerId, now }, client);
+		for (const imagePass of [true, false]) {
+			const snapshot = await readGenerationPreflight(
+				{ ownerId, now, checkDailyCost: false, imagePass },
+				client,
+			);
+			expect(snapshot.paidPlan).toEqual(result?.plan ?? null);
+		}
 		if (scenario.fullRefund) expect(result).toBeNull();
 		else expect(result).toMatchObject({ id: subscription.id });
+	});
+
+	it("isolates the user funding projection, retaining paid-through access until refund termination", async () => {
+		const now = Date.now();
+		const subscription = await createGraceSubscription([
+			{
+				startsAt: new Date(now - 60_000),
+				endsAt: new Date(now + 60_000),
+				status: "ACTIVE",
+				paidAmount: 100n,
+				creditAmount: 1n,
+			},
+		]);
+		const { ownerId, id } = subscription;
+		const balance = async () => (await getImageFundingBalance(ownerId, client)).paidPlan;
+		await client.subscription.update({
+			where: { id },
+			data: {
+				ownerType: "ORGANIZATION",
+				status: "CANCELED",
+				currentPeriodStart: new Date(now - 60_000),
+				currentPeriodEnd: new Date(now + 60_000),
+			},
+		});
+		expect(await balance()).toBeNull();
+		const organization = await findEffectivePaidSubscription(
+			{ ownerType: "ORGANIZATION", ownerId },
+			client,
+		);
+		expect(organization?.plan).toMatchObject({ productKind: "PLAN", name: "creator" });
+		await client.subscription.update({ where: { id }, data: { ownerType: "USER" } });
+		expect(await balance()).toEqual(organization?.plan);
+		await client.subscription.update({
+			where: { id },
+			data: { refundTerminationRequestedAt: new Date() },
+		});
+		expect(await balance()).toBeNull();
 	});
 
 	it("uses a new Stripe payment after an older annual invoice was fully refunded", async () => {

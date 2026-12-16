@@ -17,4 +17,5 @@ export {
 	PaymentProductKind,
 } from "#prisma-runtime-client";
 export * from "./queries";
-export * from "./zod";
+// Load generated validators only in procedures that actually use them.
+export type * from "./zod";

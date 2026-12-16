@@ -1,23 +1,17 @@
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("#prisma-runtime-client", async () => {
-	const { join } = await import("@prisma/client/runtime/client");
-	return { Prisma: { join } };
-});
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database");
 	},
 }));
 
 import { CreditAdmissionPostgresFixture } from "../../../test-support/provider-admission-credit-port";
-import {
-	markMediaAssetDeletedTransaction,
-	createGenerationOutputAssetBindingTransaction,
-	claimGenerationOutputTransferTransaction,
-} from "./assets";
+import { markMediaAssetDeletedTransaction } from "./assets";
 import { createCreditGrant } from "./credits";
 import { createGenerationJobTransaction } from "./jobs";
+import { claimGenerationOutputTransferTransaction } from "./output-transfer";
 import { fingerprintGenerationQuoteSecurityPayload } from "./quotes";
 import { claimMediaStorageCleanupTransaction } from "./storage-cleanup";
 
@@ -30,10 +24,28 @@ const validUntil = new Date("2099-01-01");
 beforeAll(async () => {
 	await fixture.initialize();
 	await fixture.rows(
+		`ALTER TABLE ${fixture.table("generation_job")} ADD COLUMN "guestTrialId" text`,
+	);
+	await fixture.rows(
 		`ALTER TABLE ${fixture.table("generation_job_asset")} ADD COLUMN "assetChecksum" text, ADD COLUMN position integer`,
 	);
 	await fixture.rows(
-		`CREATE TABLE ${fixture.table("media_asset")} (id text PRIMARY KEY,"ownerType" text,"ownerId" text,kind text,status text,"deletedAt" timestamptz,checksum text,"objectKey" text,"mimeType" text,"byteSize" bigint,"sourceUrl" text,"retentionClass" text NOT NULL DEFAULT 'ACCOUNT',"deleteAfter" timestamptz)`,
+		`CREATE TABLE ${fixture.table("media_asset")} (id text PRIMARY KEY,"ownerType" text,"ownerId" text,kind text,status text,"deletedAt" timestamptz,checksum text,"objectKey" text,"mimeType" text,"byteSize" bigint,"sourceUrl" text,"retentionClass" text NOT NULL DEFAULT 'ACCOUNT',"deleteAfter" timestamptz,
+            "storageEtag" text,"storageVersionId" text,"outputTransferToken" text,"outputTransferLeaseExpiresAt" timestamptz,"outputStagingObjectKey" text,"outputPromotionMultipartUploadId" text,"verificationEngine" text DEFAULT 'legacy',"watermarkVersion" text,"watermarkedAt" timestamptz,"cleanStagingDeletedAt" timestamptz,"finalizedAt" timestamptz,"verificationGeneration" int DEFAULT 1, "verificationAttemptCount" int DEFAULT 1,
+            "verificationProvider" text DEFAULT 'test', "verificationProviderTaskId" text,
+            "verificationRuleVersion" text DEFAULT 'asset-rule', "verificationPolicyVersion" text DEFAULT 'asset-policy',
+            "verificationValidUntil" timestamptz DEFAULT '2099-01-01T00:00Z',
+            "verificationLeaseToken" text,"verificationLeasedUntil" timestamptz,"verificationNextAttemptAt" timestamptz,
+            "verificationDeadlineAt" timestamptz,"verificationExhaustedAt" timestamptz,"verificationSubmissionToken" text,
+            "verificationSubmissionUncertain" boolean,"verificationSubmittedAt" timestamptz,"verificationLastErrorCode" text)`,
+	);
+	await fixture.rows(
+		`CREATE TABLE ${fixture.table("asset_moderation_result")} AS
+            SELECT 'asset'::text AS "assetId",1 AS "verificationGeneration",1 AS "attemptNumber",$1::text AS "assetChecksum",
+            'INPUT'::text AS "evidenceKind",'test'::text AS provider,NULL::text AS "providerTaskId",
+            'asset-rule'::text AS "ruleVersion",'asset-policy'::text AS "policyVersion",'APPROVED'::text AS status,
+            'NO_POLICY_MATCH'::text AS "reasonCode",$2::timestamptz AS "validUntil",clock_timestamp() AS "createdAt"`,
+		[checksum, validUntil],
 	);
 	await fixture.rows(
 		`ALTER TABLE ${fixture.table("generation_job_asset")} ADD FOREIGN KEY ("assetId") REFERENCES ${fixture.table("media_asset")}(id)`,
@@ -121,7 +133,16 @@ function port(base: unknown, connection: PoolClient, hook: Hook) {
 	return {
 		...tx,
 		$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+			const sql = strings.join("?");
+			if (sql.includes("INSERT INTO generation_job (") && hook.beforeBinding) {
+				hook.beforeBinding.enter();
+				await hook.beforeBinding.waiting;
+			}
 			const rows = await queryRaw(strings, ...values);
+			if (sql.includes("FROM generation_quote WHERE id=") && hook.afterQuote) {
+				hook.afterQuote.enter();
+				await hook.afterQuote.waiting;
+			}
 			// Preserve the actual statement and transaction snapshot. Only the first
 			// admission clock value may be pinned by a fixture, never the cleanup clock.
 			if (strings.length === 1 && strings[0]?.trim() === 'SELECT clock_timestamp() AS "now"') {
@@ -129,19 +150,6 @@ function port(base: unknown, connection: PoolClient, hook: Hook) {
 				if (now) return [{ now }];
 			}
 			return rows;
-		},
-		generationQuote: {
-			...(tx.generationQuote as object),
-			findUnique: async (args: unknown) => {
-				const quote = await (
-					tx.generationQuote as {
-						findUnique: (args: unknown) => Promise<unknown>;
-					}
-				).findUnique(args);
-				hook.afterQuote?.enter();
-				if (hook.afterQuote) await hook.afterQuote.waiting;
-				return quote;
-			},
 		},
 		mediaAsset: {
 			findUnique: ({ where }: { where: { id: string } }) => asset(where.id),
@@ -187,22 +195,6 @@ function port(base: unknown, connection: PoolClient, hook: Hook) {
 				)[0];
 			},
 		},
-		assetModerationResult: {
-			findMany: async ({ where }: { where: { OR: Array<{ assetId: string }> } }) =>
-				where.OR.map(({ assetId }) => ({
-					assetId,
-					assetChecksum: checksum,
-					verificationGeneration: 1,
-					attemptNumber: 1,
-					evidenceKind: "INPUT",
-					provider: "test",
-					providerTaskId: null,
-					ruleVersion: "asset-rule",
-					policyVersion: "asset-policy",
-					status: "APPROVED",
-					validUntil,
-				})),
-		},
 		generationJob: {
 			...(tx.generationJob as object),
 			findFirst: async ({ where }: { where: { id: string; ownerId: string; status: string } }) =>
@@ -226,26 +218,6 @@ function port(base: unknown, connection: PoolClient, hook: Hook) {
 						[where.assetId, where.job.status.in],
 					)
 				)[0] ?? null,
-			createMany: async ({
-				data,
-			}: {
-				data: Array<{
-					jobId: string;
-					assetId: string;
-					assetChecksum: string;
-					role: string;
-					position: number;
-				}>;
-			}) => {
-				hook.beforeBinding?.enter();
-				if (hook.beforeBinding) await hook.beforeBinding.waiting;
-				for (const row of data)
-					await query(
-						`INSERT INTO ${fixture.table("generation_job_asset")} ("jobId","assetId","assetChecksum",role,position) VALUES ($1,$2,$3,$4,$5)`,
-						[row.jobId, row.assetId, row.assetChecksum, row.role, row.position],
-					);
-				return { count: data.length };
-			},
 			upsert: async ({
 				create,
 			}: {
@@ -327,7 +299,14 @@ async function waitForLock(pid: number) {
 }
 
 describe("input bindings and deletion preserve the original SSI protocol", () => {
-	it("rejects a stale input admission after guest cleanup wins the binding fence", async () => {
+	it("rejects a stale input admission after guest cleanup wins the binding fence", async ({
+		onTestFinished,
+	}) => {
+		// Only this race fixture authorizes automatic deletion. Ordinary image retention remains paused.
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
 		const input = await seed();
 		const [deadline] = await fixture.rows<{ beforeExpiry: Date }>(
 			`UPDATE ${fixture.table("media_asset")}
@@ -359,7 +338,15 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 			{ assetId: "asset", objectKeys: ["users/owner/input.png"] },
 			client({ beforeDelete: cleanup }) as never,
 		);
-		await cleanup.entered;
+		await Promise.race([
+			cleanup.entered,
+			deleting.then(() => {
+				throw new Error("CLEANUP_DID_NOT_LOCK");
+			}),
+		]).catch((error) => {
+			snapshot.resume();
+			throw error;
+		});
 		snapshot.resume();
 		try {
 			await waitForLock(creatingPid);
@@ -370,7 +357,7 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 		expect(deleted).toMatchObject({ status: "fulfilled", value: "DELETE" });
 		expect(created).toMatchObject({
 			status: "rejected",
-			reason: { message: "Every input asset must be READY and owned by the user" },
+			reason: { message: "ASSET_NOT_READY" },
 		});
 		// The production FK's check observes a changed asset tuple and forces a
 		// real 40001 retry. Without that FK, advisory locks alone permit stale reads.
@@ -424,8 +411,9 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 			} as never);
 		});
 		const barrier = gate();
+		const unchecked = { ...input, maximumGlobalDailyCostMicros: 100n };
 		const assetAdmission = createGenerationJobTransaction(
-			{ ...input, maximumGlobalDailyCostMicros: 100n },
+			unchecked,
 			client({ afterQuote: barrier }) as never,
 		);
 		// One owner committing a text job must not block another owner's asset job.
@@ -433,12 +421,11 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 		try {
 			const text = await createGenerationJobTransaction(
 				{
-					...input,
+					...unchecked,
 					ownerId: "text-owner",
 					submittedByUserId: "text-owner",
 					quoteId: "text-quote",
 					inputAssetIds: [],
-					maximumGlobalDailyCostMicros: 100n,
 				},
 				client() as never,
 			);
@@ -475,11 +462,9 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 		"ignores legacy global budget %s while reserving normal credits",
 		async (maximumGlobalDailyCostMicros) => {
 			const input = await seed();
+			const unchecked = { ...input, maximumGlobalDailyCostMicros };
 			await expect(
-				createGenerationJobTransaction(
-					{ ...input, maximumGlobalDailyCostMicros },
-					client() as never,
-				),
+				createGenerationJobTransaction(unchecked, client() as never),
 			).resolves.toMatchObject({ replayed: false });
 			expect(await fixture.rows(`SELECT id FROM ${fixture.table("generation_job")}`)).toHaveLength(
 				1,
@@ -552,14 +537,14 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 		expect(deleted.status).toBe("fulfilled");
 		expect(created).toMatchObject({
 			status: "rejected",
-			reason: { message: "Every input asset must be READY and owned by the user" },
+			reason: { message: "ASSET_NOT_READY" },
 		});
 		expect(
 			await fixture.rows(`SELECT * FROM ${fixture.table("generation_job_asset")}`),
 		).toHaveLength(0);
 	});
 
-	it.each(["binding", "transfer"] as const)(
+	it.each(["streaming", "buffered"] as const)(
 		"keeps existing output %s fenced against a concurrent deletion",
 		async (operation) => {
 			const input = await seed();
@@ -587,35 +572,19 @@ describe("input bindings and deletion preserve the original SSI protocol", () =>
 					bindingPid ||= pid;
 				},
 			});
-			const binding =
-				operation === "binding"
-					? createGenerationOutputAssetBindingTransaction(
-							{
-								jobId: "output-job",
-								asset: {
-									id: "asset",
-									ownerId: input.ownerId,
-									objectKey: "users/owner/input.png",
-									mimeType: "image/png",
-									byteSize: 10n,
-									checksum,
-									sourceUrl: "provider-output:test",
-								},
-							},
-							connection as never,
-						)
-					: claimGenerationOutputTransferTransaction(
-							{
-								jobId: "output-job",
-								ownerId: input.ownerId,
-								assetId: "asset",
-								objectKey: "users/owner/input.png",
-								mimeType: "image/png",
-								sourceUrl: "provider-output:test",
-								createStagingObjectKey: (token) => `users/owner/staging/${token}`,
-							},
-							connection as never,
-						);
+			const binding = claimGenerationOutputTransferTransaction(
+				{
+					streamingTransfersOnly: operation === "streaming",
+					jobId: "output-job",
+					ownerId: input.ownerId,
+					assetId: "asset",
+					objectKey: "users/owner/input.png",
+					mimeType: "image/png",
+					sourceUrl: "provider-output:test",
+					createStagingObjectKey: (token) => `users/owner/staging/${token}`,
+				},
+				connection as never,
+			);
 			try {
 				while (!bindingPid) await new Promise((resolve) => setTimeout(resolve, 1));
 				await waitForLock(bindingPid);

@@ -1,12 +1,18 @@
 import { readBoundedBody, verifyRequest, workflowInstanceId } from "@repo/jobs/orchestration/auth";
 import { createJobDispatcher } from "@repo/jobs/orchestration/client";
 import type { TaskRequest } from "@repo/jobs/orchestration/contracts";
-import { isWorkflowEventTask, parseTaskRequest } from "@repo/jobs/orchestration/registry";
+import { parseTaskRequest, type scheduledTasksAt } from "@repo/jobs/orchestration/registry";
 
 export type JobsParams =
-	| { kind: "task"; request: TaskRequest; executionVersion?: 2 }
-	| { kind: "continuation"; request: TaskRequest; notBefore?: number; executionVersion?: 2 }
-	| { kind: "maintenance"; timestamp: number; scope?: "cleanup" };
+	| { kind: "task"; request: TaskRequest; notBefore?: number }
+	| ScheduledBatch;
+
+export interface ScheduledBatch {
+	kind: "maintenance";
+	timestamp: number;
+	scope: "maintenance" | "cleanup";
+	tasks: ReturnType<typeof scheduledTasksAt>["maintenance"];
+}
 export interface WorkflowCreator {
 	createBatch(
 		batch: {
@@ -37,13 +43,13 @@ export function createWorkflowBindingDispatcher(input: {
 	});
 }
 
-export async function handleDispatch(
+export async function readSignedJob(
 	request: Request,
 	secret: string,
-	workflows: WorkflowCreator,
-): Promise<Response> {
+	path: "/internal/dispatch" | "/internal/wake",
+): Promise<{ task: TaskRequest; id: string; notBefore?: number } | Response> {
 	const url = new URL(request.url);
-	if (request.method !== "POST" || url.pathname !== "/internal/dispatch" || url.search)
+	if (request.method !== "POST" || url.pathname !== path || url.search)
 		return new Response("Not found", { status: 404 });
 	if (!secret || secret.length < 32) return new Response("Unavailable", { status: 503 });
 	let body: string;
@@ -56,12 +62,13 @@ export async function handleDispatch(
 		return new Response("Unauthorized", { status: 401 });
 	let task: TaskRequest;
 	let idempotencyKey: string;
+	let notBefore: number | undefined;
 	try {
 		const value = JSON.parse(body) as Record<string, unknown>;
 		if (
 			!value ||
 			Object.keys(value).some(
-				(key) => !["taskId", "payload", "idempotencyKey", "trace"].includes(key),
+				(key) => !["taskId", "payload", "idempotencyKey", "trace", "notBefore"].includes(key),
 			)
 		)
 			throw new Error();
@@ -77,38 +84,66 @@ export async function handleDispatch(
 			payload: value.payload,
 			...(value.trace === undefined ? {} : { trace: value.trace }),
 		});
+		if (value.notBefore !== undefined) {
+			if (
+				path !== "/internal/dispatch" ||
+				task.taskId !== "media-deliver-events" ||
+				!Array.isArray(task.payload.eventIds) ||
+				task.payload.eventIds.length !== 1 ||
+				typeof value.notBefore !== "number" ||
+				!Number.isSafeInteger(value.notBefore) ||
+				value.notBefore <= 0 ||
+				value.notBefore > 8_640_000_000_000_000
+			)
+				throw new Error();
+			notBefore = value.notBefore;
+		}
 	} catch {
 		return new Response("Invalid task", { status: 400 });
 	}
-	// Diagnostic metadata may change on redelivery. Preserve the historical identity.
+	// Recovery may omit timing data. It must still address the original instance.
 	const id = await workflowInstanceId({
 		idempotencyKey,
 		task: { taskId: task.taskId, payload: task.payload },
 	});
+	return { task, id, notBefore };
+}
+
+// createBatch skips existing ids. Use a newly created handle when present and
+// look up a duplicate by its original id. In both cases only status can prove completion.
+export async function createJobInstance(
+	workflows: WorkflowCreator,
+	id: string,
+	params: JobsParams,
+) {
+	const batch = await workflows.createBatch([
+		{ id, params, retention: { successRetention: "1 day", errorRetention: "7 days" } },
+	]);
+	const created = Array.isArray(batch) && batch.length === 1 && batch[0]?.id === id;
+	const instance = created
+		? (batch[0] as Awaited<ReturnType<WorkflowCreator["get"]>>)
+		: await workflows.get(id);
+	return { created, instance };
+}
+
+export async function handleDispatch(
+	request: Request,
+	secret: string,
+	workflows: WorkflowCreator,
+): Promise<Response> {
+	const job = await readSignedJob(request, secret, "/internal/dispatch");
+	if (job instanceof Response) return job;
+	const { task, id, notBefore } = job;
 	try {
-		// createBatch is Cloudflare's idempotent create API: duplicate IDs are
-		// skipped atomically. A lost HTTP response can safely replay the same body.
-		await workflows.createBatch([
-			{
-				id,
-				params: {
-					kind: "task",
-					request: task,
-					...(isWorkflowEventTask(task.taskId) ||
-					[
-						"media-deliver-events",
-						"media-poll-generation",
-						"media-admit-guest-generation",
-						"media-copy-account-input",
-						"media-cancel-generation",
-					].includes(task.taskId)
-						? { executionVersion: 2 as const }
-						: {}),
-				},
-				retention: { successRetention: "1 day", errorRetention: "7 days" },
-			},
-		]);
-		const instance = await workflows.get(id);
+		const { created, instance } = await createJobInstance(workflows, id, {
+			kind: "task",
+			request: task,
+			...(notBefore !== undefined && { notBefore }),
+		});
+		// Fresh event delivery only needs durable acceptance. A replay must
+		// check the existing instance. Neither path infers an Outbox ACK.
+		if (created && task.taskId === "media-deliver-events")
+			return Response.json({ accepted: true, completed: false, id }, { status: 202 });
 		const { status } = await instance.status();
 		if (["errored", "terminated"].includes(status)) {
 			// Only these read/reconcile handlers can restart the same instance. A

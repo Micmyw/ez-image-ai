@@ -93,6 +93,7 @@ export function SubscriptionCompensationDialog({
 						render={(props) => (
 							<Link
 								{...props}
+								prefetch={false}
 								href={upgradeHref({ planId: "creator", interval: "month" }, locale)}
 							/>
 						)}

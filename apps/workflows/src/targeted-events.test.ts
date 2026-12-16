@@ -2,25 +2,20 @@ import type { TaskRequest } from "@repo/jobs/orchestration/contracts";
 import { workerExecutorLane } from "@repo/jobs/orchestration/worker-executors";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-	runTask,
-	runContinuation,
-	withTargetedEventDelivery,
-	type DurableSteps,
-	type InvokeTask,
-} from "./orchestrator";
+import { runTask, runContinuation, type DurableSteps, type InvokeTask } from "./orchestrator";
 
 function steps() {
 	const outputs = new Map<string, unknown>();
-	const original = {
+	const original: DurableSteps & { sleep: ReturnType<typeof vi.fn<DurableSteps["sleep"]>> } = {
 		async do<T>(name: string, _config: unknown, callback: () => Promise<T>): Promise<T> {
 			if (!outputs.has(name)) outputs.set(name, await callback());
 			return outputs.get(name) as T;
 		},
 		sleep: vi.fn<DurableSteps["sleep"]>(async () => undefined),
-		sleepUntil: vi.fn(async () => undefined),
+		sleepUntil: vi.fn<DurableSteps["sleepUntil"]>(async () => undefined),
+		waitForEvent: vi.fn(async () => undefined),
 	};
-	return { ...withTargetedEventDelivery(original), outputs, sleep: original.sleep };
+	return { ...original, outputs };
 }
 const receipt = (eventId: string, leaseToken = "lease") => ({
 	eventId,
@@ -146,8 +141,8 @@ describe("same Workflow targeted continuation", () => {
 			await runTask(request, "run", step, invoke);
 			expect(now).toBe(dueAt);
 			expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
-				"media-prepare-event",
-				"media-prepare-event",
+				"media-execute-event",
+				"media-execute-event",
 				"media-verify-upload",
 			]);
 			await runTask(request, "run", step, invoke);
@@ -185,7 +180,7 @@ describe("same Workflow targeted continuation", () => {
 					: { status: "ok", preparedEvent: null, eventRecoveryState: "missing" };
 			});
 			try {
-				await runTask(delivery, "run", { ...step, fusedEventDelivery: true }, invoke);
+				await runTask(delivery, "run", step, invoke);
 				expect(invocations).toHaveLength(2);
 				expect(invocations.map(({ eventId }) => eventId)).toEqual(["dispatch", "dispatch"]);
 				expect(invocations[1]!.at).toBeGreaterThanOrEqual(dueAt);
@@ -225,7 +220,7 @@ describe("same Workflow targeted continuation", () => {
 			);
 			expect(invoke).toHaveBeenCalledTimes(16);
 			expect(now).toBe(1_800_000_960_000);
-			expect(invoke.mock.calls.every(([task]) => task.taskId === "media-prepare-event")).toBe(true);
+			expect(invoke.mock.calls.every(([task]) => task.taskId === "media-execute-event")).toBe(true);
 		} finally {
 			clock.mockRestore();
 		}
@@ -255,22 +250,20 @@ describe("same Workflow targeted continuation", () => {
 			await runContinuation(request, "wake-handoff", steps(), invoke);
 			expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
 				request.taskId,
-				"media-prepare-event",
+				"media-execute-event",
 				request.taskId,
 			]);
 			expect(invoke.mock.calls[2]![0].outboxReceipt?.leaseToken).toBe("renewed");
 		},
 	);
-	it("enables deferred first review only in the new adapter while legacy adapters keep their payload", async () => {
+	it("keeps the signed finalization payload free from review switches", async () => {
 		const invoke = vi.fn<InvokeTask>().mockResolvedValue({
 			status: "ok",
 			deliveryState: "completed",
 			continuation: { eventIds: [] },
 		});
 		await runTask(tasks.finalize!, "new", steps(), invoke);
-		expect(invoke.mock.calls[0]![0].payload.deferOutputReview).toBe(true);
-		await runTask(tasks.finalize!, "old", { ...steps(), deferOutputReview: undefined }, invoke);
-		expect(invoke.mock.calls[1]![0].payload.deferOutputReview).toBeUndefined();
+		expect(invoke.mock.calls[0]![0].payload).toEqual({ jobId: "job", version: 0 });
 	});
 	it("runs submission, poll, transfer, review and settlement without another Workflow dispatch", async () => {
 		const step = steps();
@@ -279,7 +272,7 @@ describe("same Workflow targeted continuation", () => {
 		const invoke = vi.fn<InvokeTask>(async (request, context) => {
 			trace.push(`${workerExecutorLane(request)}:${request.taskId}`);
 			contexts.push(context.runId);
-			if (request.taskId === "media-prepare-event")
+			if (request.taskId === "media-execute-event")
 				return {
 					status: "ok",
 					preparedEvent: tasks[request.payload.eventId as string]!,
@@ -310,14 +303,14 @@ describe("same Workflow targeted continuation", () => {
 		});
 		await runTask(delivery, "original-workflow", step, invoke);
 		expect(trace).toEqual([
-			"control:media-prepare-event",
+			"control:media-execute-event",
 			"control:media-dispatch-image-kie-nano-banana-2",
 			"control:media-poll-generation",
-			"control:media-prepare-event",
+			"control:media-execute-event",
 			"heavy:media-finalize-generation",
-			"control:media-prepare-event",
+			"control:media-execute-event",
 			"control:media-verify-upload",
-			"control:media-prepare-event",
+			"control:media-execute-event",
 			"control:media-settle-generation",
 		]);
 		expect(new Set(contexts)).toEqual(new Set(["original-workflow"]));
@@ -329,7 +322,7 @@ describe("same Workflow targeted continuation", () => {
 		const step = steps();
 		let ticks = 0;
 		const invoke = vi.fn<InvokeTask>(async (request) => {
-			if (request.taskId === "media-prepare-event")
+			if (request.taskId === "media-execute-event")
 				return { status: "ok", preparedEvent: tasks.review!, continuation: { eventIds: [] } };
 			expect(request.outboxReceipt).toEqual(receipt("review"));
 			ticks++;
@@ -345,7 +338,7 @@ describe("same Workflow targeted continuation", () => {
 		});
 		await runTask({ ...delivery, payload: { eventIds: ["review"] } }, "run", step, invoke);
 		expect(
-			invoke.mock.calls.filter(([request]) => request.taskId === "media-prepare-event"),
+			invoke.mock.calls.filter(([request]) => request.taskId === "media-execute-event"),
 		).toHaveLength(1);
 		expect(ticks).toBe(3);
 		expect(step.sleep.mock.calls.map((call) => call[1])).toEqual(["3 seconds", "3 seconds"]);
@@ -355,7 +348,7 @@ describe("same Workflow targeted continuation", () => {
 		let preparations = 0;
 		const received: string[] = [];
 		const invoke = vi.fn<InvokeTask>(async (request) => {
-			if (request.taskId === "media-prepare-event") {
+			if (request.taskId === "media-execute-event") {
 				preparations++;
 				return {
 					status: "ok",
@@ -389,7 +382,7 @@ describe("same Workflow targeted continuation", () => {
 		});
 		step.sleep.mockImplementation(() => asleep);
 		const invoke = vi.fn<InvokeTask>(async (request) => {
-			if (request.taskId === "media-prepare-event") {
+			if (request.taskId === "media-execute-event") {
 				const id = request.payload.eventId as string;
 				return {
 					status: "ok",
@@ -443,7 +436,7 @@ describe("same Workflow targeted continuation", () => {
 			finish = resolve;
 		});
 		const invoke = vi.fn<InvokeTask>(async (request) => {
-			if (request.taskId === "media-prepare-event") {
+			if (request.taskId === "media-execute-event") {
 				preparations++;
 				return {
 					status: "ok",
@@ -476,10 +469,10 @@ describe("same Workflow targeted continuation", () => {
 		expect(maximum).toBe(4);
 		expect(preparations).toBe(5);
 	});
-	it("rejects an unaware prepare receiver, malformed target or missing receipt completion", async () => {
+	it("rejects a missing or mismatched event identity or receipt completion", async () => {
 		await expect(
 			runTask(delivery, "run", steps(), vi.fn().mockResolvedValue({ status: "ok" })),
-		).rejects.toThrow("EVENT_RECEIVER_UPGRADE_REQUIRED");
+		).rejects.toThrow("INVALID_TASK_REQUEST");
 		await expect(
 			runTask(
 				delivery,
@@ -487,7 +480,7 @@ describe("same Workflow targeted continuation", () => {
 				steps(),
 				vi.fn().mockResolvedValue({ status: "ok", preparedEvent: tasks.review }),
 			),
-		).rejects.toThrow("INVALID_PREPARED_EVENT");
+		).rejects.toThrow("INVALID_TASK_REQUEST");
 		await expect(
 			runTask(
 				delivery,
@@ -499,15 +492,5 @@ describe("same Workflow targeted continuation", () => {
 					.mockResolvedValue({ status: "ok", continuation: { eventIds: [] } }),
 			),
 		).rejects.toThrow();
-	});
-	it("keeps adapters without the new protocol on the existing delivery contract", async () => {
-		const step: DurableSteps = { ...steps(), targetedEventDelivery: false };
-		const invoke = vi.fn().mockResolvedValue({ status: "ok" });
-		await runTask(delivery, "old-workflow", step, invoke);
-		expect(invoke).toHaveBeenCalledExactlyOnceWith(delivery, {
-			attempt: 1,
-			maxAttempts: 3,
-			runId: "old-workflow",
-		});
 	});
 });

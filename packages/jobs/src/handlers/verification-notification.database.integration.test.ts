@@ -5,7 +5,8 @@ import { PrismaClient } from "@repo/database/generated-client";
 import { runWithRequestDefer } from "@repo/utils/request-lifecycle";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { runWithMediaJobEvents } from "../realtime/context";
+import { runWithMediaJobEvents, type MediaJobHub } from "../realtime/context";
+import { jobEventsFixture } from "../realtime/job-events.fixture";
 import { createDatabaseVerifyUploadDependencies } from "../runtime";
 import { deliverOutboxEvent } from "./deliver-outbox-event";
 
@@ -53,10 +54,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-const namespace = (send: (request: Request) => Promise<Response>) => ({
-	idFromName: (name: string) => name,
-	get: () => ({ fetch: send }),
-});
+const namespace = (publish: MediaJobHub["publish"]) => jobEventsFixture({ publish });
 
 async function fixture(database = client) {
 	const assetId = crypto.randomUUID();
@@ -95,7 +93,19 @@ async function fixture(database = client) {
 		},
 	});
 	aggregateIds.push(assetId, job.id);
-	const safety = new TestMediaSafetyAdapter("ALLOW");
+	const { moderate, verify } = verifier(database, assetId, "ALLOW");
+	const notification = () =>
+		client.outboxEvent.findFirstOrThrow({
+			where: {
+				eventType: "MEDIA_JOB_UPDATED",
+				aggregateId: job.id,
+			},
+		});
+	return { assetId, job, moderate, verify, notification };
+}
+
+function verifier(database: PrismaClient, assetId: string, decision: "ALLOW" | "REJECT" | "ERROR") {
+	const safety = new TestMediaSafetyAdapter(decision);
 	const moderate = vi.spyOn(safety, "moderateImage");
 	const deps = createDatabaseVerifyUploadDependencies(database, {
 		environment: {},
@@ -110,28 +120,101 @@ async function fixture(database = client) {
 		readMediaHeader: async () => Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"),
 		createSignedReadUrl: async () => "https://private.example/fixture.png",
 	});
-	const notification = () =>
-		client.outboxEvent.findFirstOrThrow({
-			where: {
-				eventType: "MEDIA_JOB_UPDATED",
-				aggregateId: job.id,
-			},
-		});
-	return { assetId, job, moderate, verify: () => deps.verify(assetId), notification };
+	return { moderate, verify: () => deps.verify(assetId) };
 }
 
 describe("committed review notifications in PostgreSQL", () => {
+	it.each([
+		["GUEST_TRIAL", "ALLOW", true],
+		["GUEST_TRIAL", "REJECT", true],
+		["GUEST_TRIAL", "ERROR", true],
+		["GUEST_TRIAL", "ALLOW", false],
+		["ACCOUNT", "ALLOW", true],
+	] as const)(
+		"only wakes a guest input after commit (%s %s, lease held=%s)",
+		async (retentionClass, decision, held) => {
+			const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;
+			await client.mediaAsset.create({
+				data: {
+					id: assetId,
+					ownerType: "USER",
+					ownerId: assetId,
+					kind: "INPUT",
+					status: "VERIFYING",
+					retentionClass,
+					objectKey: `users/${assetId}/assets/${assetId}/original.png`,
+					mimeType: "image/png",
+					byteSize: 16n,
+					checksum: "c".repeat(64),
+					finalizedAt: new Date(),
+				},
+			});
+			aggregateIds.push(assetId);
+			const { verify, moderate } = verifier(client, assetId, decision);
+			if (decision === "ERROR")
+				moderate.mockImplementationOnce(async (input) => ({
+					decision,
+					reasonCode: "MODERATION_INVALID_INPUT",
+					ruleVersion: input.ruleVersion,
+				}));
+			if (!held)
+				moderate.mockImplementationOnce(async (input) => {
+					await client.mediaAsset.update({
+						where: { id: assetId },
+						data: { verificationLeaseToken: crypto.randomUUID() },
+					});
+					return { decision, reasonCode: "TEST_DECISION", ruleVersion: input.ruleVersion };
+				});
+			const observations: string[] = [];
+			const fetch = vi.fn(async (_: Request) => {
+				const committed = await client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+				observations.push(committed.status);
+				throw new Error("Lost wake response");
+			});
+			const retained: Promise<unknown>[] = [];
+			const run = () =>
+				runWithRequestDefer(
+					(work) => retained.push(work),
+					() => runWithMediaJobEvents(jobEventsFixture({ fetch }), verify),
+				);
+			const result = await run();
+			await Promise.all(retained);
+			const status = { ALLOW: "READY", REJECT: "QUARANTINED", ERROR: "VERIFICATION_FAILED" }[
+				decision
+			];
+			expect(result.verificationCommit?.status).toBe(
+				held && decision !== "ERROR" ? status : undefined,
+			);
+			if (held && retentionClass === "GUEST_TRIAL") {
+				expect(retained).toHaveLength(1);
+				expect(observations).toEqual([status]);
+				await run();
+				expect(fetch).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						method: "POST",
+						url: `https://hub/guest-review?assetId=${assetId}`,
+						body: null,
+					}),
+				);
+			} else {
+				expect(retained).toHaveLength(0);
+				expect(fetch).not.toHaveBeenCalled();
+			}
+			expect(moderate).toHaveBeenCalledOnce();
+			expect(await client.assetModerationResult.count({ where: { assetId } })).toBe(held ? 1 : 0);
+			expect(
+				await client.outboxEvent.count({
+					where: { aggregateId: assetId, eventType: "MEDIA_JOB_UPDATED" },
+				}),
+			).toBe(0);
+		},
+	);
+
 	it("returns committed continuation while delivery is blocked and ACKs only a confirmed receipt", async () => {
 		const f = await fixture();
-		const receipt = deferred<Response>();
+		const receipt = deferred<string | null>();
 		const retained: Promise<unknown>[] = [];
-		let sent: Request | undefined;
-		let received: { eventId: string; jobId: string; version: string } | undefined;
-		const send = vi.fn(async (request: Request) => {
-			sent = request;
-			received = await request.json();
-			return receipt.promise;
-		});
+		const send = vi.fn(() => receipt.promise);
 		try {
 			const result = await runWithRequestDefer(
 				(work) => {
@@ -142,7 +225,6 @@ describe("committed review notifications in PostgreSQL", () => {
 			expect(result.verificationCommit).toMatchObject({ assetId: f.assetId, status: "READY" });
 			expect(result.verificationCommit!.eventIds.length).toBeGreaterThan(0);
 			expect(send).toHaveBeenCalledOnce();
-			expect(sent!.signal.aborted).toBe(false);
 			expect(retained).toHaveLength(1);
 			const [asset, evidence, intent, continuations] = await Promise.all([
 				client.mediaAsset.findUniqueOrThrow({ where: { id: f.assetId } }),
@@ -152,14 +234,16 @@ describe("committed review notifications in PostgreSQL", () => {
 			]);
 			expect(asset.status).toBe("READY");
 			expect(evidence).toEqual([expect.objectContaining({ status: "APPROVED" })]);
-			expect(intent).toMatchObject({ status: "PENDING", leaseToken: null, payload: received });
+			const hint = { eventId: intent.id, jobId: f.job.id };
+			expect(send).toHaveBeenCalledExactlyOnceWith(hint);
+			expect(intent).toMatchObject({ status: "PENDING", leaseToken: null, payload: hint });
 			expect(continuations).toHaveLength(result.verificationCommit!.eventIds.length);
-			receipt.resolve(Response.json({ persisted: true, eventId: intent.id }));
+			receipt.resolve(intent.id);
 			await Promise.all(retained);
 			expect(await f.notification()).toMatchObject({ status: "PROCESSED" });
 			expect(f.moderate).toHaveBeenCalledOnce();
 		} finally {
-			receipt.resolve(new Response("test cleanup", { status: 503 }));
+			receipt.resolve(null);
 			await Promise.allSettled(retained);
 		}
 	});
@@ -173,7 +257,7 @@ describe("committed review notifications in PostgreSQL", () => {
 			},
 			() =>
 				runWithMediaJobEvents(
-					namespace(async () => new Response("unavailable", { status: 503 })),
+					namespace(async () => null),
 					f.verify,
 				),
 		);
@@ -185,13 +269,13 @@ describe("committed review notifications in PostgreSQL", () => {
 		await client.outboxEvent.update({ where: { id: intent.id }, data: { availableAt: scanAt } });
 		const workerId = `notification-recovery-${f.assetId}`;
 		const [claimed] = await claimOutboxBatch(
-			{ workerId, limit: 1, leaseSeconds: 60, now: scanAt },
+			{ scope: "recovery", workerId, limit: 1, leaseSeconds: 60, now: scanAt },
 			client,
 		);
 		expect(claimed?.id).toBe(intent.id);
 		const delivery = { trigger: vi.fn(), triggerAndWait: vi.fn(), resolveDispatchRoute: vi.fn() };
 		await runWithMediaJobEvents(
-			namespace(async () => Response.json({ persisted: true, eventId: intent.id })),
+			namespace(async () => intent.id),
 			() => deliverOutboxEvent(claimed!, delivery),
 		);
 		await completeOutboxEvent(intent.id, workerId, claimed!.leaseToken, client);
@@ -212,13 +296,11 @@ describe("committed review notifications in PostgreSQL", () => {
 	it("rolls back READY, evidence and continuation when durable notification intent fails", async () => {
 		const failed = client.$extends({
 			query: {
-				outboxEvent: {
-					createMany({ args, query }) {
-						const rows = Array.isArray(args.data) ? args.data : [args.data];
-						if (rows.some((row) => row.eventType === "MEDIA_JOB_UPDATED"))
-							throw new Error("NOTIFICATION_INTENT_FAILED");
-						return query(args);
-					},
+				$executeRaw({ args, query }) {
+					const sql = args.sql;
+					if (sql.includes("INSERT INTO outbox_event") && sql.includes("MEDIA_JOB_UPDATED"))
+						throw new Error("NOTIFICATION_INTENT_FAILED");
+					return query(args);
 				},
 			},
 		});

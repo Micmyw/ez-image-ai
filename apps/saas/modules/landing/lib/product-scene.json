@@ -1,0 +1,12 @@
+{
+	"catalog": {
+		"768": "/images/landing/frames/catalog-768.016887fd9576d827.webp",
+		"1280": "/images/landing/frames/catalog-1280.67022a0a144dd866.webp",
+		"1664": "/images/landing/frames/catalog-1664.49521e24c3f33235.webp"
+	},
+	"ad": {
+		"768": "/images/landing/frames/ad-768.5e98e38360c3f7b5.webp",
+		"1280": "/images/landing/frames/ad-1280.75a0aa260fe21875.webp",
+		"1664": "/images/landing/frames/ad-1664.66975bfd79971820.webp"
+	}
+}

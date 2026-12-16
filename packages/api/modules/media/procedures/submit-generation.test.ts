@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/client", () => ({ getRequestSqlDatabase: () => ({}), db: {} }));
+vi.mock("@repo/database/media-editor", () => ({
 	findGenerationSubmissionQuote: vi.fn(),
 	recordGrowthEvent: vi.fn(),
 	createGenerationJobTransaction: vi.fn(),
-	getInitialGenerationEventIds: vi.fn(),
 	recordTextModerationOutcome: vi.fn(),
 	findEligibleImageEditParentForOwner: vi.fn(),
 	unexpiredStorageReservations: () => ({}),
@@ -14,9 +13,19 @@ vi.mock("@repo/jobs", () => ({ resolveDatabaseDispatchRoute: vi.fn() }));
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 vi.mock("@repo/logs", () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
 
+import { call } from "@orpc/server";
+import { auth } from "@repo/auth";
+import { findGenerationSubmissionQuote, recordGrowthEvent } from "@repo/database/media-editor";
+import { dispatchJob } from "@repo/jobs/orchestration/client";
+import { runWithMediaJobEvents } from "@repo/jobs/realtime/context";
+
 import { createFlowTiming } from "../lib/flow-timing";
 import { prepareGenerationQuoteForUser } from "./create-quote";
-import { submitGenerationForUser, submitGenerationInputSchema } from "./submit-generation";
+import {
+	submitGeneration,
+	submitGenerationForUser,
+	submitGenerationInputSchema,
+} from "./submit-generation";
 
 type Dependencies = NonNullable<Parameters<typeof submitGenerationForUser>[2]>;
 type Quote = NonNullable<Awaited<ReturnType<Dependencies["findQuote"]>>>;
@@ -35,23 +44,49 @@ function fixture() {
 	const quotes = new Map<string, Quote>();
 	const findQuote = vi.fn<Dependencies["findQuote"]>(async (_owner, id) => quotes.get(id) ?? null);
 	const createQuote = vi.fn<Dependencies["createQuote"]>(
-		async (_owner, _input, _deps, submission) => {
-			if (!submission) throw new Error("Missing submission identity");
+		async (ownerId, _input, _deps, submission) => {
 			if (quotes.has(submission.quoteId)) throw { code: "P2002" };
 			const quote: Quote = {
 				id: submission.quoteId,
+				ownerId,
 				productKey: input.productKey,
 				catalogVersion: "v1",
 				pricingVersion: "v1",
 				credits: 5n,
+				costMicros: 20_000n,
 				expiresAt: new Date("2099-01-01"),
 				inputSnapshot: { submissionFingerprint: submission.fingerprint },
 				pricingSnapshot: {},
 				job: null,
+				continuationEventIds: [],
 			};
 			quotes.set(quote.id, quote);
 			return {
 				...quote,
+				admission:
+					submission.mode === "submit"
+						? {
+								preparedQuote: {
+									...quote,
+									ownerType: "USER" as const,
+									submittedByUserId: ownerId,
+									quoteId: quote.id,
+									inputSnapshot: { submissionFingerprint: submission.fingerprint },
+									pricingSnapshot: {},
+									moderation: {
+										decision: "ALLOW" as const,
+										provider: "test",
+										ruleVersion: "rule",
+										reasonCode: "NO_POLICY_MATCH",
+										inputFingerprint: "a".repeat(64),
+									},
+								},
+								routeGraphOptions: {
+									generationEnabled: true,
+									enabledProviders: new Set(["kie" as const]),
+								},
+							}
+						: undefined,
 				catalogVersion: "v1",
 				pricingVersion: "v1",
 				fundingSource: "CREDITS",
@@ -65,12 +100,20 @@ function fixture() {
 		quote.job ??= {
 			id: `job-${quotes.size}`,
 			status: "RESERVED",
-			version: 1,
+			version: 0,
+			createdAt: new Date("2026-12-12T01:00:00Z"),
 			creditsReserved: 5n,
 			fundingSource: "CREDITS",
 			idempotencyKey: request.idempotencyKey,
 		};
-		return { job: { ...quote.job!, fundingSource: "CREDITS" as const }, replayed };
+		quote.continuationEventIds = ["accepted-event"];
+		return {
+			job: { ...quote.job!, fundingSource: "CREDITS" as const },
+			creditUpdate: { version: 9, spendableCredits: 12n, reservedCredits: 5n },
+			replayed,
+			committedQuote: quote,
+			continuationEventIds: quote.continuationEventIds,
+		};
 	});
 	const dispatch = vi.fn<Dependencies["dispatch"]>().mockResolvedValue(undefined);
 	return {
@@ -80,7 +123,6 @@ function fixture() {
 			createQuote,
 			createJob,
 			dispatch,
-			enforceRateLimit: vi.fn(async () => undefined),
 		},
 	};
 }
@@ -94,6 +136,53 @@ function deferred() {
 	return { promise, resolve, reject };
 }
 describe("combined generation admission", () => {
+	it.each(["off", "unbound", "subscribed", "review", "approved", "queue"] as const)(
+		"returns progress without asset grants only on the original reservation (%s)",
+		async (mode) => {
+			const f = fixture();
+			const create = f.dependencies.createJob.getMockImplementation()!;
+			f.dependencies.createJob.mockImplementationOnce(async (...args) => {
+				const created = await create(...args);
+				return {
+					...created,
+					...(mode === "review" && { verificationAssetId: "source" }),
+					...(mode === "queue" && { notBefore: Date.now() + 10_000 }),
+				};
+			});
+			const request =
+				mode === "review" || mode === "approved"
+					? {
+							...input,
+							input: { ...input.input, kind: "image-to-image" as const, sourceAssetId: "source" },
+						}
+					: input;
+			const binding = mode === "unbound" ? undefined : { idFromName: vi.fn(), get: vi.fn() };
+			vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", String(mode !== "off" && mode !== "queue"));
+			try {
+				const submit = () =>
+					runWithMediaJobEvents(binding, () =>
+						submitGenerationForUser("user", request, f.dependencies),
+					);
+				const first = await submit();
+				expect(first.progress).toEqual({
+					ownerId: "user",
+					eventsEnabled: !["off", "unbound", "queue"].includes(mode),
+					inputReferenceState:
+						mode === "review" ? "VERIFYING" : mode === "approved" ? "READY" : null,
+					observedAt: expect.any(Number),
+					queueWait:
+						mode === "queue"
+							? { eligibleAt: expect.any(String), seconds: expect.any(Number) }
+							: undefined,
+				});
+				expect((await submit()).progress).toBeUndefined();
+				expect(f.dependencies.createJob).toHaveBeenCalledOnce();
+				expect(binding?.get.mock.calls ?? []).toHaveLength(0);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
 	it.each([undefined, "paid"] as const)(
 		"binds paid-template context to preparation (%s)",
 		async (generationAccess) => {
@@ -137,9 +226,16 @@ describe("combined generation admission", () => {
 		expect(f.dependencies.dispatch).not.toHaveBeenCalled();
 		const submitted = await submitGenerationForUser("user", input, f.dependencies);
 		expect(submitted.quote.id).toBe(prepared.id);
+		expect(submitted.creditUpdate).toEqual({
+			ownerId: "user",
+			version: 9,
+			spendableCredits: "12",
+			reservedCredits: "5",
+		});
 		expect(f.dependencies.createQuote).toHaveBeenCalledOnce();
 		expect(f.dependencies.createJob).toHaveBeenCalledOnce();
-		await submitGenerationForUser("user", input, f.dependencies);
+		const replay = await submitGenerationForUser("user", input, f.dependencies);
+		expect(replay.creditUpdate).toBeUndefined();
 		expect(f.dependencies.createJob).toHaveBeenCalledOnce();
 	});
 	it("rejects changed prepared text and an expired unused preparation", async () => {
@@ -183,6 +279,7 @@ describe("combined generation admission", () => {
 		);
 		expect(replay.job.id).toBe(first.job.id);
 		expect(replay.replayed).toBe(true);
+		expect(replay.job.createdAt).toBe("2026-12-12T01:00:00.000Z");
 		expect(f.dependencies.createJob).toHaveBeenCalledTimes(1);
 		expect(
 			submitGenerationInputSchema.parse({
@@ -316,6 +413,7 @@ describe("combined generation admission", () => {
 		const f = fixture();
 		const result = await submitGenerationForUser("owner", input, f.dependencies);
 		expect(result.job.creditsReserved).toBe("5");
+		expect(result.job.createdAt).toBe("2026-12-12T01:00:00.000Z");
 		expect(f.dependencies.createQuote).toHaveBeenCalledWith(
 			"owner",
 			input,
@@ -325,14 +423,73 @@ describe("combined generation admission", () => {
 		);
 		expect(f.dependencies.createJob).toHaveBeenCalledTimes(1);
 	});
+	it("returns a replay without re-registering analytics or a wake when no event is pending", async () => {
+		const f = fixture();
+		const first = await submitGenerationForUser("owner", input, f.dependencies);
+		const quote = f.quotes.get(first.quote.id)!;
+		quote.continuationEventIds = [];
+		vi.mocked(findGenerationSubmissionQuote).mockResolvedValueOnce({
+			quote,
+			busy: false,
+			recentRejection: null,
+		});
+		vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+			user: { id: "owner", isAnonymous: false },
+			session: { id: "s" },
+		} as never);
+		const defer = vi.fn();
+		const headers = new Headers({
+			cookie: "consent=true; consent_version=2; ezpic_analytics_session=sha256:" + "c".repeat(64),
+		});
+		await expect(
+			call(submitGeneration, input, { context: { headers, defer } }),
+		).resolves.toMatchObject({
+			job: { id: first.job.id },
+			replayed: true,
+		});
+		expect(recordGrowthEvent).not.toHaveBeenCalled();
+		expect(dispatchJob).not.toHaveBeenCalled();
+		expect(defer).not.toHaveBeenCalled();
+	});
 	it("recovers an accepted submission after response loss and quote expiry without reserving again", async () => {
 		const f = fixture();
 		await submitGenerationForUser("owner", input, f.dependencies);
 		for (const quote of f.quotes.values()) quote.expiresAt = new Date("2000-01-01");
 		const replay = await submitGenerationForUser("owner", input, f.dependencies);
 		expect(replay.replayed).toBe(true);
+		expect(f.dependencies.dispatch).toHaveBeenLastCalledWith(
+			expect.objectContaining({ replayed: true, continuationEventIds: ["accepted-event"] }),
+		);
+		expect(JSON.stringify(replay)).not.toContain("accepted-event");
+		expect(f.dependencies.findQuote).toHaveBeenCalledTimes(2);
 		expect(f.dependencies.createQuote).toHaveBeenCalledTimes(1);
 		expect(f.dependencies.createJob).toHaveBeenCalledTimes(1);
+	});
+	it("returns the accepted pass job after expiry without checking the balance a second time", async () => {
+		const f = fixture();
+		await submitGenerationForUser(
+			"owner",
+			{ ...input, fundingSource: "IMAGE_PASS" },
+			f.dependencies,
+		);
+		const quote = [...f.quotes.values()][0]!;
+		quote.expiresAt = new Date(0);
+		quote.pricingSnapshot = { fundingSource: "IMAGE_PASS" };
+		quote.job!.fundingSource = "IMAGE_PASS";
+		quote.job!.creditsReserved = 0n;
+		f.dependencies.createJob.mockRejectedValue(new Error("IMAGE_PASS_INSUFFICIENT"));
+		await expect(
+			submitGenerationForUser("owner", { ...input, fundingSource: "IMAGE_PASS" }, f.dependencies),
+		).resolves.toMatchObject({
+			replayed: true,
+			job: {
+				id: quote.job!.id,
+				creditsReserved: "0",
+				fundingSource: "IMAGE_PASS",
+				imagePassUnits: 1,
+			},
+		});
+		expect(f.dependencies.createJob).toHaveBeenCalledOnce();
 	});
 	it("handles a concurrent quote insert race using the same quote and job key", async () => {
 		const f = fixture();
@@ -359,10 +516,14 @@ describe("combined generation admission", () => {
 		const createQuote = f.dependencies.createQuote.getMockImplementation()!;
 		f.dependencies.createQuote.mockImplementationOnce(async (...args) => {
 			const quote = await createQuote(...args);
-			await f.dependencies.createJob("owner", {
-				quoteId: quote.id,
-				idempotencyKey: input.idempotencyKey,
-			});
+			await f.dependencies.createJob(
+				"owner",
+				{
+					quoteId: quote.id,
+					idempotencyKey: input.idempotencyKey,
+				},
+				quote.admission!,
+			);
 			throw new Error("INSUFFICIENT_CREDITS");
 		});
 		await expect(submitGenerationForUser("owner", input, f.dependencies)).resolves.toMatchObject({

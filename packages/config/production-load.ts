@@ -32,14 +32,6 @@ const REQUESTS_PER_SCENARIO = {
 	steady: 1_000,
 	peak: 2_000,
 } as const;
-const REQUESTS_PER_ITERATION: Record<EzPicLoadScenario, number> = {
-	marketing: 1,
-	"upload-concurrency": 2,
-	"quote-create": 2,
-	polling: 1,
-	"signed-url": 1,
-	"admin-aggregate": 1,
-};
 
 export function resolveEzPicProductionLoadPlan(
 	input: Record<string, string | undefined>,
@@ -105,9 +97,9 @@ export function resolveEzPicProductionLoadPlan(
 		? parseScenarios(input.LOAD_SCENARIOS)
 		: [...EZPIC_LOAD_SCENARIOS];
 	const requestsPerScenario = REQUESTS_PER_SCENARIO[profile];
+	// One setup health check. Each upload also reads its review status.
 	const plannedRequests =
-		requestsPerScenario *
-		scenarios.reduce((sum, scenario) => sum + REQUESTS_PER_ITERATION[scenario], 0);
+		1 + requestsPerScenario * (scenarios.length + Number(scenarios.includes("upload-concurrency")));
 	if (plannedRequests > maximumRequests) {
 		throw new Error(
 			`LOAD_MAX_REQUESTS must be at least ${plannedRequests} for the selected profile and scenarios`,
@@ -126,15 +118,16 @@ export function resolveEzPicProductionLoadPlan(
 		) {
 			throw new Error("LOAD_PROVIDER_SPEND_CONFIRMATION must exactly confirm run and budget");
 		}
-		if (!scenarios.includes("quote-create")) {
-			throw new Error("Provider calls require the quote-create scenario");
+		for (const [scenario, key] of [
+			["quote-create", "LOAD_PROVIDER_COST_PER_CREATE_MICROS"],
+			["upload-concurrency", "LOAD_PROVIDER_COST_PER_UPLOAD_MICROS"],
+		] as const) {
+			if (!scenarios.includes(scenario)) continue;
+			plannedProviderInvocations += requestsPerScenario;
+			plannedProviderCostMicros += BigInt(requestsPerScenario) * requiredPositiveBigInt(input, key);
 		}
-		const providerCostPerCreateMicros = requiredPositiveBigInt(
-			input,
-			"LOAD_PROVIDER_COST_PER_CREATE_MICROS",
-		);
-		plannedProviderInvocations = requestsPerScenario;
-		plannedProviderCostMicros = BigInt(plannedProviderInvocations) * providerCostPerCreateMicros;
+		if (!plannedProviderInvocations)
+			throw new Error("Provider calls require generation or upload review");
 		if (plannedProviderCostMicros > maximumExpectedProviderCostMicros) {
 			throw new Error(
 				`The planned Provider cost ${plannedProviderCostMicros.toString()} exceeds LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS`,
@@ -145,11 +138,11 @@ export function resolveEzPicProductionLoadPlan(
 			throw new Error("Provider-disabled load plans must use a zero expected Provider cost budget");
 		}
 		if (
-			input.LOAD_PROVIDER_COST_PER_CREATE_MICROS !== undefined &&
-			input.LOAD_PROVIDER_COST_PER_CREATE_MICROS !== "0"
-		) {
-			throw new Error("Provider-disabled load plans cannot declare Provider cost per create");
-		}
+			[input.LOAD_PROVIDER_COST_PER_CREATE_MICROS, input.LOAD_PROVIDER_COST_PER_UPLOAD_MICROS].some(
+				(value) => value !== undefined && value !== "0",
+			)
+		)
+			throw new Error("Provider-disabled load plans cannot declare Provider costs");
 	}
 
 	return {

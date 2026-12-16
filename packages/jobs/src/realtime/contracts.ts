@@ -1,6 +1,5 @@
-import type { MediaJobNotification } from "@repo/database/media-job-notifications";
-
-export type { MediaJobNotification } from "@repo/database/media-job-notifications";
+/** Only the committed, opaque identity crosses the notification transport. */
+export type MediaJobHint = { eventId: string; jobId: string };
 
 export const MEDIA_JOB_EVENTS_PATH = "/internal/job-events";
 export const MEDIA_JOB_SUBSCRIPTION_TTL_MS = 60_000;
@@ -31,24 +30,20 @@ export function readMediaJobHeartbeat(value: unknown): MediaJobEventsHeartbeat {
 	return { type: "heartbeat", nonce: message.nonce!, cursor: message.cursor! };
 }
 
-export function readMediaJobNotification(value: unknown): MediaJobNotification {
+export function readMediaJobHint(value: unknown): MediaJobHint {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		throw new Error("INVALID_MEDIA_JOB_NOTIFICATION");
-	const notification = value as Partial<MediaJobNotification>;
+	const notification = value as Partial<MediaJobHint>;
 	if (
 		typeof notification.eventId !== "string" ||
 		!/^mju_[a-f0-9]{64}$/.test(notification.eventId) ||
 		typeof notification.jobId !== "string" ||
-		!/^[A-Za-z0-9_-]{1,128}$/.test(notification.jobId) ||
-		typeof notification.version !== "string" ||
-		!notification.version ||
-		notification.version.length > 256
+		!/^[A-Za-z0-9_-]{1,128}$/.test(notification.jobId)
 	)
 		throw new Error("INVALID_MEDIA_JOB_NOTIFICATION");
 	// Deliberately discard unexpected fields. No private URLs or provider payloads leave the hub.
 	return {
 		eventId: notification.eventId,
 		jobId: notification.jobId,
-		version: notification.version,
 	};
 }

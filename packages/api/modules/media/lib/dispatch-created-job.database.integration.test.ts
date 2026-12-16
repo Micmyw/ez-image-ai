@@ -7,10 +7,13 @@ import {
 	fingerprintGenerationQuoteSecurityPayload,
 } from "@repo/database";
 import { PrismaClient } from "@repo/database/generated-client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { dispatchJob } from "@repo/jobs/orchestration/client";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
-import { dispatchCreatedJobBestEffort } from "./dispatch-created-job";
+import { startCreatedGenerationDispatch } from "./dispatch-created-job";
+import { createFlowTiming } from "./flow-timing";
+vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 let client: PrismaClient;
@@ -37,31 +40,20 @@ describe("committed generation fast dispatch", () => {
 		expect(job.inputSnapshot).not.toHaveProperty("submissionFingerprint");
 	});
 
-	it("leaves JOB_CREATED pending after immediate delivery fails", async () => {
+	it("leaves GENERATION_DISPATCH pending after immediate delivery fails", async () => {
 		const created = await createCommittedJob(client);
 
-		await dispatchCreatedJobBestEffort(
-			{
-				jobId: created.job.id,
-				version: created.job.version,
-				replayed: created.replayed,
-				serviceClass: "STANDARD",
-			},
-			{
-				resolveRoute: async () => ({
-					taskId: "media-dispatch-image-replicate",
-					provider: "replicate",
-					providerModelId: "black-forest-labs/flux-schnell",
-				}),
-				dispatch: async () => {
-					throw new Error("Workflows unavailable");
-				},
-			},
+		vi.mocked(dispatchJob).mockRejectedValueOnce(new Error("Workflows unavailable"));
+		await startCreatedGenerationDispatch(created, createFlowTiming());
+		expect(dispatchJob).toHaveBeenCalledExactlyOnceWith(
+			"media-deliver-events",
+			{ eventIds: created.continuationEventIds },
+			{ idempotencyKey: `generation-start:${created.job.id}:0`, timeoutMs: 3000 },
 		);
 
 		await expect(
 			client.outboxEvent.findUniqueOrThrow({
-				where: { dedupeKey: `job:${created.job.id}:created` },
+				where: { dedupeKey: `generation-dispatch:${created.job.id}:0` },
 			}),
 		).resolves.toMatchObject({ status: "PENDING", attempts: 0 });
 		await expect(

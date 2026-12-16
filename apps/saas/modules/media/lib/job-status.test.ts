@@ -9,13 +9,12 @@ describe("status snapshots", () => {
 			id: "j",
 			version: 4,
 			observedAt: 200,
-			displayVersion: "ready",
 			assets: ["a"],
 		};
 		expect(reconcileJobSnapshot(current, { ...current, observedAt: 100, assets: [] })).toBe(
 			current,
 		);
-		const revoked = { ...current, observedAt: 300, displayVersion: "revoked", assets: [] };
+		const revoked = { ...current, observedAt: 300, assets: [] };
 		expect(reconcileJobSnapshot(current, revoked)).toBe(revoked);
 	});
 	it("continues lightweight authorization refresh after settlement", () => {
@@ -111,6 +110,22 @@ describe("getJobPollingInterval", () => {
 		expect(getJobPollingInterval({ status: "PROVIDER_RUNNING", isDocumentVisible: false })).toBe(
 			15_000,
 		);
+		expect(
+			getJobPollingInterval({
+				status: "FAILED",
+				failureCode: "PROVIDER_POLICY_REJECTED_BILLING_PENDING",
+				isDocumentVisible: true,
+				credits: { creditsReserved: "5", creditsCharged: "0", creditsReleased: "0" },
+			}),
+		).toBe(15_000);
+		expect(
+			getJobPollingInterval({
+				status: "FAILED",
+				failureCode: "PROVIDER_POLICY_REJECTED_BILLING_PENDING",
+				isDocumentVisible: true,
+				credits: { creditsReserved: "0", creditsCharged: "0", creditsReleased: "0" },
+			}),
+		).toBe(15_000);
 		expect(getJobPollingInterval({ status: "NEEDS_RECONCILIATION", isDocumentVisible: true })).toBe(
 			15_000,
 		);

@@ -50,6 +50,16 @@ export function HomepageShowcase({
 	const first = slides[0];
 	const slide = slides[index];
 
+	const select = (nextIndex: number) => {
+		const selected = slides[nextIndex];
+		if (!selected) return;
+		void trackBrowserGrowthEvent({
+			name: "homepage_idea_preview_selected",
+			properties: { homepageIdea: selected.key, homepagePlacement: "showcase", status: "selected" },
+		});
+		setIndex(nextIndex);
+	};
+
 	const onCreate = useRef<(event: MouseEvent) => void>(undefined);
 	useLayoutEffect(() => {
 		onCreate.current = (event: MouseEvent) => {
@@ -129,20 +139,23 @@ export function HomepageShowcase({
 				aria-controls="homepage-showcase"
 			>
 				<span className="quick-start-art quick-start-comparison" aria-hidden="true">
-					{(["poster", "before"] as const).map((side) => (
-						<picture key={side}>
-							<source
-								media={HOMEPAGE_SHOWCASE_COMPACT_QUERY}
-								srcSet={HOMEPAGE_SHOWCASE_COMPACT_COMPARISON[side]}
-							/>
-							<img
-								src={HOMEPAGE_SHOWCASE_MEDIA.watercolor[side]}
-								alt=""
-								loading="lazy"
-								decoding="async"
-							/>
-						</picture>
-					))}
+					{/* Keep task recovery and deep links independent from the auto-open image pair. */}
+					<img
+						src="/images/landing/frames/paint-480.f8320202628dfa77.webp"
+						width={480}
+						height={270}
+						loading="lazy"
+						decoding="async"
+						alt=""
+					/>
+					<img
+						src="/images/landing/frames/coast-480.1dca2b416fe5bba5.webp"
+						width={480}
+						height={270}
+						loading="lazy"
+						decoding="async"
+						alt=""
+					/>
 					<span>
 						<ChevronsLeftRightIcon size={24} />
 					</span>
@@ -154,6 +167,21 @@ export function HomepageShowcase({
 			</button>
 			<dialog
 				ref={dialogRef}
+				onKeyDown={(event) => {
+					if (
+						!enhanced ||
+						event.metaKey ||
+						event.ctrlKey ||
+						event.altKey ||
+						event.shiftKey ||
+						event.target instanceof HTMLInputElement
+					)
+						return;
+					if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+						event.preventDefault();
+						select((index + (event.key === "ArrowLeft" ? -1 : 1) + slides.length) % slides.length);
+					}
+				}}
 				id="homepage-showcase"
 				className="homepage-showcase"
 				aria-labelledby="homepage-showcase-title"
@@ -168,7 +196,7 @@ export function HomepageShowcase({
 					slides={slides}
 					copy={copy}
 					index={index}
-					setIndex={setIndex}
+					select={select}
 					open={open}
 					showPicker={enhanced && open}
 					titleRef={titleRef}

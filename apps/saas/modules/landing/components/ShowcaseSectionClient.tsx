@@ -5,33 +5,52 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
 
-import {
-	LANDING_PROMPT_SELECTED_EVENT,
-	type LandingPromptSelectedDetail,
-} from "../lib/prompt-selection";
 import { SHOWCASE_ITEMS } from "../lib/showcase-items";
+import {
+	useLandingPromptSelection,
+	usePromptEditorReady,
+} from "../lib/use-landing-prompt-selection";
 
 import "./showcase.css";
+
+const filters = ["all", "portraits", "objects", "places", "illustration"] as const;
+type Category = (typeof filters)[number];
+type ExampleKey = (typeof SHOWCASE_ITEMS)[number]["key"];
+export type PromptFilters = Record<Category, string>;
+
+const categoryByExample = {
+	birthdayPortrait: "portraits",
+	emerald: "portraits",
+	velvetFox: "portraits",
+	cobalt: "objects",
+	tangerineCamera: "objects",
+	citrus: "objects",
+	mediterranean: "places",
+	lunarGreenhouse: "places",
+	blueHour: "places",
+	desertPool: "places",
+	origamiKoi: "illustration",
+	paperTrain: "illustration",
+	porcelainTide: "illustration",
+} satisfies Record<ExampleKey, Exclude<Category, "all">>;
 
 export function ShowcaseSectionClient({
 	standalone,
 	artworks,
+	filters: labels,
 }: {
 	standalone: boolean;
 	artworks: Readonly<Record<string, ReactNode>>;
+	filters?: PromptFilters;
 }) {
 	const t = useTranslations("home.showcase");
+	const editorReady = usePromptEditorReady();
 	const Heading = standalone ? "h1" : "h2";
-	const [selectedKey, setSelectedKey] = useState<(typeof SHOWCASE_ITEMS)[number]["key"]>();
-
-	function usePrompt(key: (typeof SHOWCASE_ITEMS)[number]["key"]) {
-		const prompt = t(`items.${key}.prompt`);
-		setSelectedKey(key);
-		window.dispatchEvent(
-			new CustomEvent<LandingPromptSelectedDetail>(LANDING_PROMPT_SELECTED_EVENT, {
-				detail: { prompt },
-			}),
-		);
+	const apply = useLandingPromptSelection();
+	const [selectedKey, setSelectedKey] = useState<ExampleKey>();
+	const [category, setCategory] = useState<Category>("all");
+	function choosePrompt(key: ExampleKey) {
+		if (apply(t(`items.${key}.prompt`))) setSelectedKey(key);
 	}
 
 	return (
@@ -66,20 +85,40 @@ export function ShowcaseSectionClient({
 					</div>
 				</div>
 
-				<div className="showcase-grid">
+				{labels && (
+					<fieldset className="showcase-filters" aria-labelledby="examples-title">
+						{filters.map((filter) => (
+							<button
+								type="button"
+								key={filter}
+								id={filter === "all" ? "show-all-examples" : undefined}
+								aria-pressed={category === filter}
+								aria-controls="prompt-gallery"
+								onClick={() => setCategory(filter)}
+							>
+								{labels[filter]}
+							</button>
+						))}
+					</fieldset>
+				)}
+				<div className="showcase-grid" id="prompt-gallery">
 					{SHOWCASE_ITEMS.map((item) => (
 						<article
 							key={item.key}
 							data-example={item.key}
+							hidden={
+								Boolean(labels) && category !== "all" && categoryByExample[item.key] !== category
+							}
 							className="showcase-card"
 							data-orientation={item.width > item.height ? "landscape" : "portrait"}
 							data-selected={selectedKey === item.key || undefined}
 						>
 							<ShowcasePromptAction
 								standalone={standalone}
+								ready={editorReady}
 								exampleKey={item.key}
 								selected={selectedKey === item.key}
-								onSelect={() => usePrompt(item.key)}
+								onSelect={() => choosePrompt(item.key)}
 							>
 								<div className="showcase-artwork">
 									{artworks[item.key]}
@@ -101,7 +140,9 @@ export function ShowcaseSectionClient({
 						</article>
 					))}
 				</div>
-				<p className="mt-6 max-w-3xl text-xs leading-5 text-slate-400">{t("provenanceNote")}</p>
+				{(category === "all" || category === categoryByExample.birthdayPortrait) && (
+					<p className="mt-6 max-w-3xl text-xs leading-5 text-slate-400">{t("provenanceNote")}</p>
+				)}
 			</div>
 		</section>
 	);
@@ -109,12 +150,14 @@ export function ShowcaseSectionClient({
 
 function ShowcasePromptAction({
 	standalone,
+	ready,
 	exampleKey,
 	selected,
 	onSelect,
 	children,
 }: {
 	standalone: boolean;
+	ready: boolean;
 	exampleKey: string;
 	selected: boolean;
 	onSelect: () => void;
@@ -127,7 +170,13 @@ function ShowcasePromptAction({
 			{children}
 		</Link>
 	) : (
-		<button type="button" className={className} aria-pressed={selected} onClick={onSelect}>
+		<button
+			type="button"
+			disabled={!ready}
+			className={className}
+			aria-pressed={selected}
+			onClick={onSelect}
+		>
 			{children}
 		</button>
 	);

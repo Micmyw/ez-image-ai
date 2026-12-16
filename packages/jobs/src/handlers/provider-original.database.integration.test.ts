@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -10,6 +11,7 @@ import {
 	type ModerationSubmission,
 } from "@repo/ai";
 import {
+	bindFinalizationResults,
 	createCreditGrant,
 	reserveCredits,
 	claimProviderOriginalArchive,
@@ -17,20 +19,32 @@ import {
 	completeProviderOriginalArchive,
 	retryProviderOriginalArchive,
 	recoverProviderOriginalArchives,
-	prepareWorkflowOutboxEvent,
+	prepareWorkflowOutboxDelivery,
 	beginWorkflowOutboxExecution,
 	completeWorkflowOutboxExecution,
 	deferWorkflowOutboxExecution,
 	failWorkflowOutboxExecution,
 	getOwnedMediaAssetReadState,
 	getGuestJobSnapshot,
+	readStreamingImageFinalization,
 } from "@repo/database";
-import { runWithDatabaseClient } from "@repo/database/client";
+import {
+	createSnapshotReader,
+	runWithDatabaseClient,
+	createWorkerDatabaseScope,
+	runWithDatabaseClientConstructionObserver,
+	getDatabaseClient,
+} from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
 import { persistApprovedImageResult } from "@repo/database/media-approved-image-result";
-import { getImageResultAccess } from "@repo/database/media-image-result-access";
+import {
+	getImageResultAccess,
+	getProviderOriginalAccess,
+} from "@repo/database/media-image-result-access";
 import { runWithImageProcessor } from "@repo/storage/image-processing/context";
 import { createSharpImageProcessor } from "@repo/storage/image-processing/sharp";
+import { runWithRemoteMediaTransport } from "@repo/storage/lib/remote-media-runtime";
+import { openInspectedRemoteMedia } from "@repo/storage/lib/stream-copy";
 import { runWithRequestDefer } from "@repo/utils/request-lifecycle";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -40,13 +54,14 @@ import { executePollingTick } from "../orchestration/polling";
 import { runWithMediaJobEvents } from "../realtime/context";
 import { imageResultAssetId, mergeImageResult } from "../realtime/image-result";
 import { imageResultFixture } from "../realtime/image-result.fixture";
+import { jobEventsFixture } from "../realtime/job-events.fixture";
 import {
 	createFinalizationDependencies,
 	createDatabaseVerifyUploadDependencies,
 	createDatabaseFinalizationStore,
 	createDatabaseSettlementStore,
 } from "../runtime";
-import { archiveProviderOriginal } from "./archive-provider-original";
+import { archiveCapturedImage, archiveProviderOriginal } from "./archive-provider-original";
 import { deliverCompletedProviderOriginal } from "./deliver-completed-original";
 import { finalizeMedia } from "./finalize-media";
 import { settleGeneration } from "./settle-generation";
@@ -60,11 +75,19 @@ vi.mock("@repo/storage", async () => ({
 }));
 
 let db: PrismaClient;
+let queryCount = 0;
 beforeAll(() => {
 	const url = new URL(process.env.TEST_DATABASE_URL!);
 	if (url.hostname !== "127.0.0.1" || !url.pathname.endsWith("_test") || Number(url.port) < 49152)
 		throw new Error("ISOLATED_TEST_DATABASE_REQUIRED");
-	db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.toString(), max: 4 }) });
+	const measured = new PrismaClient({
+		adapter: new PrismaPg({ connectionString: url.toString(), max: 4 }),
+		log: [{ level: "query", emit: "event" }],
+	});
+	measured.$on("query", () => {
+		queryCount++;
+	});
+	db = measured;
 });
 afterAll(async () => db?.$disconnect());
 afterEach(() => {
@@ -78,6 +101,12 @@ const verificationBoundary = () => ({
 	policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 	now: new Date(),
 });
+
+const png = () =>
+	Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAMAAAC8EZcfAAAAA1BMVEUAAP+KeNJXAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAL0lEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPBqZKAAAbE2mIIAAAAASUVORK5CYII=",
+		"base64",
+	);
 
 const twoFrameGif = () =>
 	Buffer.concat([
@@ -273,8 +302,10 @@ async function fixture(dispatchOverride?: (eventId: string) => Promise<void>, gu
 		{ ...process.env, MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED: "true" },
 		{
 			database: db,
-			deferOutputReview: true,
-			dispatchArchive: dispatchOverride ?? dispatch,
+			dispatchArchive: async (_task, payload) => {
+				const [id] = payload.eventIds as [string];
+				await (dispatchOverride ?? dispatch)(id);
+			},
 			storage: {
 				openInspectedRemoteMedia: async () => ({
 					contentType: "image/png",
@@ -315,6 +346,441 @@ describe("approved callback result import", () => {
 		});
 		return { ...seed, receipt };
 	}
+	async function pendingArchive(guest: boolean) {
+		const { receipt, job } = await reviewed(guest);
+		const body = png();
+		const checksum = createHash("sha256").update(body).digest("hex");
+		const committed = await persistApprovedImageResult(
+			{ receipt, checksum, bytes: body.length, policyVersion: MEDIA_VERIFICATION_POLICY_VERSION },
+			db,
+		);
+		const eventId = committed!.archiveEventId!;
+		expect(eventId).toEqual(expect.any(String));
+		return { receipt, job, body, checksum, eventId };
+	}
+	it.for([true, false])(
+		"projects only the original bound to this URL, task, checksum and retention class (guest=%s)",
+		async (guest, { onTestFinished }) => {
+			const reader = createSnapshotReader(process.env.TEST_DATABASE_URL!);
+			onTestFinished(() => reader.$disconnect());
+			const { receipt, job, body, checksum, eventId } = await pendingArchive(guest);
+			const { assetId } = receipt;
+			const read = (source = receipt) =>
+				getImageResultAccess(
+					job.id,
+					assetId,
+					reader,
+					receipt.context.ownerId,
+					{ ...verificationBoundary(), provider: "seeapi" },
+					source,
+				);
+			const key = `provider-original-v1/users/${receipt.context.ownerId}/assets/${assetId}/original.png`;
+			const stored = () => getProviderOriginalAccess(key, reader);
+			expect(
+				(await read({ ...receipt, context: { ...receipt.context, guest: !guest } }))?.original,
+			).toBeNull();
+			expect((await stored())?.customerReadable).toBe(true);
+			expect((await read())?.original).toEqual({ key, bytes: body.length, archived: false });
+			mocks.write.mockResolvedValueOnce({
+				bytes: body.length,
+				sha256: checksum,
+				etag: "immutable",
+				versionId: null,
+			});
+			await archiveCapturedImage(eventId, receipt, body, checksum, db);
+			expect(await read()).toMatchObject({
+				checksum,
+				approvedTaskId: receipt.submission.moderationTaskId,
+				original: { key, bytes: body.length, archived: true },
+			});
+			expect(
+				(
+					await read({
+						...receipt,
+						completion: {
+							...receipt.completion,
+							outputUrl: receipt.completion.outputUrl + ".other",
+						},
+					})
+				)?.original,
+			).toBeNull();
+			await db.mediaOutputOrigin.update({
+				where: { assetId },
+				data: { archiveChecksum: "a".repeat(64) },
+			});
+			expect((await read())?.original?.archived).toBe(false);
+			if (guest) {
+				await db.mediaAsset.update({ where: { id: assetId }, data: { watermarkVersion: null } });
+				expect(await read()).toMatchObject({ original: null, approvedTaskId: null });
+				expect((await stored())?.customerReadable).toBe(false);
+				await db.mediaAsset.update({
+					where: { id: assetId },
+					data: { watermarkVersion: "ezpic-guest-origin-v1" },
+				});
+				expect((await stored())?.customerReadable).toBe(true);
+			}
+			await db.generationJobAsset.updateMany({
+				where: { assetId },
+				data: { assetChecksum: "f".repeat(64) },
+			});
+			expect(await read()).toBeNull();
+			if (guest) expect((await stored())?.customerReadable).toBe(false);
+		},
+	);
+	it("rechecks the exact guest grant, watermark and trial after signing", async () => {
+		const { receipt, job } = await pendingArchive(true);
+		const { assetId } = receipt;
+		const { objectKey } = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+		const trial = await db.guestMediaTrial.findUniqueOrThrow({ where: { consumedJobId: job.id } });
+		const user = await db.user.create({
+			data: {
+				name: "Registered reader",
+				emailVerified: true,
+				email: `${crypto.randomUUID()}@example.test`,
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			},
+		});
+		const grant = await db.guestResultAccessGrant.create({
+			data: {
+				trialId: trial.id,
+				guestJobId: job.id,
+				registeredUserId: user.id,
+				grantTokenHash: crypto.randomUUID(),
+				expiresAt: trial.expiresAt,
+			},
+		});
+		const stored = async (id?: string) =>
+			(await getProviderOriginalAccess(objectKey, db, id))?.customerReadable;
+		expect(await stored(grant.id)).toBe(true);
+		expect(await stored("other")).toBe(false);
+		await db.guestResultAccessGrant.update({
+			where: { id: grant.id },
+			data: { expiresAt: new Date(trial.expiresAt.getTime() - 1000) },
+		});
+		expect(await stored(grant.id)).toBe(false);
+		expect(await stored()).toBe(true);
+		await db.guestResultAccessGrant.delete({ where: { id: grant.id } });
+		expect(await stored(grant.id)).toBe(false);
+		await db.guestMediaTrial.update({
+			where: { id: trial.id },
+			data: {
+				createdAt: new Date(Date.now() - 60_000),
+				projectedDispatchAt: new Date(Date.now() - 30_000),
+				estimateExpiresAt: new Date(Date.now() - 5_000),
+				expiresAt: new Date(Date.now() - 1_000),
+			},
+		});
+		expect(await stored()).toBe(false);
+		expect(await getImageResultAccess(job.id, assetId, db, receipt.context.ownerId)).toBeNull();
+	});
+	it.each([false, true])(
+		"fences both original links after prompt withdrawal (guest=%s)",
+		async (guest) => {
+			const { receipt, job } = await pendingArchive(guest);
+			const { objectKey } = await db.mediaAsset.findUniqueOrThrow({
+				where: { id: receipt.assetId },
+			});
+			expect((await getProviderOriginalAccess(objectKey, db))?.customerReadable).toBe(true);
+			await db.moderationReview.create({
+				data: {
+					targetType: "QUOTE",
+					targetId: job.quoteId!,
+					provider: "test",
+					stage: "PROMPT",
+					status: "BLOCKED",
+					attemptEpoch: crypto.randomUUID(),
+					lastErrorCode: "BLOCKED",
+					firstFailureAt: new Date(),
+					lastFailureAt: new Date(),
+				},
+			});
+			expect((await getProviderOriginalAccess(objectKey, db))?.customerReadable).toBe(false);
+			expect(
+				(await getImageResultAccess(job.id, receipt.assetId, db, receipt.context.ownerId))
+					?.promptRejected,
+			).toBe(true);
+		},
+	);
+	it.each([true, false])(
+		"commits one captured archive under competing consumers (guest=%s)",
+		async (guest) => {
+			const { receipt, job, body, checksum, eventId } = await pendingArchive(guest);
+			const { assetId } = receipt;
+			mocks.open.mockClear();
+			mocks.write.mockClear().mockResolvedValueOnce({
+				bytes: body.length,
+				sha256: checksum,
+				etag: "immutable",
+				versionId: null,
+			});
+			const run = () => archiveCapturedImage(eventId, receipt, body, checksum, db);
+			expect(await Promise.all([run(), run()])).toEqual([undefined, undefined]);
+			expect(await run()).toBeUndefined();
+			expect(mocks.open).not.toHaveBeenCalled();
+			expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					body,
+					expectedBodySha256: checksum,
+					freshClaim: true,
+					streamingOnly: false,
+				}),
+			);
+			expect(await db.outboxEvent.findUnique({ where: { id: eventId } })).toMatchObject({
+				status: "PROCESSED",
+				attempts: 1,
+				leaseToken: null,
+				lastError: null,
+			});
+			expect(await db.mediaOutputOrigin.findUnique({ where: { assetId } })).toMatchObject({
+				archiveState: "ARCHIVED",
+				attempts: 1,
+				archiveChecksum: checksum,
+				archiveBytes: BigInt(body.length),
+			});
+			expect(
+				await db.storageUsageReservation.findUnique({
+					where: { referenceKey: `generation-output:${assetId}` },
+				}),
+			).toMatchObject({ status: "COMMITTED", bytes: BigInt(body.length) });
+			expect(await db.creditReservation.findUnique({ where: { jobId: job.id } })).toMatchObject({
+				status: "ACTIVE",
+			});
+		},
+	);
+	it.each(["task", "owner", "guest", "length", "sha", "write"] as const)(
+		"queues only an archive retry when the captured output cannot commit (%s)",
+		async (reason) => {
+			const { receipt, body, checksum, eventId } = await pendingArchive(true);
+			if (reason === "task") receipt.submission.moderationTaskId += "-changed";
+			if (reason === "owner") receipt.context.ownerId += "-changed";
+			if (reason === "guest") receipt.context.guest = false;
+			mocks.write.mockClear();
+			if (reason === "write") mocks.write.mockRejectedValueOnce(new Error("R2 unavailable"));
+			const retry = await archiveCapturedImage(
+				eventId,
+				receipt,
+				reason === "length" ? body.subarray(1) : body,
+				reason === "sha" ? "f".repeat(64) : checksum,
+				db,
+			);
+			expect(mocks.write).toHaveBeenCalledTimes(reason === "write" ? 1 : 0);
+			expect(retry).toEqual(expect.any(String));
+			expect(
+				await db.outboxEvent.findMany({
+					where: { aggregateId: receipt.assetId, status: "PENDING" },
+				}),
+			).toMatchObject([{ id: retry, eventType: "MEDIA_OUTPUT_ARCHIVE", attempts: 0 }]);
+			expect(await db.mediaAsset.findUnique({ where: { id: receipt.assetId } })).toMatchObject({
+				status: "READY",
+				checksum,
+			});
+			expect(
+				await db.mediaOutputOrigin.findUnique({ where: { assetId: receipt.assetId } }),
+			).toMatchObject({ archiveState: "PENDING", attempts: 1, leaseToken: null });
+		},
+	);
+	it.each([false, true])(
+		"registers, reviews and archives in SQL-only Worker requests including late writes (deleted=%s)",
+		async (deleted) => {
+			const {
+				createProviderOriginal,
+				readProviderOriginalReview,
+				getProviderOriginalArchiveSource,
+			} = await import("@repo/database");
+			const f = await reviewed();
+			const assetId = f.receipt.assetId,
+				ownerId = f.ownerId;
+			const input = {
+				assetId,
+				jobId: f.job.id,
+				ownerId,
+				objectKey: `provider-original-v1/users/${ownerId}/assets/${assetId}/original.png`,
+				mimeType: "image/png",
+				candidateKey: `${f.attempt.id}:0`,
+				url: f.output.url,
+			};
+			const created = vi.fn();
+			async function request<T>(work: (client: PrismaClient) => Promise<T>) {
+				const scope = createWorkerDatabaseScope(process.env.TEST_DATABASE_URL!, { direct: true });
+				try {
+					return await runWithDatabaseClientConstructionObserver(created, () =>
+						scope.run(() => work(getDatabaseClient())),
+					);
+				} finally {
+					await scope.dispose();
+				}
+			}
+			const first = await request((client) => createProviderOriginal(input, client));
+			expect(await request((client) => createProviderOriginal(input, client))).toEqual(first);
+			expect(await request((client) => readProviderOriginalReview(assetId, client))).toMatchObject({
+				jobId: f.job.id,
+				url: f.output.url,
+			});
+			const source = (await request((client) =>
+				getProviderOriginalArchiveSource(assetId, client),
+			))!;
+			const claim = (await request((client) =>
+				claimProviderOriginalArchive(assetId, client, {
+					...source,
+					bytes: 32,
+					maximumStorageBytes: 1000000n,
+				}),
+			))!;
+			expect(claim.reservedBytes).toBe(32);
+			if (deleted)
+				await db.mediaAsset.update({
+					where: { id: assetId },
+					data: { deletedAt: new Date(), status: "DELETED" },
+				});
+			await request((client) =>
+				completeProviderOriginalArchive(
+					{
+						assetId,
+						ownerId,
+						token: claim.token,
+						bytes: 32,
+						checksum: "b".repeat(64),
+						etag: null,
+						versionId: null,
+					},
+					client,
+				),
+			);
+			const stored = await db.mediaOutputOrigin.findUniqueOrThrow({ where: { assetId } });
+			expect(stored).toMatchObject({ archiveState: "ARCHIVED", archiveBytes: 32n, attempts: 1 });
+			expect(
+				await db.storageUsageReservation.findUnique({
+					where: { referenceKey: `generation-output:${assetId}` },
+				}),
+			).toMatchObject({ ownerId, bytes: 32n, status: "COMMITTED" });
+			expect(
+				await db.outboxEvent.count({
+					where: { aggregateId: assetId, eventType: "MEDIA_OBJECT_DELETE" },
+				}),
+			).toBe(deleted ? 1 : 0);
+			expect(created).not.toHaveBeenCalled();
+		},
+	);
+	it("registers one original and both intents in four statements, preserving a leased replay", async () => {
+		const { createProviderOriginal, readProviderOriginalReview } = await import("@repo/database");
+		const f = await reviewed();
+		const assetId = f.receipt.assetId;
+		const input = {
+			assetId,
+			jobId: f.job.id,
+			ownerId: f.ownerId,
+			objectKey: `provider-original-v1/users/${f.ownerId}/assets/${assetId}/original.png`,
+			mimeType: "image/png",
+			candidateKey: `${f.attempt.id}:0`,
+			url: f.output.url,
+		};
+		await db.generationJob.update({
+			where: { id: f.job.id },
+			data: {
+				inputSnapshot: { prompt: "private", skuKey: "nano-banana-2-lite-1k", aspectRatio: "1:1" },
+			},
+		});
+		queryCount = 0;
+		const first = await createProviderOriginal(input, db);
+		expect(queryCount).toBeLessThanOrEqual(6); // four statements plus transaction boundaries
+		expect(first.status).toBe("VERIFYING");
+		expect(first.reviewEventId).not.toBe(first.archiveEventId);
+		const leaseToken = crypto.randomUUID();
+		const leased = await db.outboxEvent.update({
+			where: { id: first.reviewEventId },
+			data: {
+				status: "LEASED",
+				leaseOwner: "review",
+				leaseToken,
+				leasedUntil: new Date(Date.now() + 60_000),
+			},
+		});
+		expect(await createProviderOriginal(input, db)).toEqual(first);
+		expect(await db.outboxEvent.findUnique({ where: { id: leased.id } })).toEqual(leased);
+		expect(await db.outboxEvent.count({ where: { aggregateId: assetId } })).toBe(2);
+		await expect(
+			createProviderOriginal({ ...input, url: input.url + "?other" }, db),
+		).rejects.toThrow("GENERATION_OUTPUT_ORIGIN_CONFLICT");
+		await expect(
+			createProviderOriginal({ ...input, objectKey: input.objectKey + "x" }, db),
+		).rejects.toThrow("GENERATION_OUTPUT_ASSET_CONFLICT");
+		queryCount = 0;
+		const review = await readProviderOriginalReview(assetId, db);
+		expect(queryCount).toBe(1);
+		expect(review).toMatchObject({
+			jobId: f.job.id,
+			attemptId: f.attempt.id,
+			url: input.url,
+			providerTaskId: f.receipt.completion.providerTaskId,
+		});
+		expect(review.inputSnapshot).toEqual({ skuKey: "nano-banana-2-lite-1k", aspectRatio: "1:1" });
+	});
+	it("rolls back a mismatched event and never updates bytes under a stale lease", async () => {
+		const { createProviderOriginal, commitProviderOriginalIdentity } =
+			await import("@repo/database");
+		const f = await reviewed();
+		const assetId = f.receipt.assetId;
+		const input = {
+			assetId,
+			jobId: f.job.id,
+			ownerId: f.ownerId,
+			objectKey: `provider-original-v1/users/${f.ownerId}/assets/${assetId}/original.png`,
+			mimeType: "image/png",
+			candidateKey: `${f.attempt.id}:0`,
+			url: f.output.url,
+		};
+		const wrong = await db.outboxEvent.create({
+			data: {
+				dedupeKey: `provider-original-review:${assetId}`,
+				aggregateType: "MEDIA_ASSET",
+				aggregateId: assetId,
+				eventType: "MEDIA_ASSET_VERIFY",
+				payload: { assetId: "other" },
+			},
+		});
+		await expect(createProviderOriginal(input, db)).rejects.toThrow(
+			"GENERATION_OUTPUT_EVENT_CONFLICT",
+		);
+		expect(await db.mediaAsset.findUnique({ where: { id: assetId } })).toBeNull();
+		expect(await db.mediaOutputOrigin.findUnique({ where: { assetId } })).toBeNull();
+		await db.outboxEvent.delete({ where: { id: wrong.id } });
+		await createProviderOriginal(input, db);
+		const leaseToken = crypto.randomUUID();
+		await db.mediaAsset.update({
+			where: { id: assetId },
+			data: {
+				verificationLeaseToken: leaseToken,
+				verificationGeneration: 1,
+				verificationLeasedUntil: new Date(Date.now() - 10),
+			},
+		});
+		const identity = {
+			assetId,
+			leaseToken,
+			generation: 1,
+			checksum: "a".repeat(64),
+			bytes: 42,
+			guest: false,
+		};
+		expect(await commitProviderOriginalIdentity(identity, db)).toBe(false);
+		await db.mediaAsset.update({
+			where: { id: assetId },
+			data: { verificationLeasedUntil: new Date(Date.now() + 60_000) },
+		});
+		expect(await commitProviderOriginalIdentity({ ...identity, guest: true }, db)).toBe(false);
+		expect(await db.mediaAsset.findUnique({ where: { id: assetId } })).toMatchObject({
+			checksum: null,
+			byteSize: 0n,
+		});
+		expect(await commitProviderOriginalIdentity(identity, db)).toBe(true);
+		expect(
+			await commitProviderOriginalIdentity({ ...identity, checksum: "b".repeat(64) }, db),
+		).toBe(false);
+		expect(
+			await db.generationJobAsset.findFirst({ where: { assetId, role: "OUTPUT" } }),
+		).toMatchObject({ assetChecksum: identity.checksum });
+	});
 	it.each([false, true])(
 		"atomically imports approved metadata and archive intent, keeping credit reservation active (guest=%s)",
 		async (guest) => {
@@ -325,8 +791,18 @@ describe("approved callback result import", () => {
 				bytes: 256,
 				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 			};
-			expect(await persistApprovedImageResult(input, db)).toBe(true);
-			expect(await persistApprovedImageResult(input, db)).toBe(true);
+			queryCount = 0;
+			expect(await persistApprovedImageResult(input, db)).toEqual({
+				archiveEventId: expect.any(String),
+			});
+			expect(queryCount).toBeLessThanOrEqual(7);
+			queryCount = 0;
+			expect(await persistApprovedImageResult(input, db)).toEqual({ archiveEventId: null });
+			expect(queryCount).toBeLessThanOrEqual(5);
+			expect(
+				await persistApprovedImageResult({ ...input, checksum: "c".repeat(64) }, db),
+			).toBeNull();
+			expect(await persistApprovedImageResult({ ...input, bytes: 255 }, db)).toBeNull();
 			const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: f.receipt.assetId } });
 			expect(asset.status).toBe("READY");
 			expect(await db.assetModerationResult.count({ where: { assetId: asset.id } })).toBe(1);
@@ -371,6 +847,216 @@ describe("approved callback result import", () => {
 			}
 		},
 	);
+	it.each([false, true])(
+		"serializes a simultaneous edit and duplicate imports on one original (guest=%s)",
+		async (guest) => {
+			const { job, receipt } = await reviewed(guest);
+			const { assetId } = receipt;
+			const input = {
+				receipt,
+				checksum: "e".repeat(64),
+				bytes: 128,
+				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+			};
+			const results = await Promise.all(
+				(["callback", "edit", "callback", "edit"] as const).map((source) =>
+					persistApprovedImageResult({ ...input, source }, db),
+				),
+			);
+			const archive = await db.outboxEvent.findUniqueOrThrow({
+				where: { dedupeKey: `provider-original-archive:${assetId}:0` },
+			});
+			expect(results.filter((row) => row?.archiveEventId)).toEqual([
+				{ archiveEventId: archive.id },
+			]);
+			expect(results.filter((row) => row?.archiveEventId === null)).toHaveLength(3);
+			expect(await db.assetModerationResult.findMany({ where: { assetId } })).toMatchObject([
+				{
+					status: "APPROVED",
+					assetChecksum: input.checksum,
+					providerTaskId: receipt.submission.moderationTaskId,
+				},
+			]);
+			expect(
+				await db.generationJobAsset.findMany({ where: { jobId: job.id, role: "OUTPUT" } }),
+			).toMatchObject([{ assetId, assetChecksum: input.checksum, position: 0 }]);
+			expect(
+				await db.outboxEvent.count({
+					where: { aggregateId: assetId, eventType: "MEDIA_OUTPUT_ARCHIVE" },
+				}),
+			).toBe(1);
+			expect(await db.creditReservation.findUnique({ where: { jobId: job.id } })).toMatchObject({
+				status: "ACTIVE",
+			});
+		},
+	);
+	it("keeps leased, guarded and future receipts, and rolls back inline completion with settlement", async () => {
+		const { job, receipt, attempt } = await reviewed();
+		await persistApprovedImageResult(
+			{
+				receipt,
+				checksum: "a".repeat(64),
+				bytes: 24,
+				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+			},
+			db,
+		);
+		const assetId = receipt.assetId;
+		const key = "generation-finalize:" + job.id + ":" + attempt.id;
+		const common = {
+			aggregateType: "GENERATION_JOB",
+			aggregateId: job.id,
+			payload: { jobId: job.id },
+		};
+		await db.outboxEvent.createMany({
+			data: [
+				{
+					...common,
+					eventType: "GENERATION_FINALIZE",
+					dedupeKey: key,
+					status: "LEASED",
+					leaseOwner: "another",
+					leaseToken: crypto.randomUUID(),
+					leasedUntil: new Date(Date.now() + 120_000),
+				},
+				{
+					...common,
+					eventType: "GENERATION_FINALIZE_RETRY",
+					dedupeKey:
+						"generation-finalize-after-output-verification:" + job.id + ":" + assetId + ":g1",
+					availableAt: new Date(Date.now() + 120_000),
+				},
+				{
+					eventType: "MEDIA_ASSET_VERIFY",
+					aggregateType: "MEDIA_ASSET",
+					aggregateId: assetId,
+					payload: { assetId },
+					dedupeKey: "provider-original-review:" + assetId,
+					attempts: 1,
+					lastError: "RECOVERY_REQUIRED",
+				},
+			],
+		});
+		const read = () =>
+			db.outboxEvent.findMany({
+				where: { aggregateId: { in: [assetId, job.id] }, eventType: { not: "GENERATION_SETTLE" } },
+				orderBy: { id: "asc" },
+			});
+		const before = await read();
+		const candidateKey = attempt.id + ":0";
+		const finalize = (abort: boolean) =>
+			db.$transaction(
+				async (tx) => {
+					await bindFinalizationResults(
+						tx,
+						{
+							jobId: job.id,
+							ownerId: receipt.context.ownerId,
+							candidates: [{ key: candidateKey }],
+						},
+						[{ assetId, approved: true, candidateKey }],
+						{ kind: "SETTLE", directAttemptId: attempt.id },
+					);
+					if (abort) {
+						expect(await tx.outboxEvent.findUnique({ where: { dedupeKey: key } })).toMatchObject({
+							status: "PROCESSED",
+						});
+						throw new Error("AFTER_RECEIPT");
+					}
+				},
+				{ isolationLevel: "Serializable" },
+			);
+		await finalize(false);
+		expect(await read()).toEqual(before);
+		await db.outboxEvent.delete({ where: { dedupeKey: "generation-settle:" + job.id } });
+		await db.outboxEvent.update({
+			where: { dedupeKey: key },
+			data: { status: "PENDING", leasedUntil: null, leaseToken: null, leaseOwner: null },
+		});
+		await expect(finalize(true)).rejects.toThrow("AFTER_RECEIPT");
+		expect(await db.outboxEvent.findUnique({ where: { dedupeKey: key } })).toMatchObject({
+			status: "PENDING",
+			processedAt: null,
+		});
+		expect(
+			await db.outboxEvent.findUnique({ where: { dedupeKey: "generation-settle:" + job.id } }),
+		).toBeNull();
+	});
+
+	it("reads fresh callback approval before and after import and rejects stale evidence without a job update", async ({
+		onTestFinished,
+	}) => {
+		const reader = createSnapshotReader(process.env.TEST_DATABASE_URL!);
+		onTestFinished(() => reader.$disconnect());
+		const f = await reviewed();
+		const boundary = { ...verificationBoundary(), provider: "seeapi" };
+		const read = async () => {
+			const access = await getImageResultAccess(
+				f.job.id,
+				f.receipt.assetId,
+				reader,
+				f.ownerId,
+				boundary,
+			);
+			expect(access).toEqual(
+				await getImageResultAccess(f.job.id, f.receipt.assetId, db, f.ownerId, boundary),
+			);
+			return access;
+		};
+		expect(await read()).toMatchObject({ assetStatus: null, approvedTaskId: null });
+		expect(
+			await persistApprovedImageResult(
+				{
+					receipt: f.receipt,
+					checksum: "b".repeat(64),
+					bytes: 256,
+					policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+				},
+				db,
+			),
+		).toEqual({ archiveEventId: expect.any(String) });
+		expect(await read()).toMatchObject({
+			assetStatus: "READY",
+			approvedTaskId: f.receipt.submission.moderationTaskId,
+			latestReviewStatus: "APPROVED",
+		});
+		const { objectKey } = await db.mediaAsset.findUniqueOrThrow({
+			where: { id: f.receipt.assetId },
+		});
+		const asset = await getProviderOriginalAccess(objectKey, reader);
+		expect(asset?.byteSize).toBe(256n);
+		expect(asset).toEqual(await getProviderOriginalAccess(objectKey, db));
+		expect(
+			(
+				await getImageResultAccess(f.job.id, f.receipt.assetId, reader, f.ownerId, {
+					...boundary,
+					policyVersion: "new-policy",
+				})
+			)?.approvedTaskId,
+		).toBeNull();
+		await db.assetModerationResult.create({
+			data: {
+				assetId: f.receipt.assetId,
+				assetChecksum: "b".repeat(64),
+				verificationGeneration: 1,
+				attemptNumber: 2,
+				evidenceKind: "OUTPUT",
+				status: "REJECTED",
+				provider: "seeapi",
+				providerTaskId: `new-review-${f.attempt.id}`,
+				policyVersion: boundary.policyVersion,
+				ruleVersion: boundary.ruleVersion,
+				reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+				categories: {},
+				rawEnvelope: {},
+			},
+		});
+		expect(await read()).toMatchObject({
+			assetStatus: "READY",
+			approvedTaskId: null,
+			latestReviewStatus: "REJECTED",
+		});
+	});
 	it("refuses altered task identity and cannot resurrect a deleted output", async () => {
 		const f = await reviewed();
 		const input = {
@@ -390,13 +1076,15 @@ describe("approved callback result import", () => {
 				},
 				db,
 			),
-		).toBe(false);
-		expect(await persistApprovedImageResult(input, db)).toBe(true);
+		).toBeNull();
+		expect(await persistApprovedImageResult(input, db)).toEqual({
+			archiveEventId: expect.any(String),
+		});
 		await db.mediaAsset.update({
 			where: { id: f.receipt.assetId },
 			data: { status: "DELETED", deletedAt: new Date() },
 		});
-		expect(await persistApprovedImageResult(input, db)).toBe(false);
+		expect(await persistApprovedImageResult(input, db)).toBeNull();
 	});
 	it("can complete the same pending output after publication without resubmitting review", async () => {
 		const f = await reviewed();
@@ -420,13 +1108,92 @@ describe("approved callback result import", () => {
 					checksum: "d".repeat(64),
 					bytes: 32,
 					policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+					source: "callback",
 				},
 				db,
 			),
-		).toBe(true);
+		).toBeNull();
+		expect(
+			await persistApprovedImageResult(
+				{
+					receipt: f.receipt,
+					checksum: "d".repeat(64),
+					bytes: 32,
+					policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+				},
+				db,
+			),
+		).toEqual({ archiveEventId: null });
 		expect(
 			(await db.mediaAsset.findUniqueOrThrow({ where: { id: f.receipt.assetId } })).status,
 		).toBe("READY");
+	});
+	it("hashes the V2 finalizer's inspected stream without another source or review request", async () => {
+		const f = await reviewed();
+		await db.generationAttempt.update({
+			where: { id: f.attempt.id },
+			data: { requestSnapshot: { directOutputReview: true } },
+		});
+		vi.stubEnv("MEDIA_SAFETY_ADAPTER", "configured");
+		vi.stubEnv("MODERATION_IMAGE_SEEAPI_ENABLED", "true");
+		const body = png();
+		const stream = Readable.from([body.subarray(0, 8), body.subarray(8)]);
+		const request = vi.fn(async () => ({
+			status: 200,
+			headers: { "content-length": String(body.length) },
+			stream,
+		}));
+		const unexpectedReview = vi.fn(async () => {
+			throw new Error("The private receipt already has the final ALLOW decision");
+		});
+		const dependencies = createFinalizationDependencies(
+			{ ...process.env, MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED: "true" },
+			{
+				database: db,
+				directOriginalReview: true,
+				storage: { openInspectedRemoteMedia },
+				safety: Object.assign(new TestMediaSafetyAdapter(), {
+					submitImage: unexpectedReview,
+					retrieveImage: unexpectedReview,
+				}),
+				dispatchArchive: async () => {},
+			},
+		);
+		const result = await runWithRemoteMediaTransport(
+			{
+				exactHostsOnly: true,
+				resolve: async () => [{ family: 4, address: "8.8.8.8" }],
+				request,
+			},
+			() =>
+				runWithMediaJobEvents(
+					jobEventsFixture({
+						imageResult: async (jobId, action) => {
+							expect(jobId).toBe(f.job.id);
+							expect(action).toEqual({ read: "recovery" });
+							return { status: 200, receipt: f.receipt };
+						},
+					}),
+					() => finalizeMedia({ jobId: f.job.id, version: f.job.version }, dependencies),
+				),
+		);
+		expect(request).toHaveBeenCalledOnce();
+		expect(stream.destroyed).toBe(true);
+		expect(unexpectedReview).not.toHaveBeenCalled();
+		expect(result).toMatchObject({ outcome: "FINALIZED", readyOutputs: 1 });
+		expect(
+			await db.mediaAsset.findUniqueOrThrow({ where: { id: f.receipt.assetId } }),
+		).toMatchObject({
+			status: "READY",
+			byteSize: BigInt(body.length),
+			checksum: createHash("sha256").update(body).digest("hex"),
+			verificationProviderTaskId: f.receipt.submission.moderationTaskId,
+		});
+		expect(
+			await db.mediaOutputOrigin.findUniqueOrThrow({ where: { assetId: f.receipt.assetId } }),
+		).toMatchObject({
+			archiveState: "PENDING",
+		});
 	});
 	it.each(["new", "accepted", "interrupted", "converted"])(
 		"recovers a %s direct review using the accepted task without another POST",
@@ -530,23 +1297,29 @@ describe("approved callback result import", () => {
 				},
 			});
 			await runWithMediaJobEvents(
-				{
-					idFromName: (value) => value,
-					get: () => ({
-						fetch: async (request) => {
-							const body = (await request.json()) as { receipt?: typeof f.receipt };
-							if (body.receipt) {
-								saved = mergeImageResult(saved, body.receipt) as typeof saved;
-								if (body.receipt.decision?.decision === "ALLOW")
-									publishedStates.push(
-										(await db.mediaAsset.findUniqueOrThrow({ where: { id: f.receipt.assetId } }))
-											.status,
-									);
-							}
-							return Response.json(saved);
-						},
-					}),
-				},
+				jobEventsFixture({
+					imageResult: async (jobId, body) => {
+						expect(jobId).toBe(f.job.id);
+						if ("query" in body) {
+							expect(body.query).toEqual({
+								taskId: saved.submission.moderationTaskId,
+								due: saved.nextQueryAt,
+							});
+							expect(saved.decision).toBeUndefined();
+							return { status: 204 };
+						}
+						if ("receipt" in body) {
+							saved = mergeImageResult(saved, body.receipt) as typeof saved;
+							if (body.receipt.decision?.decision === "ALLOW")
+								publishedStates.push(
+									(await db.mediaAsset.findUniqueOrThrow({ where: { id: f.receipt.assetId } }))
+										.status,
+								);
+						}
+						if ("read" in body) expect(body.read).toBe("recovery");
+						return { status: 200, receipt: saved };
+					},
+				}),
 				() => review.verify(f.receipt.assetId),
 			);
 			expect(submit).not.toHaveBeenCalled();
@@ -615,14 +1388,16 @@ async function approve(assetId: string) {
 }
 
 async function preparedArchive(f: Awaited<ReturnType<typeof fixture>>) {
-	return (await prepareTargetedEvent(
-		{ eventId: f.dispatch.mock.calls[0]![0], workerId: `archive:${f.asset.id}` },
-		{
-			prepare: (input) => prepareWorkflowOutboxEvent(input, db),
-			resolve: async () => null,
-			complete: (input) => completeWorkflowOutboxExecution(input, db),
-		},
-	))!;
+	return (
+		await prepareTargetedEvent(
+			{ eventId: f.dispatch.mock.calls[0]![0], workerId: `archive:${f.asset.id}` },
+			{
+				prepare: (input) => prepareWorkflowOutboxDelivery(input, db),
+				resolve: async () => null,
+				complete: (input) => completeWorkflowOutboxExecution(input, db),
+			},
+		)
+	).preparedEvent!;
 }
 
 function archiveDelivery() {
@@ -742,10 +1517,7 @@ describe("approved provider originals independent of archival", () => {
 						)
 					: format === "gif"
 						? twoFrameGif()
-						: Buffer.from(
-								"iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAMAAAC8EZcfAAAAA1BMVEUAAP+KeNJXAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAL0lEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPBqZKAAAbE2mIIAAAAASUVORK5CYII=",
-								"base64",
-							);
+						: png();
 			mocks.open.mockReset().mockImplementation(async () => ({
 				contentType: format === "svg" ? "image/svg+xml" : `image/${format}`,
 				headers: { "content-length": String(bytes.length) },
@@ -792,7 +1564,7 @@ describe("approved provider originals independent of archival", () => {
 						},
 						db,
 					),
-				).toMatchObject({ stage: "READY", resultAssetId: asset.id });
+				).toMatchObject({ stage: "READY", approvedResult: { id: asset.id } });
 			else
 				expect(
 					await getOwnedMediaAssetReadState(
@@ -803,7 +1575,31 @@ describe("approved provider originals independent of archival", () => {
 			await deliver();
 			expect(mocks.open).toHaveBeenCalledOnce();
 			expect(await db.mediaAsset.count({ where: { ownerId: f.ownerId, kind: "OUTPUT" } })).toBe(1);
-			// Drain the returned exact receipts, including the original review intent.
+			// Direct completion retired the original and verification intents atomically.
+			// The only remaining action is settlement, even after a lost poll response.
+			const settlementEvent = await db.outboxEvent.findUniqueOrThrow({
+				where: { dedupeKey: `generation-settle:${f.job.id}` },
+			});
+			expect(delivered.continuation).toEqual({ eventIds: [settlementEvent.id] });
+			const receipts = await db.outboxEvent.findMany({
+				where: {
+					aggregateId: { in: [f.job.id, asset.id] },
+					eventType: {
+						in: ["GENERATION_FINALIZE", "GENERATION_FINALIZE_RETRY", "MEDIA_ASSET_VERIFY"],
+					},
+				},
+			});
+			expect(receipts.map((e) => e.eventType).sort()).toEqual([
+				"GENERATION_FINALIZE",
+				"GENERATION_FINALIZE_RETRY",
+				"MEDIA_ASSET_VERIFY",
+			]);
+			for (const receipt of receipts)
+				expect(receipt).toMatchObject({
+					status: "PROCESSED",
+					processedAt: expect.any(Date),
+					attempts: 0,
+				});
 			// No scanner or newly dispatched Workflow is used by this test.
 			const events = [...delivered.continuation!.eventIds];
 			const seen = new Set<string>();
@@ -812,10 +1608,10 @@ describe("approved provider originals independent of archival", () => {
 				if (seen.has(eventId)) continue;
 				seen.add(eventId);
 				expect(seen.size).toBeLessThan(10);
-				const task = await prepareTargetedEvent(
+				const { preparedEvent: task } = await prepareTargetedEvent(
 					{ eventId, workerId: `test:${f.job.id}` },
 					{
-						prepare: (input) => prepareWorkflowOutboxEvent(input, db),
+						prepare: (input) => prepareWorkflowOutboxDelivery(input, db),
 						resolve: async () => null,
 						complete: (input) => completeWorkflowOutboxExecution(input, db),
 					},
@@ -1023,9 +1819,98 @@ describe("approved provider originals independent of archival", () => {
 		).toMatchObject({ readable: false });
 	});
 
+	it("reads only the latest certain Kie success and its owner-bound guest expiration", async () => {
+		const { job, attempt } = await seedOriginal(true);
+		const read = () => readStreamingImageFinalization({ attemptId: attempt.id }, db);
+		const trial = await db.guestMediaTrial.findUniqueOrThrow({ where: { consumedJobId: job.id } });
+		expect(await read()).toMatchObject({
+			jobId: job.id,
+			attemptId: attempt.id,
+			guestTrialId: trial.id,
+			guestExpiresAt: trial.expiresAt,
+		});
+		await db.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { uncertainSubmission: true },
+		});
+		expect(await read()).toBeNull();
+		await db.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { uncertainSubmission: false },
+		});
+		await db.generationAttempt.create({
+			data: {
+				jobId: job.id,
+				attemptNumber: 2,
+				provider: "kie",
+				providerModelId: "nano-banana-2-lite",
+				status: "SUCCEEDED",
+				requestSnapshot: {},
+			},
+		});
+		expect(await read()).toBeNull();
+	});
+	it.each([
+		"outputTransferToken",
+		"outputTransferLeaseExpiresAt",
+		"outputStagingObjectKey",
+		"outputPromotionMultipartUploadId",
+	])("keeps %s recovery on the guarded transfer path", async (field) => {
+		const { job, attempt, ownerId } = await seedOriginal();
+		const assetId = imageResultAssetId(job.id, attempt.id);
+		const key = `${attempt.id}:0`;
+		const store = createDatabaseFinalizationStore(db);
+		await db.mediaAsset.create({
+			data: {
+				id: assetId,
+				ownerType: "USER",
+				ownerId,
+				kind: "OUTPUT",
+				status: "VERIFYING",
+				objectKey: `users/${ownerId}/assets/${assetId}/original.png`,
+				mimeType: "image/png",
+				byteSize: 0n,
+				sourceUrl: `provider-output:${key}`,
+				[field]: field === "outputTransferLeaseExpiresAt" ? new Date() : crypto.randomUUID(),
+			},
+		});
+		expect(await store.inspectCandidate(job.id, key)).toMatchObject({
+			assetId,
+			placeholder: { transferInProgress: true },
+		});
+		await db.mediaAsset.update({ where: { id: assetId }, data: { ownerId: crypto.randomUUID() } });
+		await expect(store.inspectCandidate(job.id, key)).rejects.toThrow(
+			"OUTPUT_CANDIDATE_IDENTITY_CONFLICT",
+		);
+	});
+	it("reads the output contract without the prompt or reference data", async () => {
+		const { job, attempt } = await seedOriginal();
+		const input = {
+			skuKey: "gpt-image-2-6-flare-1k",
+			aspectRatio: "1:1",
+			outputFormat: "gif",
+			frameCount: 4,
+			frameDurationMs: 200,
+		};
+		await db.generationJob.update({
+			where: { id: job.id },
+			data: {
+				productKey: "image-gpt-image-2-6-flare",
+				inputSnapshot: { ...input, prompt: "private", references: ["private"] },
+			},
+		});
+		const store = createDatabaseFinalizationStore(db);
+		const target = await store.inspectCandidate(job.id, `${attempt.id}:0`);
+		expect("inputSnapshot" in target && target.inputSnapshot).toEqual(input);
+	});
 	it("does not switch to storage transfer after an unknown original-source failure", async () => {
 		const f = await seedOriginal();
-		mocks.open.mockReset().mockRejectedValue(new Error("unknown source transport failure"));
+		let queriesBeforeOpen = 0;
+		const start = queryCount;
+		mocks.open.mockReset().mockImplementation(async () => {
+			queriesBeforeOpen = queryCount - start;
+			throw new Error("unknown source transport failure");
+		});
 		mocks.write.mockClear();
 		const continuation = await deliverCompletedProviderOriginal(
 			f.attempt.id,
@@ -1034,6 +1919,7 @@ describe("approved provider originals independent of archival", () => {
 			{ ...process.env, MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED: "true" },
 		);
 		expect(continuation).not.toBeNull();
+		expect(queriesBeforeOpen).toBe(2);
 		expect(mocks.open).toHaveBeenCalledOnce();
 		expect(mocks.write).not.toHaveBeenCalled();
 		expect(await db.mediaAsset.count({ where: { ownerId: f.ownerId, kind: "OUTPUT" } })).toBe(0);
@@ -1122,7 +2008,7 @@ describe("approved provider originals independent of archival", () => {
 		expect(asset.watermarkedAt).toBeInstanceOf(Date);
 		const attempt = await db.generationAttempt.findFirstOrThrow({ where: { jobId: f.job.id } });
 		expect(
-			await createDatabaseFinalizationStore(db).findPersistedCandidate(f.job.id, `${attempt.id}:0`),
+			await createDatabaseFinalizationStore(db).inspectCandidate(f.job.id, `${attempt.id}:0`),
 		).toMatchObject({ approved: true });
 		await settleGeneration(
 			{ jobId: f.job.id, version: f.job.version },
@@ -1265,6 +2151,142 @@ describe("approved provider originals independent of archival", () => {
 		);
 	});
 
+	it("streams one inspected original using one preflight and one clocked read per locked transaction", async () => {
+		const f = await fixture();
+		const statements: string[] = [];
+		const client = new PrismaClient({
+			adapter: new PrismaPg({ connectionString: process.env.TEST_DATABASE_URL!, max: 1 }),
+			log: [{ level: "query", emit: "event" }],
+		});
+		client.$on("query", ({ query }) => statements.push(query));
+		const bytes = png();
+		const checksum = createHash("sha256").update(bytes).digest("hex");
+		const stream = Readable.from([bytes]);
+		mocks.open.mockResolvedValueOnce({
+			contentType: "image/png",
+			headers: { "content-length": String(bytes.length) },
+			stream,
+		});
+		mocks.write.mockImplementationOnce(async (input: { reserve(bytes: number): Promise<void> }) => {
+			await input.reserve(bytes.length);
+			return { bytes: bytes.length, sha256: checksum, etag: '"stored"', versionId: null };
+		});
+		try {
+			expect(await archiveProviderOriginal(f.asset.id, client, process.env, "stream")).toEqual({
+				continuation: { eventIds: [] },
+			});
+			expect(stream.destroyed).toBe(true);
+			const reads = statements.filter((sql) =>
+				/FROM "media_asset" a JOIN "media_output_origin" o/.test(sql),
+			);
+			expect(reads).toHaveLength(3);
+			expect(reads.filter((sql) => sql.includes('o."url"'))).toHaveLength(2);
+			expect(reads.slice(1).every((sql) => sql.includes('clock_timestamp() AS "now"'))).toBe(true);
+			const locks = statements.filter((sql) => sql.includes("FOR UPDATE OF o"));
+			expect(locks).toHaveLength(2);
+			expect(statements.filter((sql) => sql === "COMMIT")).toHaveLength(2);
+			expect(statements.some((sql) => sql.includes("FROM subscription"))).toBe(false);
+			expect(mocks.write).toHaveBeenCalledWith(expect.objectContaining({ freshClaim: true }));
+			expect(
+				await db.mediaOutputOrigin.findUnique({ where: { assetId: f.asset.id } }),
+			).toMatchObject({
+				archiveState: "ARCHIVED",
+				archiveChecksum: checksum,
+				archiveBytes: BigInt(bytes.length),
+				leaseToken: null,
+				leasedUntil: null,
+				attempts: 1,
+			});
+			expect(
+				await db.storageUsageReservation.findUnique({
+					where: { referenceKey: `generation-output:${f.asset.id}` },
+				}),
+			).toMatchObject({ status: "COMMITTED", bytes: BigInt(bytes.length) });
+		} finally {
+			await client.$disconnect();
+		}
+	});
+
+	it.each(["quota", "source", "type", "owner", "guest", "retry"] as const)(
+		"does not pre-reserve an ineligible stream (%s)",
+		async (reason) => {
+			const f = await fixture();
+			const assetId = f.asset.id;
+			if (reason === "guest")
+				await db.mediaAsset.update({
+					where: { id: assetId },
+					data: { retentionClass: "GUEST_TRIAL" },
+				});
+			if (reason === "retry")
+				await db.mediaOutputOrigin.update({ where: { assetId }, data: { attempts: 1 } });
+			const { url } = await db.mediaOutputOrigin.findUniqueOrThrow({ where: { assetId } });
+			const claim = await claimProviderOriginalArchive(assetId, db, {
+				bytes: 32,
+				maximumStorageBytes: reason === "quota" ? 1n : 1_000_000n,
+				url: reason === "source" ? "different" : url,
+				ownerId: reason === "owner" ? "different" : f.job.ownerId,
+				mimeType: reason === "type" ? "image/jpeg" : f.asset.mimeType,
+			});
+			expect(claim?.token).toBeTruthy();
+			expect(claim?.reservedBytes).toBeUndefined();
+			expect(
+				await db.storageUsageReservation.count({
+					where: { referenceKey: `generation-output:${assetId}` },
+				}),
+			).toBe(0);
+			expect(await retryProviderOriginalArchive(assetId, claim!.token, db)).toBeTruthy();
+		},
+	);
+
+	it("rejects another owner's reservation and an expired completion, then resumes only the recovered lease", async () => {
+		const f = await fixture();
+		const assetId = f.asset.id;
+		const claim = (await claimProviderOriginalArchive(assetId, db))!;
+		const input = { assetId, ownerId: f.job.ownerId, token: claim.token, bytes: 32 };
+		const reserve = { ...input, maximumStorageBytes: 1_000_000n };
+		const complete = { ...input, checksum: "a".repeat(64), etag: null, versionId: null };
+		await expect(claimProviderOriginalArchive(assetId, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_LEASE_HELD",
+		);
+		await expect(
+			reserveProviderOriginalArchive({ ...reserve, ownerId: "other" }, db),
+		).rejects.toThrow("ORIGINAL_ARCHIVE_FENCE_LOST");
+		await expect(completeProviderOriginalArchive(complete, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_RESERVATION_LOST",
+		);
+		await reserveProviderOriginalArchive(reserve, db);
+		await expect(completeProviderOriginalArchive({ ...complete, bytes: 33 }, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_RESERVATION_LOST",
+		);
+		await expect(
+			completeProviderOriginalArchive({ ...complete, ownerId: "other" }, db),
+		).rejects.toThrow("ORIGINAL_ARCHIVE_FENCE_LOST");
+		await db.mediaOutputOrigin.update({ where: { assetId }, data: { leasedUntil: new Date(0) } });
+		await expect(reserveProviderOriginalArchive(reserve, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_FENCE_LOST",
+		);
+		await expect(completeProviderOriginalArchive(complete, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_FENCE_LOST",
+		);
+		expect(
+			await db.storageUsageReservation.findUnique({
+				where: { referenceKey: `generation-output:${assetId}` },
+			}),
+		).toMatchObject({ status: "ACTIVE", bytes: 32n });
+		const next = (await claimProviderOriginalArchive(assetId, db))!;
+		expect(next.token).not.toBe(claim.token);
+		await expect(completeProviderOriginalArchive(complete, db)).rejects.toThrow(
+			"ORIGINAL_ARCHIVE_FENCE_LOST",
+		);
+		await reserveProviderOriginalArchive({ ...reserve, token: next.token }, db);
+		await completeProviderOriginalArchive({ ...complete, token: next.token }, db);
+		expect(await db.mediaOutputOrigin.findUnique({ where: { assetId } })).toMatchObject({
+			archiveState: "ARCHIVED",
+			archiveChecksum: complete.checksum,
+			attempts: 2,
+		});
+	});
+
 	it("marks an archive-first checksum mismatch without approving the different archived copy", async () => {
 		const f = await fixture();
 		const claim = (await claimProviderOriginalArchive(f.asset.id, db))!;
@@ -1357,8 +2379,8 @@ describe("approved provider originals independent of archival", () => {
 		expect(f.dispatch).toHaveBeenCalledOnce();
 		const archiveId = f.dispatch.mock.calls[0]![0];
 		expect(
-			await prepareWorkflowOutboxEvent({ eventId: archiveId, workerId: "archive-test" }, db),
-		).toMatchObject({ eventType: "MEDIA_OUTPUT_ARCHIVE" });
+			await prepareWorkflowOutboxDelivery({ eventId: archiveId, workerId: "archive-test" }, db),
+		).toMatchObject({ event: { eventType: "MEDIA_OUTPUT_ARCHIVE" } });
 		const review = createDatabaseVerifyUploadDependencies(db, {
 			safety: new TestMediaSafetyAdapter("ALLOW"),
 			moderationProvider: "test",
@@ -1383,7 +2405,7 @@ describe("approved provider originals independent of archival", () => {
 		);
 		const finalizer = createDatabaseFinalizationStore(db);
 		expect(
-			await finalizer.findPersistedCandidate(
+			await finalizer.inspectCandidate(
 				f.job.id,
 				`${(await db.generationAttempt.findFirstOrThrow({ where: { jobId: f.job.id } })).id}:0`,
 			),

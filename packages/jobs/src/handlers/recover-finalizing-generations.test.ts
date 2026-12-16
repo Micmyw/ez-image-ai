@@ -41,6 +41,24 @@ describe("recoverFinalizingGenerations", () => {
 		expect(listCandidates).toHaveBeenCalledWith(expect.objectContaining({ limit: 100 }));
 	});
 
+	it("waits for each owned transaction before starting the next one", async () => {
+		const order: string[] = [];
+		const result = await recoverFinalizingGenerations(
+			{ limit: 3 },
+			{
+				listCandidates: async () => [{ jobId: "a" }, { jobId: "b" }, { jobId: "c" }],
+				recoverCandidate: async ({ jobId }) => {
+					order.push("start:" + jobId);
+					await Promise.resolve();
+					order.push("end:" + jobId);
+					return "RECOVERED";
+				},
+			},
+		);
+		expect(order).toEqual(["start:a", "end:a", "start:b", "end:b", "start:c", "end:c"]);
+		expect(result.recovered).toBe(3);
+	});
+
 	it("isolates candidate failures and reports each durable outcome", async () => {
 		const recoverCandidate = vi.fn(async ({ jobId }: { jobId: string }) => {
 			if (jobId === "job-recovered") return "RECOVERED" as const;

@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 
 import { SEEAPI_INPUT_DELEGATION_CODES, SEEAPI_INPUT_DELEGATION_REASON } from "@repo/config";
 
+import { Prisma } from "#prisma-runtime-client";
+
 import { readInitialSubscriptionPaymentEvidence } from "../../../shared/admin-analytics-payment-evidence";
+import type { SnapshotReader } from "../../client";
 import { createCreditGrant, refundCreditGrant } from "./credits";
 import { runSerializable, type MediaDatabaseClient, type MediaTransactionClient } from "./types";
 
@@ -40,55 +43,51 @@ export interface SubscriptionCompensationOffer {
 /** Append-only receipts give this campaign one lifetime identity per account. */
 export async function getSubscriptionCompensationOffer(
 	ownerId: string,
-	client: MediaDatabaseClient,
+	client: SnapshotReader,
 ): Promise<SubscriptionCompensationOffer | null> {
-	const [offer, granted, dismissed, now] = await Promise.all([
-		client.auditLog.findUnique({ where: { id: receiptId(ownerId, "offer") } }),
-		client.auditLog.findUnique({ where: { id: receiptId(ownerId, "grant") } }),
-		client.auditLog.findUnique({ where: { id: receiptId(ownerId, "dismiss") } }),
-		databaseNow(client),
-	]);
-	const metadata = object(offer?.metadata);
-	const expiresAt = new Date(typeof metadata?.expiresAt === "string" ? metadata.expiresAt : "");
-	if (offer?.action !== OFFER || metadata?.policy !== POLICY || granted || !(expiresAt > now))
-		return null;
-	if (await hasSubscriptionHistory(ownerId, client)) return null;
+	const [offer] = await client.$queryRaw<
+		{ id: string; expiresAt: unknown; now: Date; dismissed: boolean }[]
+	>(Prisma.sql`
+		SELECT id, metadata->'expiresAt' AS "expiresAt", clock_timestamp() AS now,
+			EXISTS (SELECT 1 FROM audit_log WHERE id = ${receiptId(ownerId, "dismiss")}) AS dismissed
+		FROM audit_log
+		WHERE id = ${receiptId(ownerId, "offer")} AND action = ${OFFER} AND metadata->>'policy' = ${POLICY}
+			AND NOT EXISTS (SELECT 1 FROM audit_log WHERE id = ${receiptId(ownerId, "grant")})
+			AND NOT ${subscriptionHistorySql(ownerId)}`);
+	if (!offer || typeof offer.expiresAt !== "string") return null;
+	const expiresAt = new Date(offer.expiresAt);
+	if (!(expiresAt > offer.now)) return null;
 	return {
 		id: offer.id,
 		bonusPercent: 10,
 		expiresAt: expiresAt.toISOString(),
-		dismissed: !!dismissed,
+		dismissed: offer.dismissed,
 	};
+}
+
+function subscriptionHistorySql(
+	ownerId: string,
+	except?: { subscriptionId: string; purchaseId: string | null },
+) {
+	return Prisma.sql`(
+		EXISTS (SELECT 1 FROM subscription WHERE "ownerType" = 'USER' AND "ownerId" = ${ownerId}
+			${except ? Prisma.sql`AND id <> ${except.subscriptionId}` : Prisma.empty})
+		OR EXISTS (SELECT 1 FROM purchase WHERE "userId" = ${ownerId} AND "organizationId" IS NULL
+			AND type = 'SUBSCRIPTION' AND "productKind" = 'PLAN'
+			${except?.purchaseId ? Prisma.sql`AND id <> ${except.purchaseId}` : Prisma.empty})
+	)`;
 }
 
 async function hasSubscriptionHistory(
 	ownerId: string,
-	client: MediaDatabaseClient,
-	except?: {
-		subscriptionId: string;
-		purchaseId: string | null;
-	},
+	client: SnapshotReader,
+	except?: { subscriptionId: string; purchaseId: string | null },
 ) {
-	return (
-		!!(await client.subscription.findFirst({
-			where: {
-				ownerType: "USER",
-				ownerId,
-				...(except ? { id: { not: except.subscriptionId } } : {}),
-			},
-			select: { id: true },
-		})) ||
-		!!(await client.purchase.findFirst({
-			where: {
-				userId: ownerId,
-				organizationId: null,
-				type: "SUBSCRIPTION",
-				productKind: "PLAN",
-				...(except?.purchaseId ? { id: { not: except.purchaseId } } : {}),
-			},
-			select: { id: true },
-		}))
+	const [row] = await client.$queryRaw<{ found: boolean }[]>(
+		Prisma.sql`SELECT ${subscriptionHistorySql(ownerId, except)} AS found`,
 	);
+	if (!row) throw new Error("SUBSCRIPTION_HISTORY_UNAVAILABLE");
+	return row.found;
 }
 
 /** Client errors never establish eligibility; read the owned, authenticated detector evidence. */

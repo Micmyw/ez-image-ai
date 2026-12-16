@@ -202,7 +202,10 @@ describe("controlled media load database path", () => {
 				],
 			},
 		});
-		expect(outbox.map((event) => event.eventType)).toEqual(["JOB_CREATED", "GENERATION_FINALIZE"]);
+		expect(outbox.map((event) => event.eventType)).toEqual([
+			"GENERATION_DISPATCH",
+			"GENERATION_FINALIZE",
+		]);
 		expect(
 			await client.creditLedgerEntry.count({
 				where: { accountId: account.id, reservationId: job.reservation!.id, type: "RESERVE" },

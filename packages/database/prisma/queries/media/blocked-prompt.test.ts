@@ -8,10 +8,9 @@ import type { MediaTransactionClient } from "./types";
 
 describe("blocked text prompt persistence", () => {
 	it("stores only validated server-observed guest browser identity", async () => {
-		const create = vi.fn();
+		const write = vi.fn().mockResolvedValue(1);
 		const client = {
-			$transaction: async (work: (tx: unknown) => Promise<unknown>) =>
-				work({ auditLog: { create } }),
+			$transaction: async (work: (tx: unknown) => Promise<unknown>) => work({ $executeRaw: write }),
 		} as unknown as MediaTransactionClient;
 		for (const audience of ["GUEST", "ACCOUNT"] as const) {
 			await recordBlockedPromptAttempt(
@@ -32,7 +31,7 @@ describe("blocked text prompt persistence", () => {
 				},
 				client,
 			);
-			const metadata = create.mock.calls.at(-1)?.[0].data.metadata;
+			const metadata = JSON.parse(write.mock.calls.at(-1)?.[4]);
 			if (audience === "GUEST")
 				expect(metadata).toMatchObject({
 					guestBrowserIdentityVersion: 1,
@@ -44,8 +43,8 @@ describe("blocked text prompt persistence", () => {
 	it.each([undefined, "GUEST", "ACCOUNT"] as const)(
 		"records original text and actor with audience %s in the same transaction as the moderation outcome",
 		async (audience) => {
-			const create = vi.fn();
-			const tx = { auditLog: { create } };
+			const write = vi.fn().mockResolvedValue(1);
+			const tx = { $executeRaw: write };
 			const transaction = vi.fn(async (work) => work(tx));
 			const client = { $transaction: transaction } as unknown as MediaTransactionClient;
 			const moderation = {
@@ -67,18 +66,18 @@ describe("blocked text prompt persistence", () => {
 				{ targetType: "TEXT_ATTEMPT", targetId: "fingerprint", moderation },
 				tx,
 			);
-			expect(create).toHaveBeenCalledWith({
-				data: expect.objectContaining({
-					actorUserId: "owner",
-					after: moderation,
-					metadata: {
-						schemaVersion: 1,
-						...(audience ? { audience } : {}),
-						prompt: context.prompt,
-						productKey: "model",
-						sourceAssetId: "asset",
-					},
-				}),
+			expect(write).toHaveBeenCalledOnce();
+			const [sql, ownerId, targetId, after, metadata] = write.mock.calls[0]!;
+			expect(sql.join("?")).toContain("MEDIA_TEXT_MODERATION_BLOCKED");
+			expect(ownerId).toBe(context.userId);
+			expect(targetId).toBe(moderation.inputFingerprint);
+			expect(JSON.parse(after)).toEqual(moderation);
+			expect(JSON.parse(metadata)).toEqual({
+				schemaVersion: 1,
+				...(audience ? { audience } : {}),
+				prompt: context.prompt,
+				productKey: "model",
+				sourceAssetId: "asset",
 			});
 			expect(transaction).toHaveBeenCalledOnce();
 		},

@@ -20,6 +20,8 @@ import { validateVideoDraft } from "../video-v1/model";
 import type { useVideoWorkspace } from "../video-v1/VideoWorkspace";
 import { shorterWithinBalance, studioQuote } from "./studio-price";
 
+import magiStyles from "./studio.module.css";
+
 type Workspace = ReturnType<typeof useVideoWorkspace>;
 
 export function StudioAction({
@@ -39,11 +41,12 @@ export function StudioAction({
 	copy: () => void;
 	copied: boolean;
 	reading: boolean;
-	appearance?: { prefix: "happywan"; returnPath: string };
+	appearance?: { prefix: string; returnPath: string; styles: Record<string, string> };
 }) {
 	const t = useTranslations("magi");
 	const locale = useLocale();
 	const prefix = appearance?.prefix ?? "magi";
+	const styles = appearance?.styles ?? magiStyles;
 	const returnPath =
 		appearance?.returnPath ??
 		(["de", "es", "fr"].includes(locale) ? "/magi-2?lang=" + locale : "/magi-2");
@@ -182,7 +185,7 @@ export function StudioAction({
 		<>
 			<button
 				type="button"
-				className={`${prefix}-primary`}
+				className={styles.primary}
 				onClick={start}
 				data-test={prefix + "-action"}
 				disabled={
@@ -198,7 +201,7 @@ export function StudioAction({
 				}
 			>
 				{waiting ? (
-					<LoaderCircle size={17} className={`${prefix}-spin`} aria-hidden />
+					<LoaderCircle size={17} className={styles.spin} aria-hidden />
 				) : showCopy ? (
 					empty ? (
 						<Sparkles size={17} aria-hidden />
@@ -214,7 +217,7 @@ export function StudioAction({
 				)}
 				{label}
 			</button>
-			<div className={`${prefix}-feedback`} aria-live="polite">
+			<div className={styles.feedback} aria-live="polite">
 				{w.confirmation && !w.busy ? (
 					<p>{v("retrySameRequest")}</p>
 				) : showCopy ? (
@@ -277,7 +280,7 @@ export function StudioAction({
 				)}
 			</div>
 			<dialog
-				className={`${prefix}-confirm`}
+				className={styles.confirm}
 				ref={dialog}
 				aria-labelledby={prefix + "-review"}
 				onClose={() => setReview(null)}
@@ -301,7 +304,7 @@ export function StudioAction({
 				<p>{v("quoteHint")}</p>
 				<button
 					type="button"
-					className={`${prefix}-primary`}
+					className={styles.primary}
 					onClick={confirm}
 					disabled={
 						!canSubmit || short || review !== fingerprint || w.locked || w.uploading || reading

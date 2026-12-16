@@ -15,16 +15,14 @@ test.beforeEach(async ({ page, baseURL }) => {
 		if (
 			url.pathname.includes("createCheckout") ||
 			url.pathname.includes("createCreditPack") ||
-			url.pathname.includes("createGeneration")
+			/\/(submitGeneration|submitGuestGeneration|retryGeneration)$/.test(url.pathname)
 		)
 			throw new Error("This attribution UI check must not create business actions");
-		const json = url.pathname.endsWith("getPublicCatalog")
-			? { products: [] }
-			: url.pathname.endsWith("getPendingSubscriptionCheckout")
-				? null
-				: url.pathname.includes("ProviderAvailability")
-					? { providers: [] }
-					: [];
+		const json = url.pathname.endsWith("getPendingSubscriptionCheckout")
+			? null
+			: url.pathname.includes("ProviderAvailability")
+				? { providers: [] }
+				: [];
 		return route.fulfill({ contentType: "application/json", body: JSON.stringify({ json }) });
 	});
 });

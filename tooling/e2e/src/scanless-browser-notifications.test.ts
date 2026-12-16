@@ -36,7 +36,7 @@ async function settle() {
 	for (let index = 0; index < 12; index++) await Promise.resolve();
 }
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, hasInitialSnapshot = false) {
 	const modules = await loadScanlessBrowserModules();
 	const load = (route: string) =>
 		import(`data:text/javascript;base64,${Buffer.from(modules.get(route)!).toString("base64")}`);
@@ -45,6 +45,7 @@ async function fixture(context: TestContext) {
 		connectScanlessJobNotifications: typeof connectScanlessJobNotifications;
 	};
 	context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_800_000_000_000 });
+	context.mock.method(performance, "now", () => Date.now() - 1_800_000_000_000);
 	const sockets: Socket[] = [];
 	const notifications: Record<string, unknown>[] = [];
 	const connections: Array<{ type: string; code?: number; reason?: string }> = [];
@@ -56,6 +57,7 @@ async function fixture(context: TestContext) {
 	const pending: Promise<void>[] = [];
 	const close = observer.connectScanlessJobNotifications({
 		connect: product.connectMediaJobEvents,
+		hasInitialSnapshot,
 		jobId: "job-a",
 		url: "wss://app.example/api/media/jobs/job-a/events",
 		onNotification: (message) => notifications.push(message),
@@ -65,13 +67,16 @@ async function fixture(context: TestContext) {
 			authorizedReads++;
 			if (sessionOwner === "owner") refreshOwners.push(sessionOwner);
 		},
-		createWebSocket: () => {
+		createWebSocket: (endpoint) => {
 			const socket = new Socket();
 			sockets.push(socket);
+			const url = new URL(endpoint);
+			url.protocol = "https:";
+			url.searchParams.set("ownerId", "owner");
 			pending.push(
 				(async () => {
 					const response = await subscribeMediaJobEvents(
-						new Request("https://app.example/api/media/jobs/job-a/events?ownerId=owner", {
+						new Request(url, {
 							headers: { origin: "https://app.example", upgrade: "websocket" },
 						}),
 						{
@@ -86,6 +91,7 @@ async function fixture(context: TestContext) {
 								subscriptions.push({ user, job });
 								return user === "owner" && job === "job-a";
 							},
+							guestExpiry: async () => null,
 							binding: {
 								idFromName: (id) => id,
 								get: () => ({
@@ -101,8 +107,20 @@ async function fixture(context: TestContext) {
 							},
 						},
 					);
-					if (response.status === 101) socket.message({ type: "ready", jobId: "job-a" });
-					else socket.finish(1006, "Authorization rejected");
+					if (response.status !== 101) return socket.finish(1006, "Authorization rejected");
+					const expiresAt = Date.now() + 60_000;
+					const ticket = () => ({
+						jobId: "job-a",
+						protocol: Number(url.searchParams.get("protocol")),
+						expiresAt,
+						expiresInMs: expiresAt - Date.now(),
+						latest: null,
+					});
+					socket.send = (data) => {
+						const { nonce } = JSON.parse(data);
+						socket.message({ ...ticket(), type: "heartbeat", nonce });
+					};
+					socket.message({ ...ticket(), type: "ready" });
 				})(),
 			);
 			return socket;
@@ -128,6 +146,18 @@ async function fixture(context: TestContext) {
 	};
 }
 
+void test("an in-flight initial read covers the empty handshake but never a new result", async (context) => {
+	const f = await fixture(context, true);
+	assert.equal(f.authorizedReads(), 0);
+	f.sockets[0]!.message({
+		type: "job-updated",
+		jobId: "job-a",
+		eventId: `mju_${"a".repeat(64)}`,
+	});
+	await f.settle();
+	assert.equal(f.authorizedReads(), 1);
+});
+
 void test("served production connector reauthorizes after 60-second TTL and receives later READY hints", async (context) => {
 	const f = await fixture(context);
 	assert.equal(f.sockets.length, 1);
@@ -146,7 +176,6 @@ void test("served production connector reauthorizes after 60-second TTL and rece
 		type: "job-updated",
 		jobId: "job-a",
 		eventId: `mju_${"a".repeat(64)}`,
-		version: "asset:output:g1:ready",
 	});
 	await f.settle();
 	assert.equal(f.authorizedReads(), 4);
@@ -232,7 +261,6 @@ void test("served v2 connector forwards heartbeats and labels replay separately 
 	const latest = {
 		eventId: `mju_${"a".repeat(64)}`,
 		jobId: "job-a",
-		version: "asset:output:g1:ready",
 	};
 	const ticket = {
 		protocol: 2,
@@ -253,7 +281,7 @@ void test("served v2 connector forwards heartbeats and labels replay separately 
 	context.mock.timers.tick(5_000);
 	assert.equal(socket.sent.length, 2);
 	const second = JSON.parse(socket.sent[1]!);
-	const missed = { ...latest, eventId: `mju_${"b".repeat(64)}`, version: "job:2:succeeded" };
+	const missed = { ...latest, eventId: `mju_${"b".repeat(64)}` };
 	socket.message({ type: "heartbeat", ...ticket, nonce: second.nonce, latest: missed });
 	await settle();
 	assert.equal(reads, 2, "heartbeat replay repairs a missed revision with a fresh authorized read");

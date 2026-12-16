@@ -24,7 +24,7 @@ export interface VideoDurableSteps {
 		options: { type: "provider-result" | "moderation-result"; timeout: string },
 	): Promise<unknown>;
 	sleep(this: void, name: string, duration: string): Promise<void>;
-	sleepUntil?(name: string, timestamp: Date | number): Promise<void>;
+	sleepUntil(name: string, timestamp: Date | number): Promise<void>;
 }
 export interface VideoWorkflowServices {
 	checkpoint(

@@ -21,6 +21,21 @@
 	scrollbar-width: none;
 }
 
+/* Keep the whole preview between the sticky header and the consent notice. */
+@utility result-viewport {
+	--result-height: max(
+		6rem,
+		100svh - var(--studio-topbar-height, 76px) - var(--viewport-consent-height, 0px) -
+			max(2rem, env(safe-area-inset-bottom) + 1rem)
+	);
+}
+
+/* Keep the reader's scroll anchor when collapsed result tools appear above it. */
+[data-guest-results] details:not([open])::details-content {
+	display: none;
+	content-visibility: visible;
+}
+
 @layer base {
 	*,
 	::after,

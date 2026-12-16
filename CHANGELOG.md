@@ -2,6 +2,16 @@
 
 ## Unreleased — Public site and guest uploads
 
+- Choose a photo and start typing while the guest editor loads. Once you start editing, the homepage demo stays closed until you open it. If you stay in the editor after choosing Generate, the approved image comes into view as it loads. On small screens, the edit appears above the original.
+- When signed in, you can choose Generate while your photo uploads. Cancel the request or change your edit before the upload finishes to stop it. Double-clicking starts just one edit. Once the result is approved and access is confirmed, you can view and download it while credits settle in the background.
+- If your reference photo fails the safety check, you can choose a different photo without losing your prompt. On small screens, the reason and the button to change photos have more space.
+
+- Find image tools and featured models below the English homepage editor. Open Free Tools to compress photos, blur or cover an area, and convert HEIC files to JPG in your browser without signing in, uploading an image or using credits. Each tool includes an English guide with screenshots you can enlarge, worked examples and a shortcut back to your edit.
+
+- Pick a photo under Image editing ideas to use its prompt with your chosen model and reference photo. View all opens the full gallery on the same page.
+
+- Drag across a sample photo or inspect it at 2.5× before choosing your own. Pick a 50, 100 or 200 KB target, compare JPG quality settings and check each file before downloading a ZIP. Blur Image shows the brush size and selection boundary as you draw and supports undo and redo shortcuts.
+
 - Choose HappyWan or HappyWan Prime in the English video editor. The HappyWan page lets you preview four camera moves, try an editable prompt, add an opening image and compare credit costs for a 2–30 second clip with optional sound.
 - Explore MAGI-2 in English, German, Spanish and French. Play four example clips and adapt their prompts. New MAGI-2 generation is currently unavailable.
 
@@ -17,9 +27,10 @@
 - Show the first homepage photo comparison as its images become ready, while the editor and other previews finish loading. Narrow screens download smaller comparison images.
 - Keep the editor in place when cookie choices or the Image Pass offer appear. Cookie choices are also available inside the homepage preview.
 - On narrow screens, swipe through the editing shortcuts in one row while keeping the Generate button in place as models load.
-- Reuse the model catalog that the editor already loads when checking guest upload availability.
+- Open the image editor with model choices built in. Guest eligibility is checked after a photo is selected. Availability and prices are confirmed on the server.
 - Skip the offer lookup after a visitor dismisses the Image Pass banner for the session.
-- Let a guest upload continue with its original receipt when the database times out before starting the completion transaction.
+- Send a guest photo in one upload. After a connection interruption, check that same upload before sending any bytes again. A submission retry keeps its original request ID.
+- Refresh pages opened before this release and reselect any unfinished uploads. Check the status of submitted work before starting another image.
 
 ## 2026-11-16 — Guest generation in place
 

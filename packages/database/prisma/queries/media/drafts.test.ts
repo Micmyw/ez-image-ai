@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("./effective-subscription", () => ({ findEffectivePaidSubscription: async () => null }));
 
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
@@ -9,8 +11,7 @@ vi.mock("../../client", () => ({
 import {
 	claimGenerationDraftTransaction,
 	claimGuestGenerationDraftTransaction,
-	createGenerationDraftTransaction,
-	expireGenerationDrafts,
+	normalizeImageDraft,
 	finalizeGuestDraftFromReadyUploadTransaction,
 } from "./drafts";
 
@@ -103,94 +104,28 @@ function inactiveAccountInputCopyQuery(draftId: string) {
 	return vi.fn(async (query: TemplateStringsArray, ...values: unknown[]) => {
 		// These existing claim fixtures have no durable copy intent. Keep the real
 		// status helper active, and reject any unrelated raw-query dependency.
-		expect(query.join("?")).toBe(
-			'SELECT "id","payload" FROM "outbox_event" WHERE "dedupeKey"=? AND "eventType"=?',
-		);
-		expect(values).toEqual([`account-input-copy:v1:${draftId}`, "ACCOUNT_INPUT_COPY_INTENT"]);
+		expect(query.join("?")).toContain('FROM "outbox_event" intent');
+		expect(query.join("?")).toContain('intent."dedupeKey"=? AND intent."eventType"=?');
+		expect(values).toContain(`account-input-copy:v1:${draftId}`);
+		expect(values).toContain("ACCOUNT_INPUT_COPY_INTENT");
 		return [];
 	});
 }
 
-describe("createGenerationDraftTransaction", () => {
-	it("does not apply legacy subject count or byte quotas to independent public drafts", async () => {
-		const tx = {
-			$executeRaw: vi.fn().mockResolvedValue(1),
-			$queryRaw: vi.fn().mockResolvedValue([{ allowed: true }]),
-			generationDraft: {
-				findMany: vi
-					.fn()
-					.mockResolvedValue([{ assetId: "one" }, { assetId: "two" }, { assetId: "three" }]),
-				create: vi.fn(async ({ data }) => ({ id: "draft-new", expiresAt: data.expiresAt })),
-			},
-			mediaAsset: { aggregate: vi.fn().mockResolvedValue({ _sum: { byteSize: 100_000_000n } }) },
-		};
-		const result = createGenerationDraftTransaction(
-			{
-				claimTokenHash: "a".repeat(64),
-				productKey: "image-nano-banana-2-lite",
-				input: {
-					kind: "image-to-image",
-					prompt: "Change sky",
-					skuKey: "nano-banana-2-lite-1k",
-					aspectRatio: "auto",
-				},
-				expiresAt: new Date(Date.now() + 60_000),
-				abuseLimits: {
-					subjectHash: "same-former-ip",
-					maximumActiveDrafts: 3,
-					maximumActiveBytes: 25_000_000n,
-					maximumGlobalDraftsPerMinute: 100,
-				},
-			},
-			{
-				$transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) =>
-					operation(tx),
-			} as never,
-		);
-		await expect(result).resolves.toMatchObject({ id: "draft-new" });
-	});
+describe("normalizeImageDraft", () => {
 	it.each(currentDraftSelections)(
 		"accepts the current $productKey / $skuKey selection without exposing a Provider field",
-		async ({ productKey, skuKey, aspectRatio, controls }) => {
-			const tx = {
-				generationDraft: {
-					create: vi.fn(async ({ data }) => ({ id: "draft_1", expiresAt: data.expiresAt })),
-				},
+		({ productKey, skuKey, aspectRatio, controls }) => {
+			const inputSnapshot = {
+				kind: "image-to-image",
+				prompt: "Preserve the subject",
+				skuKey,
+				aspectRatio,
+				...controls,
 			};
-			const client = { $transaction: vi.fn((operation) => operation(tx)) };
-
-			await expect(
-				createGenerationDraftTransaction(
-					{
-						claimTokenHash: "a".repeat(64),
-						productKey,
-						input: {
-							kind: "image-to-image",
-							prompt: "Preserve the subject",
-							skuKey,
-							aspectRatio,
-							...controls,
-						},
-						expiresAt: new Date("2026-09-08T00:00:00.000Z"),
-					},
-					client as never,
-				),
-			).resolves.toMatchObject({ id: "draft_1" });
-			expect(tx.generationDraft.create).toHaveBeenCalledWith({
-				data: expect.objectContaining({
-					productKey,
-					inputSnapshot: {
-						kind: "image-to-image",
-						prompt: "Preserve the subject",
-						skuKey,
-						aspectRatio,
-						...controls,
-					},
-				}),
-			});
+			expect(normalizeImageDraft(productKey, inputSnapshot)).toEqual({ productKey, inputSnapshot });
 		},
 	);
-
 	it.each([
 		["a legacy product", "image-fast", { skuKey: "nano-banana-2-lite-1k", aspectRatio: "auto" }],
 		[
@@ -222,25 +157,14 @@ describe("createGenerationDraftTransaction", () => {
 				providerModelId: "must-not-persist",
 			},
 		],
-	] as const)("rejects %s before opening a transaction", async (_label, productKey, selection) => {
-		const transaction = vi.fn();
-
-		await expect(
-			createGenerationDraftTransaction(
-				{
-					claimTokenHash: "a".repeat(64),
-					productKey,
-					input: {
-						kind: "image-to-image",
-						prompt: "Preserve the subject",
-						...selection,
-					},
-					expiresAt: new Date("2026-09-08T00:00:00.000Z"),
-				},
-				{ $transaction: transaction } as never,
-			),
-		).rejects.toThrow("DRAFT_UNAVAILABLE");
-		expect(transaction).not.toHaveBeenCalled();
+	] as const)("rejects %s before persistence", (_label, productKey, selection) => {
+		expect(
+			normalizeImageDraft(productKey, {
+				kind: "image-to-image",
+				prompt: "Preserve the subject",
+				...selection,
+			}),
+		).toBeNull();
 	});
 });
 
@@ -313,20 +237,19 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 		};
 		const tx = {
 			$executeRaw: vi.fn(),
-			mediaUploadSession: {
-				findFirst: vi
-					.fn()
-					.mockResolvedValue({ id: "session_1", assetId: asset.id, asset, expiresAt: validUntil }),
-				updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-			},
-			generationDraft: {
-				create: vi.fn(async ({ data }) => ({ id: "draft_1", expiresAt: data.expiresAt })),
-			},
-			guestSessionBootstrap: {
-				count: vi.fn().mockResolvedValue(0),
-				create: vi.fn().mockResolvedValue({ id: "bootstrap_1" }),
-			},
-			$queryRaw: vi.fn().mockResolvedValue([{ now }]),
+			$queryRaw: vi
+				.fn()
+				.mockResolvedValueOnce([{ assetId: asset.id }])
+				.mockResolvedValueOnce([
+					{
+						...asset,
+						now,
+						expiresAt: validUntil,
+						validUntil,
+						evidence: asset.moderationResults[0],
+					},
+				])
+				.mockResolvedValueOnce([{ id: "draft_1", expiresAt: validUntil, checkedAt: now }]),
 		};
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
@@ -355,17 +278,16 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 			client as never,
 		);
 
-		expect(tx.generationDraft.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				productKey: "image-seedream-5-pro",
-				inputSnapshot: {
-					kind: "image-to-image",
-					prompt: "Preserve the product details",
-					skuKey: "seedream-5-pro-high-2k",
-					aspectRatio: "16:9",
-					outputFormat: "jpeg",
-				},
-			}),
+		const [, ...values] = tx.$queryRaw.mock.calls[2]!;
+		expect(values).toContain("image-seedream-5-pro");
+		expect(
+			JSON.parse(values.find((value) => typeof value === "string" && value.startsWith("{"))),
+		).toEqual({
+			kind: "image-to-image",
+			prompt: "Preserve the product details",
+			skuKey: "seedream-5-pro-high-2k",
+			aspectRatio: "16:9",
+			outputFormat: "jpeg",
 		});
 	});
 
@@ -402,76 +324,72 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 	});
 });
 
-describe("guest claim transaction expiry", () => {
-	it.each([
-		["lock", 2],
-		["binding read", 2],
-		["binding write", 1],
-	] as const)("propagates P2028 at %s after %i attempt(s)", async (stage, attempts) => {
-		const expired = Object.assign(new Error("expired transaction"), { code: "P2028" });
-		const tx = {
-			$executeRaw: vi.fn().mockResolvedValue(1),
-			$queryRaw: vi
-				.fn()
-				.mockResolvedValue([
-					{ id: "bootstrap", ownerId: null, completedAt: null, principalLeaseToken: null },
-				]),
-			guestSessionBootstrap: { update: vi.fn() },
-		};
-		const failure = {
-			lock: tx.$executeRaw,
-			"binding read": tx.$queryRaw,
-			"binding write": tx.guestSessionBootstrap.update,
-		}[stage];
-		failure.mockRejectedValue(expired);
-		const client = {
-			$queryRaw: vi.fn().mockResolvedValue([{ reply: { state: "legacy" } }]),
-			$transaction: vi.fn((operation) => operation(tx)),
-		};
-		await expect(
-			claimGuestGenerationDraftTransaction(
-				{
-					claimTokenHash: "claim",
-					userId: "guest",
-					allowedProductKeys: ["image-minimax-h3"],
+it("does not repeat an uncertain guest ownership change", async () => {
+	const expired = Object.assign(new Error("lost result"), { code: "P2028" });
+	const client = { $queryRaw: vi.fn().mockRejectedValue(expired) };
+	await expect(
+		claimGuestGenerationDraftTransaction(
+			{
+				claimTokenHash: "claim",
+				expectedAssetId: "asset",
+				selection: {
+					productKey: "image-minimax-h3",
+					input: {
+						kind: "image-to-image",
+						skuKey: "minimax-h3-1k",
+						prompt: "test selection",
+						aspectRatio: "auto",
+					},
 				},
-				client as never,
-			),
-		).rejects.toBe(expired);
-		expect(client.$transaction).toHaveBeenCalledTimes(attempts);
-		expect(tx.guestSessionBootstrap.update).toHaveBeenCalledTimes(
-			stage === "binding write" ? 1 : 0,
-		);
-	});
+				userId: "guest",
+				allowedProductKeys: ["image-minimax-h3"],
+			},
+			client as never,
+		),
+	).rejects.toBe(expired);
+	expect(client.$queryRaw).toHaveBeenCalledOnce();
 });
+
+function readClaim(draft: object | null) {
+	return vi
+		.fn()
+		.mockResolvedValueOnce([{ disabledKeys: [], ...(draft ?? { id: null }) }])
+		.mockImplementation(inactiveAccountInputCopyQuery("draft_1"));
+}
 
 describe("claimGenerationDraftTransaction", () => {
 	it("atomically consumes one active token and transfers its temporary asset to the user", async () => {
 		const copyStatus = inactiveAccountInputCopyQuery("draft_1");
+		const activeDraft = {
+			id: "draft_1",
+			ownerType: "USER",
+			ownerId: "draft:draft_1",
+			submittedByUserId: "draft:draft_1",
+			status: "ACTIVE",
+			claimTokenHash: "hash",
+			assetId: "asset_1",
+			inputSnapshot: {
+				kind: "image-to-image",
+				prompt: "Soften the background",
+				skuKey: "nano-banana-2-lite-1k",
+				aspectRatio: "auto",
+			},
+			productKey: "image-nano-banana-2-lite",
+			expiresAt: new Date("2026-08-14T01:00:00Z"),
+		};
 		const tx = {
 			$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
 				const query = sql.join("?");
+				if (query.includes("FROM generation_draft")) return [{ ...activeDraft, disabledKeys: [] }];
 				if (query.includes("FROM media_asset"))
-					return [{ id: "asset_1", byteSize: 128n, status: "VERIFYING" }];
+					return [
+						{ id: "asset_1", byteSize: 128n, status: "VERIFYING", verificationGeneration: 0 },
+					];
 				if (query.includes("LEFT JOIN storage_usage_reservation"))
 					return [{ referenceKey: "media-draft:asset_1", id: null, bytes: null }];
 				return copyStatus(sql, ...values);
 			}),
-			subscription: { findMany: vi.fn(async () => []) },
-			billingPeriod: { fields: { paidAmount: "paidAmount" } },
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue({
-					id: "draft_1",
-					ownerType: "USER",
-					ownerId: "draft:draft_1",
-					submittedByUserId: "draft:draft_1",
-					status: "ACTIVE",
-					claimTokenHash: "hash",
-					assetId: "asset_1",
-					inputSnapshot: { kind: "image-to-image", prompt: "Soften the background" },
-					productKey: "image-fast",
-					expiresAt: new Date("2026-08-14T01:00:00Z"),
-				}),
 				updateMany: vi.fn().mockResolvedValue({ count: 1 }),
 			},
 			$executeRaw: vi.fn(),
@@ -532,11 +450,11 @@ describe("claimGenerationDraftTransaction", () => {
 			expect.objectContaining({
 				data: expect.objectContaining({
 					eventType: "MEDIA_ASSET_VERIFY",
-					dedupeKey: "media-asset-verify:asset_1",
+					dedupeKey: "media-asset-verify:asset_1:g1:poll",
 				}),
 			}),
 		);
-		expect(copyStatus).toHaveBeenCalledOnce();
+		expect(copyStatus).not.toHaveBeenCalled();
 	});
 
 	it("rejects a replay when the atomic state change loses", async () => {
@@ -548,13 +466,18 @@ describe("claimGenerationDraftTransaction", () => {
 			status: "ACTIVE",
 			claimTokenHash: "hash",
 			assetId: null,
-			inputSnapshot: { kind: "image-to-image", prompt: "Soften the background" },
-			productKey: "image-fast",
+			inputSnapshot: {
+				kind: "image-to-image",
+				prompt: "Soften the background",
+				skuKey: "nano-banana-2-lite-1k",
+				aspectRatio: "auto",
+			},
+			productKey: "image-nano-banana-2-lite",
 			expiresAt: new Date("2026-08-14T01:00:00Z"),
 		};
 		const tx = {
+			$queryRaw: readClaim(activeDraft),
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValueOnce(activeDraft).mockResolvedValueOnce(null),
 				updateMany: vi.fn().mockResolvedValue({ count: 0 }),
 			},
 		};
@@ -573,7 +496,7 @@ describe("claimGenerationDraftTransaction", () => {
 		).rejects.toThrow("DRAFT_UNAVAILABLE");
 	});
 
-	it("returns the claimed draft when the same user loses a concurrent claim race", async () => {
+	it("replays a submitted draft without another write after waiting for its owner", async () => {
 		const activeDraft = {
 			id: "draft_1",
 			ownerType: "USER",
@@ -582,8 +505,13 @@ describe("claimGenerationDraftTransaction", () => {
 			status: "ACTIVE",
 			assetId: "asset_1",
 			claimTokenHash: "hash",
-			inputSnapshot: { kind: "image-to-image", prompt: "Soften the background" },
-			productKey: "image-fast",
+			inputSnapshot: {
+				kind: "image-to-image",
+				prompt: "Soften the background",
+				skuKey: "nano-banana-2-lite-1k",
+				aspectRatio: "auto",
+			},
+			productKey: "image-nano-banana-2-lite",
 			expiresAt: new Date("2026-08-14T01:00:00Z"),
 		};
 		const submittedDraft = {
@@ -593,10 +521,9 @@ describe("claimGenerationDraftTransaction", () => {
 			status: "SUBMITTED",
 		};
 		const tx = {
-			$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
+			$queryRaw: readClaim(submittedDraft),
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValueOnce(activeDraft).mockResolvedValueOnce(submittedDraft),
-				updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+				updateMany: vi.fn(),
 			},
 			mediaAsset: { updateMany: vi.fn() },
 			outboxEvent: { create: vi.fn() },
@@ -624,11 +551,12 @@ describe("claimGenerationDraftTransaction", () => {
 				sourceAssetId: "asset_1",
 			},
 		});
+		expect(tx.generationDraft.updateMany).not.toHaveBeenCalled();
 		expect(tx.mediaAsset.updateMany).not.toHaveBeenCalled();
 		expect(tx.outboxEvent.create).not.toHaveBeenCalled();
 	});
 
-	it("normalizes a legacy Quality draft to the current GPT Image 2 1K default", async () => {
+	it("rejects a retired model without translating it to another model", async () => {
 		const submittedDraft = {
 			id: "draft_1",
 			ownerType: "USER",
@@ -646,9 +574,8 @@ describe("claimGenerationDraftTransaction", () => {
 			expiresAt: new Date("2026-08-14T01:00:00Z"),
 		};
 		const tx = {
-			$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
+			$queryRaw: readClaim(submittedDraft),
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue(submittedDraft),
 				updateMany: vi.fn().mockResolvedValue({ count: 0 }),
 			},
 			mediaAsset: { updateMany: vi.fn() },
@@ -666,17 +593,7 @@ describe("claimGenerationDraftTransaction", () => {
 				},
 				client as never,
 			),
-		).resolves.toEqual({
-			id: "draft_1",
-			productKey: "image-gpt-image-2",
-			input: {
-				kind: "image-to-image",
-				prompt: "Soften the background",
-				skuKey: "gpt-image-2-1k",
-				aspectRatio: "auto",
-				sourceAssetId: "asset_1",
-			},
-		});
+		).rejects.toThrow("DRAFT_UNAVAILABLE");
 		expect(tx.generationDraft.updateMany).not.toHaveBeenCalled();
 		expect(tx.mediaAsset.updateMany).not.toHaveBeenCalled();
 		expect(tx.outboxEvent.create).not.toHaveBeenCalled();
@@ -701,8 +618,7 @@ describe("claimGenerationDraftTransaction", () => {
 			expiresAt: new Date("2026-08-14T01:00:00Z"),
 		};
 		const tx = {
-			$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
-			generationDraft: { findFirst: vi.fn().mockResolvedValue(submittedDraft) },
+			$queryRaw: readClaim(submittedDraft),
 		};
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
@@ -744,8 +660,7 @@ describe("claimGenerationDraftTransaction", () => {
 				expiresAt: new Date("2026-09-08T01:00:00.000Z"),
 			};
 			const tx = {
-				$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
-				generationDraft: { findFirst: vi.fn().mockResolvedValue(submittedDraft) },
+				$queryRaw: readClaim(submittedDraft),
 			};
 			const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
@@ -774,79 +689,66 @@ describe("claimGenerationDraftTransaction", () => {
 		},
 	);
 
-	it("does not return provider, cost, credential, or unknown durable JSON fields", async () => {
+	it("rejects a stored draft containing provider, cost, credential or unknown fields", async () => {
 		const tx = {
-			$queryRaw: inactiveAccountInputCopyQuery("draft_1"),
-			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue({
-					id: "draft_1",
-					ownerType: "USER",
-					ownerId: "user_1",
-					submittedByUserId: "user_1",
-					status: "SUBMITTED",
-					assetId: "asset_1",
-					claimTokenHash: "hash",
-					inputSnapshot: {
-						kind: "image-to-image",
-						prompt: "Preserve the subject",
-						skuKey: "nano-banana-default",
-						aspectRatio: "1:1",
-						outputFormat: "jpeg",
-						providerModelId: "must-not-leak",
-						providerCostMicros: 20_000,
-						credentials: "must-not-leak",
-						unknown: { private: true },
-					},
-					productKey: "image-nano-banana",
-					expiresAt: new Date("2026-09-08T01:00:00.000Z"),
-				}),
-			},
+			$queryRaw: readClaim({
+				id: "draft_1",
+				ownerType: "USER",
+				ownerId: "user_1",
+				submittedByUserId: "user_1",
+				status: "SUBMITTED",
+				assetId: "asset_1",
+				claimTokenHash: "hash",
+				inputSnapshot: {
+					kind: "image-to-image",
+					prompt: "Preserve the subject",
+					skuKey: "nano-banana-default",
+					aspectRatio: "1:1",
+					outputFormat: "jpeg",
+					providerModelId: "must-not-leak",
+					providerCostMicros: 20_000,
+					credentials: "must-not-leak",
+					unknown: { private: true },
+				},
+				productKey: "image-nano-banana",
+				expiresAt: new Date("2026-09-08T01:00:00.000Z"),
+			}),
 		};
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
-		const claimed = await claimGenerationDraftTransaction(
-			{
-				claimTokenHash: "hash",
-				userId: "user_1",
-				now: new Date("2026-09-08T00:00:00.000Z"),
-				allowedProductKeys: ["image-nano-banana"],
-			},
-			client as never,
-		);
-
-		expect(claimed.input).toEqual({
-			kind: "image-to-image",
-			prompt: "Preserve the subject",
-			skuKey: "nano-banana-default",
-			aspectRatio: "1:1",
-			outputFormat: "jpeg",
-			sourceAssetId: "asset_1",
-		});
-		expect(JSON.stringify(claimed)).not.toMatch(/provider|cost|credential|unknown|private/i);
+		await expect(
+			claimGenerationDraftTransaction(
+				{
+					claimTokenHash: "hash",
+					userId: "user_1",
+					now: new Date("2026-09-08T00:00:00.000Z"),
+					allowedProductKeys: ["image-nano-banana"],
+				},
+				client as never,
+			),
+		).rejects.toThrow("DRAFT_UNAVAILABLE");
 	});
 
 	it("rejects a stored non-billing control that the selected cell does not support", async () => {
 		const tx = {
-			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue({
-					id: "draft_1",
-					ownerType: "USER",
-					ownerId: "user_1",
-					submittedByUserId: "user_1",
-					status: "SUBMITTED",
-					assetId: "asset_1",
-					claimTokenHash: "hash",
-					inputSnapshot: {
-						kind: "image-to-image",
-						prompt: "Preserve the subject",
-						skuKey: "gpt-image-2-2k",
-						aspectRatio: "1:1",
-						background: "transparent",
-					},
-					productKey: "image-gpt-image-2",
-					expiresAt: new Date("2026-09-08T01:00:00.000Z"),
-				}),
-			},
+			$queryRaw: readClaim({
+				id: "draft_1",
+				ownerType: "USER",
+				ownerId: "user_1",
+				submittedByUserId: "user_1",
+				status: "SUBMITTED",
+				assetId: "asset_1",
+				claimTokenHash: "hash",
+				inputSnapshot: {
+					kind: "image-to-image",
+					prompt: "Preserve the subject",
+					skuKey: "gpt-image-2-2k",
+					aspectRatio: "1:1",
+					background: "transparent",
+				},
+				productKey: "image-gpt-image-2",
+				expiresAt: new Date("2026-09-08T01:00:00.000Z"),
+			}),
 		};
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
@@ -882,7 +784,7 @@ describe("claimGenerationDraftTransaction", () => {
 			expiresAt: new Date("2026-08-14T01:00:00Z"),
 		};
 		const tx = {
-			generationDraft: { findFirst: vi.fn().mockResolvedValue(submittedDraft) },
+			$queryRaw: readClaim(submittedDraft),
 		};
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 
@@ -901,8 +803,8 @@ describe("claimGenerationDraftTransaction", () => {
 
 	it("rejects a repeated claim after another user submitted the draft", async () => {
 		const tx = {
+			$queryRaw: readClaim(null),
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue(null),
 				updateMany: vi.fn(),
 			},
 		};
@@ -924,8 +826,8 @@ describe("claimGenerationDraftTransaction", () => {
 
 	it("filters the atomic claim by currently allowed stable product keys", async () => {
 		const tx = {
+			$queryRaw: readClaim(null),
 			generationDraft: {
-				findFirst: vi.fn().mockResolvedValue(null),
 				updateMany: vi.fn(),
 			},
 		};
@@ -942,125 +844,11 @@ describe("claimGenerationDraftTransaction", () => {
 				client as never,
 			),
 		).rejects.toThrow("DRAFT_UNAVAILABLE");
-		expect(tx.generationDraft.findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					productKey: {
-						in: ["image-nano-banana-2-lite", "image-gpt-image-2", "image-fast", "image-quality"],
-					},
-				}),
-			}),
-		);
-	});
-});
-
-describe("expireGenerationDrafts", () => {
-	afterEach(() => vi.unstubAllEnvs());
-	it("expires an unusable draft while retaining its image and durable eventual deletion intent", async () => {
-		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", undefined);
-		const tx = {
-			generationDraft: {
-				findMany: vi.fn(async () => [{ id: "draft", assetId: "asset", ownerId: "owner" }]),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			mediaAsset: {
-				findUnique: vi.fn(async () => ({
-					objectKey: "private/original.png",
-					mimeType: "image/png",
-					verificationEngine: "legacy",
-				})),
-				updateMany: vi.fn(),
-			},
-			outboxEvent: { create: vi.fn() },
-		};
-		await expect(
-			expireGenerationDrafts(new Date(), {
-				$transaction: async (run: (client: typeof tx) => Promise<number>) => run(tx),
-			} as never),
-		).resolves.toBe(1);
-		expect(tx.generationDraft.updateMany).toHaveBeenCalledWith({
-			where: { id: "draft", status: "ACTIVE" },
-			data: { status: "EXPIRED" },
-		});
-		expect(tx.mediaAsset.updateMany).not.toHaveBeenCalled();
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_OBJECT_DELETE",
-				payload: { assetId: "asset", objectKey: "private/original.png" },
-			}),
-		});
-	});
-	it("limits expiry to the requested draft candidates", async () => {
-		const tx = {
-			generationDraft: {
-				findMany: vi.fn(async () => []),
-			},
-		};
-		const client = { $transaction: vi.fn((operation) => operation(tx)) };
-		const now = new Date("2026-08-14T00:00:00Z");
-
-		await expect(
-			expireGenerationDrafts(now, client as never, ["draft_e2e_1", "draft_e2e_2"]),
-		).resolves.toBe(0);
-		expect(tx.generationDraft.findMany).toHaveBeenCalledWith({
-			where: {
-				id: { in: ["draft_e2e_1", "draft_e2e_2"] },
-				status: "ACTIVE",
-				expiresAt: { lte: now },
-			},
-			select: { id: true, assetId: true, ownerId: true },
-		});
-	});
-
-	it("queues physical deletion for each expired anonymous draft asset", async () => {
-		const tx = {
-			generationDraft: {
-				findMany: vi.fn(async () => [
-					{ id: "draft_1", assetId: "asset_1", ownerId: "anonymous:subject" },
-				]),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			mediaAsset: {
-				findUnique: vi.fn(async () => ({
-					objectKey: "users/anonymous/assets/asset_1/original.png",
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			outboxEvent: { create: vi.fn(async ({ data }) => data) },
-		};
-		const client = { $transaction: vi.fn((operation) => operation(tx)) };
-		await expect(
-			expireGenerationDrafts(new Date("2026-08-14T00:00:00Z"), client as never),
-		).resolves.toBe(1);
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_OBJECT_DELETE",
-				dedupeKey: "media-draft-expire-cleanup:draft_1",
-			}),
-		});
-	});
-
-	it("does not delete an asset when a concurrent claim already consumed the draft", async () => {
-		const tx = {
-			generationDraft: {
-				findMany: vi.fn(async () => [
-					{ id: "draft_1", assetId: "asset_1", ownerId: "anonymous:subject" },
-				]),
-				updateMany: vi.fn(async () => ({ count: 0 })),
-			},
-			mediaAsset: {
-				findUnique: vi.fn(),
-				updateMany: vi.fn(),
-			},
-			outboxEvent: { create: vi.fn() },
-		};
-		const client = { $transaction: vi.fn((operation) => operation(tx)) };
-
-		await expect(
-			expireGenerationDrafts(new Date("2026-08-14T00:00:00Z"), client as never),
-		).resolves.toBe(0);
-		expect(tx.mediaAsset.findUnique).not.toHaveBeenCalled();
-		expect(tx.mediaAsset.updateMany).not.toHaveBeenCalled();
-		expect(tx.outboxEvent.create).not.toHaveBeenCalled();
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		const [sql, ...params] = tx.$queryRaw.mock.calls[0]!;
+		expect(sql.join("?")).toContain('"productKey"=ANY(?::text[])');
+		expect(sql.join("?")).toContain("FOR UPDATE");
+		expect(params).toContainEqual(["image-nano-banana-2-lite", "image-gpt-image-2"]);
+		expect(tx.generationDraft.updateMany).not.toHaveBeenCalled();
 	});
 });

@@ -1,8 +1,9 @@
 import { isImageAutomaticDeletionPaused } from "@repo/config";
 
+import type { Prisma } from "../../generated/client";
 import { hasExactAdminDeletionAuthorization } from "./admin-content-cleanup";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
-import { queueGuestAssetCleanup } from "./guest-asset-cleanup";
+import { guestAssetCleanupEvents } from "./guest-asset-cleanup";
 import { isSourceTemplateMaterialObjectKey } from "./source-template-material-retention";
 import type { MediaTransactionClient } from "./types";
 
@@ -39,7 +40,7 @@ export async function claimMediaStorageCleanupTransaction(
 			await tx.$executeRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${input.assetId} FOR UPDATE`;
 			const asset = await tx.mediaAsset.findUnique({
 				where: { id: input.assetId },
-				include: { uploadSessions: { orderBy: { createdAt: "asc" } } },
+				include: { uploadSessions: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } },
 			});
 			if (!asset) return "DELETE";
 			if (input.releasesReservation && isSourceTemplateMaterialObjectKey(asset.objectKey))
@@ -105,7 +106,10 @@ export async function claimMediaStorageCleanupTransaction(
 			// the sweeper will skip this row, so preserve its canonical cleanup and
 			// capacity-release events atomically, using the original staging metadata.
 			if (asset.retentionClass === "GUEST_TRIAL")
-				await queueGuestAssetCleanup(asset, clock.now, tx);
+				await tx.outboxEvent.createMany({
+					data: guestAssetCleanupEvents(asset, asset.uploadSessions[0], clock.now),
+					skipDuplicates: true,
+				});
 			await tx.mediaAsset.update({
 				where: { id: asset.id },
 				data: {
@@ -128,8 +132,8 @@ export async function claimMediaStorageCleanupTransaction(
 }
 
 async function imageCleanupPaused(
-	asset: Parameters<typeof queueGuestAssetCleanup>[0],
-	tx: Parameters<typeof queueGuestAssetCleanup>[2],
+	asset: Prisma.MediaAssetGetPayload<{ include: { uploadSessions: true } }>,
+	tx: Prisma.TransactionClient,
 ): Promise<boolean> {
 	if (isImageAutomaticDeletionPaused(asset)) {
 		// Old expiration events may already have tombstoned the row. Only a

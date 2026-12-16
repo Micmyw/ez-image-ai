@@ -1,8 +1,11 @@
 import { ORPCError } from "@orpc/server";
-import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
+import {
+	MEDIA_VERIFICATION_POLICY_VERSION,
+	MEDIA_VERIFICATION_RULE_VERSION,
+} from "@repo/ai/media/moderation/types";
 import { imageModerationProviderForEnvironment, PUBLIC_MODERATION_REASONS } from "@repo/config";
-import { getTemporaryReferenceStatus as readTemporaryReferenceStatus } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { getTemporaryReferenceStatus as readTemporaryReferenceStatus } from "@repo/database/media-temporary-reference-status";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
@@ -21,14 +24,7 @@ export const getTemporaryReferenceStatus = protectedProcedure
 	.input(z.object({ assetId: z.uuid(), token: z.string().min(1).max(2048) }).strict())
 	.output(
 		z.object({
-			status: z.enum([
-				"NOT_STARTED",
-				"PENDING",
-				"APPROVED",
-				"AVAILABLE",
-				"REJECTED",
-				"UNAVAILABLE",
-			]),
+			status: z.enum(["NOT_STARTED", "PENDING", "APPROVED", "REJECTED", "UNAVAILABLE"]),
 			moderationReason: z.enum(PUBLIC_MODERATION_REASONS).nullable(),
 		}),
 	)
@@ -58,7 +54,7 @@ export const getTemporaryReferenceStatus = protectedProcedure
 					policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 				},
 			},
-			db,
+			getSnapshotReader(),
 		);
 		if (!state) throw new ORPCError("NOT_FOUND");
 		const moderationReason =

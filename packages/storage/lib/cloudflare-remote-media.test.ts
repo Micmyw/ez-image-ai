@@ -16,8 +16,12 @@ vi.mock("node:https", () => ({
 }));
 
 import { runWithCloudflareRemoteMedia } from "./cloudflare-remote-media";
-import { currentRemoteMediaTransport } from "./remote-media-runtime";
-import { copyRemoteStreamToMultipart, requestRemoteMediaStream } from "./stream-copy";
+import { currentPrivateImageWriter, currentRemoteMediaTransport } from "./remote-media-runtime";
+import {
+	copyRemoteStreamToMultipart,
+	openInspectedRemoteBody,
+	requestRemoteMediaStream,
+} from "./stream-copy";
 
 const image = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const options = {
@@ -40,26 +44,243 @@ afterEach(() => {
 });
 
 describe("Cloudflare public Internet media transport", () => {
-	it("limits showcase access to a read-only bucket on the owning request", async () => {
-		const binding = { get: vi.fn(), head: vi.fn(), put: vi.fn() };
-		await runWithCloudflareRemoteMedia(async () => {
-			await Promise.resolve();
-			const reader = currentRemoteMediaTransport()?.privateBucket;
-			expect(reader).toBeDefined();
-			expect(reader).not.toHaveProperty("put");
-			await reader?.head("showcases/clip.mp4");
-			await reader?.get("showcases/clip.mp4", { range: { offset: 0, length: 4 } });
-			expect(binding.head).toHaveBeenCalledWith("showcases/clip.mp4");
-			expect(binding.get).toHaveBeenCalledWith("showcases/clip.mp4", {
-				range: { offset: 0, length: 4 },
-			});
-			expect(binding.put).not.toHaveBeenCalled();
-			runWithCloudflareRemoteMedia(() => {
-				expect(currentRemoteMediaTransport()?.privateBucket).toBeUndefined();
-			});
-		}, binding);
+	it("isolates read and image-write capabilities on the same R2 binding", async () => {
+		const binding = {
+			head: vi.fn(async () => null),
+			get: vi.fn(async () => null),
+			put: vi.fn(async () => null),
+			delete: vi.fn(),
+			list: vi.fn(),
+		};
+		const read = async () => {
+			const bucket = currentRemoteMediaTransport()!.privateBucket!;
+			expect(Object.keys(bucket).sort()).toEqual(["get", "head"]);
+			const key = "showcases/clip.mp4";
+			const range = { offset: 0, length: 4 };
+			await bucket.head(key);
+			await bucket.get(key, { range });
+			expect(binding.head).toHaveBeenCalledWith(key);
+			expect(binding.get).toHaveBeenCalledWith(key, { range });
+			expect(currentRemoteMediaTransport()!.privateImageWriter).toBeUndefined();
+			expect(currentPrivateImageWriter).toThrow("PRIVATE_IMAGE_WRITE_UNAVAILABLE");
+		};
+		await Promise.all([
+			runWithCloudflareRemoteMedia(read, binding),
+			runWithCloudflareRemoteMedia(
+				async () => {
+					const writer = currentPrivateImageWriter()!;
+					expect(Object.keys(writer)).toEqual(["put"]);
+					await runWithCloudflareRemoteMedia(read, binding);
+					expect(currentPrivateImageWriter()).toBe(writer);
+					await writer.put("key", image, {
+						onlyIf: new Headers({ "If-None-Match": "*" }),
+						httpMetadata: { contentType: "image/png" },
+					});
+				},
+				binding,
+				"image-write",
+			),
+		]);
+		expect(binding.get.mock.contexts).toEqual([binding, binding]);
+		expect(binding.head.mock.contexts).toEqual([binding, binding]);
+		expect(binding.put.mock.contexts).toEqual([binding]);
 		expect(currentRemoteMediaTransport()).toBeUndefined();
 	});
+
+	it("accepts read-only bindings and never substitutes an S3 writer for missing put", () => {
+		const reader = { get: vi.fn(), head: vi.fn() };
+		for (const access of ["read", "image-write"] as const) {
+			runWithCloudflareRemoteMedia(
+				() => {
+					expect(currentRemoteMediaTransport()?.privateBucket).toBeDefined();
+					expect(currentPrivateImageWriter).toThrow("PRIVATE_IMAGE_WRITE_UNAVAILABLE");
+				},
+				reader,
+				access,
+			);
+		}
+		expect(() => runWithCloudflareRemoteMedia(currentPrivateImageWriter)).toThrow(
+			"PRIVATE_IMAGE_WRITE_UNAVAILABLE",
+		);
+		expect(
+			runWithCloudflareRemoteMedia(currentPrivateImageWriter, undefined, "image-write"),
+		).toBeUndefined();
+	});
+
+	it("inspects a split signature without pulling the image through an authorization hold", async () => {
+		const chunks = [image.subarray(0, 3), image.subarray(3, 8), image.subarray(8)];
+		const pull = vi.fn((consumer: ReadableStreamDefaultController<Uint8Array>) => {
+			const chunk = chunks.shift();
+			if (chunk) consumer.enqueue(chunk);
+			else consumer.close();
+		});
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(new ReadableStream({ pull }, { highWaterMark: 0 })),
+		);
+		const opened = await runWithCloudflareRemoteMedia(() =>
+			openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+				...options,
+				expectedKind: "image",
+				maximumBytes: image.length,
+			}),
+		);
+		expect(opened.contentType).toBe("image/png");
+		expect(pull).toHaveBeenCalledTimes(2);
+		const body = await new Response(opened.body).arrayBuffer();
+		expect(Buffer.from(body)).toEqual(image);
+		expect(mocks.fetch).toHaveBeenCalledOnce();
+	});
+
+	it("does not release even the prefix if the total timeout expired during authorization", async () => {
+		vi.useFakeTimers();
+		const cancel = vi.fn();
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new Uint8Array());
+						controller.enqueue(image);
+					},
+					cancel,
+				}),
+			),
+		);
+		const { body } = await runWithCloudflareRemoteMedia(() =>
+			openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+				...options,
+				expectedKind: "image",
+				totalTimeoutMs: 20,
+			}),
+		);
+		await vi.advanceTimersByTimeAsync(21);
+		await expect(body.getReader().read()).rejects.toThrow(/total timeout/i);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it.each(["0", "-1", "8e0", "16.0", "16,16", "17", "9007199254740993"])(
+		"rejects a declared preview length of %s before pulling any bytes",
+		async (length) => {
+			const cancel = vi.fn();
+			const pull = vi.fn();
+			mocks.fetch.mockResolvedValueOnce(
+				new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+					headers: { "content-length": length },
+				}),
+			);
+			await expect(
+				runWithCloudflareRemoteMedia(() =>
+					openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+						...options,
+						expectedKind: "image",
+						maximumBytes: image.length,
+					}),
+				),
+			).rejects.toMatchObject({ code: "OUTPUT_MEDIA_SIZE_EXCEEDED" });
+			expect(pull).not.toHaveBeenCalled();
+			expect(cancel).toHaveBeenCalledOnce();
+		},
+	);
+
+	it.each([7, 15, 16, 17])(
+		"checks preview length %i over the detected and remaining chunks",
+		async (size) => {
+			mocks.fetch.mockResolvedValueOnce(
+				new Response(
+					new ReadableStream({
+						start(c) {
+							c.enqueue(image.subarray(0, 8));
+							c.enqueue(image.subarray(8));
+							c.close();
+						},
+					}),
+					{ headers: { "content-length": String(size) } },
+				),
+			);
+			const opened = await runWithCloudflareRemoteMedia(() =>
+				openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+					...options,
+					expectedKind: "image",
+					maximumBytes: 2 * image.length,
+				}),
+			);
+			expect(opened.declared).toBe(size);
+			const bytes = new Response(opened.body).arrayBuffer();
+			if (size === image.length) expect(Buffer.from(await bytes)).toEqual(image);
+			else await expect(bytes).rejects.toMatchObject({ code: "OUTPUT_MEDIA_SIZE_EXCEEDED" });
+		},
+	);
+
+	it.each(["before", "during", "timeout"] as const)(
+		"cancels a Worker preview %s a pending read",
+		async (phase) => {
+			vi.useFakeTimers();
+			const cancel = vi.fn();
+			mocks.fetch.mockResolvedValueOnce(
+				new Response(
+					new ReadableStream({
+						start(controller) {
+							controller.enqueue(image);
+						},
+						cancel,
+					}),
+				),
+			);
+			const { body } = await runWithCloudflareRemoteMedia(() =>
+				openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+					...options,
+					expectedKind: "image",
+					totalTimeoutMs: 40,
+					firstByteTimeoutMs: 10,
+				}),
+			);
+			await vi.advanceTimersByTimeAsync(20);
+			expect(cancel).not.toHaveBeenCalled();
+			if (phase === "before") await body.cancel();
+			else {
+				const reader = body.getReader();
+				expect((await reader.read()).value).toEqual(image);
+				const pending = reader.read();
+				if (phase === "timeout") {
+					const failure = expect(pending).rejects.toThrow(/total timeout/i);
+					await vi.advanceTimersByTimeAsync(21);
+					await failure;
+				} else {
+					await reader.cancel();
+					expect((await pending).done).toBe(true);
+				}
+			}
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
+
+	it("rejects a Worker preview when a late chunk exceeds the actual byte cap", async () => {
+		const cancel = vi.fn();
+		mocks.fetch.mockResolvedValueOnce(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(image);
+						controller.enqueue(new Uint8Array([1]));
+					},
+					cancel,
+				}),
+			),
+		);
+		const { body } = await runWithCloudflareRemoteMedia(() =>
+			openInspectedRemoteBody("https://cdn.provider.test/image.png", {
+				...options,
+				expectedKind: "image",
+				maximumBytes: image.length,
+			}),
+		);
+		await expect(new Response(body).arrayBuffer()).rejects.toMatchObject({
+			code: "OUTPUT_MEDIA_SIZE_EXCEEDED",
+		});
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it("refuses to use the public-Internet adapter in a Node runtime", () => {
 		vi.stubGlobal("navigator", { userAgent: "Node.js/24" });
 		const operation = vi.fn();

@@ -1,5 +1,7 @@
 import {
-	MEDIA_VERIFICATION_OBSERVATION_SELECT,
+	readGenerationEngine,
+	readVerificationObservation,
+	readVerificationEngine,
 	type MediaVerificationAdmission,
 } from "@repo/database";
 import type { PrismaClient } from "@repo/database/generated-client";
@@ -20,34 +22,19 @@ export async function unmanagedLegacyTask(
 ): Promise<UnmanagedLegacyTask | null> {
 	const engines: Array<string | undefined> = [];
 	if (typeof payload.jobId === "string") {
-		const job = await database.generationJob.findUnique({
-			where: { id: payload.jobId },
-			select: { executionEngine: true },
-		});
-		engines.push(job?.executionEngine);
+		engines.push(await readGenerationEngine({ jobId: payload.jobId }, database));
 	}
 	if (typeof payload.assetId === "string") {
 		if (observeVerification) {
-			const asset = await database.mediaAsset.findUnique({
-				where: { id: payload.assetId },
-				select: MEDIA_VERIFICATION_OBSERVATION_SELECT,
-			});
+			const asset = await readVerificationObservation(payload.assetId, database);
 			engines.push(asset?.verificationEngine);
 			observeVerification({ asset });
 		} else {
-			const asset = await database.mediaAsset.findUnique({
-				where: { id: payload.assetId },
-				select: { verificationEngine: true },
-			});
-			engines.push(asset?.verificationEngine);
+			engines.push(await readVerificationEngine(payload.assetId, database));
 		}
 	}
 	if (typeof payload.attemptId === "string") {
-		const attempt = await database.generationAttempt.findUnique({
-			where: { id: payload.attemptId },
-			select: { job: { select: { executionEngine: true } } },
-		});
-		engines.push(attempt?.job.executionEngine);
+		engines.push(await readGenerationEngine({ attemptId: payload.attemptId }, database));
 	}
 	if (typeof payload.providerWebhookEventId === "string") {
 		const event = await database.providerWebhookEvent.findUnique({

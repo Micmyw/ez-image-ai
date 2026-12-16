@@ -51,20 +51,12 @@ function hostMatches(hostname: string, rule: string): boolean {
 	return hostname === normalized;
 }
 
-function parseIpv4(address: string): number | null {
-	if (isIP(address) !== 4) return null;
-	return address.split(".").reduce((value, part) => (value << 8) + Number(part), 0) >>> 0;
+// Compile the fixed ranges once. DNS answers are still validated on every hop.
+function ipv4Value(address: string) {
+	return address.split(".").reduce((value, part) => (value << 8) + Number(part), 0);
 }
-
-function inIpv4Range(value: number, base: number, prefix: number): boolean {
-	const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-	return (value & mask) === (base & mask);
-}
-
-function isUnsafeIpv4(address: string): boolean {
-	const value = parseIpv4(address);
-	if (value === null) return true;
-	return [
+const reservedIpv4 = (
+	[
 		["0.0.0.0", 8],
 		["10.0.0.0", 8],
 		["100.64.0.0", 10],
@@ -79,12 +71,20 @@ function isUnsafeIpv4(address: string): boolean {
 		["203.0.113.0", 24],
 		["224.0.0.0", 4],
 		["240.0.0.0", 4],
-	].some(([base, prefix]) => inIpv4Range(value, parseIpv4(base as string)!, prefix as number));
+	] as const
+).map(([base, prefix]) => ({ network: ipv4Value(base), mask: 0xffffffff << (32 - prefix) }));
+
+function isUnsafeIpv4(value: number) {
+	return reservedIpv4.some(({ network, mask }) => (value & mask) === network);
 }
 
 function expandIpv6(address: string): number[] | null {
-	if (isIP(address) !== 6) return null;
-	const lower = address.toLowerCase().split("%")[0]!;
+	let lower = address.split("%", 1)[0]!;
+	if (lower.includes(".")) {
+		const tail = lower.lastIndexOf(":") + 1;
+		const v4 = ipv4Value(lower.slice(tail));
+		lower = lower.slice(0, tail) + (v4 >>> 16).toString(16) + ":" + (v4 & 0xffff).toString(16);
+	}
 	const [leftText, rightText] = lower.split("::", 2);
 	const left = leftText ? leftText.split(":") : [];
 	const right = rightText ? rightText.split(":") : [];
@@ -104,16 +104,18 @@ function isUnsafeIpv6(address: string): boolean {
 	if ((parts[0]! & 0xff00) === 0xff00) return true;
 	if (parts[0] === 0x2001 && parts[1] === 0x0db8) return true;
 	if (parts.slice(0, 5).every((part) => part === 0) && parts[5] === 0xffff) {
-		return isUnsafeIpv4(
-			`${parts[6]! >> 8}.${parts[6]! & 0xff}.${parts[7]! >> 8}.${parts[7]! & 0xff}`,
-		);
+		return isUnsafeIpv4((parts[6]! << 16) | parts[7]!);
 	}
 	return false;
 }
 
-function isUnsafeAddress(address: string): boolean {
-	const family = isIP(address);
-	return family === 4 ? isUnsafeIpv4(address) : family === 6 ? isUnsafeIpv6(address) : true;
+function isUnsafeAddress({ address, family }: ResolvedAddress): boolean {
+	if (isIP(address) !== family) return true;
+	return family === 4
+		? isUnsafeIpv4(ipv4Value(address))
+		: family === 6
+			? isUnsafeIpv6(address)
+			: true;
 }
 
 export function createPinnedLookup(addresses: readonly ResolvedAddress[]): LookupFunction {
@@ -144,10 +146,11 @@ export function createPinnedLookup(addresses: readonly ResolvedAddress[]): Looku
 	}) as LookupFunction;
 }
 
-export async function assertAllowedRemoteUrl(
+/** Validate the URL itself. Opening a connection also requires DNS validation below. */
+export function assertAllowedRemoteAuthority(
 	value: string | URL,
-	options: RemoteUrlPolicyOptions,
-): Promise<ValidatedRemoteUrl> {
+	allowedHosts: readonly string[],
+): URL {
 	let url: URL;
 	try {
 		url = new URL(value);
@@ -169,7 +172,7 @@ export async function assertAllowedRemoteUrl(
 	const hostname = url.hostname.toLowerCase();
 	const transport = currentRemoteMediaTransport();
 	if (
-		!options.allowedHosts.some((rule) =>
+		!allowedHosts.some((rule) =>
 			transport?.exactHostsOnly ? hostname === rule.toLowerCase() : hostMatches(hostname, rule),
 		)
 	) {
@@ -184,14 +187,19 @@ export async function assertAllowedRemoteUrl(
 			"Remote URL must use an allowed provider hostname",
 		);
 	}
-	const resolver = options.resolve ?? transport?.resolve ?? resolveRemoteHostname;
+	return url;
+}
+
+export async function assertAllowedRemoteUrl(
+	value: string | URL,
+	options: RemoteUrlPolicyOptions,
+): Promise<ValidatedRemoteUrl> {
+	const url = assertAllowedRemoteAuthority(value, options.allowedHosts);
+	const hostname = url.hostname.toLowerCase();
+	const resolver =
+		options.resolve ?? currentRemoteMediaTransport()?.resolve ?? resolveRemoteHostname;
 	const addresses = await resolver(hostname);
-	if (
-		addresses.length === 0 ||
-		addresses.some(
-			(entry) => isIP(entry.address) !== entry.family || isUnsafeAddress(entry.address),
-		)
-	) {
+	if (addresses.length === 0 || addresses.some(isUnsafeAddress)) {
 		throw new RemoteMediaPolicyError(
 			"OUTPUT_REMOTE_URL_PRIVATE_ADDRESS",
 			"Remote URL resolved to a private or reserved address",

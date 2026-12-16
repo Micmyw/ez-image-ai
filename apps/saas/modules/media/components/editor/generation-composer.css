@@ -421,6 +421,10 @@
 			--composer-source-size: 80px;
 			gap: 4px 12px;
 		}
+		/* Long restored prompts scroll inside the field, keeping Generate within reach. */
+		:is(.studio-prompt textarea, [data-test="landing-prompt-panel"] textarea) {
+			max-height: min(320px, 22svh);
+		}
 		:is(.studio-composer-controls, [data-test="landing-controls-panel"]) {
 			grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
 		}

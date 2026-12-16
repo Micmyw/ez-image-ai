@@ -1,12 +1,21 @@
 import type { Metadata } from "next";
 import type { ReactElement, ReactNode } from "react";
 import { renderToReadableStream as renderStream } from "react-dom/server";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import marketing from "../../../packages/i18n/translations/en/marketing.json";
+import saas from "../../../packages/i18n/translations/en/saas.json";
 
-const sessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+// React caches one session for the shell and all workspaces in a request.
+const sessionMock = vi.hoisted(() => vi.fn());
+beforeEach(() => {
+	sessionMock.mockResolvedValue(null);
+});
 const registeredFilters = vi.hoisted(() => vi.fn());
+vi.mock("next/headers", () => ({
+	headers: async () =>
+		new Headers({ "x-next-intl-locale": "en", cookie: "better-auth.session_token=test" }),
+}));
 vi.mock("@auth/lib/server", () => ({ getSession: sessionMock }));
 vi.mock("@auth/hooks/use-session", () => ({ useSession: () => ({ user: null }) }));
 vi.mock("@auth/lib/api", () => ({ useSessionQuery: () => ({ isPending: true }) }));
@@ -158,6 +167,7 @@ vi.mock("@config", () => ({
 
 vi.mock("next-intl/server", () => ({
 	getLocale: async () => "en",
+	getMessages: async () => saas,
 	getTranslations: async () => createTranslator(),
 	setRequestLocale: vi.fn(),
 }));
@@ -212,6 +222,8 @@ vi.mock("../modules/payments/components/CreditPackCheckoutActions", () => ({
 }));
 
 import { config as authConfig } from "../../../packages/auth/config";
+import { freeImageTools } from "../modules/free-tools/catalog";
+import { screenshotUrl, toolContent } from "../modules/free-tools/content";
 import { GTA_PAGES } from "../modules/gta/lib/config";
 import { GTA_EXAMPLES } from "../modules/gta/lib/examples";
 import {
@@ -273,6 +285,9 @@ const publicRoutes = [
 	{ modulePath: "./page", path: "/", robots: "index" },
 	{ modulePath: "./(public)/examples/page", path: "/examples", robots: "index" },
 	{ modulePath: "./(public)/image-to-image/page", path: "/image-to-image", robots: "index" },
+	{ modulePath: "./(public)/compress-image/page", path: "/compress-image", robots: "index" },
+	{ modulePath: "./(public)/blur-image/page", path: "/blur-image", robots: "index" },
+	{ modulePath: "./(public)/heic-to-jpg/page", path: "/heic-to-jpg", robots: "index" },
 	{ modulePath: "./(public)/photo-to-figurine/page", path: "/photo-to-figurine", robots: "index" },
 	{
 		modulePath: "./(public)/gpt-image-2-6-flare/page",
@@ -321,6 +336,70 @@ const legalFallbackCases = [
 ] as const;
 
 describe("consolidated public route contract", () => {
+	it.each(freeImageTools)(
+		"serves a browser tool at $href without mounting an AI editor",
+		async ({ id, href, englishLabel }) => {
+			const route = await loadOptionalModule<PublicPageModule>(`./(public)${href}/page`);
+			expect(route).toBeTruthy();
+			if (!route) return;
+			const html = await renderToStaticMarkup(await route.default({}));
+			expect(html).not.toMatch(/data-test="(?:landing|registered)-generator"/);
+			expect(html).toContain('aria-label="Select local images"');
+			expect(html).toContain('aria-label="Compare before and after"');
+			expect(html).toContain('data-clarity-mask="true"');
+			expect(html).toContain('data-tool-guide=""');
+			expect(html.indexOf('id="tool"')).toBeLessThan(html.indexOf("data-tool-guide"));
+			expect(html.indexOf('id="tool"')).toBeLessThan(html.indexOf("Common questions"));
+			for (const link of freeImageTools) {
+				if (link.href !== href)
+					expect(html.slice(html.indexOf("More free image tools"))).toContain(
+						`href="${link.href}"`,
+					);
+			}
+			const schema = html.match(/<script type="application\/ld\+json">([\s\S]+?)<\/script>/)?.[1];
+			const [app, faq] = JSON.parse(schema!)["@graph"];
+			const screenshots = toolContent[id].guide.map(
+				({ shot }) => canonicalOrigin + screenshotUrl(shot),
+			);
+			expect(app.screenshot).toEqual(screenshots);
+			expect(app.image).toBe(screenshots[0]);
+			expect(new Set(screenshots).size).toBe(3);
+			expect(app).toMatchObject({
+				"@type": "WebApplication",
+				url: canonicalOrigin + href,
+				name: englishLabel,
+				inLanguage: "en",
+				isAccessibleForFree: true,
+				offers: { price: "0" },
+			});
+			expect(faq["@type"]).toBe("FAQPage");
+			expect(faq.mainEntity).toHaveLength(toolContent[id].faq.length);
+			const visible = html.replace(/<script[\s\S]*?<\/script>/g, "");
+			for (const chapter of toolContent[id].guide) {
+				expect(visible).toContain(`id="${chapter.id}"`);
+				expect(visible).toContain(`href="#${chapter.id}"`);
+				expect(visible).toContain(chapter.heading);
+				expect(visible).toContain(`src="${screenshotUrl(chapter.shot)}"`);
+				expect(visible).toContain(chapter.shot.alt);
+				expect(visible).toContain(chapter.shot.caption);
+			}
+			for (const item of faq.mainEntity) {
+				expect(visible).toContain(item.name);
+				expect(visible).toContain(item.acceptedAnswer.text);
+			}
+			for (const search of [{ lang: "de" }, { lang: "fr" }, { lang: "es" }, { job: "" }]) {
+				const props = { searchParams: Promise.resolve(search) };
+				const metadata = await resolveMetadata(route, props);
+				expect(metadata?.alternates?.canonical).toBe(canonicalOrigin + href);
+				expect(metadata?.alternates?.languages).toBeUndefined();
+				expect(metadata?.robots).toEqual({ index: false, follow: !("job" in search) });
+				expect(await renderToStaticMarkup(await route.default(props))).not.toContain(
+					'"@type":"WebApplication"',
+				);
+			}
+		},
+	);
+
 	it.each(Object.entries(GTA_PAGES))(
 		"keeps the %s artwork task distinct with its own canonical and SSR content",
 		async (intent, content) => {
@@ -366,7 +445,7 @@ describe("consolidated public route contract", () => {
 			const pageModule = await loadOptionalModule<PublicPageModule>(`./(public)${path}/page`);
 			expect(pageModule).not.toBeNull();
 			if (!pageModule) return;
-			sessionMock.mockResolvedValueOnce({ user: { id: "registered", isAnonymous: false } });
+			sessionMock.mockResolvedValue({ user: { id: "registered", isAnonymous: false } });
 			const markup = await renderToStaticMarkup(await pageModule.default({}));
 			expect(markup).toContain('data-test="registered-generator"');
 			expect(markup).toContain("data-account-gates");
@@ -386,7 +465,6 @@ describe("consolidated public route contract", () => {
 			const pageModule = await loadOptionalModule<PublicPageModule>(`./(public)/${key}/page`);
 			expect(pageModule).not.toBeNull();
 			if (!pageModule) return;
-			sessionMock.mockResolvedValueOnce(null);
 			const markup = await renderToStaticMarkup(await pageModule.default({}));
 			expect(markup).toContain('data-test="landing-generator"');
 			expect(markup.indexOf('data-test="landing-generator"')).toBeLessThan(
@@ -499,7 +577,7 @@ describe("consolidated public route contract", () => {
 				variant === "flare"
 					? await import("./(public)/gpt-image-2-6-flare/page")
 					: await import("./(public)/gpt-image-2-6-sunburst/page");
-			sessionMock.mockResolvedValueOnce({ user: { id: "registered", isAnonymous: false } });
+			sessionMock.mockResolvedValue({ user: { id: "registered", isAnonymous: false } });
 			const html = await renderToStaticMarkup(<Page />);
 			expect(html).toContain('data-test="registered-generator"');
 			expect(html).toContain("data-account-gates");
@@ -780,7 +858,7 @@ describe("figurine tool workspace session selection", () => {
 		[{ user: { id: "member", isAnonymous: false } }, true],
 	] as const)("mounts the appropriate photo editor for %j", async (session, registered) => {
 		const { default: Page } = await import("./(public)/photo-to-figurine/page");
-		sessionMock.mockResolvedValueOnce(session);
+		sessionMock.mockResolvedValue(session);
 		const html = await renderToStaticMarkup(
 			await Page({ searchParams: Promise.resolve({ look: "guitar" }) }),
 		);
@@ -792,7 +870,7 @@ describe("figurine tool workspace session selection", () => {
 	});
 	it("passes scalar job and source filters to the registered editor", async () => {
 		const { default: Page } = await import("./(public)/photo-to-figurine/page");
-		sessionMock.mockResolvedValueOnce({ user: { id: "member" } });
+		sessionMock.mockResolvedValue({ user: { id: "member" } });
 		await renderToStaticMarkup(
 			await Page({
 				searchParams: Promise.resolve({
@@ -877,6 +955,8 @@ async function loadOptionalModule<T>(specifier: string): Promise<T | null> {
 function createTranslator() {
 	const translate = (key: string) =>
 		({
+			"home.create.metaTitle": marketing.home.create.metaTitle,
+			"home.create.metaDescription": marketing.home.create.metaDescription,
 			"common.footer.blog": "Blog",
 			"common.footer.changelog": "Changelog",
 			"common.footer.contact": "Contact",
@@ -891,20 +971,40 @@ function createTranslator() {
 }
 
 describe("homepage workspace session selection", () => {
+	it("describes text-to-image on /create and keeps private drafts out of search", async () => {
+		const metadata = await createMetadata({});
+		const title = "AI Image Generator — Create Images From Text | EzImageAI";
+		const description = marketing.home.create.metaDescription;
+		expect(metadata.title).toEqual({ absolute: title });
+		expect(metadata.description).toBe(description);
+		expect(metadata.openGraph).toMatchObject({ title, description });
+		expect(metadata.twitter).toMatchObject({ title, description });
+		expect(metadata.alternates?.languages).toMatchObject({
+			en: `${canonicalOrigin}/create`,
+			fr: `${canonicalOrigin}/create?lang=fr`,
+		});
+		const privateDraft = await createMetadata({
+			searchParams: Promise.resolve({ job: "private" }),
+		});
+		expect(privateDraft.robots).toEqual({ index: false, follow: false });
+		expect(privateDraft.alternates?.canonical).toBe(`${canonicalOrigin}/create`);
+	});
 	it.each([null, { user: { id: "trial", isAnonymous: true } }])(
 		"opens the creation page without authentication for %j",
 		async (session) => {
 			expectMetadata(await createMetadata({}), "/create", "index");
-			sessionMock.mockResolvedValueOnce(session);
+			sessionMock.mockResolvedValue(session);
 			const stream = await renderToReadableStream(await CreatePage({}));
 			const html = await new Response(stream).text();
 			expect(html).toContain('data-test="landing-generator"');
+			expect(html.match(/id="examples"/g)).toHaveLength(1);
+			expect(html).toContain("home.create.examples.title");
 			expect(html).not.toContain("data-registered-boundary");
 			expect(html).not.toContain('href="/settings');
 		},
 	);
 	it("keeps registered creation inside the existing account gates", async () => {
-		sessionMock.mockResolvedValueOnce({ user: { id: "registered", isAnonymous: false } });
+		sessionMock.mockResolvedValue({ user: { id: "registered", isAnonymous: false } });
 		const stream = await renderToReadableStream(
 			await CreatePage({ searchParams: Promise.resolve({ model: "image-seedream-5-pro" }) }),
 		);
@@ -912,16 +1012,17 @@ describe("homepage workspace session selection", () => {
 		expect(html).toContain('data-test="registered-generator"');
 		expect(html).toContain("data-account-gates");
 		expect(html).toContain("data-registered-boundary");
+		expect(html).toContain("home.create.examples.title");
 	});
 	it("keeps the guest editor for Better Auth anonymous trial sessions", async () => {
-		sessionMock.mockResolvedValueOnce({ user: { id: "trial", isAnonymous: true } });
+		sessionMock.mockResolvedValue({ user: { id: "trial", isAnonymous: true } });
 		const stream = await renderToReadableStream(await HomePage({}));
 		const html = await new Response(stream).text();
 		expect(html).toContain('data-test="landing-generator"');
 		expect(html).not.toContain("data-registered-boundary");
 	});
 	it("renders the registered editor inside the existing account gates and retains public examples", async () => {
-		sessionMock.mockResolvedValueOnce({ user: { id: "registered", isAnonymous: false } });
+		sessionMock.mockResolvedValue({ user: { id: "registered", isAnonymous: false } });
 		const stream = await renderToReadableStream(await HomePage({}));
 		const html = await new Response(stream).text();
 		expect(html).toContain('data-test="registered-generator"');
@@ -935,7 +1036,6 @@ describe("homepage workspace session selection", () => {
 describe("image-to-image workspace session selection", () => {
 	it("renders all image examples and their existing prompt copy in the initial HTML", async () => {
 		const { default: Page } = await import("./(public)/image-to-image/page");
-		sessionMock.mockResolvedValueOnce(null);
 		const stream = await renderToReadableStream(await Page({}));
 		const html = await new Response(stream).text();
 		expect(html.match(/data-image-comparison=""/g)).toHaveLength(3);
@@ -951,7 +1051,7 @@ describe("image-to-image workspace session selection", () => {
 		"allows prompt-only creation in the guest editor for %j",
 		async (session) => {
 			const { default: Page } = await import("./(public)/image-to-image/page");
-			sessionMock.mockResolvedValueOnce(session);
+			sessionMock.mockResolvedValue(session);
 			const stream = await renderToReadableStream(await Page({}));
 			const html = await new Response(stream).text();
 			expect(html).toContain('data-test="landing-generator" data-require-reference="false"');
@@ -960,7 +1060,7 @@ describe("image-to-image workspace session selection", () => {
 	);
 	it("keeps registered editing inside the existing account gates", async () => {
 		const { default: Page } = await import("./(public)/image-to-image/page");
-		sessionMock.mockResolvedValueOnce({ user: { id: "registered", isAnonymous: false } });
+		sessionMock.mockResolvedValue({ user: { id: "registered", isAnonymous: false } });
 		const stream = await renderToReadableStream(await Page({}));
 		const html = await new Response(stream).text();
 		expect(html).toContain('data-test="registered-generator"');

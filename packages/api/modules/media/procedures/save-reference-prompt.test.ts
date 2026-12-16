@@ -1,11 +1,10 @@
 import { call } from "@orpc/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ session: vi.fn(), save: vi.fn(), limit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ session: vi.fn(), save: vi.fn() }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.session } } }));
-vi.mock("@repo/database", () => ({ saveReferencePromptRecord: mocks.save }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("../lib/rate-limit", () => ({ enforceMediaRateLimit: mocks.limit }));
+vi.mock("@repo/database/media-editor", () => ({ saveReferencePromptRecord: mocks.save }));
+vi.mock("@repo/database/client", () => ({ getRequestSqlDatabase: () => ({}) }));
 
 import { saveReferencePrompt } from "./save-reference-prompt";
 
@@ -28,7 +27,6 @@ describe("reference prompt capture API", () => {
 	it("takes the owner from the session and returns no prompt or asset state", async () => {
 		expect(await invoke()).toEqual({ id: "saved" });
 		expect(mocks.save).toHaveBeenCalledWith({ ...input, ownerId: "owner-a" }, {});
-		expect(mocks.limit).toHaveBeenCalledWith("owner-a", "media:reference-prompt");
 	});
 	it.each([null, { user: { id: "guest", isAnonymous: true }, session: {} }])(
 		"denies unauthenticated and anonymous captures",
@@ -50,8 +48,8 @@ describe("reference prompt capture API", () => {
 		mocks.save.mockRejectedValue(new Error("NOT_FOUND"));
 		await expect(invoke()).rejects.toMatchObject({ code: "NOT_FOUND" });
 		mocks.save.mockClear();
-		mocks.limit.mockRejectedValue(new Error("RATE_LIMITED"));
+		mocks.save.mockRejectedValue(new Error("RATE_LIMITED"));
 		await expect(invoke()).rejects.toMatchObject({ code: "BAD_REQUEST", message: "RATE_LIMITED" });
-		expect(mocks.save).not.toHaveBeenCalled();
+		expect(mocks.save).toHaveBeenCalledOnce();
 	});
 });

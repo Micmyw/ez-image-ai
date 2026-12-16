@@ -3,11 +3,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { PrismaClient, type Prisma } from "../../generated/client";
 import { localSqlMetricsEnabled } from "../../query-metrics";
-import {
-	claimGenerationOutputTransferTransaction,
-	createGenerationOutputAssetBindingTransaction,
-	markMediaAssetDeletedTransaction,
-} from "./assets";
+import { markMediaAssetDeletedTransaction } from "./assets";
+import { claimGenerationOutputTransferTransaction } from "./output-transfer";
+import { createProviderOriginal } from "./provider-original";
 import { isDatabaseSerializationConflict } from "./types";
 
 let client: PrismaClient;
@@ -16,25 +14,14 @@ const owners: string[] = [];
 const jobs: string[] = [];
 const quotes: string[] = [];
 type Claim = Parameters<typeof claimGenerationOutputTransferTransaction>[0];
-const bindingWriters = ["fresh-read-claim", "serializable-claim", "legacy-binding"] as const;
+const bindingWriters = ["fresh-read-claim", "serializable-claim", "provider-original"] as const;
 type BindingWriter = (typeof bindingWriters)[number];
 
 function writeBinding(writer: BindingWriter, input: Claim, database: PrismaClient) {
 	vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", writer === "fresh-read-claim" ? "true" : "false");
-	if (writer === "legacy-binding")
-		return createGenerationOutputAssetBindingTransaction(
-			{
-				jobId: input.jobId,
-				asset: {
-					id: input.assetId,
-					ownerId: input.ownerId,
-					objectKey: input.objectKey,
-					mimeType: input.mimeType,
-					byteSize: 10n,
-					checksum: "a".repeat(64),
-					sourceUrl: input.sourceUrl,
-				},
-			},
+	if (writer === "provider-original")
+		return createProviderOriginal(
+			{ ...input, candidateKey: `${input.jobId}:0`, url: "https://provider.example/output.png" },
 			database,
 		);
 	return claimGenerationOutputTransferTransaction(
@@ -601,10 +588,11 @@ describe("fresh-read generation output claims", () => {
 			>`SELECT xmin::text AS version FROM generation_job WHERE id = ${input!.jobId}`;
 			const failing = client.$extends({
 				query: {
-					generationJobAsset: {
-						async upsert() {
+					async $queryRaw({ args, query }) {
+						const result = await query(args);
+						if (args.sql.includes("INSERT INTO generation_job_asset"))
 							throw new Error("CLAIM_BINDING_INSERT_FAILED");
-						},
+						return result;
 					},
 				},
 			}) as unknown as PrismaClient;
@@ -658,21 +646,27 @@ describe("fresh-read generation output claims", () => {
 		let statementConflicts = 0;
 		const instrumented = client.$extends({
 			query: {
-				mediaAsset: {
-					async findUnique({ args, query }) {
-						const value = await query(args);
-						if (
-							args.where.id &&
-							ids.has(args.where.id) &&
-							value === null &&
-							!observed.has(args.where.id)
-						) {
-							observed.add(args.where.id);
-							if (observed.size === inputs.length) barrier.resolve();
-							await barrier.promise;
+				async $queryRaw({ args, query }) {
+					try {
+						const result = await query(args);
+						if (args.sql.includes("WITH locked_transfer")) {
+							const assetId = String(args.values[0]);
+							if (
+								ids.has(assetId) &&
+								Array.isArray(result) &&
+								result[0]?.id === null &&
+								!observed.has(assetId)
+							) {
+								observed.add(assetId);
+								if (observed.size === inputs.length) barrier.resolve();
+								await barrier.promise;
+							}
 						}
-						return value;
-					},
+						return result;
+					} catch (error) {
+						if (isDatabaseSerializationConflict(error)) statementConflicts++;
+						throw error;
+					}
 				},
 				$allModels: {
 					async $allOperations({ args, query }) {

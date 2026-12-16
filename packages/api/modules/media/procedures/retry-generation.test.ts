@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@repo/auth", () => ({
 	auth: { api: { getSession: vi.fn() } },
 }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-editor", () => ({
 	claimGenerationRetryRequest: vi.fn(),
 	completeGenerationRetryRequest: vi.fn(),
 	createGenerationRetryQuoteCheckpoint: vi.fn(),
@@ -24,7 +24,6 @@ vi.mock("@repo/database/client", () => ({
 		generationQuote: { findUnique: vi.fn() },
 	},
 }));
-vi.mock("@repo/jobs", () => ({ resolveDatabaseDispatchRoute: vi.fn() }));
 vi.mock("@repo/logs", () => ({ logger: { warn: vi.fn() } }));
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 
@@ -40,15 +39,19 @@ afterEach(() => vi.unstubAllEnvs());
 
 const source = {
 	id: "source-job-1",
-	productKey: "image-fast",
+	productKey: "image-nano-banana-2-lite",
 	serviceClass: "STANDARD" as const,
 	editSessionId: null,
 	parentJobId: null,
 	editSession: null,
 	quote: {
+		credits: 5n,
+		pricingSnapshot: {},
 		inputSnapshot: {
 			kind: "image-to-image",
 			prompt: "  A current prompt  ",
+			skuKey: "nano-banana-2-lite-1k",
+			aspectRatio: "auto",
 			sourceAssetId: SOURCE_ASSET_ID,
 		},
 		moderationDecision: "ALLOW",
@@ -146,10 +149,12 @@ function dependencies(
 				id: "result-job-1",
 				status: "RESERVED" as const,
 				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
 				creditsReserved: 4n,
 			},
 			reservation: { id: "reservation-1", amount: 4n, status: "ACTIVE" as const },
 			replayed: false,
+			continuationEventIds: ["retry-event"],
 		})),
 		completeRequest: vi.fn(async () => true),
 		failRequest: vi.fn(async () => true),
@@ -160,6 +165,38 @@ function dependencies(
 }
 
 describe("retryGenerationForUser", () => {
+	it.each([4n, 6n])(
+		"rejects an outdated credit price of %s before claiming or moderating",
+		async (credits) => {
+			const deps = dependencies({
+				findSource: vi.fn(async () => ({
+					...source,
+					productKey: "image-nano-banana-2-lite",
+					quote: {
+						...source.quote,
+						credits,
+						inputSnapshot: {
+							...source.quote.inputSnapshot,
+							skuKey: "nano-banana-2-lite-1k",
+							aspectRatio: "auto",
+						},
+					},
+				})),
+			});
+			await expect(
+				retryGenerationForUser(
+					"user-1",
+					{ jobId: source.id, idempotencyKey: "retry-repriced" },
+					deps,
+				),
+			).rejects.toThrow("PRICE_CHANGED");
+			expect(deps.claimRequest).not.toHaveBeenCalled();
+			expect(deps.createAdapter).not.toHaveBeenCalled();
+			expect(deps.persistApproved).not.toHaveBeenCalled();
+			expect(deps.createJob).not.toHaveBeenCalled();
+			expect(deps.dispatch).not.toHaveBeenCalled();
+		},
+	);
 	it("keeps an explicitly selected pass through retry authorization and the frozen quote", async () => {
 		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
 		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
@@ -168,6 +205,7 @@ describe("retryGenerationForUser", () => {
 				...source,
 				fundingSource: "IMAGE_PASS",
 				imagePassReservation: { status: "RELEASED" },
+				quote: { ...source.quote, credits: 4n },
 			})),
 			claimRequest: vi.fn(async ({ operation }) => ({
 				outcome: "CLAIMED" as const,
@@ -186,6 +224,9 @@ describe("retryGenerationForUser", () => {
 		);
 		expect(deps.assertAllowed).toHaveBeenCalledWith(
 			expect.objectContaining({ fundingSource: "IMAGE_PASS" }),
+		);
+		expect(deps.createJob).toHaveBeenCalledWith(
+			expect.objectContaining({ validateCurrentEligibility: true }),
 		);
 		expect(deps.persistApproved).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -314,80 +355,19 @@ describe("retryGenerationForUser", () => {
 		expect(deps.assertAllowed).not.toHaveBeenCalled();
 		expect(deps.createJob).not.toHaveBeenCalled();
 	});
-	it.each([
-		{
-			legacyProductKey: "image-fast",
-			legacyAspectRatio: undefined,
-			productKey: "image-nano-banana-2-lite",
-			skuKey: "nano-banana-2-lite-1k",
-			aspectRatio: "auto",
-			credits: "5",
-			costMicros: "20000",
-		},
-		{
-			legacyProductKey: "image-quality",
-			legacyAspectRatio: "auto",
-			productKey: "image-gpt-image-2",
-			skuKey: "gpt-image-2-2k",
-			aspectRatio: "1:1",
-			credits: "11",
-			costMicros: "50000",
-		},
-	] as const)(
-		"migrates a historical $legacyProductKey retry to its legal Kie SKU",
-		async ({
-			legacyProductKey,
-			legacyAspectRatio,
-			productKey,
-			skuKey,
-			aspectRatio,
-			credits,
-			costMicros,
-		}) => {
-			vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
-			vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
-			const claimRequest = vi.fn(
-				async (claimInput: Parameters<RetryGenerationDependencies["claimRequest"]>[0]) => ({
-					outcome: "CLAIMED" as const,
-					requestId: `request-${legacyProductKey}`,
-					leaseToken: `lease-${legacyProductKey}`,
-					operation: claimInput.operation,
-				}),
-			);
-			const deps = dependencies({
-				findSource: vi.fn(async () => ({
-					...source,
-					productKey: legacyProductKey,
-					quote: {
-						...source.quote,
-						inputSnapshot: {
-							...source.quote.inputSnapshot,
-							...(legacyAspectRatio ? { aspectRatio: legacyAspectRatio } : {}),
-						},
-					},
-				})),
-				claimRequest,
-			});
-
-			await retryGenerationForUser(
-				"user-1",
-				{ jobId: "source-job-1", idempotencyKey: `retry-${legacyProductKey}` },
-				deps,
-			);
-
-			expect(claimRequest.mock.calls[0]?.[0].operation).toMatchObject({
-				productKey,
-				credits,
-				costMicros,
-				normalizedInput: {
-					kind: "image-to-image",
-					prompt: "A current prompt",
-					sourceAssetId: SOURCE_ASSET_ID,
-					skuKey,
-					aspectRatio,
-				},
-				pricingSnapshot: expect.objectContaining({ skuKey }),
-			});
+	it.each(["image-fast", "image-quality"])(
+		"does not substitute a new SKU for a retired %s job",
+		async (productKey) => {
+			const deps = dependencies({ findSource: vi.fn(async () => ({ ...source, productKey })) });
+			await expect(
+				retryGenerationForUser(
+					"user-1",
+					{ jobId: source.id, idempotencyKey: `retry-${productKey}` },
+					deps,
+				),
+			).rejects.toThrow("MODEL_DISABLED");
+			expect(deps.claimRequest).not.toHaveBeenCalled();
+			expect(deps.createJob).not.toHaveBeenCalled();
 		},
 	);
 
@@ -411,8 +391,10 @@ describe("retryGenerationForUser", () => {
 					assets: kind === "image-to-image" ? source.assets : [],
 					quote: {
 						...source.quote,
+						credits: 17n,
 						inputSnapshot: {
 							kind,
+							submissionFingerprint: "a".repeat(64),
 							prompt: source.quote.inputSnapshot.prompt,
 							...(kind === "image-to-image" ? { sourceAssetId: SOURCE_ASSET_ID } : {}),
 							skuKey: "gpt-image-2-4k",
@@ -439,6 +421,9 @@ describe("retryGenerationForUser", () => {
 				}),
 				pricingSnapshot: expect.objectContaining({ skuKey: "gpt-image-2-4k" }),
 			});
+			expect(claimRequest.mock.calls[0]?.[0].operation.normalizedInput).not.toHaveProperty(
+				"submissionFingerprint",
+			);
 			if (kind === "text-to-image") {
 				expect(deps.createJob).toHaveBeenCalledWith(
 					expect.objectContaining({ inputAssetIds: [], expectedInputAssets: [] }),
@@ -450,7 +435,11 @@ describe("retryGenerationForUser", () => {
 		},
 	);
 
-	it("removes only private edit context and rejects any other persisted input field", async () => {
+	it.each([
+		{ providerModelId: "must-not-be-trusted" },
+		{ temporaryReference: { assetId: SOURCE_ASSET_ID } },
+		{ submissionFingerprint: "not-a-valid-digest" },
+	])("keeps strict validation of unrelated private input fields %j", async (extra) => {
 		const claimRequest = vi.fn();
 		const deps = dependencies({
 			findSource: vi.fn(async () => ({
@@ -460,7 +449,8 @@ describe("retryGenerationForUser", () => {
 					inputSnapshot: {
 						...source.quote.inputSnapshot,
 						editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID },
-						providerModelId: "must-not-be-trusted",
+						submissionFingerprint: "a".repeat(64),
+						...extra,
 					},
 				},
 			})),
@@ -544,6 +534,15 @@ describe("retryGenerationForUser", () => {
 				deps,
 			),
 		).resolves.toEqual({ jobId: "result-job-1", status: "RESERVED", replayed: false });
+		expect(deps.dispatch).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				continuationEventIds: ["retry-event"],
+				job: expect.objectContaining({ id: "result-job-1" }),
+			}),
+		);
+		expect(vi.mocked(deps.completeRequest).mock.invocationCallOrder[0]).toBeLessThan(
+			vi.mocked(deps.dispatch).mock.invocationCallOrder[0]!,
+		);
 		expect(moderateText).toHaveBeenCalledTimes(1);
 		expect(moderateText).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -599,6 +598,7 @@ describe("retryGenerationForUser", () => {
 			expect.objectContaining({
 				expectedInputAssets: [{ assetId: SOURCE_ASSET_ID, assetChecksum: "1".repeat(64) }],
 				maximumStorageBytes: maximumMediaStorageBytes(),
+				validateCurrentEligibility: true,
 			}),
 		);
 		expect(vi.mocked(deps.createJob).mock.calls[0]?.[0]).not.toHaveProperty(
@@ -637,6 +637,7 @@ describe("retryGenerationForUser", () => {
 					...source.quote,
 					inputSnapshot: {
 						...source.quote.inputSnapshot,
+						submissionFingerprint: "b".repeat(64),
 						editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID },
 					},
 				},
@@ -659,6 +660,7 @@ describe("retryGenerationForUser", () => {
 			},
 		});
 		expect(operation.normalizedInput).not.toHaveProperty("editContext");
+		expect(operation.normalizedInput).not.toHaveProperty("submissionFingerprint");
 		expect(deps.persistApproved).toHaveBeenCalledWith(
 			expect.objectContaining({
 				quote: expect.objectContaining({
@@ -818,7 +820,9 @@ describe("retryGenerationForUser", () => {
 		expect(deps.findSource).not.toHaveBeenCalled();
 		expect(deps.claimRequest).not.toHaveBeenCalled();
 		expect(deps.persistApproved).not.toHaveBeenCalled();
-		expect(deps.createJob).toHaveBeenCalledWith(expect.objectContaining({ quoteId: "quote-1" }));
+		expect(deps.createJob).toHaveBeenCalledWith(
+			expect.objectContaining({ quoteId: "quote-1", validateCurrentEligibility: true }),
+		);
 	});
 
 	it("restores frozen child edit context when resuming a durable quote checkpoint", async () => {

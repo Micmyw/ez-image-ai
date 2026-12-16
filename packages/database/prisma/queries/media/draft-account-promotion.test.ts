@@ -1,14 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("./effective-subscription", () => ({ findEffectivePaidSubscription: async () => null }));
+
 vi.mock("../../client", () => ({
 	getDatabaseClient: vi.fn(),
 }));
-vi.mock("./guest-bootstrap", () => ({
-	bindGuestBootstrapToExistingOwner: vi.fn(async () => undefined),
-	createGuestSessionBootstrapWithClaimFence: vi.fn(),
-}));
 
-import { accountInputRetentionPatch } from "./account-input-promotion";
 import {
 	claimGenerationDraftTransaction,
 	claimGuestGenerationDraftTransaction,
@@ -52,6 +49,7 @@ function fixture(
 		$executeRaw: vi.fn(async () => 1),
 		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
 			const query = sql.join("?");
+			if (query.includes("FROM generation_draft")) return [{ ...draft, disabledKeys: [] }];
 			if (query.includes("FROM media_asset")) return asset.deletedAt ? [] : [asset];
 			if (query.includes("LEFT JOIN storage_usage_reservation"))
 				return [
@@ -68,8 +66,6 @@ function fixture(
 			throw new Error("Unexpected raw query");
 		}),
 		user: { findUnique: vi.fn(async () => ({ isAnonymous: false })) },
-		subscription: { findMany: vi.fn(async () => []) },
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
 		generationDraft: {
 			findFirst: vi.fn(async ({ where }) => {
 				if (
@@ -108,21 +104,6 @@ function fixture(
 const input = { draftId: "draft", anonymousOwnerId: "guest", registeredUserId: "account", now };
 afterEach(() => vi.unstubAllEnvs());
 describe("retired same-key guest input retention", () => {
-	it.each(["true", "false", ""])(
-		"never adopts the original key for legacy flag %j",
-		async (flag) => {
-			vi.stubEnv("ACCOUNT_INPUT_PROMOTION_ENABLED", flag);
-			const { asset, tx } = fixture();
-			expect(
-				await accountInputRetentionPatch(
-					{ draftId: "draft", nextOwnerId: "account", asset },
-					tx as never,
-				),
-			).toEqual({});
-			expect(tx.$queryRaw).not.toHaveBeenCalled();
-			expect(tx.outboxEvent.updateMany).not.toHaveBeenCalled();
-		},
-	);
 	it.each(["READY", "VERIFYING"])(
 		"preserves the original %s guest deadline when the new copy protocol is off",
 		async (status) => {
@@ -167,30 +148,34 @@ describe("retired same-key guest input retention", () => {
 			ownerId: "account",
 		});
 	});
-	it("keeps anonymous bootstrap claims in guest retention", async () => {
-		vi.stubEnv("ACCOUNT_INPUT_PROMOTION_ENABLED", "true");
-		const { asset, tx } = fixture({}, { status: "ACTIVE" });
-		tx.user.findUnique.mockResolvedValue({ isAnonymous: true });
-		await claimGuestGenerationDraftTransaction(
-			{
-				claimTokenHash: "claim",
-				userId: "guest",
-				now,
-				allowedProductKeys: ["image-nano-banana-2-lite"],
-			},
-			{
-				$queryRaw: vi
-					.fn()
-					.mockResolvedValueOnce([{ reply: { state: "legacy" } }])
-					.mockResolvedValue([]),
-				$transaction: <T>(fn: (transaction: typeof tx) => Promise<T>) => fn(tx),
-			} as never,
-		);
-		expect(asset).toMatchObject({
-			retentionClass: "GUEST_TRIAL",
-			deleteAfter: expect.any(Date),
-			ownerId: "guest",
-		});
+	it("never starts a second ownership transaction for an unsupported response", async () => {
+		const client = {
+			$queryRaw: vi.fn().mockResolvedValue([{ reply: { state: "legacy" } }]),
+			$transaction: vi.fn(),
+		};
+		await expect(
+			claimGuestGenerationDraftTransaction(
+				{
+					claimTokenHash: "claim",
+					expectedAssetId: "asset",
+					selection: {
+						productKey: "image-nano-banana-2-lite",
+						input: {
+							kind: "image-to-image",
+							skuKey: "nano-banana-2-lite-1k",
+							prompt: "test selection",
+							aspectRatio: "auto",
+						},
+					},
+					userId: "guest",
+					now,
+					allowedProductKeys: ["image-nano-banana-2-lite"],
+				},
+				client as never,
+			),
+		).rejects.toThrow("DRAFT_SERVICE_UNAVAILABLE");
+		expect(client.$queryRaw).toHaveBeenCalledOnce();
+		expect(client.$transaction).not.toHaveBeenCalled();
 	});
 	it("checks the actual registered owner even when called directly", async () => {
 		const { asset, tx } = fixture();

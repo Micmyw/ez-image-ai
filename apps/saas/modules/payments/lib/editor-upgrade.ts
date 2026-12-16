@@ -3,16 +3,17 @@ import {
 	IMAGE_ASPECT_RATIOS,
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
+	parseImageSelection,
+	IMAGE_SKU_KEYS,
+} from "@repo/config/client";
+import {
 	imageGifFrameCountSchema,
 	imageGifFrameDurationMsSchema,
-	IMAGE_SKU_KEYS_BY_PRODUCT,
-	IMAGE_SKU_KEYS,
-	LEGACY_EZPIC_PRODUCT_KEYS,
-} from "@repo/config/client";
+} from "@repo/config/product-schemas";
 import { z } from "zod";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
-import { isEditorProductKey, type EditorDraftInput } from "../../media/lib/editor-recovery";
+import type { EditorDraftInput } from "../../media/lib/editor-recovery";
 import {
 	temporaryReferenceReceiptSchema,
 	type TemporaryReferenceReceipt,
@@ -31,22 +32,20 @@ export const EDITOR_UPGRADE_STORAGE_KEY = "ezpic.editor-upgrade.v1";
 const EDITOR_UPGRADE_TTL_MS = 60 * 60_000;
 const MAXIMUM_STORED_DRAFT_BYTES = 24_000;
 
-const storedProductKeySchema = z.enum([...EZPIC_PRODUCT_KEYS, ...LEGACY_EZPIC_PRODUCT_KEYS]);
-
 const storedEditorUpgradeDraftSchema = z
 	.object({
 		version: z.literal(1),
 		savedAt: z.number().int().nonnegative(),
 		draft: z
 			.object({
-				productKey: storedProductKeySchema,
+				productKey: z.enum(EZPIC_PRODUCT_KEYS),
 				input: z
 					.object({
 						kind: z.enum(["image-to-image", "text-to-image"]),
 						prompt: z.string().max(10_000),
 						sourceAssetId: z.string().max(128).optional(),
-						skuKey: z.enum(IMAGE_SKU_KEYS).optional(),
-						aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional(),
+						skuKey: z.enum(IMAGE_SKU_KEYS),
+						aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).default("auto"),
 						outputFormat: z.enum(IMAGE_OUTPUT_FORMATS).optional(),
 						background: z.enum(IMAGE_BACKGROUNDS).optional(),
 						frameCount: imageGifFrameCountSchema.optional(),
@@ -220,54 +219,7 @@ export function readEditorUpgradeDraft(
 function normalizeStoredEditorDraft(
 	draft: z.output<typeof storedEditorUpgradeDraftSchema>["draft"],
 ): EditorDraftInput | null {
-	const legacySelection =
-		draft.productKey === "image-fast"
-			? {
-					productKey: "image-nano-banana-2-lite" as const,
-					skuKey: "nano-banana-2-lite-1k" as const,
-					defaultAspectRatio: "auto" as const,
-				}
-			: draft.productKey === "image-quality"
-				? {
-						productKey: "image-gpt-image-2" as const,
-						skuKey: "gpt-image-2-2k" as const,
-						defaultAspectRatio: "1:1" as const,
-					}
-				: null;
-	const skuKey = legacySelection?.skuKey ?? draft.input.skuKey;
-	if (!skuKey) return null;
-	const productKey =
-		legacySelection?.productKey ?? (isEditorProductKey(draft.productKey) ? draft.productKey : null);
-	if (!productKey) return null;
-	if (!skuKeyMatchesProduct(productKey, skuKey)) return null;
-	const requestedAspectRatio = draft.input.aspectRatio ?? "auto";
-	const aspectRatio =
-		legacySelection && draft.productKey === "image-quality" && requestedAspectRatio === "auto"
-			? legacySelection.defaultAspectRatio
-			: requestedAspectRatio;
-
-	return {
-		productKey,
-		input: {
-			kind: draft.input.kind,
-			prompt: draft.input.prompt,
-			...(draft.input.sourceAssetId !== undefined
-				? { sourceAssetId: draft.input.sourceAssetId }
-				: {}),
-			skuKey,
-			aspectRatio,
-			...(draft.input.outputFormat ? { outputFormat: draft.input.outputFormat } : {}),
-			...(draft.input.background ? { background: draft.input.background } : {}),
-			...(draft.input.outputFormat === "gif"
-				? {
-						frameCount: draft.input.frameCount ?? 9,
-						frameDurationMs: draft.input.frameDurationMs ?? 200,
-					}
-				: {}),
-		},
-	};
-}
-
-function skuKeyMatchesProduct(productKey: EditorDraftInput["productKey"], skuKey: string): boolean {
-	return (IMAGE_SKU_KEYS_BY_PRODUCT[productKey] as readonly string[]).includes(skuKey);
+	const { productKey, input } = draft;
+	const selection = parseImageSelection(productKey, input);
+	return selection ? { productKey, input: { ...input, ...selection } } : null;
 }

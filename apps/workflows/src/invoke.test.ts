@@ -44,7 +44,7 @@ describe("executor capacity protocol", () => {
 					Response.json({ status: "ok", preparedEvent: null, eventRetryAfterMs: 811 }),
 			}));
 			expect(
-				await invoke({ taskId: "media-prepare-event", payload: { eventId: "event" } }, context),
+				await invoke({ taskId: "media-execute-event", payload: { eventId: "event" } }, context),
 			).toEqual({ status: "ok", preparedEvent: null, eventRetryAt: now + 811 });
 		} finally {
 			clock.mockRestore();
@@ -83,7 +83,7 @@ describe("executor capacity protocol", () => {
 				fetch: async () => Response.json({ status: "ok", preparedEvent: null, eventRetryAfterMs }),
 			}));
 			await expect(
-				invoke({ taskId: "media-prepare-event", payload: { eventId: "event" } }, context),
+				invoke({ taskId: "media-execute-event", payload: { eventId: "event" } }, context),
 			).rejects.toThrow();
 		},
 	);
@@ -95,7 +95,7 @@ describe("executor capacity protocol", () => {
 				payload:
 					taskId === "media-archive-output"
 						? { assetId: "original" }
-						: { jobId: "job", version: 0, deferOutputReview: true },
+						: { jobId: "job", version: 0 },
 				outboxReceipt: { eventId: "event", workerId: "worker", leaseToken: "token" },
 			};
 			const bodies: string[] = [];
@@ -189,7 +189,7 @@ describe("executor capacity protocol", () => {
 		).resolves.toEqual({ status: "failed" });
 		expect(heavy.fetch).toHaveBeenCalledOnce();
 	});
-	it("opts in via the signed body and includes the capacity window in its I/O deadline", async () => {
+	it("signs the execution envelope and includes the capacity window in its I/O deadline", async () => {
 		const timeout = vi.spyOn(AbortSignal, "timeout");
 		const fetcher = vi.fn(async (request: Request) => {
 			const body = await request.text();
@@ -198,7 +198,6 @@ describe("executor capacity protocol", () => {
 				context,
 				waitForCapacityMs: CAPACITY_WAIT_MS,
 				supportsImmediatePolling: true,
-				supportsDatabaseConflictRetry: true,
 			});
 			expect(await verifyRequest(secret, "POST", "/internal/execute", body, request.headers)).toBe(
 				true,

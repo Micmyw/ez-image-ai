@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
+import { CREDIT_PACK_KEYS } from "@repo/config/client";
 
 import { captureConsentedGrowthEvents } from "./growth-events";
 import {
@@ -34,7 +35,6 @@ type PaymentMock = {
 // no other videoV1 procedure is exempted from the payment/media write guard.
 const localReads = new Set([
 	"/api/rpc/videoV1/availability",
-	"/api/rpc/media/getPublicCatalog",
 	"/api/rpc/media/getCreditAccount",
 	"/api/rpc/media/getImagePassBalance",
 	"/api/rpc/media/listJobs",
@@ -167,10 +167,19 @@ const test = base.extend<{ paymentMock: PaymentMock }>({
 				});
 				return;
 			}
-			if (
-				path === "/api/rpc/payments/getCreditPackProviderAvailability" ||
-				path === "/api/rpc/payments/getProviderAvailability"
-			) {
+			if (path === "/api/rpc/payments/getCreditPackProviderAvailability") {
+				await route.fulfill({
+					json: {
+						json: {
+							providers: CREDIT_PACK_KEYS.flatMap((packKey) =>
+								["paypal", "waffo"].map((name) => ({ name, packKey })),
+							),
+						},
+					},
+				});
+				return;
+			}
+			if (path === "/api/rpc/payments/getProviderAvailability") {
 				await route.fulfill({
 					json: {
 						json: {

@@ -1,12 +1,12 @@
 "use client";
 
-import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import {
 	ArrowLeftRightIcon,
 	ArrowRightIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	ImageIcon,
+	MoveVerticalIcon,
 	PauseIcon,
 	PlayIcon,
 	RotateCcwIcon,
@@ -23,7 +23,7 @@ export function HomepageShowcaseDialogContent({
 	slides,
 	copy,
 	index,
-	setIndex,
+	select,
 	open,
 	showPicker,
 	titleRef,
@@ -31,26 +31,68 @@ export function HomepageShowcaseDialogContent({
 	slides: HomepageShowcaseSlide[];
 	copy: HomepageShowcaseCopy;
 	index: number;
-	setIndex: (value: number) => void;
+	select: (index: number) => void;
 	open: boolean;
 	showPicker: boolean;
 	titleRef: RefObject<HTMLHeadingElement | null>;
 }) {
 	const slide = slides[index];
+	const swipe = useRef<{ x: number; y: number } | null>(null);
+	const wheel = useRef({ last: 0, distance: 0, changed: false });
 
 	if (!slide) return null;
-	const select = (nextIndex: number) => {
-		const selected = slides[nextIndex];
-		if (!selected) return;
-		void trackBrowserGrowthEvent({
-			name: "homepage_idea_preview_selected",
-			properties: { homepageIdea: selected.key, homepagePlacement: "showcase", status: "selected" },
-		});
-		setIndex(nextIndex);
-	};
+	const step = (direction: number) => select((index + direction + slides.length) % slides.length);
 	return (
 		<>
-			<div className="homepage-showcase-media" data-kind={slide.kind}>
+			<div
+				className="homepage-showcase-media"
+				data-kind={slide.kind}
+				onTouchStart={(event) => {
+					const start = event.touches[0];
+					swipe.current =
+						event.touches.length === 1 && start && !(event.target as Element).closest("button, a")
+							? { x: start.clientX, y: start.clientY }
+							: null;
+				}}
+				onTouchCancel={() => {
+					swipe.current = null;
+				}}
+				onTouchEnd={(event) => {
+					const start = swipe.current;
+					swipe.current = null;
+					const end = event.changedTouches[0];
+					if (!showPicker || !start || !end || event.touches.length > 0) return;
+					const dy = end.clientY - start.y;
+					if (Math.abs(dy) > 46 && Math.abs(dy) > 1.5 * Math.abs(end.clientX - start.x))
+						step(dy < 0 ? 1 : -1);
+				}}
+				onWheel={(event) => {
+					const dialog = event.currentTarget.closest("dialog");
+					if (
+						!showPicker ||
+						!dialog ||
+						dialog.scrollHeight > dialog.clientHeight + 1 ||
+						event.ctrlKey ||
+						Math.abs(event.deltaY) <= Math.abs(event.deltaX)
+					)
+						return;
+					const input = wheel.current;
+					// A trackpad gesture emits a long tail of small events. Advance once per gesture.
+					if (
+						event.timeStamp - input.last > 200 ||
+						Math.sign(input.distance) !== Math.sign(event.deltaY)
+					) {
+						input.distance = 0;
+						input.changed = false;
+					}
+					input.last = event.timeStamp;
+					input.distance += event.deltaY * (event.deltaMode === 0 ? 1 : 20);
+					if (Math.abs(input.distance) >= 54 && !input.changed) {
+						input.changed = true;
+						step(input.distance > 0 ? 1 : -1);
+					}
+				}}
+			>
 				<div className="homepage-showcase-scene" key={slide.key}>
 					{slide.kind === "video" ? (
 						open && <ShowcaseVideo slide={slide} copy={copy} />
@@ -65,6 +107,10 @@ export function HomepageShowcaseDialogContent({
 						<ImageIcon size={12} aria-hidden="true" />
 					)}
 					{slide.kind === "video" ? copy.video : copy.image}
+					<span aria-hidden="true">
+						{String(index + 1).padStart(2, "0")} / {String(slides.length).padStart(2, "0")}
+					</span>
+					{showPicker && <MoveVerticalIcon aria-hidden="true" size={13} />}
 				</span>
 			</div>
 			<div className="homepage-showcase-body">
@@ -106,7 +152,7 @@ export function HomepageShowcaseDialogContent({
 							type="button"
 							className="homepage-showcase-arrow"
 							aria-label={copy.previous}
-							onClick={() => select((index - 1 + slides.length) % slides.length)}
+							onClick={() => step(-1)}
 						>
 							<ChevronLeftIcon aria-hidden="true" />
 						</button>
@@ -129,7 +175,7 @@ export function HomepageShowcaseDialogContent({
 							type="button"
 							className="homepage-showcase-arrow"
 							aria-label={copy.next}
-							onClick={() => select((index + 1) % slides.length)}
+							onClick={() => step(1)}
 						>
 							<ChevronRightIcon aria-hidden="true" />
 						</button>
@@ -213,8 +259,7 @@ function ShowcaseImage({
 					<ArrowLeftRightIcon size={19} />
 				</span>
 			</div>
-			<span className="homepage-showcase-before">{copy.before}</span>
-			<span className="homepage-showcase-after">{copy.after}</span>
+
 			<input
 				type="range"
 				min={0}
@@ -225,10 +270,23 @@ function ShowcaseImage({
 				data-showcase-after={copy.after}
 				suppressHydrationWarning
 			/>
-			<span className="homepage-showcase-drag">
-				<ArrowLeftRightIcon size={13} aria-hidden="true" />
-				{copy.compare}
-			</span>
+			<div className="homepage-showcase-views">
+				<button
+					type="button"
+					data-showcase-stop="100"
+					aria-pressed="false"
+					suppressHydrationWarning
+				>
+					{copy.after}
+				</button>
+				<button type="button" data-showcase-stop="50" aria-pressed="true" suppressHydrationWarning>
+					<ArrowLeftRightIcon size={14} aria-hidden="true" />
+					{copy.compare}
+				</button>
+				<button type="button" data-showcase-stop="0" aria-pressed="false" suppressHydrationWarning>
+					{copy.before}
+				</button>
+			</div>
 		</div>
 	);
 }

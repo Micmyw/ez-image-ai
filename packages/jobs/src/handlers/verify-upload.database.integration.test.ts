@@ -5,15 +5,12 @@ import {
 	TestMediaSafetyAdapter,
 	SeeapiSafetyAdapter,
 } from "@repo/ai";
-import {
-	claimGenerationDraftTransaction,
-	createGenerationDraftTransaction,
-	getOwnedMediaAssetReadState,
-} from "@repo/database";
+import { claimGenerationDraftTransaction, getOwnedMediaAssetReadState } from "@repo/database";
 import { PrismaClient } from "@repo/database/generated-client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../tests/load/video-verification-target";
+import { seedPendingImageDraft } from "../../../database/test-support/pending-image-draft";
 import { createDatabaseVerifyUploadDependencies } from "../runtime";
 import { verifyUpload } from "./verify-upload";
 
@@ -110,15 +107,17 @@ describe("claimed draft asset verification", () => {
 		});
 		const pausedClient = client.$extends({
 			query: {
-				mediaAsset: {
-					async update({ args, query }) {
-						const result = await query(args);
-						if (args.where.id === first.assetId && args.data.status === "READY") {
-							approvalWritten = true;
-							await released;
-						}
-						return result;
-					},
+				async $queryRaw({ args, query }) {
+					const value = await query(args);
+					if (
+						args.sql.includes("INSERT INTO asset_moderation_result") &&
+						args.values.includes(first.assetId) &&
+						args.values.includes("READY")
+					) {
+						approvalWritten = true;
+						await released;
+					}
+					return value;
 				},
 			},
 		});
@@ -339,28 +338,13 @@ describe("claimed draft asset verification", () => {
 			const assetId = `asset_${suffix.replaceAll("-", "")}`;
 			const objectKey = `drafts/${suffix}.png`;
 			const tokenHash = suffix.replaceAll("-", "").padEnd(64, "0").slice(0, 64);
-			const draft = await createGenerationDraftTransaction(
-				{
-					claimTokenHash: tokenHash,
-					productKey: "image-nano-banana-2-lite",
-					input: {
-						kind: "image-to-image",
-						prompt: "safe draft",
-						skuKey: "nano-banana-2-lite-1k",
-						aspectRatio: "auto",
-					},
-					expiresAt: new Date(Date.now() + 60_000),
-					asset: {
-						id: assetId,
-						objectKey,
-						mimeType: "image/png",
-						byteSize: 16n,
-						checksum: "e".repeat(64),
-						finalizedAt: new Date(),
-					},
-				},
-				client,
-			);
+			const draft = await seedPendingImageDraft(client, {
+				claimTokenHash: tokenHash,
+				id: assetId,
+				objectKey,
+				byteSize: 16n,
+				checksum: "e".repeat(64),
+			});
 
 			await claimGenerationDraftTransaction(
 				{
@@ -371,7 +355,7 @@ describe("claimed draft asset verification", () => {
 				client,
 			);
 			const event = await client.outboxEvent.findUniqueOrThrow({
-				where: { dedupeKey: `media-asset-verify:${assetId}` },
+				where: { dedupeKey: `media-asset-verify:${assetId}:g1:poll` },
 			});
 			expect(event).toMatchObject({
 				eventType: "MEDIA_ASSET_VERIFY",
@@ -532,104 +516,46 @@ describe("claimed draft asset verification", () => {
 		},
 	);
 
-	it("re-verifies only the explicitly authorized legacy quarantine and persists a fresh fingerprint", async () => {
-		const suffix = crypto.randomUUID();
-		const assetId = `legacy_asset_${suffix.replaceAll("-", "")}`;
-		const ownerId = `legacy-owner-${suffix}`;
-		let inspections = 0;
-		const dependencies = createDatabaseVerifyUploadDependencies(client, {
-			headObject: async () => ({
-				contentLength: 16,
-				contentType: "image/png",
-				etag: '"fresh-etag"',
-				metadata: {},
-			}),
-			readMediaHeader: async () => PNG_HEADER,
-			inspectPrivateMediaObject: async () => {
-				inspections += 1;
-				return {
-					bytes: 16,
-					sha256: "f".repeat(64),
-					etag: '"fresh-etag"',
-					versionId: "fresh-version",
-				};
-			},
-			createSignedReadUrl: async () => "https://private.example/legacy.png",
-			safety: new TestMediaSafetyAdapter("ALLOW"),
-			moderationProvider: "legacy-test",
-		});
-		await client.mediaAsset.create({
-			data: {
-				id: assetId,
-				ownerType: "USER",
-				ownerId,
-				kind: "INPUT",
-				status: "QUARANTINED",
-				objectKey: `users/${ownerId}/assets/${assetId}/original.png`,
-				mimeType: "image/png",
-				byteSize: 16n,
-				verificationLastErrorCode: "LEGACY_EVIDENCE_UNTRUSTED",
-			},
-		});
-
-		await verifyUpload({ assetId }, dependencies);
-		expect(inspections).toBe(0);
-		await expect(
-			client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } }),
-		).resolves.toMatchObject({
-			status: "QUARANTINED",
-			checksum: null,
-		});
-
-		await verifyUpload({ assetId, allowQuarantinedReverification: true }, dependencies);
-		expect(inspections).toBe(1);
-		await expect(
-			client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } }),
-		).resolves.toMatchObject({
-			status: "READY",
-			checksum: "f".repeat(64),
-			storageEtag: '"fresh-etag"',
-			storageVersionId: "fresh-version",
-			finalizedAt: expect.any(Date),
-		});
-		await expect(
-			client.auditLog.count({
-				where: {
-					targetType: "MEDIA_ASSET",
-					targetId: assetId,
-					action: "MEDIA_ASSET_LEGACY_REVERIFICATION_STARTED",
+	it.each(["LEGACY_EVIDENCE_UNTRUSTED", "CONTENT_REJECTED"])(
+		"keeps quarantined input %s inaccessible",
+		async (code) => {
+			const assetId = crypto.randomUUID();
+			const ownerId = crypto.randomUUID();
+			const inspect = vi.fn();
+			const dependencies = createDatabaseVerifyUploadDependencies(client, {
+				inspectPrivateMediaObject: inspect,
+				safety: new TestMediaSafetyAdapter("ALLOW"),
+				moderationProvider: "test",
+			});
+			await client.mediaAsset.create({
+				data: {
+					id: assetId,
+					ownerType: "USER",
+					ownerId,
+					kind: "INPUT",
+					status: "QUARANTINED",
+					objectKey: `users/${ownerId}/assets/${assetId}/original.png`,
+					mimeType: "image/png",
+					byteSize: 16n,
+					verificationLastErrorCode: code,
 				},
-			}),
-		).resolves.toBe(1);
-
-		const rejectedAssetId = `rejected_asset_${suffix.replaceAll("-", "")}`;
-		await client.mediaAsset.create({
-			data: {
-				id: rejectedAssetId,
-				ownerType: "USER",
-				ownerId,
-				kind: "INPUT",
+			});
+			await verifyUpload({ assetId }, dependencies);
+			expect(inspect).not.toHaveBeenCalled();
+			await expect(
+				client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } }),
+			).resolves.toMatchObject({
 				status: "QUARANTINED",
-				objectKey: `users/${ownerId}/assets/${rejectedAssetId}/original.png`,
-				mimeType: "image/png",
-				byteSize: 16n,
-				finalizedAt: new Date(),
-			},
-		});
-		await verifyUpload(
-			{ assetId: rejectedAssetId, allowQuarantinedReverification: true },
-			dependencies,
-		);
-		expect(inspections).toBe(1);
-		await expect(
-			client.mediaAsset.findUniqueOrThrow({ where: { id: rejectedAssetId } }),
-		).resolves.toMatchObject({ status: "QUARANTINED" });
-	});
+				checksum: null,
+				verificationLastErrorCode: code,
+			});
+			expect(await client.assetModerationResult.count({ where: { assetId } })).toBe(0);
+		},
+	);
 
-	it("retries the full legacy inspection after a transient inspection failure", async () => {
-		const suffix = crypto.randomUUID();
-		const assetId = `legacy_retry_${suffix.replaceAll("-", "")}`;
-		const ownerId = `legacy-retry-owner-${suffix}`;
+	it("retries the unfinished input inspection after a transient storage error", async () => {
+		const assetId = crypto.randomUUID();
+		const ownerId = crypto.randomUUID();
 		let inspections = 0;
 		const dependencies = createDatabaseVerifyUploadDependencies(client, {
 			headObject: async () => ({
@@ -649,9 +575,9 @@ describe("claimed draft asset verification", () => {
 					versionId: "fresh-version",
 				};
 			},
-			createSignedReadUrl: async () => "https://private.example/legacy-retry.png",
+			createSignedReadUrl: async () => "https://private.example/retry.png",
 			safety: new TestMediaSafetyAdapter("ALLOW"),
-			moderationProvider: "legacy-retry-test",
+			moderationProvider: "retry-test",
 		});
 		await client.mediaAsset.create({
 			data: {
@@ -659,15 +585,14 @@ describe("claimed draft asset verification", () => {
 				ownerType: "USER",
 				ownerId,
 				kind: "INPUT",
-				status: "QUARANTINED",
+				status: "VERIFYING",
 				objectKey: `users/${ownerId}/assets/${assetId}/original.png`,
 				mimeType: "image/png",
 				byteSize: 16n,
-				verificationLastErrorCode: "LEGACY_EVIDENCE_UNTRUSTED",
 			},
 		});
 
-		await verifyUpload({ assetId, allowQuarantinedReverification: true }, dependencies);
+		await verifyUpload({ assetId }, dependencies);
 		await expect(
 			client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } }),
 		).resolves.toMatchObject({

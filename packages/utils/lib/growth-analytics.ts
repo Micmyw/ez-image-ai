@@ -19,7 +19,11 @@ import { z } from "zod";
 
 import { sendFirstPartyGrowthEvent } from "./conversion-transport";
 import { generationDiagnosticsSchema } from "./generation-diagnostics";
-import { growthConsentRevision, registerBrowserGrowthAnalytics } from "./growth-analytics-browser";
+import {
+	growthConsentRevision,
+	invalidatePendingBrowserGrowthAnalytics,
+	registerBrowserGrowthAnalytics,
+} from "./growth-analytics-browser";
 import {
 	EZPIC_ANALYTICS_SESSION_COOKIE,
 	EZPIC_CONTENT_ATTRIBUTION_STORAGE_KEY,
@@ -520,6 +524,7 @@ export function createGrowthAnalyticsDispatcher(options: {
 
 	return {
 		async track(
+			this: void,
 			input: unknown,
 			trackOptions?: GrowthTrackOptions,
 		): Promise<GrowthAnalyticsTrackResult> {
@@ -609,7 +614,9 @@ export function createBrowserGrowthAnalyticsDispatcher(runtime: {
 					...(anonymousSessionHash ? { anonymousSessionHash } : {}),
 				},
 			});
-			runtime.dispatch(EZPIC_GROWTH_EVENT_FIXTURE, enriched);
+			// Keep this category inside the first-party report, off the window event bus.
+			if (event.properties.journey?.reason !== "nsfw_rejected")
+				runtime.dispatch(EZPIC_GROWTH_EVENT_FIXTURE, enriched);
 			await runtime.sendExternal?.(enriched);
 			if (taskHash && event.name !== GENERATION_JOURNEY_OBSERVED)
 				runtime.attribution?.markDelivered(taskHash, event.name);
@@ -671,7 +678,10 @@ export function captureBrowserGrowthAnalyticsAttribution(): GrowthAnalyticsAttri
 /** Protected preview pages must suppress reused editor events too. */
 export function setBrowserGrowthAnalyticsSuppressed(suppressed: boolean) {
 	browserGrowthAnalyticsSuppressed = suppressed;
-	if (suppressed) clearBrowserGrowthContentAttribution();
+	if (suppressed) {
+		invalidatePendingBrowserGrowthAnalytics();
+		clearBrowserGrowthContentAttribution();
+	}
 }
 
 export function trackBrowserGrowthEvent(
@@ -703,7 +713,7 @@ export function trackBrowserGrowthEvent(
 	return browserGrowthAnalyticsDispatcher.track(event, options);
 }
 
-registerBrowserGrowthAnalytics({ trackBrowserGrowthEvent });
+registerBrowserGrowthAnalytics({ trackBrowserGrowthEvent, generationDiagnosticsSchema });
 
 function taskKeyForGrowthEvent(
 	name: GrowthAnalyticsEventName,

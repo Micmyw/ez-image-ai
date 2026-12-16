@@ -6,6 +6,9 @@ import {
 } from "@repo/config/image-pass";
 import { describe, expect, it, vi } from "vitest";
 
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("./generation-preflight", () => ({ readCurrentGenerationPolicy: lookup }));
+
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");
@@ -15,29 +18,19 @@ vi.mock("../../client", () => ({
 import { loadCurrentGenerationAdmission } from "./generation-admission";
 
 function transaction(overrides: string[] = [], planId = "free") {
+	lookup.mockReset().mockImplementation(async ({ checkProduct }) => ({
+		paidPlan: planId === "free" ? null : { metadata: { planId }, name: planId },
+		disabled:
+			overrides.includes("media.generation.enabled") ||
+			overrides.includes(`media.model.${checkProduct}.enabled`),
+		storageUsageBytes: 0n,
+		dailyCostMicros: 0n,
+	}));
 	return {
 		$queryRaw: vi.fn(
 			async (_query: TemplateStringsArray, ..._values: unknown[]) =>
 				[] as Array<{ id: string; offerSnapshot: unknown }>,
 		),
-		runtimeConfigOverride: {
-			findMany: vi.fn(async () => overrides.map((configKey) => ({ configKey }))),
-		},
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
-		subscription: {
-			findMany: vi.fn(async () =>
-				planId === "free"
-					? []
-					: [
-							{
-								id: "subscription-1",
-								status: "ACTIVE",
-								plan: { metadata: { planId }, name: planId },
-								periods: [{ paidAmount: 100n, refundedAmount: 0n }],
-							},
-						],
-			),
-		},
 	};
 }
 
@@ -57,7 +50,7 @@ describe("transaction-current admission", () => {
 				now: new Date(),
 			};
 			await expect(loadCurrentGenerationAdmission(input, tx as never)).resolves.toMatchObject({
-				hasEffectivePaidSubscription: false,
+				paidPlan: null,
 			});
 			expect(tx.$queryRaw.mock.calls.some(([query]) => query.join("").includes("FOR UPDATE"))).toBe(
 				true,
@@ -204,7 +197,12 @@ describe("transaction-current admission", () => {
 		};
 		const tx = transaction([], "creator");
 		await expect(loadCurrentGenerationAdmission(input, tx as never)).resolves.toBeDefined();
-		tx.subscription.findMany.mockResolvedValue([]);
+		lookup.mockResolvedValue({
+			paidPlan: null,
+			disabled: false,
+			storageUsageBytes: 0n,
+			dailyCostMicros: 0n,
+		});
 		await expect(loadCurrentGenerationAdmission(input, tx as never)).rejects.toThrow(
 			"ENTITLEMENT_REQUIRED",
 		);
@@ -314,7 +312,6 @@ describe("transaction-current admission", () => {
 		);
 		expect(admission.maximumInputBytes).toBe(10_000_000);
 		expect(admission).not.toHaveProperty("maximumConcurrentJobs");
-		expect(tx.runtimeConfigOverride.findMany).toHaveBeenCalledTimes(1);
-		expect(tx.subscription.findMany).toHaveBeenCalledTimes(1);
+		expect(lookup).toHaveBeenCalledTimes(1);
 	});
 });

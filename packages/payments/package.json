@@ -9,7 +9,9 @@
 			"default": "./index.ts"
 		},
 		"./config": "./config.ts",
+		"./catalog": "./catalog.ts",
 		"./types": "./types.ts",
+		"./checkout-availability": "./provider/checkout-availability.ts",
 		"./checkout-diagnostics": "./lib/checkout-diagnostics.ts",
 		"./lib/helper": "./lib/helper.ts",
 		"./waffo-price-reference": "./lib/waffo-price-reference.ts",

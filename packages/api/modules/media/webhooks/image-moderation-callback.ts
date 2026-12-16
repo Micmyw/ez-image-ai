@@ -1,9 +1,6 @@
 import { verifySeeapiVideoWebhook } from "@repo/ai/media/moderation/seeapi-video-webhook";
-import { db } from "@repo/database/client";
-import {
-	wakeImageModerationWithOwner,
-	type wakeImageModeration,
-} from "@repo/database/media-image-callback";
+import { getRequestSqlDatabase } from "@repo/database/client";
+import { wakeImageModeration } from "@repo/database/media-image-callback";
 import { wakeJob } from "@repo/jobs/orchestration/client";
 import {
 	imageModerationCallbackConfig,
@@ -11,24 +8,21 @@ import {
 } from "@repo/jobs/orchestration/image-moderation-callback-auth";
 
 import { createFlowTiming, type FlowTiming } from "../lib/flow-timing";
+import { readImageCallbackBytes } from "./image-callback-body";
 
-const MAX_BYTES = 64 * 1024;
 interface Dependencies {
 	environment(): Record<string, string | undefined>;
 	wake(
 		input: Parameters<typeof wakeImageModeration>[0],
 		timing: FlowTiming,
-	): Promise<
-		| Awaited<ReturnType<typeof wakeImageModerationWithOwner>>
-		| Awaited<ReturnType<typeof wakeImageModeration>>
-	>;
+	): ReturnType<typeof wakeImageModeration>;
 	dispatch: typeof wakeJob;
 }
 export function createImageModerationCallbackHandler(
 	dependencies: Dependencies = {
 		environment: () => process.env,
 		wake: (input, timing) =>
-			wakeImageModerationWithOwner(input, db, {
+			wakeImageModeration(input, getRequestSqlDatabase(), {
 				onTiming: (stage, elapsedMs, outcome) =>
 					timing.mark(`image-callback.db.${stage}`, elapsedMs, undefined, outcome),
 			}),
@@ -48,7 +42,7 @@ export function createImageModerationCallbackHandler(
 			if (!identity) return Response.json({ code: "WEBHOOK_VERIFICATION_FAILED" }, { status: 401 });
 			let bytes: Uint8Array;
 			try {
-				bytes = await timing.measure("image-callback.body", () => readBody(request));
+				bytes = await timing.measure("image-callback.body", () => readImageCallbackBytes(request));
 			} catch {
 				return Response.json({ code: "WEBHOOK_INVALID" }, { status: 400 });
 			}
@@ -66,11 +60,9 @@ export function createImageModerationCallbackHandler(
 				return Response.json({ code: "WEBHOOK_VERIFICATION_FAILED" }, { status: 401 });
 			// The body is intentionally never interpreted as approval, task identity or a URL.
 			try {
-				const outcome = await timing.measure("image-callback.persist", () =>
+				const { status, phaseOwner } = await timing.measure("image-callback.persist", () =>
 					dependencies.wake(identity, timing),
 				);
-				const status = typeof outcome === "string" ? outcome : outcome.status;
-				const phaseOwner = typeof outcome === "string" ? undefined : outcome.phaseOwner;
 				if (status === "invalid")
 					return Response.json({ code: "WEBHOOK_INVALID" }, { status: 400 });
 				if (status === "ready")
@@ -91,32 +83,4 @@ export function createImageModerationCallbackHandler(
 				return Response.json({ code: "CALLBACK_RETRY" }, { status: 503 });
 			}
 		});
-}
-async function readBody(request: Request): Promise<Uint8Array> {
-	if (Number(request.headers.get("content-length")) > MAX_BYTES || !request.body)
-		throw new Error("INVALID_BODY");
-	const reader = request.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.byteLength;
-			if (size > MAX_BYTES) {
-				await reader.cancel();
-				throw new Error("INVALID_BODY");
-			}
-			chunks.push(value);
-		}
-	} finally {
-		reader.releaseLock();
-	}
-	const bytes = new Uint8Array(size);
-	let offset = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return bytes;
 }

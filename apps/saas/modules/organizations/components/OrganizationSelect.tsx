@@ -26,10 +26,10 @@ import {
 } from "@repo/ui/components/tooltip";
 import { useRouter } from "@shared/hooks/router";
 import { clearCache } from "@shared/lib/cache";
-import { ChevronsUpDownIcon, PlusIcon, UserIcon } from "lucide-react";
+import { ChevronsUpDownIcon, Loader2Icon, PlusIcon, UserIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useMemo } from "react";
+import { useState } from "react";
 
 import { OrganizationLogo } from "./OrganizationLogo";
 
@@ -46,6 +46,15 @@ function PersonalAccountIcon({ className }: { className?: string }) {
 	);
 }
 
+function PlanTitle({ organizationId }: { organizationId?: string }) {
+	const { planData } = usePlanData();
+	const { activePlan } = usePurchases(organizationId);
+	const title = activePlan && planData[activePlan.id as keyof typeof planData]?.title;
+	return title ? (
+		<span className="text-xs font-medium leading-3 truncate text-primary">{title}</span>
+	) : null;
+}
+
 export function OrganzationSelect({
 	className,
 	collapsed = false,
@@ -56,43 +65,11 @@ export function OrganzationSelect({
 	const t = useTranslations();
 	const { user } = useSession();
 	const router = useRouter();
-	const { activeOrganization, setActiveOrganization } = useActiveOrganization();
-	const { data: allOrganizations } = useOrganizationListQuery();
-	const { planData } = usePlanData();
-	const { activePlan: orgActivePlan } = usePurchases(activeOrganization?.id);
-	const { activePlan: userActivePlan } = usePurchases();
+	const { activeOrganization, setActiveOrganization, loaded } = useActiveOrganization();
+	const [open, setOpen] = useState(false);
+	const { data: organizations, isPending } = useOrganizationListQuery(open && !!user);
 
-	const listOrganizations = useMemo(() => {
-		if (!allOrganizations) {
-			return;
-		}
-		if (!activeOrganization?.id) {
-			return allOrganizations;
-		}
-		return allOrganizations.map((organization) => {
-			if (organization.id !== activeOrganization.id) {
-				return organization;
-			}
-			return { ...organization, name: activeOrganization.name, logo: activeOrganization.logo };
-		});
-	}, [
-		allOrganizations,
-		activeOrganization?.id,
-		activeOrganization?.name,
-		activeOrganization?.logo,
-	]);
-
-	if (!user) {
-		return null;
-	}
-
-	const getPlanTitle = (planId: string | undefined) => {
-		if (!planId) {
-			return null;
-		}
-		const plan = planData[planId as keyof typeof planData];
-		return plan?.title ?? null;
-	};
+	if (!user) return null;
 
 	const triggerClassName = cn(
 		"gap-3 flex w-full items-center justify-between rounded-lg border border-border bg-card text-left transition-colors outline-none",
@@ -118,10 +95,8 @@ export function OrganzationSelect({
 								<span className="text-sm font-semibold leading-4 truncate text-foreground">
 									{activeOrganization.name}
 								</span>
-								{paymentsConfig.billingAttachedTo === "organization" && orgActivePlan && (
-									<span className="text-xs font-medium leading-3 truncate text-primary">
-										{getPlanTitle(orgActivePlan.id)}
-									</span>
+								{loaded && paymentsConfig.billingAttachedTo === "organization" && (
+									<PlanTitle organizationId={activeOrganization.id} />
 								)}
 							</div>
 						)}
@@ -134,11 +109,7 @@ export function OrganzationSelect({
 								<span className="text-sm font-semibold leading-4 truncate text-foreground">
 									{t("organizations.organizationSelect.personalAccount")}
 								</span>
-								{paymentsConfig.billingAttachedTo === "user" && userActivePlan && (
-									<span className="text-xs font-medium leading-3 truncate text-primary">
-										{getPlanTitle(userActivePlan.id)}
-									</span>
-								)}
+								{loaded && paymentsConfig.billingAttachedTo === "user" && <PlanTitle />}
 							</div>
 						)}
 					</>
@@ -221,6 +192,7 @@ export function OrganzationSelect({
 				</>
 			)}
 			<DropdownMenuRadioGroup
+				aria-busy={isPending}
 				value={activeOrganization?.slug}
 				onValueChange={async (organizationSlug: string) => {
 					await clearCache();
@@ -231,22 +203,26 @@ export function OrganzationSelect({
 				<DropdownMenuLabel className="text-xs text-foreground/60">
 					{t("organizations.organizationSelect.organizations")}
 				</DropdownMenuLabel>
-				{listOrganizations?.map((organization) => (
-					<DropdownMenuRadioItem
-						key={organization.slug}
-						value={organization.slug}
-						className="gap-2 pl-3 flex cursor-pointer items-center justify-center"
-					>
-						<div className="gap-2 flex flex-1 items-center justify-start">
-							<OrganizationLogo
-								className="size-8"
-								name={organization.name}
-								logoUrl={organization.logo}
-							/>
-							{organization.name}
-						</div>
-					</DropdownMenuRadioItem>
-				))}
+				{isPending && <Loader2Icon aria-hidden className="m-2 size-4 animate-spin" />}
+				{organizations?.map((listed) => {
+					const organization = activeOrganization?.id === listed.id ? activeOrganization : listed;
+					return (
+						<DropdownMenuRadioItem
+							key={organization.slug}
+							value={organization.slug}
+							className="gap-2 pl-3 flex cursor-pointer items-center justify-center"
+						>
+							<div className="gap-2 flex flex-1 items-center justify-start">
+								<OrganizationLogo
+									className="size-8"
+									name={organization.name}
+									logoUrl={organization.logo}
+								/>
+								{organization.name}
+							</div>
+						</DropdownMenuRadioItem>
+					);
+				})}
 			</DropdownMenuRadioGroup>
 
 			{authConfig.organizations.enableUsersToCreateOrganizations && (
@@ -258,6 +234,7 @@ export function OrganzationSelect({
 							<Link
 								{...props}
 								href="/new-organization"
+								prefetch={false}
 								className={cn(props.className, "flex items-center")}
 							>
 								<PlusIcon className="mr-2 size-6 p-1 rounded-md bg-primary/20" />
@@ -271,7 +248,7 @@ export function OrganzationSelect({
 	);
 
 	const content = (
-		<DropdownMenu>
+		<DropdownMenu open={open} onOpenChange={setOpen}>
 			{triggerContent}
 			{dropdownContent}
 		</DropdownMenu>

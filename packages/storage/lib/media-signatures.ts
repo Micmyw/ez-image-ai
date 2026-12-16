@@ -1,3 +1,5 @@
+import { decodeCanonicalBase64, decodedBase64ByteLength } from "@repo/utils/lib/base64";
+
 import type { MediaContentType } from "../types";
 
 export const IMAGE_MAX_BYTES = 25 * 1024 * 1024;
@@ -145,59 +147,51 @@ export function decodeInlineBase64MediaOutput(input: { mimeType: string; data: s
 	contentType: MediaContentType;
 	body: Buffer;
 } {
-	if (!isStrictBase64(input.data)) {
-		throw new MediaValidationError(
-			"OUTPUT_INLINE_BASE64_INVALID",
-			"Inline provider output is not valid base64",
-		);
-	}
-	const body = Buffer.from(input.data, "base64");
-	if (body.byteLength === 0) {
-		throw new MediaValidationError(
-			"OUTPUT_INLINE_BASE64_INVALID",
-			"Inline provider output is empty",
-		);
-	}
-	const contentType = assertDetectedMediaType(
-		body.subarray(0, 64),
-		ALLOWED_MEDIA_TYPES.has(input.mimeType as MediaContentType)
-			? (input.mimeType as MediaContentType)
-			: undefined,
-	);
-	if (!ALLOWED_MEDIA_TYPES.has(input.mimeType as MediaContentType)) {
+	const contentType = input.mimeType as MediaContentType;
+	if (!ALLOWED_MEDIA_TYPES.has(contentType)) {
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_TYPE_MISMATCH",
 			"Provider output MIME metadata is not an allowed media type",
 		);
 	}
-	if (body.byteLength > getMediaByteLimit(contentType)) {
+	const body = decodeInlineBytes(input.data, getMediaByteLimit(contentType));
+	assertDetectedMediaType(body.subarray(0, 64), contentType);
+	return { contentType, body };
+}
+
+function decodeInlineBytes(data: string, maxBytes: number): Buffer {
+	const length = typeof data === "string" ? decodedBase64ByteLength(data) : 0;
+	if (length > maxBytes)
 		throw new MediaValidationError(
 			"OUTPUT_MEDIA_SIZE_EXCEEDED",
 			"Inline provider output exceeds the media byte limit",
 		);
-	}
-	return { contentType, body };
+	const decoded = length > 0 && decodeCanonicalBase64(data, maxBytes);
+	if (decoded) return decoded;
+	throw new MediaValidationError(
+		"OUTPUT_INLINE_BASE64_INVALID",
+		"Inline provider output is not valid base64",
+	);
 }
 
 export function decodeInlineBase64Image(value: string): {
 	contentType: Extract<MediaContentType, `image/${string}`>;
 	body: Buffer;
 } {
-	const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+	const match = /^data:(image\/(?:jpeg|png|webp));base64,/.exec(value);
 	if (!match) {
 		throw new MediaValidationError(
 			"OUTPUT_INLINE_BASE64_INVALID",
 			"Inline provider output must be a supported base64 image",
 		);
 	}
-	const decoded = decodeInlineBase64MediaOutput({ mimeType: match[1]!, data: match[2]! });
+	const decoded = decodeInlineBase64MediaOutput({
+		mimeType: match[1]!,
+		data: value.slice(match[0].length),
+	});
 	assertMediaKind(decoded.contentType, "image");
 	return {
 		contentType: decoded.contentType as Extract<MediaContentType, `image/${string}`>,
 		body: decoded.body,
 	};
-}
-
-function isStrictBase64(value: string): boolean {
-	return /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
 }

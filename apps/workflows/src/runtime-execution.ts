@@ -1,8 +1,4 @@
-import {
-	createRuntimeDatabaseClient,
-	runWithDatabaseClient,
-	type DatabaseQueryContext,
-} from "@repo/database/client";
+import { createWorkerDatabaseScope, type DatabaseQueryContext } from "@repo/database/client";
 import { executeTask } from "@repo/jobs/orchestration/executor";
 import { executePollingTick } from "@repo/jobs/orchestration/polling";
 import { assertWorkerInlineTask } from "@repo/jobs/orchestration/worker-executors";
@@ -29,7 +25,7 @@ export interface RuntimeExecutionEnvironment extends VideoRuntimeEnvironment {
 	MEDIA_SETTLEMENT_FRESH_READ_ENABLED?: string;
 }
 
-/** The legacy DO and stateless service use the same private runtime and receipts. */
+/** Guarded objects and request-owned services use the same private runtime and receipts. */
 export function createRuntimeExecutionHandler(
 	env: RuntimeExecutionEnvironment,
 	options: Pick<
@@ -37,6 +33,7 @@ export function createRuntimeExecutionHandler(
 		"maxActive" | "admission" | "acceptsTask" | "onEvent" | "streamingTransfersOnly"
 	> & { waitUntil?: RequestDefer },
 ) {
+	let dispatch: ReturnType<typeof createWorkflowBindingDispatcher> | undefined;
 	return createWorkerExecutionHandler({
 		...options,
 		secret: env.WORKFLOWS_DISPATCH_SECRET,
@@ -53,11 +50,12 @@ export function createRuntimeExecutionHandler(
 					executeTask(task, context, {
 						assertInlineTask: assertWorkerInlineTask,
 						...(options.streamingTransfersOnly ? { streamingTransfersOnly: true } : {}),
-						dispatch: createWorkflowBindingDispatcher({
-							url: env.WORKFLOWS_DISPATCH_URL,
-							secret: env.WORKFLOWS_DISPATCH_SECRET,
-							workflows: env.JOBS,
-						}),
+						dispatch: (...args) =>
+							(dispatch ??= createWorkflowBindingDispatcher({
+								url: env.WORKFLOWS_DISPATCH_URL,
+								secret: env.WORKFLOWS_DISPATCH_SECRET,
+								workflows: env.JOBS,
+							}))(...args),
 					}),
 				options.waitUntil,
 			),
@@ -80,7 +78,10 @@ async function scoped<T>(
 	operation: () => Promise<T>,
 	waitUntil?: RequestDefer,
 ): Promise<T> {
-	const database = createRuntimeDatabaseClient(env.HYPERDRIVE.connectionString, diagnostics);
+	const database = createWorkerDatabaseScope(env.HYPERDRIVE.connectionString, {
+		direct: true,
+		diagnostics,
+	});
 	const pending = new Set<Promise<void>>();
 	let registered = false;
 	let closing = false;
@@ -92,7 +93,7 @@ async function scoped<T>(
 		// Live tasks can register descendants; their ACKs need the same client too.
 		while (pending.size) await Promise.all([...pending]);
 		closing = true;
-		await database.$disconnect();
+		await database.dispose();
 	});
 	try {
 		// Register before executing business work, independently of response cancellation.
@@ -118,10 +119,12 @@ async function scoped<T>(
 	};
 	try {
 		return await runWithRequestDefer(defer, () =>
-			runWithDatabaseClient(database, () =>
+			database.run(() =>
 				runWithImageProcessor(createCloudflareImagesProcessor(env.IMAGES), () =>
-					runWithCloudflareRemoteMedia(() =>
-						runWithMediaJobEvents(env.MEDIA_JOB_EVENTS, operation),
+					runWithCloudflareRemoteMedia(
+						() => runWithMediaJobEvents(env.MEDIA_JOB_EVENTS, operation),
+						env.VIDEO_MEDIA_BUCKET,
+						"image-write",
 					),
 				),
 			),

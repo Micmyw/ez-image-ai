@@ -24,7 +24,7 @@ import {
 	clearCheckoutTrigger,
 	getCurrentCheckoutAttribution,
 } from "@shared/lib/purchase-attribution";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRightIcon, BadgePercentIcon, CheckIcon, StarIcon } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
@@ -48,14 +48,8 @@ import { SubscriptionCompensationBanner } from "./SubscriptionCompensation";
 
 const plans = paymentsConfig.plans;
 
-function providerAvailability(planId: PlanId, interval: "month" | "year") {
-	return {
-		...orpc.payments.getProviderAvailability.queryOptions({ input: { planId, interval } }),
-		staleTime: 30_000,
-	};
-}
-
 export function PricingTable({
+	active = true,
 	className,
 	userId,
 	organizationId,
@@ -66,6 +60,7 @@ export function PricingTable({
 	initialSelection,
 	accountLoading = false,
 }: {
+	active?: boolean;
 	className?: string;
 	userId?: string;
 	organizationId?: string;
@@ -83,7 +78,6 @@ export function PricingTable({
 	const localeCurrency = useLocaleCurrency();
 	const locale = useLocale();
 	const payment = usePaymentAction();
-	const queryClient = useQueryClient();
 	const planList = useRef<HTMLDivElement>(null);
 	const selectedCard = useRef<HTMLLabelElement>(null);
 	const loading = payment.action?.key.startsWith("plan:")
@@ -143,14 +137,6 @@ export function PricingTable({
 		setCheckoutConflict(null);
 	}, [scope]);
 	useEffect(() => {
-		if (!compact || !authenticated || hasSubscription) return;
-		for (const planId of ["creator", "ultimate", "studio"] as const) {
-			for (const period of ["month", "year"] as const) {
-				void queryClient.prefetchQuery(providerAvailability(planId, period));
-			}
-		}
-	}, [authenticated, compact, hasSubscription, queryClient]);
-	useEffect(() => {
 		const list = planList.current;
 		const card = selectedCard.current;
 		if (!compact || !list || !card) return;
@@ -173,7 +159,7 @@ export function PricingTable({
 	const pending = useQuery({
 		...orpc.payments.getPendingSubscriptionCheckout.queryOptions({ input: {} }),
 		queryKey: ["pending-subscription-checkout", ownerId],
-		enabled: authenticated && Boolean(ownerId) && !hasSubscription,
+		enabled: active && authenticated && Boolean(ownerId) && !hasSubscription,
 	});
 	const hasPendingCheckout = authenticated && Boolean(pending.data);
 	const previousPendingId = useRef<string | null>(null);
@@ -419,6 +405,7 @@ export function PricingTable({
 						interval={interval}
 						recommended
 						authenticated={authenticated}
+						active={active}
 						loading={loading === selectedPlan}
 						disabled={checkoutBlocked}
 						hideAction={hasPendingCheckout}
@@ -628,6 +615,7 @@ export function PricingTable({
 }
 
 function CheckoutControls({
+	active = true,
 	planId,
 	interval,
 	recommended,
@@ -638,6 +626,7 @@ function CheckoutControls({
 	compact = false,
 	hideAction = false,
 }: {
+	active?: boolean;
 	planId: PlanId;
 	interval: "month" | "year";
 	recommended: boolean;
@@ -654,10 +643,11 @@ function CheckoutControls({
 		null,
 	);
 	const availability = useQuery({
-		...providerAvailability(planId, interval),
-		enabled: authenticated,
+		...orpc.payments.getProviderAvailability.queryOptions({ input: { planId, interval } }),
+		enabled: authenticated && active,
 		placeholderData: keepPreviousData,
-		refetchInterval: 30_000,
+		staleTime: 30_000,
+		refetchOnWindowFocus: true,
 	});
 	const providers = filterSubscriptionCheckoutProviders(
 		availability.data?.providers

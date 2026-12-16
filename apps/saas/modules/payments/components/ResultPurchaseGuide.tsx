@@ -23,6 +23,7 @@ export function ResultPurchaseGuide() {
 						render={(props) => (
 							<Link
 								{...props}
+								prefetch={false}
 								href={locale === "en" ? "/pricing" : `/pricing?lang=${locale}`}
 								onClick={experiment.trackClick}
 							/>

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
 
 import { imageSize } from "image-size";
 
@@ -12,10 +11,11 @@ import {
 	readPrivateMediaStream,
 	readArchivedMediaStream,
 } from "../provider/s3";
+import { checkedMediaStream } from "./media-byte-reader";
 import { detectMediaType } from "./media-signatures";
-import { moderationImageHeader } from "./moderation-image-header";
-import { readProviderCandidateBytes } from "./provider-original-bytes";
-import { openInspectedRemoteMedia, type OpenedRemoteMedia } from "./stream-copy";
+import { readRasterHeader } from "./moderation-image-header";
+import { openProviderImageReader, readProviderCandidateBytes } from "./provider-original-bytes";
+import { remoteMediaBody, type OpenedRemoteMedia } from "./stream-copy";
 
 export interface ImageModerationSource {
 	objectKey: string;
@@ -68,24 +68,14 @@ export async function prepareProviderImageModeration(input: {
 			input.expectedGifFrameCount,
 		);
 	}
-	const opened =
-		input.source ??
-		(await openInspectedRemoteMedia(input.url, {
-			allowedHosts: input.allowedHosts,
-			expectedKind: "image",
-			maxRedirects: config.media.remoteMaxRedirects,
-			connectTimeoutMs: config.media.remoteConnectTimeoutMs,
-			firstByteTimeoutMs: config.media.remoteFirstByteTimeoutMs,
-			totalTimeoutMs: config.media.remoteTotalTimeoutMs,
-		}));
+	const opened = await openProviderImageReader(input, config.media.remoteTotalTimeoutMs);
 	try {
-		if (opened.contentType !== input.mimeType)
+		if (opened.contentType !== input.mimeType || opened.declared === 0)
 			throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
-		const length = Number(opened.headers["content-length"]);
 		return await prepareImageStreamModeration(
 			{
-				body: Readable.toWeb(opened.stream) as unknown as ReadableStream<Uint8Array>,
-				contentLength: Number.isSafeInteger(length) && length > 0 ? length : null,
+				body: remoteMediaBody(opened.stream),
+				contentLength: opened.declared ?? null,
 				contentType: opened.contentType,
 				etag: null,
 			},
@@ -95,7 +85,7 @@ export async function prepareProviderImageModeration(input: {
 			input.expectedGifFrameCount,
 		);
 	} finally {
-		opened.stream.destroy();
+		opened.stream.cancel();
 	}
 }
 
@@ -146,28 +136,24 @@ async function prepareImageStreamModeration(
 			throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
 		const sourceHash = createHash("sha256");
 		let sourceBytes = 0;
-		let sourceVerified = false;
 		let checksum = "";
-		source = stored.body.pipeThrough(
-			new TransformStream<Uint8Array, Uint8Array>({
-				transform(chunk, controller) {
-					sourceBytes += chunk.byteLength;
-					if (sourceBytes > (stored.contentLength ?? 25 * 1024 * 1024))
-						throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
-					sourceHash.update(chunk);
-					controller.enqueue(chunk);
-				},
-				flush() {
-					checksum = sourceHash.digest("hex");
-					if (
-						!sourceBytes ||
-						(stored.contentLength !== null && sourceBytes !== stored.contentLength) ||
-						(expectedChecksum && checksum !== expectedChecksum.toLowerCase())
-					)
-						throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
-					sourceVerified = true;
-				},
-			}),
+		source = checkedMediaStream(
+			stored.body,
+			(chunk, bytes) => {
+				if (bytes > (stored.contentLength ?? 25 * 1024 * 1024))
+					throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
+				sourceHash.update(chunk);
+			},
+			(bytes) => {
+				checksum = sourceHash.digest("hex");
+				if (
+					!bytes ||
+					(stored.contentLength !== null && bytes !== stored.contentLength) ||
+					(expectedChecksum && checksum !== expectedChecksum.toLowerCase())
+				)
+					throw new ImageProcessingError("IMAGE_MODERATION_SOURCE_INVALID");
+				sourceBytes = bytes;
+			},
 		);
 		preparationSource = source;
 		let preparationLength = stored.contentLength ?? undefined;
@@ -185,7 +171,7 @@ async function prepareImageStreamModeration(
 			preparationSource = new Blob([png as Uint8Array<ArrayBuffer>]).stream();
 			preparationLength = png.byteLength;
 		} else {
-			const header = await moderationImageHeader(source);
+			const header = await readRasterHeader(source);
 			preparationSource = header.source;
 			targetSide = header.side;
 		}
@@ -202,19 +188,12 @@ async function prepareImageStreamModeration(
 			sourceUrl,
 			targetSide,
 		});
-		let outputBytes = 0;
-		const bounded = output.pipeThrough(
-			new TransformStream<Uint8Array, Uint8Array>({
-				transform(chunk, controller) {
-					outputBytes += chunk.byteLength;
-					if (outputBytes > 8 * 1024 * 1024)
-						throw new ImageProcessingError("IMAGE_MODERATION_PREPARATION_FAILED");
-					controller.enqueue(chunk);
-				},
-			}),
-		);
+		const bounded = checkedMediaStream(output, (_, bytes) => {
+			if (bytes > 8 * 1024 * 1024)
+				throw new ImageProcessingError("IMAGE_MODERATION_PREPARATION_FAILED");
+		});
 		const bytes = Buffer.from(await new Response(bounded).arrayBuffer());
-		if (!sourceVerified || !bytes.length || detectMediaType(bytes) !== "image/jpeg")
+		if (!sourceBytes || !bytes.length || detectMediaType(bytes) !== "image/jpeg")
 			throw new ImageProcessingError("IMAGE_MODERATION_PREPARATION_FAILED");
 		// The JPEG is already in memory. Inspect its actual header locally instead
 		// of uploading it to Images again just to read its dimensions.

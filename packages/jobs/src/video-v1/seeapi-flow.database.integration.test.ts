@@ -251,6 +251,9 @@ const steps: VideoDurableSteps = {
 			}
 		}
 	},
+	async sleepUntil() {
+		throw new Error("Unexpected absolute wait");
+	},
 	async sleep(_name, duration) {
 		expect(["1 seconds", "3 seconds"]).toContain(duration);
 		external.sleeps.push(duration);

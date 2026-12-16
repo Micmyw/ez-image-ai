@@ -4,6 +4,7 @@ import { getImageProductSelectionContract, resolvePlanEntitlement } from "@repo/
 import { maximumMediaStorageBytes } from "@repo/config/server";
 import { z } from "zod";
 
+import type { SnapshotReader } from "../../client";
 import type { Prisma } from "../../generated/client";
 import {
 	freezeAccountInputCopyReview,
@@ -13,9 +14,15 @@ import {
 } from "./account-input-copy-review";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
 import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
-import { findEffectivePaidSubscription } from "./billing";
-import { effectiveMediaStorageLimit } from "./storage-quota";
-import { lockOwnerStorageUsage } from "./storage-usage-locks";
+import { findEffectivePaidSubscription } from "./effective-subscription";
+import { pendingAccountCopy } from "./recovery-sql";
+import {
+	latestEvidence,
+	reviewedAssetFields,
+	type ReviewedAsset,
+	withLatestDecision,
+} from "./reviewed-asset";
+import { lockUserStorageAndBinding, lockOwnerStorageUsage } from "./storage-usage-locks";
 import { unexpiredStorageReservations } from "./temporary-references";
 import { runReadCommitted, type MediaTransactionClient } from "./types";
 
@@ -53,8 +60,10 @@ const intentSchema = z
 	.strict();
 type Intent = z.infer<typeof intentSchema>;
 type Tx = Prisma.TransactionClient;
-type ReadClient = Pick<Tx, "$queryRaw">;
 type Asset = Prisma.MediaAssetGetPayload<{ include: { moderationResults: true } }>;
+type TargetRow = ReviewedAsset & { objectKey: string };
+type Target = Omit<TargetRow, "evidence"> &
+	Pick<Parameters<typeof hasCurrentApprovedMediaAssetEvidence>[0], "moderationResults">;
 export interface AccountInputCopyStatus {
 	promotionId: string;
 	status: "COPYING" | "VERIFYING" | "READY" | "FAILED" | "EXPIRED";
@@ -73,15 +82,18 @@ export async function getAccountInputCopyReviewEventIds(
 	promotionId: string,
 	client: MediaTransactionClient,
 ): Promise<string[]> {
-	const row = await readIntent(promotionId, client);
-	if (!row || row.intent.phase !== "VERIFYING") return [];
-	return (
-		await client.$queryRaw<Array<{ id: string }>>`
-		SELECT "id" FROM "outbox_event" WHERE "aggregateType"='MEDIA_ASSET'
-		AND "aggregateId"=${row.intent.target.assetId}
-		AND "eventType" IN ('MEDIA_ASSET_VERIFY','MEDIA_ASSET_MODERATION_REQUESTED')
-		AND "status" IN ('PENDING','LEASED') ORDER BY "availableAt","id" LIMIT 100`
-	).map(({ id }) => id);
+	const [row] = await client.$queryRaw<Array<{ payload: unknown; ids: string[] }>>`
+		SELECT intent."payload", ARRAY(
+			SELECT "id" FROM "outbox_event" WHERE "aggregateType"='MEDIA_ASSET'
+			AND "aggregateId" = intent."payload"#>>'{target,assetId}'
+			AND "eventType" = 'MEDIA_ASSET_VERIFY'
+			AND "status" IN ('PENDING','LEASED') ORDER BY "availableAt","id" LIMIT 100
+		) AS ids FROM "outbox_event" intent
+		WHERE intent."id"=${promotionId} AND intent."eventType"=${INTENT}
+			AND intent."payload"->>'phase'='VERIFYING'`;
+	if (!row) return [];
+	parseAccountInputCopyIntent(row.payload);
+	return row.ids;
 }
 export function parseAccountInputCopyIntent(value: unknown): Intent {
 	const result = intentSchema.safeParse(value);
@@ -108,36 +120,27 @@ export function accountInputCopyObjectKey(
 	if (!extension) throw new Error("ACCOUNT_INPUT_COPY_INTENT_INVALID");
 	return `users/${owner}/assets/${asset}/versions/${version}/original.${extension}`;
 }
-async function clock(tx: ReadClient) {
-	const [row] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-	if (!row) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
-	return row.now;
-}
-async function readIntent(id: string, tx: Tx, locked = false) {
-	const rows = locked
-		? await tx.$queryRaw<
-				Array<{ id: string; payload: unknown }>
-			>`SELECT "id","payload" FROM "outbox_event" WHERE "id"=${id} AND "eventType"=${INTENT} FOR UPDATE`
-		: await tx.$queryRaw<
-				Array<{ id: string; payload: unknown }>
-			>`SELECT "id","payload" FROM "outbox_event" WHERE "id"=${id} AND "eventType"=${INTENT}`;
-	const row = rows[0];
-	return row?.id && row.payload
-		? { id: row.id, intent: parseAccountInputCopyIntent(row.payload) }
+async function lockIntent(id: string, tx: Tx) {
+	const [row] = await tx.$queryRaw<Array<{ id: string; payload: unknown; now: Date }>>`
+		WITH locked AS MATERIALIZED (
+			SELECT "id","payload" FROM "outbox_event"
+			WHERE "id"=${id} AND "eventType"=${INTENT} FOR UPDATE
+		)
+		SELECT *,clock_timestamp() AS "now" FROM locked`;
+	return row
+		? { id: row.id, intent: parseAccountInputCopyIntent(row.payload), now: row.now }
 		: null;
 }
 async function save(id: string, intent: Intent, tx: Tx) {
 	await tx.$executeRaw`UPDATE "outbox_event" SET "payload"=${JSON.stringify(intent)}::jsonb WHERE "id"=${id} AND "eventType"=${INTENT}`;
 }
-async function asset(id: string, tx: ReadClient): Promise<Asset | null> {
-	const [row] = await tx.$queryRaw<Asset[]>`SELECT * FROM "media_asset" WHERE "id"=${id}`;
-	if (!row) return null;
-	const moderationResults = await tx.$queryRaw<
-		Asset["moderationResults"]
-	>`SELECT * FROM "asset_moderation_result" WHERE "assetId"=${id} ORDER BY "verificationGeneration" DESC,"attemptNumber" DESC,"createdAt" DESC,"id" DESC LIMIT 1`;
-	return { ...row, moderationResults };
+async function readTarget(id: string, tx: SnapshotReader) {
+	const [row] = await tx.$queryRaw<Array<TargetRow & { now: Date }>>`
+		SELECT ${reviewedAssetFields},asset."objectKey",clock_timestamp() AS "now"
+		FROM "media_asset" asset ${latestEvidence} WHERE asset."id"=${id}`;
+	return row ? withLatestDecision(row) : null;
 }
-function approved(value: Asset, now: Date) {
+function approved(value: Target, now: Date) {
 	return hasCurrentApprovedMediaAssetEvidence(value, {
 		provider: value.verificationProvider ?? "",
 		ruleVersion: value.verificationRuleVersion ?? "",
@@ -145,7 +148,7 @@ function approved(value: Asset, now: Date) {
 		now,
 	});
 }
-function awaitingContentReview(value: Asset) {
+function awaitingContentReview(value: Target) {
 	const evidence = value.moderationResults[0];
 	return (
 		value.verificationEngine === "legacy" &&
@@ -171,7 +174,7 @@ function awaitingContentReview(value: Asset) {
 		evidence.validUntil === null
 	);
 }
-function targetMatches(value: Asset, p: Intent) {
+function targetMatches(value: Target, p: Intent) {
 	return (
 		value.id === p.target.assetId &&
 		value.ownerType === "USER" &&
@@ -198,11 +201,45 @@ function sourceMatches(value: Asset, p: Intent) {
 		value.mimeType === p.source.mimeType
 	);
 }
-async function hasClaimedDraftBinding(p: Intent, now: Date, tx: Tx): Promise<boolean> {
-	const [binding] = await tx.$queryRaw<
-		Array<{ id: string }>
-	>`SELECT draft."id" FROM "generation_draft" draft JOIN "user" owner ON owner."id"=draft."ownerId" WHERE draft."id"=${p.draftId} AND draft."ownerId"=${p.ownerId} AND draft."submittedByUserId"=${p.ownerId} AND draft."assetId"=${p.source.assetId} AND draft."status"='SUBMITTED' AND draft."expiresAt">${now} AND owner."isAnonymous" IS NOT TRUE`;
-	return Boolean(binding);
+// The source verdict is used to freeze and compare the exact review. Read
+// its full proof only here, under the binding and verification locks.
+async function readBoundInputs(p: Intent, tx: Tx, includeTarget = false) {
+	type Result = Asset["moderationResults"][number];
+	type Stored = Omit<Result, "validUntil" | "createdAt"> & {
+		validUntil: string | null;
+		createdAt: string;
+	};
+	const rows = await tx.$queryRaw<
+		Array<Omit<Asset, "moderationResults"> & { evidence: Stored | null }>
+	>`
+		SELECT asset.*,to_jsonb(evidence) AS evidence FROM "generation_draft" draft
+		JOIN "user" owner ON owner."id"=draft."ownerId" AND owner."isAnonymous" IS NOT TRUE
+		JOIN "media_asset" asset ON asset."id" IN (draft."assetId",${includeTarget ? p.target.assetId : null})
+		LEFT JOIN LATERAL (
+			SELECT result.* FROM "asset_moderation_result" result
+			WHERE result."assetId"=asset."id" AND asset."id"=draft."assetId"
+			ORDER BY result."verificationGeneration" DESC,result."attemptNumber" DESC,
+				result."createdAt" DESC,result."id" DESC LIMIT 1
+		) evidence ON TRUE
+		WHERE draft."id"=${p.draftId} AND draft."ownerId"=${p.ownerId}
+			AND draft."submittedByUserId"=${p.ownerId} AND draft."assetId"=${p.source.assetId}
+			AND draft."status"='SUBMITTED' AND draft."expiresAt">clock_timestamp()`;
+	const inputs = rows.map(({ evidence, ...asset }) => ({
+		...asset,
+		moderationResults: evidence
+			? [
+					{
+						...evidence,
+						createdAt: new Date(evidence.createdAt),
+						validUntil: evidence.validUntil ? new Date(evidence.validUntil) : null,
+					},
+				]
+			: [],
+	}));
+	return {
+		source: inputs.find((a) => a.id === p.source.assetId),
+		target: inputs.find((a) => a.id === p.target.assetId),
+	};
 }
 async function enqueue(id: string, intent: Intent, orphan: boolean, tx: Tx) {
 	const event = orphan ? "ACCOUNT_INPUT_COPY_ORPHAN_CHECK" : "ACCOUNT_INPUT_COPY_REQUESTED";
@@ -210,20 +247,25 @@ async function enqueue(id: string, intent: Intent, orphan: boolean, tx: Tx) {
 }
 /** Mirrors draft claim lock ordering; all locks end before storage I/O. */
 async function lockCopy(id: string, tx: Tx) {
-	const initial = await readIntent(id, tx);
-	if (!initial) return null;
-	await tx.$queryRaw`SELECT "id" FROM "generation_draft" WHERE "id"=${initial.intent.draftId} FOR UPDATE`;
-	await lockOwnerStorageUsage({ ownerType: "USER", ownerId: initial.intent.ownerId }, tx);
-	await lockMediaAssetGenerationBindings(
-		[initial.intent.source.assetId, initial.intent.target.assetId],
-		tx,
-	);
-	// Review writers use these locks before asset rows. Freeze/revalidate the
-	// source verdict under the same boundary; never wait for one after row locks.
-	for (const assetId of [initial.intent.source.assetId, initial.intent.target.assetId].sort())
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
-	await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id"=${initial.intent.source.assetId} OR "id"=${initial.intent.target.assetId} ORDER BY "id" FOR UPDATE`;
-	return readIntent(id, tx, true);
+	const [snapshot] = await tx.$queryRaw<Array<{ payload: unknown }>>`
+		SELECT "payload" FROM "outbox_event" WHERE "id"=${id} AND "eventType"=${INTENT}`;
+	if (!snapshot) return null;
+	const initial = parseAccountInputCopyIntent(snapshot.payload);
+	await tx.$queryRaw`SELECT "id" FROM "generation_draft" WHERE "id"=${initial.draftId} FOR UPDATE`;
+	await lockOwnerStorageUsage({ ownerType: "USER", ownerId: initial.ownerId }, tx);
+	const ids = [initial.source.assetId, initial.target.assetId].sort();
+	await lockMediaAssetGenerationBindings(ids, tx, true);
+	await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id" IN (${ids[0]},${ids[1]}) ORDER BY "id" FOR UPDATE`;
+	const locked = await lockIntent(id, tx);
+	if (
+		locked &&
+		(locked.intent.draftId !== initial.draftId ||
+			locked.intent.ownerId !== initial.ownerId ||
+			locked.intent.source.assetId !== initial.source.assetId ||
+			locked.intent.target.assetId !== initial.target.assetId)
+	)
+		throw new Error("ACCOUNT_INPUT_COPY_INTENT_INVALID");
+	return locked;
 }
 function terminal(intent: Intent) {
 	return ["FAILED", "EXPIRED", "CLEANED"].includes(intent.phase);
@@ -242,73 +284,87 @@ async function tombstone(id: string, intent: Intent, reason: string, tx: Tx, exp
 	await enqueue(id, intent, true, tx);
 }
 
-/** Called after the registered draft's exclusive claim, inside that same transaction. */
-export async function createAccountInputCopyInTransaction(
-	input: {
-		draftId: string;
-		previousOwnerId: string;
-		nextOwnerId: string;
-		assetId: string;
-	},
+/** The caller holds the draft. Lock both owners and the binding once, then
+ * use the same locked asset for the copy and ordinary transfer paths.
+ * A copy returns its committed identity without re-reading the new intent. */
+export async function prepareDraftAssetTransfer(
+	input: { draftId: string; previousOwnerId: string; nextOwnerId: string; assetId: string },
 	tx: Tx,
-): Promise<boolean> {
-	if (process.env.ACCOUNT_INPUT_COPY_ENABLED !== "true") return false;
-	const source = await asset(input.assetId, tx);
-	if (!source || source.retentionClass !== "GUEST_TRIAL") return false;
-	const now = await clock(tx);
+) {
+	await lockUserStorageAndBinding(input.assetId, [input.previousOwnerId, input.nextOwnerId], tx);
+	const [source] = await tx.$queryRaw<
+		Array<
+			Pick<
+				Asset,
+				| "id"
+				| "ownerId"
+				| "objectKey"
+				| "mimeType"
+				| "byteSize"
+				| "checksum"
+				| "status"
+				| "retentionClass"
+				| "deleteAfter"
+				| "verificationGeneration"
+			>
+		>
+	>`
+		SELECT id,"ownerId","byteSize",status,"objectKey","retentionClass","deleteAfter","mimeType",checksum,"verificationGeneration"
+		FROM media_asset WHERE id=${input.assetId} AND "ownerType"='USER' AND "ownerId"=${input.previousOwnerId}
+			AND kind='INPUT' AND status IN ('VERIFYING','READY') AND "deletedAt" IS NULL FOR UPDATE`;
+	if (!source || source.byteSize <= 0n) throw new Error("DRAFT_UNAVAILABLE");
+	if (process.env.ACCOUNT_INPUT_COPY_ENABLED !== "true" || source.retentionClass !== "GUEST_TRIAL")
+		return source;
+	const dedupe = `account-input-copy:v1:${input.draftId}`;
 	const [draft] = await tx.$queryRaw<
-		Array<{ id: string; productKey: string; expiresAt: Date }>
-	>`SELECT "id","productKey","expiresAt" FROM "generation_draft" WHERE "id"=${input.draftId} AND "assetId"=${input.assetId} AND "ownerId"=${input.nextOwnerId} AND "submittedByUserId"=${input.nextOwnerId} AND "status"='SUBMITTED'`;
-	const [owner] = await tx.$queryRaw<
-		Array<{ id: string }>
-	>`SELECT "id" FROM "user" WHERE "id"=${input.nextOwnerId} AND "isAnonymous" IS NOT TRUE`;
-	const [busy] = await tx.$queryRaw<
-		Array<{ blocked: boolean }>
-	>`SELECT EXISTS(SELECT 1 FROM "guest_media_trial" WHERE "sourceDraftId"=${input.draftId} OR "sourceAssetId"=${source.id}) OR EXISTS(SELECT 1 FROM "generation_job_asset" WHERE "assetId"=${source.id}) OR EXISTS(SELECT 1 FROM "generation_draft" WHERE "assetId"=${source.id} AND "id"<>${input.draftId} AND "status" IN ('ACTIVE','SUBMITTED') AND "expiresAt">${now}) AS "blocked"`;
+		Array<{
+			productKey: string;
+			expiresAt: Date;
+			now: Date;
+			existing: unknown;
+			existingId: string | null;
+		}>
+	>`WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS "now")
+		SELECT draft."productKey",draft."expiresAt",tick."now",intent."id" AS "existingId",intent."payload" AS existing
+		FROM "generation_draft" draft CROSS JOIN tick
+		JOIN "user" owner ON owner."id"=draft."ownerId" AND owner."isAnonymous" IS NOT TRUE
+		LEFT JOIN "outbox_event" intent ON intent."dedupeKey"=${dedupe}
+		WHERE draft.id=${input.draftId} AND draft."assetId"=${source.id}
+			AND draft."ownerId"=${input.nextOwnerId} AND draft."submittedByUserId"=${input.nextOwnerId}
+			AND draft.status='SUBMITTED' AND draft."expiresAt">tick."now"
+			AND NOT EXISTS (SELECT FROM "guest_media_trial" WHERE "sourceDraftId"=draft.id OR "sourceAssetId"=draft."assetId")
+			AND NOT EXISTS (SELECT FROM "generation_job_asset" WHERE "assetId"=draft."assetId")
+			AND NOT EXISTS (SELECT FROM "generation_draft" other WHERE other."assetId"=draft."assetId"
+				AND other.id<>draft.id AND other.status IN ('ACTIVE','SUBMITTED') AND other."expiresAt">tick."now")`;
 	if (
 		!draft ||
-		!owner ||
-		busy?.blocked ||
-		source.ownerId !== input.previousOwnerId ||
-		source.kind !== "INPUT" ||
-		source.deletedAt ||
-		!["READY", "VERIFYING"].includes(source.status) ||
 		!source.checksum ||
 		!/^[a-f0-9]{64}$/i.test(source.checksum) ||
-		source.byteSize <= 0n ||
 		!source.deleteAfter ||
-		source.deleteAfter <= now ||
-		draft.expiresAt <= now
+		source.deleteAfter <= draft.now
 	)
 		throw new Error("DRAFT_UNAVAILABLE");
-	const dedupe = `account-input-copy:v1:${input.draftId}`;
-	const [existing] = await tx.$queryRaw<
-		Array<{ id: string; payload: unknown }>
-	>`SELECT "id","payload" FROM "outbox_event" WHERE "dedupeKey"=${dedupe}`;
-	if (existing?.id) {
-		const old = parseAccountInputCopyIntent(existing.payload);
-		if (old.ownerId !== input.nextOwnerId || old.source.assetId !== source.id || terminal(old))
+	if (draft.existingId) {
+		const old = parseAccountInputCopyIntent(draft.existing);
+		if (
+			old.ownerId !== input.nextOwnerId ||
+			old.source.assetId !== source.id ||
+			old.draftId !== input.draftId ||
+			terminal(old)
+		)
 			throw new Error("DRAFT_UNAVAILABLE");
-		return true;
+		const existing = await getAccountInputCopyStatus(
+			{ ownerId: input.nextOwnerId, draftId: input.draftId },
+			tx,
+		);
+		if (!existing || existing.promotionId !== draft.existingId)
+			throw new Error("DRAFT_UNAVAILABLE");
+		return existing;
 	}
-	await lockOwnerStorageUsage({ ownerType: "USER", ownerId: input.nextOwnerId }, tx);
-	const paid = await findEffectivePaidSubscription(
-		{ ownerType: "USER", ownerId: input.nextOwnerId, now },
-		tx,
-	);
-	const entitlement = resolvePlanEntitlement(paid?.plan.metadata, paid?.plan.name);
-	const maximumInputBytes = Math.min(
-		entitlement.maximumInputBytes,
-		getImageProductSelectionContract(draft.productKey)?.maximumInputBytes ??
-			entitlement.maximumInputBytes,
-	);
-	if (source.byteSize > BigInt(maximumInputBytes)) throw new Error("INPUT_TOO_LARGE");
-	const limit = await effectiveMediaStorageLimit(
-		{ ownerType: "USER", ownerId: input.nextOwnerId },
-		maximumMediaStorageBytes(),
-		tx,
-		now,
-	);
+	const now = draft.now;
+	const maxProductBytes = getImageProductSelectionContract(draft.productKey)?.maximumInputBytes;
+	if (maxProductBytes !== undefined && source.byteSize > BigInt(maxProductBytes))
+		throw new Error("INPUT_TOO_LARGE");
 	const usage = await tx.storageUsageReservation.aggregate({
 		where: {
 			ownerType: "USER",
@@ -318,8 +374,24 @@ export async function createAccountInputCopyInTransaction(
 		},
 		_sum: { bytes: true },
 	});
-	if (limit !== null && (usage._sum.bytes ?? 0n) + source.byteSize > limit)
-		throw new Error("STORAGE_QUOTA_EXCEEDED");
+	// A paid plan can only raise the free file and aggregate limits. Resolve
+	// it once, and only when at least one of those limits affects admission.
+	const exceedsQuota = (usage._sum.bytes ?? 0n) + source.byteSize > maximumMediaStorageBytes();
+	if (
+		exceedsQuota ||
+		source.byteSize > BigInt(resolvePlanEntitlement(undefined, undefined).maximumInputBytes)
+	) {
+		const paid = await findEffectivePaidSubscription(
+			{ ownerType: "USER", ownerId: input.nextOwnerId, now },
+			tx,
+		);
+		if (
+			source.byteSize >
+			BigInt(resolvePlanEntitlement(paid?.plan.metadata, paid?.plan.name).maximumInputBytes)
+		)
+			throw new Error("INPUT_TOO_LARGE");
+		if (exceedsQuota && !paid) throw new Error("STORAGE_QUOTA_EXCEEDED");
+	}
 	const targetId = randomUUID(),
 		promotionId = randomUUID();
 	const mime = sourceSchema.shape.mimeType.parse(source.mimeType);
@@ -345,23 +417,22 @@ export async function createAccountInputCopyInTransaction(
 		sequence: 0,
 		orphanPasses: 0,
 	};
-	await tx.$executeRaw`INSERT INTO "media_asset" ("id","ownerType","ownerId","kind","status","retentionClass","objectKey","mimeType","byteSize","updatedAt") VALUES (${targetId},'USER',${input.nextOwnerId},'INPUT','UPLOADING','ACCOUNT',${objectKey},${mime},${source.byteSize},CURRENT_TIMESTAMP)`;
-	await tx.storageUsageReservation.create({
-		data: {
-			ownerType: "USER",
-			ownerId: input.nextOwnerId,
-			bytes: source.byteSize,
-			referenceKey: `account-input-copy:${targetId}`,
-			expiresAt: new Date(intent.expiresAt),
-		},
-	});
-	// A domain journal record, not a delivered task or physical-completion receipt.
-	await tx.$executeRaw`INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt") VALUES (${promotionId},${INTENT},'GENERATION_DRAFT',${input.draftId},${dedupe},${JSON.stringify(intent)}::jsonb,'PROCESSED',${now})`;
-	// Resolve copy targets through the existing unique dedupe index. Ordinary
-	// media verification must not scan all historical Outbox payloads.
-	await tx.$executeRaw`INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt") VALUES (${randomUUID()},'ACCOUNT_INPUT_COPY_TARGET','MEDIA_ASSET',${targetId},${`account-input-copy-target:${targetId}`},${JSON.stringify({ promotionId })}::jsonb,'PROCESSED',${now})`;
-	await enqueue(promotionId, intent, false, tx);
-	return true;
+	// The immutable target, reserved bytes, lookup pointer, journal and
+	// execution intent are a single write. Only the work event is pending.
+	await tx.$executeRaw`
+		WITH target AS (
+			INSERT INTO "media_asset" ("id","ownerType","ownerId","kind","status","retentionClass","objectKey","mimeType","byteSize","updatedAt")
+			VALUES (${targetId},'USER',${input.nextOwnerId},'INPUT','UPLOADING','ACCOUNT',${objectKey},${mime},${source.byteSize},${now})
+		), reservation AS (
+			INSERT INTO "storage_usage_reservation" ("id","ownerType","ownerId","bytes","referenceKey","expiresAt")
+			VALUES (${randomUUID()},'USER',${input.nextOwnerId},${source.byteSize},${`account-input-copy:${targetId}`},${new Date(intent.expiresAt)})
+		)
+		INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt")
+		VALUES
+			(${promotionId},${INTENT},'GENERATION_DRAFT',${input.draftId},${dedupe},${JSON.stringify(intent)}::jsonb,'PROCESSED',${now}),
+			(${randomUUID()},'ACCOUNT_INPUT_COPY_TARGET','MEDIA_ASSET',${targetId},${`account-input-copy-target:${targetId}`},${JSON.stringify({ promotionId })}::jsonb,'PROCESSED',${now}),
+			(${randomUUID()},'ACCOUNT_INPUT_COPY_REQUESTED','ACCOUNT_INPUT_COPY',${promotionId},${`ACCOUNT_INPUT_COPY_REQUESTED:${promotionId}:0`},${JSON.stringify({ promotionId })}::jsonb,'PENDING',NULL)`;
+	return { promotionId, status: "COPYING" } as const;
 }
 
 export async function claimAccountInputCopy(
@@ -372,7 +443,7 @@ export async function claimAccountInputCopy(
 		const row = await lockCopy(input.promotionId, tx);
 		if (!row) return null;
 		const p = row.intent,
-			now = await clock(tx);
+			now = row.now;
 		if (terminal(p) || ["READY", "VERIFYING"].includes(p.phase)) return null;
 		if (Date.parse(p.expiresAt) <= now.getTime()) {
 			if (p.phase === "COPYING") p.uncertainWriter = true;
@@ -381,11 +452,7 @@ export async function claimAccountInputCopy(
 		}
 		if (p.leaseToken && p.leasedUntil && Date.parse(p.leasedUntil) > now.getTime()) return null;
 		if (p.leaseToken) p.uncertainWriter = true;
-		if (!(await hasClaimedDraftBinding(p, now, tx))) {
-			await tombstone(row.id, p, "ACCOUNT_INPUT_COPY_UNAVAILABLE", tx);
-			return null;
-		}
-		const source = await asset(p.source.assetId, tx);
+		const { source } = await readBoundInputs(p, tx);
 		if (
 			!source ||
 			!sourceMatches(source, p) ||
@@ -443,9 +510,9 @@ export async function registerAccountInputCopyMultipart(
 	client: MediaTransactionClient,
 ) {
 	await runReadCommitted(client, async (tx) => {
-		const row = await readIntent(input.promotionId, tx, true);
+		const row = await lockIntent(input.promotionId, tx);
 		if (!row) throw new Error("ACCOUNT_INPUT_COPY_UNAVAILABLE");
-		assertLease(row.intent, input.leaseToken, await clock(tx));
+		assertLease(row.intent, input.leaseToken, row.now);
 		if (row.intent.multipartUploadId && row.intent.multipartUploadId !== input.multipartUploadId)
 			throw new Error("ACCOUNT_INPUT_COPY_MULTIPART_CONFLICT");
 		row.intent.multipartUploadId = input.multipartUploadId;
@@ -457,9 +524,9 @@ export async function clearAccountInputCopyMultipart(
 	client: MediaTransactionClient,
 ) {
 	await runReadCommitted(client, async (tx) => {
-		const row = await readIntent(input.promotionId, tx, true);
+		const row = await lockIntent(input.promotionId, tx);
 		if (!row) throw new Error("ACCOUNT_INPUT_COPY_UNAVAILABLE");
-		assertLease(row.intent, input.leaseToken, await clock(tx));
+		assertLease(row.intent, input.leaseToken, row.now);
 		if (row.intent.multipartUploadId !== input.multipartUploadId)
 			throw new Error("ACCOUNT_INPUT_COPY_MULTIPART_CONFLICT");
 		delete row.intent.multipartUploadId;
@@ -484,7 +551,7 @@ export async function commitAccountInputCopy(
 		const row = await lockCopy(input.promotionId, tx);
 		if (!row) throw new Error("ACCOUNT_INPUT_COPY_UNAVAILABLE");
 		const p = row.intent;
-		let now = await clock(tx);
+		let now = row.now;
 		if (
 			input.checksum !== p.source.checksum ||
 			input.bytes !== p.source.bytes ||
@@ -492,7 +559,7 @@ export async function commitAccountInputCopy(
 		)
 			throw new Error("ACCOUNT_INPUT_COPY_IDENTITY_CHANGED");
 		if (["VERIFYING", "READY"].includes(p.phase)) {
-			const target = await asset(p.target.assetId, tx);
+			const target = await readTarget(p.target.assetId, tx);
 			if (p.committedLeaseToken !== input.leaseToken)
 				throw new Error("ACCOUNT_INPUT_COPY_LEASE_LOST");
 			if (
@@ -502,24 +569,24 @@ export async function commitAccountInputCopy(
 				["DELETED", "QUARANTINED", "VERIFICATION_FAILED"].includes(target.status)
 			)
 				throw new Error("ACCOUNT_INPUT_COPY_BINDING_CHANGED");
-			return { status: approved(target, now) ? ("READY" as const) : ("VERIFYING" as const) };
+			return { status: approved(target, target.now) ? ("READY" as const) : ("VERIFYING" as const) };
 		}
 		assertLease(p, input.leaseToken, now);
 		if (Date.parse(p.expiresAt) <= now.getTime()) {
 			await tombstone(row.id, p, "ACCOUNT_INPUT_COPY_EXPIRED", tx, true);
 			return;
 		}
-		const binding = await hasClaimedDraftBinding(p, now, tx);
-		const target = await asset(p.target.assetId, tx);
-		const source = await asset(p.source.assetId, tx);
-		now = await clock(tx);
+		const { source, target } = await readBoundInputs(p, tx, true);
+		// Re-check the lease after reading the proof. An expired writer cannot commit.
+		const [tick] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+		if (!tick) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
+		now = tick.now;
 		assertLease(p, input.leaseToken, now);
 		if (Date.parse(p.expiresAt) <= now.getTime()) {
 			await tombstone(row.id, p, "ACCOUNT_INPUT_COPY_EXPIRED", tx, true);
 			return;
 		}
 		if (
-			!binding ||
 			!target ||
 			!source ||
 			source.deletedAt ||
@@ -534,12 +601,25 @@ export async function commitAccountInputCopy(
 			target.deletedAt
 		)
 			throw new Error("ACCOUNT_INPUT_COPY_BINDING_CHANGED");
-		await tx.$executeRaw`UPDATE "media_asset" SET "status"='VERIFYING',"checksum"=${input.checksum},"storageEtag"=${input.storageEtag ?? null},"storageVersionId"=${input.storageVersionId ?? null},"finalizedAt"=${now},"verificationGeneration"=1,"verificationDeadlineAt"=${new Date(now.getTime() + 120_000)},"updatedAt"=${now} WHERE "id"=${p.target.assetId}`;
-		await tx.$executeRaw`UPDATE "generation_draft" SET "assetId"=${p.target.assetId},"updatedAt"=${now} WHERE "id"=${p.draftId} AND "ownerId"=${p.ownerId} AND "assetId"=${p.source.assetId}`;
-		await tx.storageUsageReservation.updateMany({
-			where: { referenceKey: `account-input-copy:${p.target.assetId}`, status: "ACTIVE" },
-			data: { status: "COMMITTED" },
-		});
+		// All three bindings must still belong to this copy. If any row is
+		// missing, abort the transaction instead of publishing unmetered bytes.
+		const committed = await tx.$executeRaw`
+			WITH target AS (
+				UPDATE "media_asset" SET "status"='VERIFYING',"checksum"=${input.checksum},
+					"storageEtag"=${input.storageEtag ?? null},"storageVersionId"=${input.storageVersionId ?? null},
+					"finalizedAt"=${now},"verificationGeneration"=1,
+					"verificationDeadlineAt"=${new Date(now.getTime() + 120_000)},"updatedAt"=${now}
+				WHERE "id"=${p.target.assetId} AND "status"='UPLOADING' RETURNING "id"
+			), rebound AS (
+				UPDATE "generation_draft" SET "assetId"=target."id","updatedAt"=${now} FROM target
+				WHERE "generation_draft"."id"=${p.draftId} AND "ownerId"=${p.ownerId}
+					AND "assetId"=${p.source.assetId} AND "status"='SUBMITTED' RETURNING "generation_draft"."id"
+			)
+			UPDATE "storage_usage_reservation" SET "status"='COMMITTED'
+			WHERE "referenceKey"=${`account-input-copy:${p.target.assetId}`} AND "status"='ACTIVE'
+				AND "ownerType"='USER' AND "ownerId"=${p.ownerId} AND "bytes"=${target.byteSize}
+				AND EXISTS (SELECT FROM rebound)`;
+		if (committed !== 1) throw new Error("ACCOUNT_INPUT_COPY_BINDING_CHANGED");
 		const inherited = await inheritAccountInputCopyReview(
 			{
 				promotionId: row.id,
@@ -555,18 +635,23 @@ export async function commitAccountInputCopy(
 			},
 			tx,
 		);
-		if (!inherited)
-			await tx.$executeRaw`INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload") VALUES (${randomUUID()},'MEDIA_ASSET_VERIFY','MEDIA_ASSET',${p.target.assetId},${`account-input-copy-verify:${p.target.assetId}:g1`},${JSON.stringify({ assetId: p.target.assetId })}::jsonb) ON CONFLICT ("dedupeKey") DO NOTHING`;
-		else
-			await tx.storageUsageReservation.updateMany({
-				where: { referenceKey: `account-input-copy:${p.target.assetId}`, status: "COMMITTED" },
-				data: { referenceKey: `media-draft:${p.target.assetId}` },
-			});
 		p.phase = inherited ? "READY" : "VERIFYING";
 		p.committedLeaseToken = input.leaseToken;
 		delete p.leaseToken;
 		delete p.leasedUntil;
-		await save(row.id, p, tx);
+		// Unknown writers always stay on the normal review path and retain
+		// their provisional reservation key until reconciliation.
+		await tx.$executeRaw`
+			WITH authorized AS (
+				UPDATE "storage_usage_reservation" SET "referenceKey"=${`media-draft:${p.target.assetId}`}
+				WHERE ${inherited} AND "referenceKey"=${`account-input-copy:${p.target.assetId}`} AND "status"='COMMITTED'
+			), review AS (
+				INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload")
+				SELECT ${randomUUID()},'MEDIA_ASSET_VERIFY','MEDIA_ASSET',${p.target.assetId},
+					${`account-input-copy-verify:${p.target.assetId}:g1`},${JSON.stringify({ assetId: p.target.assetId })}::jsonb
+				WHERE NOT ${inherited} ON CONFLICT ("dedupeKey") DO NOTHING
+			)
+			UPDATE "outbox_event" SET "payload"=${JSON.stringify(p)}::jsonb WHERE "id"=${row.id} AND "eventType"=${INTENT}`;
 		return { status: p.phase as "READY" | "VERIFYING" };
 	});
 }
@@ -577,7 +662,7 @@ export async function failAccountInputCopy(
 	await runReadCommitted(client, async (tx) => {
 		const row = await lockCopy(input.promotionId, tx);
 		if (!row || terminal(row.intent)) return;
-		assertLease(row.intent, input.leaseToken, await clock(tx));
+		assertLease(row.intent, input.leaseToken, row.now);
 		if (input.definitive) await tombstone(row.id, row.intent, "ACCOUNT_INPUT_COPY_FAILED", tx);
 		else {
 			row.intent.uncertainWriter = true;
@@ -606,13 +691,13 @@ export async function reconcileAccountInputCopyTargetInTransaction(
 	// Match lockCopy's asset-row -> intent-row order. Verification already owns
 	// its advisory lock, but that does not serialize the copy recovery worker.
 	await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id"=${input.assetId} FOR UPDATE`;
-	const row = await readIntent(link.data.promotionId, tx, true);
+	const row = await lockIntent(link.data.promotionId, tx);
 	if (!row || row.intent.target.assetId !== input.assetId)
 		throw new Error("ACCOUNT_INPUT_COPY_INTENT_INVALID");
 	const found = { id: row.id };
 	const p = row.intent;
 	if (terminal(p)) return { terminal: true };
-	const target = await asset(input.assetId, tx);
+	const target = await readTarget(input.assetId, tx);
 	if (p.phase === "READY") {
 		// The normal media lifecycle owns later reviews. Only a real deletion
 		// starts orphan checks for a copy that still has an unresolved old writer.
@@ -632,7 +717,7 @@ export async function reconcileAccountInputCopyTargetInTransaction(
 		await tombstone(found.id, p, "ACCOUNT_INPUT_COPY_FAILED", tx);
 		return { terminal: true };
 	}
-	if (target.status === "READY" && approved(target, await clock(tx))) {
+	if (target.status === "READY" && approved(target, target.now)) {
 		if (!p.uncertainWriter) {
 			// Standard owner deletion already releases this canonical input key.
 			// Unknown writers retain their separate reservation and orphan watch.
@@ -649,37 +734,41 @@ export async function reconcileAccountInputCopyTargetInTransaction(
 
 export async function getAccountInputCopyStatus(
 	input: { ownerId: string; draftId: string },
-	client: ReadClient,
+	client: SnapshotReader,
 ): Promise<AccountInputCopyStatus | null> {
 	const [row] = await client.$queryRaw<
-		Array<{ id: string; payload: unknown }>
-	>`SELECT "id","payload" FROM "outbox_event" WHERE "dedupeKey"=${`account-input-copy:v1:${input.draftId}`} AND "eventType"=${INTENT}`;
-	if (!row?.id) return null;
-	const p = parseAccountInputCopyIntent(row.payload);
-	if (p.ownerId !== input.ownerId) return null;
+		Array<TargetRow & { promotionId: string; payload: unknown; now: Date }>
+	>`
+		SELECT intent."id" AS "promotionId", intent."payload", clock_timestamp() AS "now",
+			${reviewedAssetFields}, asset."objectKey"
+		FROM "outbox_event" intent
+		LEFT JOIN "media_asset" asset ON asset."id"=intent."payload"#>>'{target,assetId}'
+			AND asset."ownerId"=${input.ownerId}
+		${latestEvidence}
+		WHERE intent."dedupeKey"=${`account-input-copy:v1:${input.draftId}`} AND intent."eventType"=${INTENT}
+			AND intent."payload"->>'ownerId'=${input.ownerId}`;
+	if (!row) return null;
+	const { promotionId, payload, now, ...result } = row;
+	const p = parseAccountInputCopyIntent(payload);
+	if (p.ownerId !== input.ownerId || p.draftId !== input.draftId) return null;
 	if (terminal(p))
 		return {
-			promotionId: row.id,
+			promotionId,
 			status: p.reasonCode === "ACCOUNT_INPUT_COPY_EXPIRED" ? "EXPIRED" : "FAILED",
 			reasonCode: p.reasonCode ?? "ACCOUNT_INPUT_COPY_FAILED",
 		};
-	const target = await asset(p.target.assetId, client),
-		now = await clock(client);
-	if (!target || !targetMatches(target, p))
-		return { promotionId: row.id, status: "FAILED", reasonCode: "ACCOUNT_INPUT_COPY_FAILED" };
-	if (target && p.phase !== "PENDING" && p.phase !== "COPYING" && approved(target, now))
-		return { promotionId: row.id, status: "READY" };
-	if (["VERIFYING", "READY"].includes(p.phase) && awaitingContentReview(target))
-		return { promotionId: row.id, status: "VERIFYING" };
-	if (
-		target?.deletedAt ||
-		(target && ["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(target.status))
-	)
-		return { promotionId: row.id, status: "FAILED", reasonCode: "ACCOUNT_INPUT_COPY_FAILED" };
-	return {
-		promotionId: row.id,
-		status: p.phase === "VERIFYING" || p.phase === "READY" ? "VERIFYING" : "COPYING",
+	const target = withLatestDecision(result);
+	const failed = {
+		promotionId,
+		status: "FAILED" as const,
+		reasonCode: "ACCOUNT_INPUT_COPY_FAILED",
 	};
+	if (!target.id || !targetMatches(target, p) || target.deletedAt) return failed;
+	const validating = p.phase === "VERIFYING" || p.phase === "READY";
+	if (validating && approved(target, now)) return { promotionId, status: "READY" };
+	if (validating && awaitingContentReview(target)) return { promotionId, status: "VERIFYING" };
+	if (["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(target.status)) return failed;
+	return { promotionId, status: validating ? "VERIFYING" : "COPYING" };
 }
 export async function recoverAccountInputCopies(
 	input: { limit?: number },
@@ -690,7 +779,8 @@ export async function recoverAccountInputCopies(
 		throw new Error("ACCOUNT_INPUT_COPY_RECOVERY_LIMIT_INVALID");
 	const rows = await client.$queryRaw<
 		Array<{ id: string }>
-	>`SELECT "id" FROM "outbox_event" WHERE "eventType"=${INTENT} AND "availableAt"<=CURRENT_TIMESTAMP AND ("payload"->>'phase' NOT IN ('READY','CLEANED') OR ("payload"->>'phase'='READY' AND "payload"->>'uncertainWriter'='true')) ORDER BY "availableAt","createdAt","id" LIMIT ${limit}`;
+	>`SELECT "id" FROM "outbox_event" WHERE ${pendingAccountCopy()} AND "availableAt"<=CURRENT_TIMESTAMP
+		ORDER BY "availableAt","createdAt","id" LIMIT ${limit}`;
 	const promotionIds: string[] = [],
 		orphanIds: string[] = [];
 	for (const { id } of rows)
@@ -698,7 +788,7 @@ export async function recoverAccountInputCopies(
 			const row = await lockCopy(id, tx);
 			if (!row) return;
 			const p = row.intent,
-				now = await clock(tx);
+				now = row.now;
 			// Rotate every selected journal row, including unresolved orphan work and
 			// source-review waits, so a bounded recovery batch cannot starve later rows.
 			await tx.$executeRaw`UPDATE "outbox_event" SET "availableAt"=${new Date(now.getTime() + 60_000)} WHERE "id"=${id} AND "eventType"=${INTENT}`;
@@ -722,7 +812,7 @@ export async function claimAccountInputCopyOrphan(
 	return runReadCommitted(client, async (tx) => {
 		const row = await lockCopy(input.promotionId, tx);
 		if (!row || !terminal(row.intent) || row.intent.phase === "CLEANED") return null;
-		const target = await asset(row.intent.target.assetId, tx);
+		const target = await readTarget(row.intent.target.assetId, tx);
 		if (
 			!target ||
 			target.status !== "DELETED" ||
@@ -752,7 +842,7 @@ export async function recordAccountInputCopyOrphanPass(
 					referenceKey: `account-input-copy:${row.intent.target.assetId}`,
 					status: { in: ["ACTIVE", "COMMITTED"] },
 				},
-				data: { status: "RELEASED", releasedAt: await clock(tx) },
+				data: { status: "RELEASED", releasedAt: row.now },
 			});
 			row.intent.phase = "CLEANED";
 		}

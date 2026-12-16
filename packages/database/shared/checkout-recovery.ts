@@ -67,6 +67,17 @@ export interface RecoverableCheckout {
 	updatedAt?: Date;
 	billingPlan: { providerPriceId: string; metadata?: unknown };
 }
+export type CheckoutSummary = Pick<
+	RecoverableCheckout,
+	| "id"
+	| "provider"
+	| "planKey"
+	| "interval"
+	| "status"
+	| "checkoutRecovery"
+	| "providerCheckoutUrl"
+	| "expiresAt"
+>;
 export type CheckoutRecoveryPatch = {
 	checkoutRecovery: CheckoutRecovery;
 	status?: "CANCELED" | "REVIEW" | "PROVIDER_PENDING";
@@ -102,10 +113,10 @@ export type OwnedCheckoutRecoveryInput = {
 	now?: Date;
 };
 const pendingStatuses = ["CREATED", "PROVIDER_CREATING", "PROVIDER_PENDING", "REVIEW"];
-function terminal(intent: RecoverableCheckout) {
+function terminal(intent: CheckoutSummary) {
 	return !pendingStatuses.includes(intent.status);
 }
-function settledState(intent: RecoverableCheckout): CheckoutRecoveryStatus {
+function settledState(intent: CheckoutSummary): CheckoutRecoveryStatus {
 	return intent.status === "COMPLETED"
 		? "PAID"
 		: intent.status === "CANCELED"
@@ -450,7 +461,7 @@ export async function finishCheckoutRecoveryWithStore(
 	});
 }
 
-export function checkoutRecoveryView(intent: RecoverableCheckout) {
+export function checkoutRecoveryView(intent: CheckoutSummary) {
 	const state = readCheckoutRecovery(intent.checkoutRecovery);
 	return {
 		id: intent.id,

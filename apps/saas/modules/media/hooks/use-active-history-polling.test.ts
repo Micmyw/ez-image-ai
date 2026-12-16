@@ -102,7 +102,7 @@ describe("loaded history polling lifecycle", () => {
 		).toBe("FAILED");
 	});
 
-	it("waits for an older in-flight list response before publishing newer detail states", async () => {
+	it("skips redundant history reads until an in-flight list has finished", async () => {
 		let resolveList!: (value: ReturnType<typeof history>) => void;
 		const read = vi.fn(async (id: string) => row(id, "READY"));
 		start(read);
@@ -115,7 +115,7 @@ describe("loaded history polling lifecycle", () => {
 		});
 
 		await vi.advanceTimersByTimeAsync(2_000);
-		expect(read.mock.calls.map(([id]) => id)).toEqual(["new", "old"]);
+		expect(read).not.toHaveBeenCalled();
 		expect(fixture.client!.getQueryState(key)?.fetchStatus).toBe("fetching");
 		expect(fixture.client!.getQueryData(key)).toEqual(history());
 

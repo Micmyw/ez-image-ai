@@ -17,7 +17,7 @@ const phaseOwner = { workflowId: `job-${"a".repeat(64)}`, phaseKey: "asset-phase
 function fixture() {
 	const wake = vi
 		.fn<NonNullable<Parameters<typeof createImageModerationCallbackHandler>[0]>["wake"]>()
-		.mockResolvedValue("ready");
+		.mockResolvedValue({ status: "ready" });
 	const dispatch = vi.fn().mockResolvedValue(undefined);
 	const url = imageModerationCallbackUrl(identity, environment)!;
 	const request = (
@@ -84,10 +84,33 @@ describe("image review callback delivery", () => {
 			{ assetId: "asset" },
 			{ idempotencyKey: "image-review-callback:asset:2:submission", timeoutMs: 3000 },
 		);
-		f.wake.mockResolvedValue("recorded");
+		f.wake.mockResolvedValue({ status: "recorded" });
 		expect((await f.handler(f.request())).status).toBe(202);
 		expect(f.dispatch).toHaveBeenCalledTimes(1);
 	});
+	it.each([false, true])(
+		"verifies bytes across chunks and rejects overflow without a declared size (%s)",
+		async (tooLarge) => {
+			const f = fixture();
+			const body = "界" + "x".repeat(64 * 1024 - 3 + Number(tooLarge));
+			const bytes = new TextEncoder().encode(body);
+			const signed = f.request(body);
+			const request = new Request(signed.url, {
+				method: "POST",
+				headers: signed.headers,
+				body: new ReadableStream({
+					start(controller) {
+						controller.enqueue(bytes.subarray(0, 2));
+						controller.enqueue(bytes.subarray(2));
+						controller.close();
+					},
+				}),
+				duplex: "half",
+			} as RequestInit);
+			expect((await f.handler(request)).status).toBe(tooLarge ? 400 : 202);
+			expect(f.wake).toHaveBeenCalledTimes(tooLarge ? 0 : 1);
+		},
+	);
 	it("rejects invalid signature and stale timestamps before touching the DB", async () => {
 		const f = fixture();
 		const invalidHeaders: Record<string, string>[] = [
@@ -107,7 +130,7 @@ describe("image review callback delivery", () => {
 		"handles %s without dispatch",
 		async (outcome) => {
 			const f = fixture();
-			f.wake.mockResolvedValue(outcome);
+			f.wake.mockResolvedValue({ status: outcome });
 			expect((await f.handler(f.request())).status).toBe(outcome === "invalid" ? 400 : 202);
 			expect(f.dispatch).not.toHaveBeenCalled();
 		},

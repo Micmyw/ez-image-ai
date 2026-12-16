@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import { providerSupportsCancellation } from "@repo/ai";
+import { providerSupportsCancellation } from "@repo/ai/media/providers/cancellation";
 import { db } from "@repo/database/client";
 
 import { dispatchCommittedTask } from "../../../lib/dispatch-committed-task";

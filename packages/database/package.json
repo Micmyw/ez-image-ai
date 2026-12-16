@@ -5,19 +5,38 @@
 	"types": "./**/.tsx",
 	"imports": {
 		"#prisma-runtime-client": {
-			"workerd": "./prisma/generated-worker/client.ts",
-			"default": "./prisma/generated/client.ts"
+			"workerd": "./prisma/worker-runtime.ts",
+			"types": "./prisma/generated/client.ts",
+			"default": "./prisma/node-runtime.ts"
 		}
 	},
 	"exports": {
 		".": "./index.ts",
 		"./client": "./prisma/client.ts",
+		"./transaction-errors": "./shared/transaction-errors.ts",
+		"./auth": "./prisma/queries/auth.ts",
+		"./purchases": "./prisma/queries/purchases.ts",
+		"./analytics": "./prisma/queries/analytics.ts",
+		"./media-guest-job-status": "./prisma/queries/media/guest-job-status.ts",
+		"./media-temporary-reference-status": "./prisma/queries/media/temporary-reference-status.ts",
+		"./media-edit-sessions": "./prisma/queries/media/edit-sessions.ts",
+		"./media-login-bonus": "./prisma/queries/media/login-bonus.ts",
+		"./media-effective-subscription": "./prisma/queries/media/effective-subscription.ts",
+		"./media-temporary-references": "./prisma/queries/media/temporary-references.ts",
+		"./media-guest-bootstrap": "./prisma/queries/media/guest-bootstrap.ts",
+		"./media-editor": "./prisma/queries/media/editor.ts",
+		"./media-daily-check-in": "./prisma/queries/media/daily-check-in.ts",
+		"./schema": "./prisma/zod/index.ts",
 		"./admin-access": "./prisma/queries/admin-access.ts",
 		"./admin-scope": "./shared/admin-scope.ts",
 		"./admin-permissions": "./shared/admin-permissions.ts",
 		"./admin-agent-contracts": "./shared/admin-agent-contracts.ts",
 		"./media-assets": "./prisma/queries/media/assets.ts",
 		"./generation-duration-contract": "./shared/generation-duration.ts",
+		"./image-edit-context": "./shared/image-edit-context.ts",
+		"./media-guest-runtime": "./prisma/queries/media/guest-runtime.ts",
+		"./media-generation-preflight": "./prisma/queries/media/generation-preflight.ts",
+		"./media-finalization-recovery": "./prisma/queries/media/finalization-recovery.ts",
 		"./media-generation-duration": "./prisma/queries/media/generation-duration.ts",
 		"./media-job-status": "./prisma/queries/media/job-status.ts",
 		"./media-dispatch-eligibility": "./prisma/queries/media/dispatch-eligibility.ts",
@@ -29,6 +48,8 @@
 		"./media-verification-projections": "./prisma/queries/media/verification-projections.ts",
 		"./media-verification-persistence-recovery": "./prisma/queries/media/verification-persistence-recovery.ts",
 		"./media-quotes": "./prisma/queries/media/quotes.ts",
+		"./media-rate-limit": "./prisma/queries/media/rate-limit.ts",
+		"./media-payment-environment": "./prisma/queries/media/payment-environment.ts",
 		"./media-image-passes": "./prisma/queries/media/image-passes.ts",
 		"./media-image-admin-test-access": "./prisma/queries/media/image-admin-test-access.ts",
 		"./media-image-credit-access": "./prisma/queries/media/image-credit-access.ts",
@@ -47,15 +68,16 @@
 		"./video-v1-recovery": "./prisma/queries/media/video-v1-recovery.ts",
 		"./video-v1-uploads": "./prisma/queries/media/video-v1-uploads.ts",
 		"./generated-client": {
-			"workerd": "./prisma/generated-worker/client.ts",
-			"default": "./prisma/generated/client.ts"
+			"workerd": "./prisma/worker-runtime.ts",
+			"types": "./prisma/generated/client.ts",
+			"default": "./prisma/node-runtime.ts"
 		},
 		"./video-v1-cleanup": "./prisma/queries/media/video-v1-cleanup.ts",
 		"./media-account-input-copy": "./prisma/queries/media/account-input-copy.ts"
 	},
 	"scripts": {
 		"clean": "git clean -xdf .cache .turbo dist node_modules",
-		"generate": "dotenv -c -e ../../.env -- prisma generate --no-hints",
+		"generate": "dotenv -c -e ../../.env -- ./node_modules/.bin/prisma generate --no-hints",
 		"push": "dotenv -c -e ../../.env -- prisma db push",
 		"migrate": "dotenv -c -e ../../.env -- prisma migrate dev",
 		"studio": "dotenv -c -e ../../.env -- prisma studio",

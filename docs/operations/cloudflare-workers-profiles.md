@@ -38,7 +38,7 @@ drain its transactions before rolling back binding writers; no additional schema
 | Website             | Workers + OpenNext + Images                                       | Workers + OpenNext + Images                                                  |
 | Jobs                | Service entrypoints; WorkerJobs for buffered work and maintenance | Service entrypoints; JobsContainer + Sharp for buffered work and maintenance |
 | Orchestration       | Workflows                                                         | Workflows                                                                    |
-| Database access     | Request-owned Prisma via Hyperdrive                               | Hyperdrive for website/service entrypoints; direct PostgreSQL for Container  |
+| Database access     | Request-owned PostgreSQL connection pools via Hyperdrive          | Hyperdrive for website/service entrypoints; direct PostgreSQL for Container  |
 | Default preparation | No Docker build                                                   | Docker required for jobs build                                               |
 
 ## Configuration and preparation
@@ -121,15 +121,70 @@ The build copies the two sitemaps, robots.txt and icon.png from the matching Nex
 Keep those paths Worker-first in both deployment profiles. The exact analytics policy GET uses the current
 request's privacy signals and retains private, no-store caching.
 
-The anonymous homepage and `/create` use separate Cache API entries per website version (`WEBSITE_VERSION`),
-origin, language, consent and crawler type. Each document stays fresh for 24 hours. During the following hour,
-a visit can serve the existing document and start one background refresh per key in the same isolate.
-A release or a new Cloudflare location can require a fresh render. A missing version disables cache reuse.
-Session and guest identity cookies, task and mode parameters, and Next.js router requests bypass the cache.
-Browsers receive `private, no-store`.
+The build renders anonymous `/` and `/create` documents in workerd with outbound network access
+blocked. Each path has four languages, three consent states and three crawler variants. The Worker
+reads this deployment's ASSETS directly after checking the canonical origin, `WEBSITE_VERSION`,
+request and response headers. Each page has its own preload headers. Internal document paths
+return 404 to the public. A normal reload uses the same version. Missing or invalid assets
+fall back to bounded SSR. Never cache a visitor's rendered response. Only a single optional
+`lang` and the campaign fields `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and
+`utm_content` are allowed. Campaign values stay in the browser URL for attribution and are
+excluded from the asset request and HTML. All Better Auth cookies, including a guest session,
+private or mode parameters, conditionals and Next.js router requests bypass built documents.
+The opaque `__Host-ezpic_guest` browser identifier alone can use the public document.
+It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
+Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
 
-Each website request that reaches the application owns a lazy database pool. It stays open until its response stream and
-registered background work finish, then disconnects. Each jobs invocation owns its pool too.
+The editor ships its public model choices locally. The server checks current switches, price,
+identity and authorization on upload or admission as applicable. The exact editor route map
+uses the same Hono and oRPC handlers before OpenNext. Disable public anonymous sign-in.
+Only an approved upload can start the private guest session. Keep the raw upload request ID
+through status checks, and the submission key through retries. Older clients must reload.
+For the nine migrations, coordinated release and measurements, see
+[image generation and Worker CPU](evidence/image-generation-worker-cpu-2026-12-12.md).
+
+With `MEDIA_JOB_EVENTS_ENABLED=true` and the binding present, an authorized pending guest
+upload can open one short internal WebSocket per completion request. The existing Durable
+Object namespace uses a separate `guest-review:` name per asset. The job Worker closes
+listeners after a terminal input review commits. A recent wake can also end the handshake
+early. Neither path carries a decision, a URL or credentials. The website reads PostgreSQL
+again and the draft transaction checks the current approval under lock. The website owns
+the deadline outside a transaction. A connected listener checks at least every two seconds
+while waiting, with at most six reads over ten seconds. Without a listener the original
+three-second budget applies. Disconnect releases the socket and stops further reads.
+This wake needs no new binding, alarm, durable write or public route.
+
+The signed-in editor checks the unread count and whether the owner has purchases or jobs with
+its opening balance. Only a proven absence of personal jobs seeds an empty recent queue.
+The queue reads and follows progress near the viewport, independently of the active result.
+On desktop, the same query can also supply the current video switches and the subscription
+already selected for storage limits. Seed only the owner's link availability and any pricing
+expiry. A mobile hint defers this check until the menu opens. Device hints cannot grant access.
+Recheck after payment changes and at video admission. Bad video pricing can hide the link
+without losing the image balance. Skip the initial order request only for a confirmed empty
+account. Authorize organization orders independently. Check the selected subscription and fetch
+all credit pack choices in one request when the user opens the corresponding panel. Recheck price
+and entitlement on the server when the user acts. Never share a customer's responses between requests.
+
+The same exact route map handles anonymous traffic, consented events and authenticated
+consent updates. Preserve origin, credential, body size, bot and privacy checks. Each page
+counter or observation uses a single parameterized statement for admission and recording.
+The request pool can execute these two statements without initializing Prisma. Never replay
+a failed write through another driver. Session and business mutations keep their existing
+authentication and transaction boundaries.
+
+Each application request enters its bindings once and owns its lazy database pool. Streams
+that can still perform application work restore that request's context on reads and cancellation.
+Serialized JSON from direct handlers and authorized private originals release the pool independently
+of the downstream transfer. Registered deferred work and its descendants always drain first.
+Each jobs invocation owns its pool too.
+
+The request's native media reader exposes only R2 `head` and `get`. On the website, only the
+exact POSTs for guest upload, signed-in temporary references and the Kie result callback can
+use the separate image writer. Callback verification and an approved receipt still precede
+archive capture. Private job execution also enables the writer. A read-only scope cannot use
+S3 to substitute for a missing write capability. The Node execution profile and explicitly
+enabled writers without an R2 binding retain their conditional S3 path.
 The shared AsyncLocalStorage context spans OpenNext bundle copies; an unscoped Workers query
 fails instead of opening a Node singleton. Local Node development retains the normal client.
 
@@ -159,15 +214,16 @@ Transfer admission projects bounded remote URLs in SQL before any legacy envelop
 the request. It checks actual response headers and existing transfer state before claiming resources.
 The source and private conditional PUT stream with backpressure; SHA256/length/magic validation
 completes before database completion. An explicit typed exclusion, before new transfer work, may
-route the identical task, receipt and attempt to the old heavy executor. Network failure or timeout
+route the identical task, receipt and attempt to the guarded heavy executor. Network failure or timeout
 never authorizes an automatic runtime switch or repeated provider submission.
 
-The existing `JOBS_EXECUTOR` namespace retains `jobs-primary` (1) for buffered/guest/legacy work,
-`jobs-control` (4) for older deliveries and binding-absent compatibility, and `jobs-maintenance` (1).
-The server-owned classification is in `packages/jobs/src/orchestration/worker-executors.ts`.
-Unreviewed adapters remain guarded. Inline Outbox children stay within the maintenance parent's
-slot; cross-lane inline execution is rejected without acknowledging the event. Hybrid retains the
-private Node executor for these guarded paths and its existing compatibility protocol.
+The `JOBS_EXECUTOR` namespace keeps three independent guarded slots, one per class.
+`jobs-primary` handles buffered transfers and guest transformations, `jobs-maintenance` handles
+recovery and `jobs-cleanup` handles deletion and expiry. Keep `JOBS_CONTROL` and `JOBS_TRANSFER`
+bound. Classification lives in `packages/jobs/src/orchestration/worker-executors.ts`.
+Unreviewed adapters stay guarded. Inline Outbox children stay within the parent's slot.
+Invalid cross-lane execution cannot acknowledge the event. Hybrid uses the private Node
+executor for guarded work with the same signed request and receipt contract.
 
 Different service entrypoints and DO names do not guarantee separate 128 MB isolates. Bounded
 streaming removes full-image buffers; full-chain concurrent tests must still include database
@@ -182,32 +238,65 @@ tests establish routing and removal of the old count queue; only completed end-t
 local generation capacity. Neither establishes production capacity, Cloudflare memory headroom, or
 the account's actual bill. Record all failed and incomplete requests in a 50-user run's denominator.
 
-Normal generation stages immediately deliver their committed Outbox events in a separate durable
-step after releasing the executor slot. Verification and generation polling return an explicit
-transaction outcome: a terminal duplicate that created no next-stage event does not start another
-global Outbox pass. This includes lost-lease and `not_claimed` executions; claim-time transitions
-that do create settlement or dispatch work still wake delivery. Older execution results without
-the outcome field keep their previous delivery behavior, and scheduled recovery remains active
-if a process stops after commit but before wake-up. Outbox delivery carries its existing event ID
-and `availableAt` as diagnostic metadata, excluded from Workflow identity; `media.task.started`
-logs the first admitted start in both Worker and Node paths, including their dedicated generation
-poll entry points and inline Outbox children, without payloads or new database writes. The event
-due-to-start metric is emitted only for the first poll tick and execution attempt; later ticks keep
-correlation IDs but omit the original due time. Their own due-to-start metric remains unmeasured
-(`null`), so planned sleeps and retry work are not counted as initial dispatch delay. Pending checks wait durably
-at the persisted database retry time. A pending image check makes its Outbox wake-up immediately
-deliverable, including when the first check ran inside finalization. The polling Workflow then
-waits for the database's five-second image interval; video checks keep their fifteen-second interval.
-Delaying the Outbox wake-up itself would make the finalizer's immediate pass miss it and leave
-the first poll waiting for the minute recovery schedule. Database leases and due times still fence
-overlapping deliveries, and polling reuses the same moderation task without resubmitting it.
-Repeated pending image responses reuse one Outbox polling continuation per verification generation,
-so increasing the polling frequency does not create a new Workflow for each pending response.
-Failed delivery leaves the original Outbox event recoverable;
-it never turns a successful provider submission into another submission. The minute schedule is
-the recovery path, and maintenance runs sequentially with an Outbox pass before and after recovery.
-Approved private outputs can be displayed before finalization and credit settlement finish; asset
-ownership, current verification, guest watermark and expiry checks still control signed access.
+Each image stage delivers only its committed Outbox event IDs. An empty continuation
+ends that branch. The Workflow and direct wakes both use `media-execute-event` to claim
+the event and run its control child in one request. Transfers and buffered children run
+in their classified executor after the claim. Pending work keeps its receipt, task ID
+and next query time. A lost response can recover a committed result, never repeat a paid
+submission. Deploy the same signed execution contract to all callers and receivers.
+
+The database sets due times. A verified callback can wake the current phase owner after
+lease release. A pending image review keeps the original polling continuation. When an
+input callback makes a bound SeeAPI query due, PostgreSQL sets the callback and due times
+to the same instant. If that query still reports processing, the next query waits at least
+one second or the longer Retry-After. Subsequent checks use the normal five-second floor.
+Duplicate callbacks cannot reset the stored deadline. Signed
+direct reviews query the same task after at least two seconds and then at least one
+second, respecting a longer Retry-After. Visible active jobs keep a recovery poll every
+two seconds for signed-in owners and every 2.5 seconds for guests. When an image subscription
+already has an authorized snapshot, the ready handshake reads the durable cursor. Send
+the first heartbeat five seconds later. A new hint still requests authorization immediately.
+Keep the initial heartbeat for subscriptions without that snapshot. Recent images and
+open history share a five-second progress check per account, reusing fresh authorized
+detail reads before requesting remaining IDs in groups of up to 50. An expired session
+clears that owner's lists and stops polling until a new authorized read.
+
+In both profiles, a new approval gives the hub one in-memory hint for the first
+account preview. An inline GET with the matching asset may open the source before
+its live access check. HEAD never consumes the hint. A replay cannot renew it.
+After that first read or hub eviction, and on downloads, check access and look
+for the exact private original before opening a source. Check live access after
+setup in all cases, canceling any stream on revocation. Preview can precede
+archival and settlement. The hint grants no access and stores no image bytes.
+
+The Worker reads the bounded supplier prefix once. It holds the remaining stream until
+authorization and forwards the inspected bytes on demand. A timeout while waiting
+invalidates the held prefix. Enforce both the declared length, when present, and the
+actual byte limit. Background hashing, review conversion and watermarks use the same
+inspected reader without routing a Worker download through Node streams. Reference
+uploads and streamed private writes forward up to 256 KiB at a time under backpressure,
+withholding the final byte until EOF, size, format and any expected SHA-256 are verified.
+
+The job Worker and website use the job hub's native RPC methods. Job subscriptions and
+the separate private guest upload wake use fetch. The hybrid Node receiver uses signed HTTP to
+contact the Worker. A concurrent guest GET can reuse a bounded watermarked render
+while callback import is running. Never persist preview pixels in the hub. Only a
+matching approved receipt and a fresh authorization can release a copy. HEAD and
+status reads cannot request pixels. After archival use the same private watermarked
+object. On an R2 read failure verify the derivative's full digest and size before
+serving any replacement. Large or unshared renders keep their existing byte limits.
+
+A minute probe checks for due recovery and cleanup. Every fifth minute it also checks
+guest safety and expiry. Every fifteenth minute it includes uploads. Missing, invalid,
+failed or slow probes run the full schedule for that minute. Maintenance finishes with
+an Outbox pass. Cleanup drains its own events when due or after any write, failure,
+retry or missing idle receipt. The isolated idle-day test counted 1,440 probes,
+48 maintenance Workflows and 96 executor calls including the hourly financial tasks
+and their closing scans. Video recovery runs independently.
+
+`media.task.started` records an admitted start, including nested work. It omits payloads.
+Only the first poll tick and execution attempt carry the initial due-to-start measurement.
+Later ticks retain correlation identifiers without counting scheduled sleeps as dispatch delay.
 
 Both Worker configs require `global_fetch_strictly_public`. The media adapter uses native global
 fetch, exact server-owned host allowlists, A/AAAA validation and per-hop manual redirect checks.
@@ -250,27 +339,18 @@ Sources: [Images pricing](https://developers.cloudflare.com/images/pricing/),
 4. Verify login/session cookies, a private upload, an actual image transformation, storage,
    generation callback/polling, failure recovery and credits. Then restore feature gates.
 
-Batch 1A/1B's no-op Outbox suppression requires no migration. A focused rollback may restore
-the old `shouldDeliverNextStage` behavior while retaining the optional diagnostic `trace`
-parser and dispatch identity rules. Older persisted executor responses without `outboxCommitted`
-already retain their previous delivery behavior. A full older-binary rollback needs the drain
-procedure above: older strict ingress validators reject new requests containing `trace`.
-Do not create replacement Workflow identities, events or provider attempts to replay in-flight
-work during rollback; leases and uncertainty recovery continue to own the original attempts.
+The image editor, website API, job Worker and hybrid Node receiver form a single release.
+Apply the nine migrations and check their indexes and privileges as described in the
+[image generation record](evidence/image-generation-worker-cpu-2026-12-12.md).
+Drain old dispatch and guest eligibility intents, output transfers without a validated
+envelope, pending handoffs and live Workflows before switching. Pause the switch if an
+uncertain provider submission or unconfirmed financial outcome cannot be reconciled safely.
 
-2A-1 adds the private `media-deliver-output-review` task and an optional `outputReview` executor
-response. No database migration or new production variable is needed. Deploy compatible receivers
-before producers if the Node executor and Workflow are released separately; the Workers artifact
-contains both. Old finalizer responses retain their normal global delivery path. Old verification
-events keep their existing payload and recovery route.
-
-For a focused 2A-1 rollback, restore the finalization handoff to global delivery while retaining
-the new task parser, control routing and completion protocol until all in-flight targeted work
-finishes. Existing verification events/provider identities/due times remain recoverable. Do not
-delete pending rows, reset attempts or create replacement paid generations. For full rollback to
-an older binary, drain new targeted Workflows and executor leases first, using the cutover steps
-above (including the earlier trace compatibility requirement). Reverting callback timing is
-independent of business state and has no migration ordering requirement.
+Both direct wakes and Workflows use `media-execute-event`. The same database leases and
+receipts govern recovery. PENDING work retains its task and next query time. Keep all
+review and delivery readers active until accepted work has settled. A rollback requires
+the same drain and a coordinated restoration of the previous artifacts. Never delete
+pending rows, reset attempts or manufacture a second paid request during cutover.
 
 Sharp and Images encode differently. Retrying an unfinished watermarked output across adapters
 can produce a different checksum; existing conditional writes intentionally reject that mismatch.
@@ -301,9 +381,10 @@ pnpm --filter saas test:artifact:workerd
 pnpm --filter saas test:artifact:workerd --database
 ```
 
-The website smoke loads final JS/WASM and static assets, checks login and cache headers, and
-optionally performs three concurrent catalog queries without a `DATABASE_URL` secret. Its
-database mode verifies the request context across the outer Worker and Next server bundle.
+The website smoke loads the final JS/WASM and assets, verifies all built editor variants,
+privacy bypasses, login, retired routes and response headers. Database mode runs three concurrent
+guest capability reads through local Hyperdrive without a `DATABASE_URL` secret. It also checks
+the anonymous sign-in boundary and callback handlers.
 The hybrid Docker image includes Fontconfig/DejaVu for Sharp SVG text. CI also executes
 `apps/jobs-runtime/test-support/image-runtime-smoke.mjs` inside the image without network access
 and checks for visible lettering, because a successful image encode can still omit text when

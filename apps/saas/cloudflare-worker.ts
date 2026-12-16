@@ -1,10 +1,7 @@
 import { mediaJobEventsRoute } from "@repo/api/modules/media/job-events-handler";
+import { editorRequestKind, VIDEO_NAVIGATION_RPC_PATH } from "@repo/api/orpc/editor-routes";
 import { hydrateVideoRuntimeEnvironment } from "@repo/config/video-runtime-environment";
-import {
-	createLazyDatabaseClient,
-	createRuntimeDatabaseClient,
-	runWithDatabaseClient,
-} from "@repo/database/client";
+import { createWorkerDatabaseScope } from "@repo/database/client";
 import {
 	runWithJobDispatchBinding,
 	type JobDispatchBinding,
@@ -28,16 +25,15 @@ import {
 	serveAnalyticsPolicy,
 	type AnalyticsPolicyEnvironment,
 } from "./cloudflare/analytics-policy";
+import { installServerApi } from "./cloudflare/api-bridge";
 import { databasePoolSizeForRequest } from "./cloudflare/database-pool";
 import { serveHappyWanSample } from "./cloudflare/happywan-samples";
 import { createImageCallbackIngress } from "./cloudflare/image-callback";
-import {
-	publicHealthResponse,
-	readDefaultCache,
-	serveAnonymousDocument,
-} from "./cloudflare/public-edge";
+import { setPublicDataSecurityHeaders } from "./cloudflare/public-data-headers";
+import { publicHealthResponse, serveAnonymousDocument } from "./cloudflare/public-edge";
 import { servePublicMetadata, type PublicMetadataAssets } from "./cloudflare/public-metadata";
 import { runScopedWorkerRequest, type WorkerExecutionContext } from "./cloudflare/request-scope";
+import { isImageEditorPath } from "./modules/media/lib/image-editor-routes";
 
 interface WebsiteWorkerEnvironment extends AnalyticsPolicyEnvironment {
 	ASSETS?: PublicMetadataAssets;
@@ -63,6 +59,27 @@ const openNextWorker = generatedWorker as {
 	): Promise<Response>;
 };
 
+async function fetchApi(request: Request) {
+	const { app } = await import("@repo/api/app");
+	return app.fetch(request);
+}
+installServerApi({ fetch: fetchApi, loadAuth: () => import("@repo/auth") });
+
+// Pass through each handler once, including after an uncertain upload or submission.
+async function serveEditor(request: Request) {
+	const response = await (await import("@repo/api/editor")).editor.fetch(request);
+	const headers = new Headers(response.headers);
+	setPublicDataSecurityHeaders(headers, request.url.startsWith("https:"));
+	headers.set("Cache-Control", "private, no-store");
+	headers.set("CDN-Cache-Control", "no-store");
+	headers.set("X-Robots-Tag", "noindex, nofollow");
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+}
+
 export default {
 	fetch(
 		request: Request,
@@ -74,8 +91,9 @@ export default {
 			forwardToWebsite(
 				request,
 				environment.CANONICAL_ORIGIN,
-				async (forwardedRequest) => {
-					const health = publicHealthResponse(forwardedRequest);
+				async (forwardedRequest, url) => {
+					const path = url.pathname;
+					const health = publicHealthResponse(forwardedRequest, path);
 					if (health) return health;
 					const policy = serveAnalyticsPolicy(
 						forwardedRequest,
@@ -83,33 +101,50 @@ export default {
 						environment.CANONICAL_ORIGIN,
 					);
 					if (policy) return policy;
-					const sample = serveHappyWanSample(
-						forwardedRequest,
-						environment.ASSETS,
-						executionContext,
-					);
-					if (sample) return sample;
-					const metadata = servePublicMetadata(forwardedRequest, environment.ASSETS);
+					if (path.startsWith("/videos/happywan/")) {
+						const sample = serveHappyWanSample(
+							forwardedRequest,
+							environment.ASSETS,
+							executionContext,
+						);
+						if (sample) return sample;
+					}
+					const metadata = servePublicMetadata(forwardedRequest, environment.ASSETS, url);
 					if (metadata) {
 						const response = await metadata;
 						if (response) return response;
 					}
+					const editor = editorRequestKind(forwardedRequest.method, path);
+					const original =
+						path === "/api/media/original" &&
+						(forwardedRequest.method === "GET" || forwardedRequest.method === "HEAD");
+					const events =
+						path.startsWith("/api/media/jobs/") && mediaJobEventsRoute(forwardedRequest);
+					const editorPage =
+						forwardedRequest.method === "GET" &&
+						(isImageEditorPath(path) ||
+							path === "/assets" ||
+							/^\/(?:edits|history)(?:\/[\w-]{1,128})?$/.test(path));
+					const direct = Boolean(editor || original || callbackIngress || events);
+					const imageAccess =
+						editor === "upload" || callbackIngress?.archivesImage ? "image-write" : "read";
 					const renderWebsite = (documentRequest: Request) => {
-						const runtimeEnvironment = hydrateVideoRuntimeEnvironment(environment);
+						// The navigation read needs the same live video gates as the editor.
+						const needsVideo = !direct || path === VIDEO_NAVIGATION_RPC_PATH;
+						const runtimeEnvironment = needsVideo
+							? hydrateVideoRuntimeEnvironment(environment)
+							: environment;
 						if (!runtimeEnvironment.HYPERDRIVE?.connectionString || !runtimeEnvironment.IMAGES) {
 							throw new Error("WEBSITE_WORKER_BINDINGS_REQUIRED");
 						}
 						const processor = createCloudflareImagesProcessor(runtimeEnvironment.IMAGES);
-						// Most requests (prefetches, public pages) never query the
-						// database; allocate the client only on first actual access.
-						const client = createLazyDatabaseClient(() =>
-							createRuntimeDatabaseClient(
-								runtimeEnvironment.HYPERDRIVE.connectionString,
-								undefined,
-								{
-									maxConnections: databasePoolSizeForRequest(documentRequest),
-								},
-							),
+						const database = createWorkerDatabaseScope(
+							runtimeEnvironment.HYPERDRIVE.connectionString,
+							{
+								// Auth and balance can use the same one-connection reader during SSR.
+								direct: direct || editorPage,
+								maxConnections: databasePoolSizeForRequest(documentRequest),
+							},
 						);
 						return runScopedWorkerRequest(
 							documentRequest,
@@ -117,13 +152,13 @@ export default {
 							executionContext,
 							{
 								run: (callback) =>
-									runWithDatabaseClient(client, () =>
+									database.run(() =>
 										runWithImageProcessor(processor, () =>
 											runWithCloudflareRemoteMedia(
 												() =>
 													runWithJobDispatchBinding(runtimeEnvironment.JOBS_DISPATCH, () =>
 														runWithMediaJobEvents(runtimeEnvironment.MEDIA_JOB_EVENTS, () =>
-															runtimeEnvironment.VIDEO_WORKFLOW
+															needsVideo && runtimeEnvironment.VIDEO_WORKFLOW
 																? runWithVideoWorkflowBinding(
 																		runtimeEnvironment.VIDEO_WORKFLOW,
 																		callback,
@@ -140,39 +175,42 @@ export default {
 														),
 													),
 												runtimeEnvironment.VIDEO_MEDIA_BUCKET,
+												imageAccess,
 											),
 										),
 									),
-								dispose: () => client.$disconnect(),
+								dispose: () => database.dispose(),
 							},
 							(request, environment, context) =>
-								// This is runScopedWorkerRequest's proxy, which keeps DB scope alive.
+								// Keep the same DB scope through all registered descendants.
 								runWithRequestDefer(
 									(task) => context.waitUntil(task),
 									// Return the upgrade untouched; OpenNext's HTTP bridge can drop response.webSocket.
-									() =>
-										callbackIngress
-											? callbackIngress.handle(request)
-											: mediaJobEventsRoute(request)
-												? import("@repo/api/modules/media/job-events").then(
-														({ serveMediaJobEvents }) => serveMediaJobEvents(request),
-													)
-												: ["GET", "HEAD"].includes(request.method) &&
-													  new URL(request.url).pathname === "/api/media/original"
-													? import("@repo/api/modules/media/provider-original").then(
-															({ serveProviderOriginal }) => serveProviderOriginal(request),
-														)
-													: openNextWorker.fetch(request, environment, context),
+									async () => {
+										if (editor) return serveEditor(request);
+										if (callbackIngress) return callbackIngress.handle(request);
+										if (events) {
+											const { serveMediaJobEvents } =
+												await import("@repo/api/modules/media/job-events");
+											return serveMediaJobEvents(request);
+										}
+										if (original) {
+											const { serveProviderOriginal } =
+												await import("@repo/api/modules/media/provider-original");
+											return serveProviderOriginal(request);
+										}
+										return openNextWorker.fetch(request, environment, context);
+									},
 								),
+							original ? "original" : direct ? "direct-json" : "stream",
 						);
 					};
-					return serveAnonymousDocument(
-						forwardedRequest,
-						executionContext,
-						readDefaultCache(),
-						renderWebsite,
-						{ cacheVersion: environment.WEBSITE_VERSION?.id },
-					);
+					if (path !== "/" && path !== "/create") return renderWebsite(forwardedRequest);
+					return serveAnonymousDocument(forwardedRequest, executionContext, renderWebsite, {
+						version: environment.WEBSITE_VERSION?.id,
+						assets: environment.ASSETS,
+						url,
+					});
 				},
 				environment.PAYMENT_WEBHOOK_INGRESS_ORIGIN,
 			);

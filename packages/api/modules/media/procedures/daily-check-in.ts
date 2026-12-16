@@ -1,6 +1,9 @@
 import { ORPCError } from "@orpc/server";
-import { claimDailyCheckIn as grantCheckIn, getDailyCheckIn as readCheckIn } from "@repo/database";
-import { db } from "@repo/database/client";
+import { db, getSnapshotReader } from "@repo/database/client";
+import {
+	claimDailyCheckIn as grantCheckIn,
+	getDailyCheckIn as readCheckIn,
+} from "@repo/database/media-daily-check-in";
 import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
 import { z } from "zod";
 
@@ -38,7 +41,7 @@ export const getDailyCheckIn = checkInProcedure
 	.output(status)
 	.handler(({ context: { user }, input }) => {
 		if (!eligibleForCheckIn(user.id, input.expectedOwnerId)) return null;
-		return readCheckIn(user.id, db);
+		return readCheckIn(user.id, getSnapshotReader());
 	});
 
 export const claimDailyCheckIn = checkInProcedure

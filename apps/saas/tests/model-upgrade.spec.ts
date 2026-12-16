@@ -46,7 +46,7 @@ for (const width of [1440, 390]) {
 		const businessRequests: string[] = [];
 		page.on("request", (request) => {
 			if (
-				/\/api\/rpc\/.*\/(createQuote|createGeneration|submitGeneration|retryGeneration|createCheckoutLink)/.test(
+				/\/api\/rpc\/.*\/(createQuote|submitGuestGeneration|submitGeneration|retryGeneration|createCheckoutLink)/.test(
 					request.url(),
 				)
 			)

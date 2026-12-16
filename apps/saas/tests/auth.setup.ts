@@ -47,7 +47,9 @@ async function authenticate(
 	await page.locator('input[type="password"]').fill(password);
 	await submitPasswordSignIn(page);
 	await expect(page).toHaveURL(/\/create/, { timeout: 60_000 });
-	await expect(page.getByLabel(/edit instruction|image prompt/i)).toBeVisible({ timeout: 120_000 });
+	await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toBeVisible({
+		timeout: 120_000,
+	});
 	await context.storageState({ path });
 	await context.close();
 }

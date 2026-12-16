@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 
+import { addSessionCookieHint } from "./helpers/session-cookie";
+
 async function publicSession(page: Page) {
 	// Keep unrelated account/navigation reads out of this fixture-only UI suite.
 	await page.route("**/api/rpc/**", (route) =>
@@ -35,11 +37,6 @@ async function publicSession(page: Page) {
 		]);
 	await page.route("**/api/auth/get-session**", (route) => route.fulfill({ json: null }));
 	await page.route("**/api/auth/organization/list**", (route) => route.fulfill({ json: [] }));
-	// Shared navigation reads these independently of the template catalog. Keep the
-	// public presentation checks independent of database availability and API compilation.
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({ json: { json: { products: [] } } }),
-	);
 	await page.route("**/api/analytics/policy", (route) =>
 		route.fulfill({
 			json: { requiresOptIn: true, privacySignal: false, analyticsAllowed: false },
@@ -307,6 +304,7 @@ async function templateSession(page: Page) {
 		route.fulfill({ json: { json: { count: 0 } } }),
 	);
 	const now = new Date().toISOString();
+	await addSessionCookieHint(page);
 	await page.route("**/api/auth/get-session**", (route) =>
 		route.fulfill({
 			json: {

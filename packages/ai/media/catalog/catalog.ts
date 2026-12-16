@@ -36,7 +36,7 @@ import {
 import { MINIMAX_H3_IMAGE_MATRIX } from "./minimax-h3-image";
 import { MOTION_LAYER_CELL, NANO_BANANA_3_MATRIX } from "./nano-banana-3";
 import {
-	executableRouteGraph,
+	isStaticDispatchRoute,
 	type CatalogRoute,
 	type ExecutableRouteGraphOptions,
 } from "./routing";
@@ -56,8 +56,8 @@ export interface CatalogEntry {
 	imageSpecMatrix?: ImageSpecMatrix;
 }
 
-function matrixRoutes(matrix: ImageSpecMatrix): readonly CatalogRoute[] {
-	return matrix.cells.flatMap((cell) => cell.routes);
+function imageSpecs(imageSpecMatrix: ImageSpecMatrix) {
+	return { routes: imageSpecMatrix.cells.flatMap((cell) => cell.routes), imageSpecMatrix };
 }
 
 const CATALOG: Record<ProductModelKey, CatalogEntry> = {
@@ -69,8 +69,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-seedream-5-5"],
-		routes: matrixRoutes(SEEDREAM_5_5_IMAGE_MATRIX),
-		imageSpecMatrix: SEEDREAM_5_5_IMAGE_MATRIX,
+		...imageSpecs(SEEDREAM_5_5_IMAGE_MATRIX),
 	},
 	"image-minimax-h3": {
 		key: "image-minimax-h3",
@@ -79,8 +78,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-minimax-h3"],
-		routes: matrixRoutes(MINIMAX_H3_IMAGE_MATRIX),
-		imageSpecMatrix: MINIMAX_H3_IMAGE_MATRIX,
+		...imageSpecs(MINIMAX_H3_IMAGE_MATRIX),
 	},
 	"image-fast": {
 		key: "image-fast",
@@ -122,8 +120,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-nano-banana-3"],
-		routes: matrixRoutes(NANO_BANANA_3_MATRIX),
-		imageSpecMatrix: NANO_BANANA_3_MATRIX,
+		...imageSpecs(NANO_BANANA_3_MATRIX),
 	},
 	"image-nano-banana-2-lite": {
 		key: "image-nano-banana-2-lite",
@@ -132,8 +129,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-nano-banana-2-lite"],
-		routes: matrixRoutes(NANO_BANANA_2_LITE_MATRIX),
-		imageSpecMatrix: NANO_BANANA_2_LITE_MATRIX,
+		...imageSpecs(NANO_BANANA_2_LITE_MATRIX),
 	},
 	"image-nano-banana": {
 		key: "image-nano-banana",
@@ -142,8 +138,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-nano-banana"],
-		routes: matrixRoutes(NANO_BANANA_MATRIX),
-		imageSpecMatrix: NANO_BANANA_MATRIX,
+		...imageSpecs(NANO_BANANA_MATRIX),
 	},
 	"image-nano-banana-2": {
 		key: "image-nano-banana-2",
@@ -152,8 +147,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-nano-banana-2"],
-		routes: matrixRoutes(NANO_BANANA_2_MATRIX),
-		imageSpecMatrix: NANO_BANANA_2_MATRIX,
+		...imageSpecs(NANO_BANANA_2_MATRIX),
 	},
 	"image-nano-banana-pro": {
 		key: "image-nano-banana-pro",
@@ -162,8 +156,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-nano-banana-pro"],
-		routes: matrixRoutes(NANO_BANANA_PRO_MATRIX),
-		imageSpecMatrix: NANO_BANANA_PRO_MATRIX,
+		...imageSpecs(NANO_BANANA_PRO_MATRIX),
 	},
 	"image-gpt-image-1-5": {
 		key: "image-gpt-image-1-5",
@@ -172,8 +165,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-1-5"],
-		routes: matrixRoutes(GPT_IMAGE_1_5_MATRIX),
-		imageSpecMatrix: GPT_IMAGE_1_5_MATRIX,
+		...imageSpecs(GPT_IMAGE_1_5_MATRIX),
 	},
 	"image-gpt-image-2": {
 		key: "image-gpt-image-2",
@@ -182,8 +174,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-2"],
-		routes: matrixRoutes(GPT_IMAGE_2_MATRIX),
-		imageSpecMatrix: GPT_IMAGE_2_MATRIX,
+		...imageSpecs(GPT_IMAGE_2_MATRIX),
 	},
 	"image-gpt-image-2-5-flare": {
 		key: "image-gpt-image-2-5-flare",
@@ -192,8 +183,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-2-5-flare"],
-		routes: matrixRoutes(GPT_IMAGE_2_5_FLARE_MATRIX),
-		imageSpecMatrix: GPT_IMAGE_2_5_FLARE_MATRIX,
+		...imageSpecs(GPT_IMAGE_2_5_FLARE_MATRIX),
 	},
 	"image-gpt-image-2-5-sunburst": {
 		key: "image-gpt-image-2-5-sunburst",
@@ -202,8 +192,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-2-5-sunburst"],
-		routes: matrixRoutes(GPT_IMAGE_2_5_SUNBURST_MATRIX),
-		imageSpecMatrix: GPT_IMAGE_2_5_SUNBURST_MATRIX,
+		...imageSpecs(GPT_IMAGE_2_5_SUNBURST_MATRIX),
 	},
 	"image-gpt-image-2-6-flare": {
 		key: "image-gpt-image-2-6-flare",
@@ -213,8 +202,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-2-6-flare"],
-		routes: matrixRoutes(gptImage26Matrix("flare")),
-		imageSpecMatrix: gptImage26Matrix("flare"),
+		...imageSpecs(gptImage26Matrix("flare")),
 	},
 	"image-gpt-image-2-6-sunburst": {
 		key: "image-gpt-image-2-6-sunburst",
@@ -224,8 +212,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-gpt-image-2-6-sunburst"],
-		routes: matrixRoutes(gptImage26Matrix("sunburst")),
-		imageSpecMatrix: gptImage26Matrix("sunburst"),
+		...imageSpecs(gptImage26Matrix("sunburst")),
 	},
 	"image-seedream-4": {
 		key: "image-seedream-4",
@@ -234,8 +221,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-seedream-4"],
-		routes: matrixRoutes(SEEDREAM_4_MATRIX),
-		imageSpecMatrix: SEEDREAM_4_MATRIX,
+		...imageSpecs(SEEDREAM_4_MATRIX),
 	},
 	"image-seedream-4-5": {
 		key: "image-seedream-4-5",
@@ -244,8 +230,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-seedream-4-5"],
-		routes: matrixRoutes(SEEDREAM_4_5_MATRIX),
-		imageSpecMatrix: SEEDREAM_4_5_MATRIX,
+		...imageSpecs(SEEDREAM_4_5_MATRIX),
 	},
 	"image-seedream-5-lite": {
 		key: "image-seedream-5-lite",
@@ -254,8 +239,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-seedream-5-lite"],
-		routes: matrixRoutes(SEEDREAM_5_LITE_MATRIX),
-		imageSpecMatrix: SEEDREAM_5_LITE_MATRIX,
+		...imageSpecs(SEEDREAM_5_LITE_MATRIX),
 	},
 	"image-seedream-5-pro": {
 		key: "image-seedream-5-pro",
@@ -264,8 +248,7 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 		mediaKind: "image",
 		inputKinds: ["text-to-image", "image-to-image"],
 		credits: PRODUCT_CREDIT_COSTS["image-seedream-5-pro"],
-		routes: matrixRoutes(SEEDREAM_5_PRO_MATRIX),
-		imageSpecMatrix: SEEDREAM_5_PRO_MATRIX,
+		...imageSpecs(SEEDREAM_5_PRO_MATRIX),
 	},
 	"video-fast": {
 		key: "video-fast",
@@ -335,34 +318,79 @@ function hasNoStrippedInputProperties(input: unknown, parsed: MediaModelInput): 
 	);
 }
 
-export function createExecutableRouteGraph(options: ExecutableRouteGraphOptions): {
-	entries: Array<CatalogEntry & { routes: readonly CatalogRoute[] }>;
-	getEntry(key: ProductModelKey): (CatalogEntry & { routes: readonly CatalogRoute[] }) | undefined;
-} {
-	const entries = executableRouteGraph(
-		Object.values(CATALOG).map((entry) =>
-			entry.inputKinds.includes("text-to-image") && entry.imageSpecMatrix
-				? {
-						...entry,
-						routes: [
-							...withTextImageRoutes(entry.routes),
-							// This tool is not a text generation option or a legacy fallback.
-							...(entry.key === MOTION_LAYERS.productKey ? MOTION_LAYER_CELL.routes : []),
-						],
-					}
-				: entry,
-		),
-		options,
-	).flatMap(({ entry, routes }) => {
-		const imageSpecMatrix = executableImageSpecMatrix(entry.imageSpecMatrix, routes);
-		if (entry.imageSpecMatrix && !imageSpecMatrix?.cells.length) return [];
-		return [{ ...entry, routes, ...(imageSpecMatrix ? { imageSpecMatrix } : {}) }];
+// Compile only static catalog data, once per model actually requested. Provider
+// availability, certification and product switches are checked on every call.
+const dispatchCatalog = new Map<ProductModelKey, CatalogEntry>();
+
+function freezeCatalogData(value: unknown) {
+	if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+	Object.freeze(value);
+	for (const part of Object.values(value)) freezeCatalogData(part);
+}
+
+export function getExecutableCatalogEntry(
+	key: ProductModelKey,
+	options: ExecutableRouteGraphOptions,
+) {
+	if (
+		!Object.prototype.hasOwnProperty.call(CATALOG, key) ||
+		options.generationEnabled === false ||
+		options.disabledProductKeys?.has(key) ||
+		!options.enabledProviders.size
+	)
+		return;
+	let entry = dispatchCatalog.get(key);
+	if (!entry) {
+		const base = CATALOG[key];
+		const routes =
+			base.imageSpecMatrix && base.inputKinds.includes("text-to-image")
+				? [
+						...withTextImageRoutes(base.routes),
+						...(key === MOTION_LAYERS.productKey ? MOTION_LAYER_CELL.routes : []),
+					]
+				: base.routes;
+		entry = withRoutes(
+			base,
+			routes.filter((route) =>
+				isStaticDispatchRoute(base.mediaKind, route.provider, route.providerModelId),
+			),
+		);
+		if (!entry) return;
+		freezeCatalogData(entry);
+		dispatchCatalog.set(key, entry);
+	}
+	const enabled = (route: CatalogRoute) =>
+		options.enabledProviders.has(route.provider) &&
+		(route.provider !== "openrouter" || options.openRouterImageRoutesCertified === true);
+	return entry.routes.every(enabled) ? entry : withRoutes(entry, entry.routes.filter(enabled));
+}
+
+function withRoutes(
+	entry: CatalogEntry,
+	routes: readonly CatalogRoute[],
+): CatalogEntry | undefined {
+	if (!routes.length) return;
+	const matrix = entry.imageSpecMatrix;
+	if (!matrix) return { ...entry, routes };
+	// imageSpecs keeps the matrix and the product's routes on the same objects.
+	const cells = matrix.cells.flatMap((cell) => {
+		const selected = cell.routes.filter((route) => routes.includes(route));
+		return selected.length ? [{ ...cell, routes: selected }] : [];
 	});
+	if (!cells.length) return;
+	return { ...entry, routes, imageSpecMatrix: { ...matrix, cells } };
+}
+
+export function createExecutableRouteGraph(options: ExecutableRouteGraphOptions) {
+	const entries = listCatalogEntries().flatMap(
+		({ key }) => getExecutableCatalogEntry(key, options) ?? [],
+	);
 	return {
 		entries,
-		getEntry: (key) => entries.find((entry) => entry.key === key),
+		getEntry: (key: ProductModelKey) => entries.find((entry) => entry.key === key),
 	};
 }
+
 export function quoteCatalogInput(input: unknown): {
 	productKey: ProductModelKey;
 	skuKey?: ImageSkuKey;
@@ -379,7 +407,7 @@ export function quoteCatalogInput(input: unknown): {
 	const minimumPromptLength = promptContract?.minimumPromptLength;
 	if (minimumPromptLength && parsed.input.prompt.length < minimumPromptLength)
 		throw new Error(`Prompt requires at least ${minimumPromptLength} characters`);
-	if (!isCatalogInputSupported(entry, parsed.input))
+	if (!entry.inputKinds.includes(parsed.input.kind))
 		throw new Error(`Input ${parsed.input.kind} is not supported by ${parsed.productKey}`);
 	const cell = selectedImageSpecCell(entry, parsed.input);
 	if (entry.imageSpecMatrix && !cell) {
@@ -462,29 +490,4 @@ function assertImageSpecControls(cell: ImageSpecCell, input: MediaModelInput): v
 			throw new Error(`Invalid ${label} for SKU ${cell.skuKey}`);
 		}
 	}
-}
-
-function executableImageSpecMatrix(
-	matrix: ImageSpecMatrix | undefined,
-	executableRoutes: readonly CatalogRoute[],
-): ImageSpecMatrix | undefined {
-	if (!matrix) return undefined;
-	return {
-		...matrix,
-		cells: matrix.cells.flatMap((cell) => {
-			const routes = cell.routes.filter((route) =>
-				executableRoutes.some((candidate) => sameCatalogRoute(route, candidate)),
-			);
-			return routes.length ? [{ ...cell, routes }] : [];
-		}),
-	};
-}
-
-function sameCatalogRoute(left: CatalogRoute, right: CatalogRoute): boolean {
-	return (
-		left.provider === right.provider &&
-		left.providerModelId === right.providerModelId &&
-		left.providerCostMicros === right.providerCostMicros &&
-		left.weight === right.weight
-	);
 }

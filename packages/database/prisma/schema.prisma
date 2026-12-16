@@ -9,10 +9,11 @@ generator client {
 }
 
 generator workerClient {
-  provider   = "prisma-client"
-  output     = "./generated-worker"
-  engineType = "client"
-  runtime    = "workerd"
+  provider      = "prisma-client"
+  output        = "./generated-worker"
+  engineType    = "client"
+  runtime       = "workerd"
+  compilerBuild = "small"
 }
 
 generator zod {
@@ -272,6 +273,7 @@ model Purchase {
 
   @@unique([provider, subscriptionId])
   @@index([subscriptionId])
+  @@index([userId])
   @@map("purchase")
 }
 
@@ -823,6 +825,7 @@ model MediaAsset {
   @@index([status, createdAt])
   @@index([status, verificationNextAttemptAt, verificationLeasedUntil], map: "media_asset_verification_recovery_idx")
   @@index([status, verificationDeadlineAt, verificationLeasedUntil], map: "media_asset_video_verification_recovery_idx")
+  // PostgreSQL partial media_asset_ready_policy_idx covers policy recovery (migration 20261213034808).
   @@index([status, verificationValidUntil], map: "media_asset_ready_expiry_idx")
   @@index([verificationEngine, status, verificationNextAttemptAt])
   @@index([verificationEngine, verificationProvider, verificationProviderTaskId], map: "media_asset_video_provider_task_idx")
@@ -1144,6 +1147,9 @@ model OutboxEvent {
   createdAt         DateTime          @default(now()) @db.Timestamptz(3)
   guestCleanupTrial GuestMediaTrial?  @relation("GuestTrialCleanupOutbox")
 
+  // PostgreSQL partial outbox_copy_pending_idx covers unfinished copy intents (migration 20261213034835).
+  // Partial outbox_image_continuation_idx targets only unfinished image events (migration 20261213061506).
+  // Partial outbox_job_recovery_idx covers pending finalization, settlement and archive history (migration 20261213113439).
   @@index([status, availableAt, createdAt])
   @@index([leasedUntil])
   @@map("outbox_event")
@@ -1392,6 +1398,7 @@ model Subscription {
   paymentAdjustments               SubscriptionPaymentAdjustment[]
 
   @@unique([provider, providerSubscriptionId])
+  @@index([planId])
   @@index([ownerType, ownerId, status])
   @@index([provider, status, createdAt])
   @@index([provider, lastReconciliationAppliedSweepId, status], map: "subscription_provider_reconcile_sweep_status_idx")
@@ -1453,6 +1460,7 @@ model PaymentCheckoutIntent {
   @@unique([ownerType, ownerId, idempotencyKey])
   @@unique([provider, providerSessionId])
   @@unique([provider, providerOrderId])
+  @@index([billingPlanId])
   @@index([ownerType, ownerId, planKey, interval, status])
   @@index([expiresAt, status])
   @@map("payment_checkout_intent")
@@ -1715,6 +1723,7 @@ model PaymentEvent {
   stripeRefundReceipts    StripeRefundReceipt[]
 
   @@unique([provider, providerEventId])
+  // PostgreSQL partial payment_event_non_live_idx covers PayPal/Waffo environment checks.
   @@index([provider, normalizedTransactionId])
   @@index([provider, providerSubscriptionId])
   @@index([status, receivedAt])

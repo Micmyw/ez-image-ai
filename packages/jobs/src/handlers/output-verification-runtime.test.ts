@@ -5,10 +5,12 @@ import {
 } from "@repo/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
-
-import { listVerificationRecoveryCandidates } from "../orchestration/verification-recovery";
 import { createDatabaseVerifyUploadDependencies } from "../runtime";
+import { observedAsset } from "./verification-runtime.fixture";
+vi.mock("@repo/database", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	...(await import("./verification-runtime.fixture")).verificationWrites,
+}));
 
 describe("output verification admission", () => {
 	afterEach(() => vi.useRealTimers());
@@ -67,6 +69,13 @@ describe("output verification admission", () => {
 				$executeRaw: vi.fn(async () => 1),
 				$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
 					const statement = sql.join("?");
+					if (
+						statement.includes('AS "hasAccountInputCopy"') ||
+						statement.includes("FROM media_asset WHERE id=")
+					)
+						return [observedAsset(asset)];
+					if (statement.includes('AS "quoteIds"')) return [{ quoteIds: null }];
+					if (statement.includes('AS "settlementId"')) return [];
 					if (statement.includes('SELECT "phaseKey"')) return [];
 					if (statement.includes('AS "current"')) {
 						const [id, generation, leaseToken] = values;
@@ -134,6 +143,7 @@ describe("output verification admission", () => {
 					}
 					throw new Error("UNEXPECTED_VERIFICATION_QUERY");
 				}),
+				generationJob: {},
 				mediaAsset: {
 					findUnique: async () => ({ ...asset }),
 					findFirst: async () => ({ ...asset }),
@@ -144,7 +154,6 @@ describe("output verification admission", () => {
 					},
 				},
 				auditLog: { findFirst: async () => null },
-				generationJobAsset: { findMany: async () => [] },
 				assetModerationResult: {
 					findFirst: async () => null,
 					createMany: async () => ({ count: 1 }),
@@ -248,9 +257,8 @@ describe("output verification admission", () => {
 				expect(committedEvents.size).toBe(1);
 			}
 			expect(asset.status).toBe("VERIFYING");
-			// Admission retains one failure-budget check per claimed attempt;
-			// normal PENDING commits perform no further error aggregates.
-			expect(countFailures).toHaveBeenCalledTimes(callbackDuringQuery ? 3 : 2);
+			// The locked claim already contains the generation's failure count.
+			expect(countFailures).not.toHaveBeenCalled();
 		},
 	);
 	it.each([
@@ -279,7 +287,10 @@ describe("output verification admission", () => {
 		const update = vi.fn();
 		const tx = {
 			$executeRaw: vi.fn(async () => 1),
-			$queryRaw: vi.fn(async () => []),
+			$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+				sql.join("").includes('AS "hasAccountInputCopy"') ? [observedAsset(asset)] : [],
+			),
+			generationJob: {},
 			mediaAsset: { findUnique: async () => asset, update },
 		};
 		const submit = vi.fn();
@@ -297,38 +308,14 @@ describe("output verification admission", () => {
 				}),
 			},
 		);
-		await expect(
-			deps.verify(asset.id, { queryOnly: true, allowQuarantinedReverification: true }),
-		).resolves.toEqual({ outboxCommitted: false });
+		await expect(deps.verify(asset.id, { queryOnly: true })).resolves.toEqual({
+			outboxCommitted: false,
+		});
 		expect(submit).not.toHaveBeenCalled();
 		expect(retrieve).not.toHaveBeenCalled();
 		expect(update).not.toHaveBeenCalled();
 	});
 
-	it("excludes transfer-owned outputs before the recovery batch limit", async () => {
-		const findMany = vi.fn(async () => []);
-		await listVerificationRecoveryCandidates(
-			{ mediaAsset: { findMany } } as never,
-			{ limit: 2, now: new Date() },
-			{ NODE_ENV: "test", MEDIA_SAFETY_ADAPTER: "test", MEDIA_ALLOW_TEST_SAFETY_ADAPTER: "true" },
-		);
-		expect(findMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					NOT: {
-						kind: "OUTPUT",
-						OR: [
-							{ outputTransferToken: { not: null } },
-							{ finalizedAt: null },
-							{ checksum: null },
-							{ byteSize: { lte: 0n } },
-						],
-					},
-				}),
-				take: 2,
-			}),
-		);
-	});
 	it.each(["active transfer", "expired transfer", "unfinished output"])(
 		"does not consume moderation attempts for an %s",
 		async (state) => {
@@ -355,7 +342,10 @@ describe("output verification admission", () => {
 			});
 			const tx = {
 				$executeRaw: vi.fn(async () => 1),
-				$queryRaw: vi.fn(async () => []),
+				$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+					sql.join("").includes('AS "hasAccountInputCopy"') ? [observedAsset(asset)] : [],
+				),
+				generationJob: {},
 				mediaAsset: { findUnique: async () => asset, update },
 				auditLog: { findFirst: async () => null },
 				assetModerationResult: { count: async () => 0 },

@@ -1,17 +1,17 @@
 "use client";
 
 import { ResultPurchaseGuide } from "@payments/components/ResultPurchaseGuide";
-import { IMAGE_ASPECT_RATIOS, type ImageAspectRatio } from "@repo/config/client";
+import {
+	IMAGE_ASPECT_RATIOS,
+	PROVIDER_POLICY_REJECTED_BILLING_PENDING,
+	type ImageAspectRatio,
+} from "@repo/config/client";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Badge } from "@repo/ui/components/badge";
 import { Button } from "@repo/ui/components/button";
 import { Progress } from "@repo/ui/components/progress";
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
-import {
-	createJourneyReference,
-	trackGenerationJourney,
-	trackJourneyResultVisible,
-} from "@shared/lib/generation-journey";
+import { createJourneyReference, trackGenerationJourney } from "@shared/lib/generation-journey";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { orpcClient } from "@shared/lib/orpc-client";
 import { useTranslations } from "next-intl";
@@ -25,11 +25,11 @@ import { SharePhotoStyle } from "../../../landing/components/SharePhotoStyle";
 import type { LandingPromptSelectedDetail } from "../../../landing/lib/prompt-selection";
 import { matchPublicPhotoStyle } from "../../../landing/lib/quick-start-ideas";
 import { useJob } from "../../hooks/use-job";
+import { useResultVisibility } from "../../hooks/use-result-visibility";
 import { isEditorProductKey, type EditorProductKey } from "../../lib/editor-recovery";
-import { getSignedComparisonState, requestPrivateDownload } from "../../lib/editor-result";
+import { requestPrivateDownload } from "../../lib/editor-result";
 import { isPublicImageSkuKey } from "../../lib/image-sku-selection";
 import { getJobPresentation, hasUnsettledJobCredits } from "../../lib/job-status";
-import { recordOutputLoaded } from "../../lib/preview-timing";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
 import { imageToolReturnHref } from "../../lib/tool-return-path";
 import { GenerationDurationEstimate } from "../GenerationDurationEstimate";
@@ -39,18 +39,18 @@ import { ImagePrintButton } from "../ImagePrintButton";
 import { ModerationNotice } from "../ModerationNotice";
 import { ResultVersionActions } from "../ResultVersionActions";
 import { RetryGenerationButton } from "../RetryGenerationButton";
-import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { InlineOutputPreview } from "./InlineOutputPreview";
-import { usePrivateAssetPreview } from "./use-private-asset-preview";
 
 export function EditorResultPanel({
 	jobId,
 	onNew,
+	onResultLoad,
 	onPhotoAction,
 	offerPortraitPack = false,
 }: {
 	jobId: string | null;
 	onNew: () => void;
+	onResultLoad?: (image: HTMLImageElement) => void;
 	onPhotoAction?: (detail: LandingPromptSelectedDetail) => boolean;
 	offerPortraitPack?: boolean;
 }) {
@@ -65,47 +65,9 @@ export function EditorResultPanel({
 	const job = useJob(jobId);
 	const [canceling, setCanceling] = useState(false);
 	const [cancelError, setCancelError] = useState(false);
-	const [loadedOutput, setLoadedOutput] = useState<{ jobId: string; image: HTMLImageElement }>();
-	const [seenJob, setSeenJob] = useState<string>();
-	useEffect(() => {
-		if (
-			!loadedOutput ||
-			loadedOutput.jobId !== jobId ||
-			typeof IntersectionObserver === "undefined"
-		)
-			return;
-		let visible = false;
-		let recorded = false;
-		const record = () => {
-			if (
-				recorded ||
-				!visible ||
-				document.visibilityState !== "visible" ||
-				!loadedOutput.image.isConnected ||
-				!loadedOutput.image.naturalWidth ||
-				typeof loadedOutput.image.checkVisibility !== "function" ||
-				!loadedOutput.image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-			)
-				return;
-			recorded = true;
-			setSeenJob(loadedOutput.jobId);
-			void trackJourneyResultVisible(loadedOutput.jobId);
-			void trackBrowserGrowthEvent(
-				{ name: "result_viewed" },
-				{ dedupeKey: `result-viewed:${loadedOutput.jobId}` },
-			);
-		};
-		const observer = new IntersectionObserver(([entry]) => {
-			visible = Boolean(entry?.isIntersecting);
-			record();
-		});
-		observer.observe(loadedOutput.image);
-		document.addEventListener("visibilitychange", record);
-		return () => {
-			observer.disconnect();
-			document.removeEventListener("visibilitychange", record);
-		};
-	}, [loadedOutput, jobId]);
+	const result = useResultVisibility(jobId, job.data?.assets[0]?.id, onResultLoad, (id) => {
+		void trackBrowserGrowthEvent({ name: "result_viewed" }, { dedupeKey: `result-viewed:${id}` });
+	});
 
 	useEffect(() => {
 		const data = job.data;
@@ -176,12 +138,6 @@ export function EditorResultPanel({
 	const reusableRasterOutput = Boolean(
 		output && ["image/png", "image/jpeg", "image/webp"].includes(output.mimeType),
 	);
-	// Older cached responses can omit preview even though the current API always supplies it.
-	const hasInlinePreview = Boolean(output && output.preview !== undefined);
-	const onOutputLoaded = (image: HTMLImageElement) =>
-		setLoadedOutput((previous) =>
-			previous?.jobId === jobId && previous.image === image ? previous : { jobId, image },
-		);
 
 	async function cancel() {
 		if (!jobId) return;
@@ -212,12 +168,14 @@ export function EditorResultPanel({
 					: t(`headings.${presentation.stage}`)}
 			</h2>
 			{job.data.queueWait && <GenerationQueueNotice wait={job.data.queueWait} />}
-			<GenerationDurationEstimate
-				productKey={productKey}
-				skuKey={job.data.skuKey}
-				active={!job.data.queueWait && !presentation.terminal && presentation.stage !== "ready"}
-				className="mt-3"
-			/>
+			{(job.data.status === "PROVIDER_PENDING" || job.data.status === "PROVIDER_RUNNING") && (
+				<GenerationDurationEstimate
+					key={job.data.id}
+					productKey={productKey}
+					skuKey={job.data.skuKey}
+					className="mt-3"
+				/>
+			)}
 			{presentation.progress !== null && (
 				<div className="mt-6">
 					<Progress
@@ -227,11 +185,13 @@ export function EditorResultPanel({
 					<p className="mt-2 text-sm text-right tabular-nums">{presentation.progress}%</p>
 				</div>
 			)}
-			<p className="mt-5 p-3 text-sm rounded-xl bg-muted/40">
-				{job.data.fundingSource === "IMAGE_PASS"
-					? pass("fundingPolicy")
-					: creditSummary(t, job.data)}
-			</p>
+			{job.data.failureCode !== PROVIDER_POLICY_REJECTED_BILLING_PENDING && (
+				<p className="mt-5 p-3 text-sm rounded-xl bg-muted/40">
+					{job.data.fundingSource === "IMAGE_PASS"
+						? pass("fundingPolicy")
+						: creditSummary(t, job.data)}
+				</p>
+			)}
 			<ModerationNotice
 				job={job.data}
 				offerPortraitPack={offerPortraitPack}
@@ -250,33 +210,18 @@ export function EditorResultPanel({
 					aspectRatio={job.data.aspectRatio}
 				/>
 			)}
-			{presentation.stage === "ready" && output && hasInlinePreview && (
+			{presentation.stage === "ready" && output && (
 				<div className="mt-6">
 					<InlineOutputPreview
 						key={`${jobId}:${output.id}:${output.contentVersion}`}
 						jobId={jobId}
 						asset={output}
-						sourceId={source?.id}
+						source={source}
 						productKey={productKey}
 						refresh={job.refetch}
-						onOutputLoaded={onOutputLoaded}
+						outputRef={result.previewRef}
+						onOutputLoaded={result.loaded}
 					/>
-				</div>
-			)}
-			{presentation.stage === "ready" && source && output && !hasInlinePreview && (
-				<div className="mt-6">
-					<SignedComparison
-						jobId={jobId}
-						inputAssetId={source.id}
-						outputAssetId={output.id}
-						onOutputLoaded={onOutputLoaded}
-						productKey={productKey}
-					/>
-				</div>
-			)}
-			{presentation.stage === "ready" && !source && output && !hasInlinePreview && (
-				<div className="mt-6">
-					<SignedOutput jobId={jobId} assetId={output.id} onOutputLoaded={onOutputLoaded} />
 				</div>
 			)}
 			{job.data.status === "SUCCEEDED" && !output && (
@@ -326,6 +271,7 @@ export function EditorResultPanel({
 					<RetryGenerationButton
 						key={jobId}
 						jobId={jobId!}
+						credits={job.data.creditsReserved}
 						fundingSource={job.data.fundingSource ?? "CREDITS"}
 					/>
 				)}
@@ -405,11 +351,14 @@ export function EditorResultPanel({
 				<Button variant="ghost" onClick={onNew}>
 					{t("new")}
 				</Button>
-				<Button variant="ghost" render={(props) => <Link {...props} href={`/history/${jobId}`} />}>
+				<Button
+					variant="ghost"
+					render={(props) => <Link {...props} prefetch={false} href={`/history/${jobId}`} />}
+				>
 					{t("details")}
 				</Button>
 			</div>
-			{seenJob === jobId &&
+			{result.seen &&
 				presentation.stage === "ready" &&
 				output &&
 				(onPhotoAction && reusableRasterOutput ? (
@@ -441,7 +390,7 @@ function EditorUnavailableState({ detailsHref }: { detailsHref?: string }) {
 				<Button
 					className="mt-5"
 					variant="ghost"
-					render={(props) => <Link {...props} href={detailsHref} />}
+					render={(props) => <Link {...props} prefetch={false} href={detailsHref} />}
 				>
 					{t("details")}
 				</Button>
@@ -461,93 +410,6 @@ function EditorEmptyState() {
 			<h2 className="font-medium text-xl">{t("emptyTitle")}</h2>
 			<p className="mt-2 max-w-sm text-sm text-muted-foreground">{t("emptyDescription")}</p>
 		</div>
-	);
-}
-
-function SignedOutput({
-	jobId,
-	assetId,
-	onOutputLoaded,
-}: {
-	jobId: string;
-	assetId: string;
-	onOutputLoaded: (image: HTMLImageElement) => void;
-}) {
-	const t = useTranslations("media.status");
-	const output = usePrivateAssetPreview(assetId);
-	if (output.isError)
-		return (
-			<Alert variant="error">
-				<AlertDescription>{t("comparisonUnavailable")}</AlertDescription>
-			</Alert>
-		);
-	if (!output.data) return <p aria-busy="true">{t("loading")}</p>;
-	return (
-		<img
-			data-clarity-mask="true"
-			src={output.data.url}
-			alt={t("generatedAlt")}
-			onLoad={(event) => {
-				recordOutputLoaded(jobId, assetId, event.currentTarget);
-				onOutputLoaded(event.currentTarget);
-			}}
-			className="mx-auto max-h-[42rem] w-full rounded-xl object-contain"
-		/>
-	);
-}
-
-function SignedComparison({
-	jobId,
-	inputAssetId,
-	outputAssetId,
-	productKey,
-	onOutputLoaded,
-}: {
-	jobId: string;
-	inputAssetId: string;
-	outputAssetId: string;
-	productKey: EditorProductKey;
-	onOutputLoaded: (image: HTMLImageElement) => void;
-}) {
-	const t = useTranslations("media.status");
-	const input = usePrivateAssetPreview(inputAssetId);
-	const output = usePrivateAssetPreview(outputAssetId);
-	const state = getSignedComparisonState(input, output);
-	if (state === "unavailable") {
-		return (
-			<Alert variant="error">
-				<AlertDescription>{t("comparisonUnavailable")}</AlertDescription>
-			</Alert>
-		);
-	}
-	if (state === "loading" || !output.data) {
-		return (
-			<p className="p-5 text-sm rounded-xl border text-muted-foreground">{t("compare.loading")}</p>
-		);
-	}
-	return (
-		<BeforeAfterSlider
-			onOutputLoad={(event) => {
-				recordOutputLoaded(jobId, outputAssetId, event.currentTarget);
-				onOutputLoaded(event.currentTarget);
-			}}
-			beforeUrl={input.data?.url}
-			afterUrl={output.data.url}
-			beforeAlt={t("compare.beforeAlt")}
-			afterAlt={t("compare.afterAlt")}
-			outputOnlyAlt={t("generatedAlt")}
-			controlLabel={t("compare.control")}
-			sideBySideLabel={t("compare.sideBySide")}
-			sliderLabel={t("compare.slider")}
-			enlargeOriginalLabel={t("compare.enlargeOriginal")}
-			enlargeResultLabel={t("compare.enlargeResult")}
-			closeLabel={t("compare.close")}
-			showOriginalLabel={t("compare.showOriginal")}
-			showResultLabel={t("compare.showResult")}
-			beforeLabel={t("compare.before")}
-			afterLabel={t("compare.after")}
-			onCompared={() => void saasGrowthFunnel.resultCompared(outputAssetId, productKey)}
-		/>
 	);
 }
 

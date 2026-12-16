@@ -29,7 +29,6 @@ export function HeaderPurchaseActions({
 	const account = useQuery({
 		...creditAccountQueryOptions(ownerId),
 		enabled: Boolean(ownerId) && registered && showCredits,
-		refetchInterval: 30_000,
 	});
 	const savings = calculateAnnualPlanPricing(
 		PLAN_ENTITLEMENTS.find((plan) => plan.id === "ultimate")?.prices ?? [],
@@ -38,6 +37,7 @@ export function HeaderPurchaseActions({
 	return (
 		<div className="studio-purchase-actions">
 			<Link
+				prefetch={false}
 				href={upgradeHref(defaultUpgradeSelection, locale)}
 				className="studio-upgrade"
 				data-test="header-upgrade"

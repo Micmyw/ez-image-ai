@@ -3,12 +3,11 @@ import {
 	type ImagePhaseContext,
 	type ImagePhaseOwner,
 } from "@repo/database";
-import { db } from "@repo/database/client";
+import { db, getRequestSqlDatabase } from "@repo/database/client";
 
 import type { GenerationPollingStore, ReconciliationDependencies } from "../contracts";
 import { reconcileGenerations } from "../handlers/reconcile-generations";
-import type { PollingTickResult } from "./contracts";
-import type { TaskContinuation } from "./contracts";
+import type { PollingTickResult, TaskContinuation } from "./contracts";
 import { parseTaskPayload } from "./registry";
 
 export interface PollingTickDependencies extends Omit<
@@ -19,6 +18,16 @@ export interface PollingTickDependencies extends Omit<
 	continuation?(attemptId: string): Promise<TaskContinuation>;
 }
 
+function lostPoll(phaseOwner?: ImagePhaseOwner): PollingTickResult {
+	return {
+		done: false,
+		waitSeconds: 60,
+		phaseOwnershipLost: true,
+		outboxCommitted: false,
+		...(phaseOwner ? { phaseOwner } : {}),
+	};
+}
+
 export async function executePollingTick(
 	input: { attemptId: string },
 	providedDependencies?: PollingTickDependencies,
@@ -27,32 +36,34 @@ export async function executePollingTick(
 	const payload = parseTaskPayload("media-poll-generation", input);
 	const dependencies = providedDependencies ?? (await databasePollingDependencies(phaseContext));
 	const now = dependencies.now ?? (() => new Date());
-	const state = await dependencies.store.getPollingState(payload.attemptId);
-	if (
-		state &&
-		(state.phaseOwnershipLost ||
-			(state.phaseOwner && state.phaseOwner.workflowId !== phaseContext.workflowId))
-	)
-		return {
-			done: false,
-			waitSeconds: 0,
-			outboxCommitted: false,
-			phaseOwnershipLost: true,
-			...(state.phaseOwner ? { phaseOwner: state.phaseOwner } : {}),
-		};
-	if (!state)
-		return {
-			done: true,
-			waitSeconds: 0,
-			outboxCommitted: false,
-			...(dependencies.continuation
-				? { continuation: await dependencies.continuation(payload.attemptId) }
-				: {}),
-		};
-	if (state.pollAt.getTime() > now().getTime() || (state.leasedUntil && state.leasedUntil > now()))
-		return { ...nextTick(state, now()), outboxCommitted: false };
-	let nextState: typeof state | null = state;
-	let outboxCommitted: boolean | undefined = false;
+	// An owned claim validates the epoch, job, bound task, lease and due time
+	// in one statement. Recovery without an owner must first distinguish an
+	// accepted task from an uncertain send, which only reconciliation can handle.
+	if (!phaseContext.phaseOwner) {
+		const state = await dependencies.store.getPollingState(payload.attemptId);
+		if (
+			state &&
+			(state.phaseOwnershipLost ||
+				(state.phaseOwner && state.phaseOwner.workflowId !== phaseContext.workflowId))
+		)
+			return lostPoll(state.phaseOwner);
+		if (!state)
+			return {
+				done: true,
+				waitSeconds: 0,
+				outboxCommitted: false,
+				...(dependencies.continuation
+					? { continuation: await dependencies.continuation(payload.attemptId) }
+					: {}),
+			};
+		if (
+			state.pollAt.getTime() > now().getTime() ||
+			(state.leasedUntil && state.leasedUntil > now())
+		)
+			return { ...nextTick(state, now()), outboxCommitted: false };
+	}
+	let nextState: Awaited<ReturnType<GenerationPollingStore["getPollingState"]>> = null;
+	let outboxCommitted = false;
 	let retryImmediately = false;
 	// A notification received during retrieve remains due when that query releases
 	// its lease. Consume it in one additional scoped query instead of imposing a
@@ -62,30 +73,15 @@ export async function executePollingTick(
 			{ attemptId: payload.attemptId, leaseSeconds: 300 },
 			{ store: dependencies.store, getProvider: dependencies.getProvider, now },
 		);
-		if (progress.phaseOwnershipLost)
-			return {
-				done: false,
-				waitSeconds: 0,
-				outboxCommitted: false,
-				phaseOwnershipLost: true,
-				...(progress.phaseOwner ? { phaseOwner: progress.phaseOwner } : {}),
-			};
-		if (progress.outboxCommitted) outboxCommitted = true;
-		else if (progress.outboxCommitted === undefined && outboxCommitted !== true)
-			outboxCommitted = undefined;
+		if (progress.phaseOwnershipLost) return lostPoll(progress.phaseOwner);
+		outboxCommitted ||= progress.outboxCommitted;
 		nextState = await dependencies.store.getPollingState(payload.attemptId);
 		if (
 			nextState &&
 			(nextState.phaseOwnershipLost ||
 				(nextState.phaseOwner && nextState.phaseOwner.workflowId !== phaseContext.workflowId))
 		)
-			return {
-				done: false,
-				waitSeconds: 0,
-				outboxCommitted: false,
-				phaseOwnershipLost: true,
-				...(nextState.phaseOwner ? { phaseOwner: nextState.phaseOwner } : {}),
-			};
+			return lostPoll(nextState.phaseOwner);
 		const currentTime = now();
 		retryImmediately = !!(
 			progress.reconciled > 0 &&
@@ -104,7 +100,7 @@ export async function executePollingTick(
 						: await dependencies.continuation(payload.attemptId),
 				}
 			: {}),
-		...(outboxCommitted === undefined ? {} : { outboxCommitted }),
+		outboxCommitted,
 	};
 }
 
@@ -129,7 +125,7 @@ async function databasePollingDependencies(
 	phaseContext: ImagePhaseContext,
 ): Promise<PollingTickDependencies> {
 	const runtime = await import("../runtime");
-	const registry = runtime.createReconciliationProviderRegistry(process.env);
+	let registry: ReturnType<typeof runtime.createReconciliationProviderRegistry> | undefined;
 	return {
 		store: runtime.createDatabaseReconciliationStore(db, phaseContext),
 		continuation: async (attemptId) => {
@@ -137,9 +133,13 @@ async function databasePollingDependencies(
 				await import("../handlers/deliver-completed-original");
 			return (
 				(await deliverCompletedProviderOriginal(attemptId, db, phaseContext)) ??
-				getAttemptGenerationContinuation(attemptId, db)
+				getAttemptGenerationContinuation(attemptId, getRequestSqlDatabase())
 			);
 		},
-		getProvider: (provider) => runtime.getAnyRegisteredProvider(registry, provider),
+		getProvider: (provider) =>
+			runtime.getAnyRegisteredProvider(
+				(registry ??= runtime.createReconciliationProviderRegistry(process.env)),
+				provider,
+			),
 	};
 }

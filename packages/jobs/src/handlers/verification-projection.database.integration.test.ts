@@ -6,10 +6,12 @@ import {
 	type ModerationDecision,
 	type ModerationSubmission,
 } from "@repo/ai";
+import { commitVerificationAttempt, lockAssetAndPromptReviews } from "@repo/database";
 import { PrismaClient } from "@repo/database/generated-client";
 import {
 	readMediaVerificationQueryProjection,
 	readMediaVerificationVerdictProjection,
+	readVerificationJobs,
 } from "@repo/database/media-verification-projections";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +20,6 @@ import { createDatabaseVerifyUploadDependencies } from "../runtime";
 describe("verification projections with real PostgreSQL", () => {
 	let client: PrismaClient;
 	const assetIds: string[] = [];
-	const auditIds: string[] = [];
 	const reviewIds: string[] = [];
 	const pointerIds: string[] = [];
 	const jobIds: string[] = [];
@@ -53,7 +54,6 @@ describe("verification projections with real PostgreSQL", () => {
 			await client.outboxEvent.deleteMany({
 				where: { OR: [{ id: { in: pointerIds } }, { aggregateId: { in: assetIds } }] },
 			});
-			await client.auditLog.deleteMany({ where: { id: { in: auditIds } } });
 			await client.moderationReview.deleteMany({ where: { id: { in: reviewIds } } });
 			// Immutable moderation evidence and its asset remain in this disposable database.
 			await client.mediaAsset.deleteMany({
@@ -280,7 +280,14 @@ describe("verification projections with real PostgreSQL", () => {
 			client.$transaction(async (tx) => {
 				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${f.id}`}, 0))`;
 				return readMediaVerificationVerdictProjection(
-					{ assetId: f.id, generation: 1, leaseToken, now, phaseOwner: f.owner },
+					{
+						purpose: "VERDICT",
+						assetId: f.id,
+						generation: 1,
+						leaseToken,
+						now,
+						phaseOwner: f.owner,
+					},
 					tx,
 				);
 			});
@@ -306,6 +313,7 @@ describe("verification projections with real PostgreSQL", () => {
 				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${f.id}`}, 0))`;
 				return readMediaVerificationVerdictProjection(
 					{
+						purpose: "VERDICT",
 						assetId: f.id,
 						generation: 1,
 						leaseToken: "wrong-lease",
@@ -323,7 +331,7 @@ describe("verification projections with real PostgreSQL", () => {
 		expect(await read()).toMatchObject({ asset: null, phaseOwnerCurrent: false });
 	});
 
-	it("checks owner expiry after waiting for the output job row lock", async () => {
+	async function boundOutput() {
 		const f = await fixture();
 		await client.user.create({
 			data: {
@@ -379,6 +387,100 @@ describe("verification projections with real PostgreSQL", () => {
 				assetChecksum: f.asset.checksum!,
 			},
 		});
+		return { f, job, quote };
+	}
+
+	it("locks the quote before the asset and observes a rejection committed during the wait", async () => {
+		const { f, quote } = await boundOutput();
+		let review!: Promise<boolean>;
+		await client.$transaction(async (holder) => {
+			const [blocker] = await holder.$queryRaw<Array<{ pid: number }>>`
+				SELECT pg_backend_pid() AS pid,pg_advisory_xact_lock(hashtextextended(${`moderation-quote:${quote.id}`},0))::text`;
+			review = client.$transaction((tx) => lockAssetAndPromptReviews(f.id, tx));
+			await expect
+				.poll(
+					async () => {
+						const [waiting] = await client.$queryRaw<Array<{ held: boolean }>>`
+					SELECT EXISTS(SELECT FROM pg_stat_activity WHERE ${blocker!.pid}::int=ANY(pg_blocking_pids(pid))) AS held`;
+						return waiting?.held;
+					},
+					{ timeout: 3000, interval: 10 },
+				)
+				.toBe(true);
+			const [asset] = await holder.$queryRaw<Array<{ free: boolean }>>`
+				SELECT pg_try_advisory_xact_lock(hashtextextended(${`media-verification:${f.id}`},0)) AS free`;
+			expect(asset?.free).toBe(true);
+			const rejected = await holder.moderationReview.create({
+				data: {
+					targetType: "QUOTE",
+					targetId: quote.id,
+					provider: "seeapi",
+					stage: "TEXT",
+					status: "REJECTED",
+					attemptEpoch: "1",
+					lastErrorCode: "REJECTED",
+					firstFailureAt: new Date(),
+					lastFailureAt: new Date(),
+				},
+			});
+			reviewIds.push(rejected.id);
+		});
+		expect(await review).toBe(true);
+	});
+
+	it("reads owner-scoped bindings and the settlement pointer without loading job snapshots", async () => {
+		const { f, job } = await boundOutput();
+		const event = await client.outboxEvent.create({
+			data: {
+				eventType: "GENERATION_SETTLE",
+				aggregateType: "GENERATION_JOB",
+				aggregateId: job.id,
+				dedupeKey: `generation-settle:${job.id}`,
+				payload: { jobId: job.id, version: job.version },
+			},
+		});
+		pointerIds.push(event.id);
+		const [binding] = await readVerificationJobs(f.id, undefined, client);
+		expect(binding).toMatchObject({
+			id: job.id,
+			role: "OUTPUT",
+			settlementId: event.id,
+			settlementStatus: "PENDING",
+			settlementAvailableAt: event.availableAt,
+			unusedEventId: event.id,
+			unusedEventAvailableAt: event.availableAt,
+		});
+		await client.$transaction(async (holder) => {
+			await holder.$queryRaw`SELECT id FROM outbox_event WHERE id=${event.id} FOR UPDATE`;
+			expect(await readVerificationJobs(f.id, undefined, client)).toMatchObject([
+				{ settlementId: event.id, unusedEventId: null },
+			]);
+		});
+		for (const data of [
+			{ payload: { jobId: job.id, version: job.version + 1 } },
+			{ payload: { jobId: job.id, version: job.version }, attempts: 1 },
+			{ attempts: 0, lastError: "WAIT" },
+			{ lastError: null, leaseOwner: "another-worker" },
+		]) {
+			await client.outboxEvent.update({ where: { id: event.id }, data });
+			expect(await readVerificationJobs(f.id, undefined, client)).toMatchObject([
+				{ settlementId: event.id, unusedEventId: null },
+			]);
+		}
+		expect(binding).not.toHaveProperty("pricingSnapshot");
+		expect(binding).not.toHaveProperty("inputSnapshot");
+		expect(
+			await readVerificationJobs(f.id, { ownerType: "USER", ownerId: "other" }, client),
+		).toEqual([]);
+		await client.generationJob.update({ where: { id: job.id }, data: { status: "SUCCEEDED" } });
+		expect(await readVerificationJobs(f.id, undefined, client)).toEqual([]);
+		expect(await readVerificationJobs(f.id, job, client)).toMatchObject([
+			{ id: job.id, settlementId: null },
+		]);
+	});
+
+	it("checks owner expiry after waiting for the output job row lock", async () => {
+		const { f, job } = await boundOutput();
 		let release!: () => void;
 		let locked!: () => void;
 		const held = new Promise<void>((resolve) => {
@@ -445,17 +547,8 @@ describe("verification projections with real PostgreSQL", () => {
 		).toMatchObject({ epoch: 8, workflowId: f.owner.workflowId });
 	});
 
-	it("retains a historical marker, prior ERROR evidence and copy pointer instead of treating them as absent", async () => {
+	it("retains prior ERROR evidence and the account input copy pointer", async () => {
 		const f = await fixture("INPUT");
-		const audit = await client.auditLog.create({
-			data: {
-				action: "MEDIA_ASSET_LEGACY_REVERIFICATION_STARTED",
-				targetType: "MEDIA_ASSET",
-				targetId: f.id,
-				metadata: {},
-			},
-		});
-		auditIds.push(audit.id);
 		await client.assetModerationResult.create({
 			data: {
 				assetId: f.id,
@@ -484,13 +577,117 @@ describe("verification projections with real PostgreSQL", () => {
 		pointerIds.push(pointer.id);
 		expect(await queryProjection(f.id)).toMatchObject({
 			failureCount: 1,
-			hasLegacyReverificationMarker: true,
 			hasAccountInputCopy: true,
 		});
 		await expect(f.run()).rejects.toThrow("ACCOUNT_INPUT_COPY_INTENT_INVALID");
 		expect(f.retrieve).not.toHaveBeenCalled();
 	});
 
+	it("cannot commit an approval when the verification lease expires waiting for the row", async () => {
+		const f = await fixture("INPUT");
+		const token = crypto.randomUUID();
+		await client.$executeRaw`UPDATE media_asset SET "verificationLeaseToken"=${token},"verificationLeasedUntil"=clock_timestamp()+interval '600 milliseconds' WHERE id=${f.id}`;
+		let pending: Promise<unknown> | undefined;
+		await client.$transaction(async (tx) => {
+			const [owner] = await tx.$queryRaw<
+				Array<{ pid: number }>
+			>`SELECT pg_backend_pid() AS pid FROM media_asset WHERE id=${f.id} FOR NO KEY UPDATE`;
+			pending = client
+				.$transaction(async (writer) => {
+					await writer.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"media-verification:" + f.id},0))`;
+					return commitVerificationAttempt(
+						writer,
+						{
+							assetId: f.id,
+							assetChecksum: f.asset.checksum,
+							verificationGeneration: 1,
+							attemptNumber: 1,
+							evidenceKind: "INPUT",
+							provider: "seeapi",
+							providerTaskId: f.asset.verificationProviderTaskId,
+							ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+							policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+							status: "APPROVED",
+							reasonCode: "ALLOW",
+							rawEnvelope: {},
+							validUntil: new Date(Date.now() + 60_000),
+						},
+						token,
+						{
+							kind: "verdict",
+							storageEtag: f.asset.storageEtag,
+							storageVersionId: f.asset.storageVersionId,
+							finalizedAt: f.asset.finalizedAt!,
+						},
+					);
+				})
+				.catch((error) => error);
+			let waiting = false;
+			for (let i = 0; i < 100 && !waiting; i++) {
+				const [row] = await client.$queryRaw<
+					Array<{ blocked: boolean }>
+				>`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${owner!.pid}::int=ANY(pg_blocking_pids(pid))) AS blocked`;
+				waiting = !!row?.blocked;
+				if (!waiting) await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+			expect(waiting).toBe(true);
+			await tx.$executeRaw`SELECT pg_sleep(0.7)`;
+		});
+		expect(await pending).toMatchObject({ message: "VERIFICATION_COMMIT_CHANGED" });
+		expect(await client.assetModerationResult.count({ where: { assetId: f.id } })).toBe(0);
+		expect(await client.mediaAsset.findUnique({ where: { id: f.id } })).toMatchObject({
+			status: "VERIFYING",
+			verificationLeaseToken: token,
+		});
+	});
+
+	it("resolves an existing image review only with its real error history after a successful query", async () => {
+		const f = await fixture();
+		const lastFailureAt = new Date(Date.now() - 3000);
+		const existing = await client.moderationReview.create({
+			data: {
+				targetType: "ASSET",
+				targetId: f.id,
+				provider: f.asset.verificationProvider!,
+				stage: "IMAGE",
+				status: "RECHECKING",
+				attemptEpoch: "1",
+				observedFailures: 1,
+				lastErrorCode: "MODERATION_TIMEOUT",
+				firstFailureAt: lastFailureAt,
+				lastFailureAt,
+			},
+		});
+		reviewIds.push(existing.id);
+		await client.assetModerationResult.create({
+			data: {
+				assetId: f.id,
+				assetChecksum: f.asset.checksum,
+				verificationGeneration: 1,
+				attemptNumber: 1,
+				evidenceKind: "INPUT",
+				provider: f.asset.verificationProvider!,
+				status: "ERROR",
+				reasonCode: "MODERATION_TIMEOUT",
+				ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+				categories: {},
+				rawEnvelope: {},
+			},
+		});
+		expect(await f.run()).toMatchObject({ verificationCommit: { status: "READY" } });
+		expect(
+			await client.moderationReview.findUniqueOrThrow({ where: { id: existing.id } }),
+		).toMatchObject({
+			status: "APPROVED",
+			observedFailures: 1,
+			lastErrorCode: "MODERATION_TIMEOUT",
+			lastFailureAt,
+			resolvedAt: expect.any(Date),
+		});
+		expect(f.submit).not.toHaveBeenCalled();
+		expect(f.retrieve).toHaveBeenCalledOnce();
+	});
 	it("checks current generation, engine and lease when reading verdict evidence", async () => {
 		const f = await fixture();
 		const leaseToken = crypto.randomUUID();
@@ -518,7 +715,7 @@ describe("verification projections with real PostgreSQL", () => {
 			client.$transaction(async (tx) => {
 				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
 				return readMediaVerificationVerdictProjection(
-					{ assetId, generation, leaseToken: token, now: new Date() },
+					{ purpose: "VERDICT", assetId, generation, leaseToken: token, now: new Date() },
 					tx,
 				);
 			});

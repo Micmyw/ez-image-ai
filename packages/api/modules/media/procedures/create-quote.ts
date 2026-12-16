@@ -1,52 +1,47 @@
-import type { ExecutableRouteGraphOptions, MediaModelInput, ModerationDecision } from "@repo/ai";
-import { EZPIC_PRODUCT_KEYS } from "@repo/config";
 import {
-	findGenerationSubmissionQuote,
-	findRecentImagePromptRejection,
+	configuredRouteGraphOptionsFromEnvironment,
+	type ExecutableRouteGraphOptions,
+} from "@repo/ai/media/catalog/routing";
+import type { MediaModelInput } from "@repo/ai/media/catalog/schemas";
+import type { ModerationDecision } from "@repo/ai/media/moderation/types";
+import { EZPIC_PRODUCT_KEYS } from "@repo/config";
+import { db, getSnapshotReader } from "@repo/database/client";
+import {
+	findEligibleImageEditParentForOwner,
 	recordBlockedPromptAttempt,
 	type BlockedPromptContext,
-} from "@repo/database";
-import { findEligibleImageEditParentForOwner } from "@repo/database";
-import { db } from "@repo/database/client";
+} from "@repo/database/media-editor";
 import { type GenerationFundingSource } from "@repo/database/media-image-passes";
 import {
 	createModeratedGenerationQuoteTransaction,
 	type CreateModeratedGenerationQuoteInput,
 } from "@repo/database/media-quotes";
+import { isDatabaseUniqueConflict } from "@repo/database/transaction-errors";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
 import { toMediaOrpcError } from "../lib/errors";
-import { getCurrentExecutableRouteGraphOptions } from "../lib/executable-route-graph";
 import { createFlowTiming, type FlowTiming, TEXT_POLICY_RESULT_STAGE } from "../lib/flow-timing";
 import {
 	assertGenerationAllowed,
-	createGenerationRateLimitReceipt,
 	type GenerationRateLimitReceipt,
 } from "../lib/generation-authorization";
-import {
-	assertMatchingSubmission,
-	generationSubmissionIdentity,
-} from "../lib/generation-submission-identity";
+import { openSubmission, readSubmissionQuote } from "../lib/generation-submission-identity";
+import { TextModerationError } from "../lib/public-moderation-reason";
 import { buildMediaQuote } from "../lib/quote";
-import { enforceMediaRateLimit } from "../lib/rate-limit";
 import { verifyTemporaryReference } from "../lib/temporary-reference-token";
 import {
 	createTextModerationAdapter,
 	moderateQuoteInput,
 	type TextModerationEvidence,
 } from "../lib/text-moderation";
-import { createGenerationInputSchema, createQuoteInputSchema, jsonBigInt } from "../types";
+import { createGenerationInputSchema, createQuoteInputSchema } from "../types";
 import type { PreparedGenerationAdmission } from "./create-generation";
 
 interface CreatedGenerationQuote {
 	pricingSnapshot: unknown;
-	fundingSource: GenerationFundingSource;
-	imagePassUnits: 0 | 1;
 	id: string;
 	productKey: string;
-	catalogVersion: string;
-	pricingVersion: string;
 	credits: bigint;
 	expiresAt: Date;
 	admission?: PreparedGenerationAdmission;
@@ -54,9 +49,6 @@ interface CreatedGenerationQuote {
 
 interface CreateQuoteDependencies {
 	now(): Date;
-	findRecentRejection?: (
-		input: Parameters<typeof findRecentImagePromptRejection>[0],
-	) => Promise<unknown>;
 	assertAllowed: typeof assertGenerationAllowed;
 	findEligibleEditParent?(
 		userId: string,
@@ -78,14 +70,9 @@ interface CreateQuoteDependencies {
 			}): Promise<ModerationDecision>;
 		};
 	};
-	persistApproved(input: CreateModeratedGenerationQuoteInput): Promise<{
-		id: string;
-		productKey: string;
-		catalogVersion: string;
-		pricingVersion: string;
-		credits: bigint;
-		expiresAt: Date;
-	}>;
+	persistApproved(
+		input: CreateModeratedGenerationQuoteInput,
+	): Promise<{ id: string; expiresAt: Date }>;
 	recordDenied(
 		evidence: TextModerationEvidence,
 		context: BlockedPromptContext,
@@ -105,11 +92,10 @@ const defaultDependencies: CreateQuoteDependencies = {
 				parentJobId,
 				sourceAssetId,
 			},
-			db,
+			getSnapshotReader(),
 		),
-	getRouteGraphOptions: () => getCurrentExecutableRouteGraphOptions(),
+	getRouteGraphOptions: async () => configuredRouteGraphOptionsFromEnvironment(),
 	createAdapter: () => createTextModerationAdapter(process.env),
-	findRecentRejection: (input) => findRecentImagePromptRejection(input, db),
 	persistApproved: (input) => createModeratedGenerationQuoteTransaction(input, db),
 	recordDenied: (evidence, context) => recordBlockedPromptAttempt(evidence, context, db),
 };
@@ -119,19 +105,18 @@ export async function createQuoteForUser(
 	input: {
 		productKey: CurrentEzPicProductKey;
 		fundingSource?: GenerationFundingSource;
+		generationAccess?: "paid";
 		input: MediaModelInput;
 		parentJobId?: string;
 		temporaryReferenceToken?: string;
 	},
 	dependencies: CreateQuoteDependencies = defaultDependencies,
-	submission?: {
+	submission: {
 		quoteId: string;
 		fingerprint: string;
 		expectedCredits: string;
-		rateLimitReceipt?: GenerationRateLimitReceipt;
-		rateLimitAction?: "media:generation" | "media:quote";
-		/** The server's merged-submit consumer persists this quote with the job. */
-		deferPersistence?: boolean;
+		rateLimitReceipt: GenerationRateLimitReceipt;
+		mode: "prepare" | "submit";
 	},
 	timing: FlowTiming = createFlowTiming(),
 ): Promise<CreatedGenerationQuote> {
@@ -151,15 +136,12 @@ export async function createQuoteForUser(
 		dependencies.getRouteGraphOptions?.(),
 	);
 	const quote = buildMediaQuote(input, routeGraphOptions);
-	if (submission && quote.credits.toString() !== submission.expectedCredits)
-		throw new Error("PRICE_CHANGED");
+	if (quote.credits.toString() !== submission.expectedCredits) throw new Error("PRICE_CHANGED");
 	const selection = dependencies.createAdapter();
 	const eligibility = timing.measure("admission.eligibility", () =>
 		dependencies.assertAllowed({
-			// A merged submission includes its quote; standalone previews have their own flood guard.
-			rateLimitAction:
-				submission?.rateLimitAction ?? (submission ? "media:generation" : "media:quote"),
-			rateLimitReceipt: submission?.rateLimitReceipt,
+			rateLimitAction: submission.mode === "prepare" ? "media:quote" : "media:generation",
+			rateLimitReceipt: submission.rateLimitReceipt,
 			userId,
 			fundingSource: input.fundingSource,
 			imagePassBenefitPolicy: quote.pricingSnapshot.imagePassBenefitPolicy,
@@ -172,11 +154,9 @@ export async function createQuoteForUser(
 			routeGraphOptions,
 		}),
 	);
-	// Parallel external review is permitted only after the request's flood guard.
-	// Standalone legacy callers still finish authorization before contacting SeeAPI.
-	if (!submission?.rateLimitReceipt) await eligibility;
+	// Both entry points already passed their request's flood guard.
 	const quoteInput = {
-		...(submission ? { quoteId: submission.quoteId } : {}),
+		quoteId: submission.quoteId,
 		ownerType: "USER" as const,
 		ownerId: userId,
 		submittedByUserId: userId,
@@ -187,26 +167,27 @@ export async function createQuoteForUser(
 		costMicros: quote.costMicros,
 		inputSnapshot: {
 			...input.input,
-			...(submission ? { submissionFingerprint: submission.fingerprint } : {}),
+			submissionFingerprint: submission.fingerprint,
 			...(editContext ? { editContext } : {}),
 			...(temporaryReference ? { temporaryReference } : {}),
 		},
 		pricingSnapshot: quote.pricingSnapshot,
 		expiresAt: new Date(dependencies.now().getTime() + 10 * 60_000),
 	};
-	let preparedQuote: CreateModeratedGenerationQuoteInput | undefined;
-	// Capture the outcome even when an existing rejection avoids the external scan.
+	let admission: PreparedGenerationAdmission | undefined;
 	const moderated = timing.measure(TEXT_POLICY_RESULT_STAGE, () =>
 		moderateQuoteInput(quoteInput, {
 			provider: selection.provider,
-			findRecentRejection: dependencies.findRecentRejection,
 			moderateText: (moderationInput) =>
-				timing.measure("admission.waffo", () => selection.adapter.moderateText(moderationInput)),
+				timing.measure("admission.prompt-moderation", () =>
+					selection.adapter.moderateText(moderationInput),
+				),
 			persistApproved: async (moderation) => {
 				await eligibility;
-				if (submission?.deferPersistence && routeGraphOptions) {
-					preparedQuote = { ...quoteInput, moderation };
-					return Promise.resolve({ ...quoteInput, id: submission.quoteId });
+				if (submission.mode === "submit") {
+					if (!routeGraphOptions) throw new Error("MODEL_DISABLED");
+					admission = { routeGraphOptions, preparedQuote: { ...quoteInput, moderation } };
+					return { id: submission.quoteId, expiresAt: quoteInput.expiresAt };
 				}
 				return timing.measure("admission.quote.transaction", () =>
 					dependencies.persistApproved({ ...quoteInput, moderation }),
@@ -221,26 +202,17 @@ export async function createQuoteForUser(
 				}),
 		}),
 	);
-	// Drain both branches before the request-owned database client is released.
+	// Drain all reads before releasing the request-owned database client.
 	const [eligibilityResult, moderationResult] = await Promise.allSettled([eligibility, moderated]);
 	if (eligibilityResult.status === "rejected") throw eligibilityResult.reason;
 	if (moderationResult.status === "rejected") throw moderationResult.reason;
-	const created = moderationResult.value;
 	return {
-		...created,
+		id: moderationResult.value.id,
+		expiresAt: moderationResult.value.expiresAt,
+		productKey: input.productKey,
+		credits: quote.credits,
 		pricingSnapshot: quote.pricingSnapshot,
-		fundingSource: input.fundingSource ?? "CREDITS",
-		imagePassUnits: input.fundingSource === "IMAGE_PASS" ? 1 : 0,
-		...(submission && routeGraphOptions
-			? {
-					admission: {
-						ownerId: userId,
-						quote: { ...quoteInput, id: created.id },
-						routeGraphOptions,
-						...(preparedQuote ? { preparedQuote } : {}),
-					},
-				}
-			: {}),
+		admission,
 	};
 }
 
@@ -280,46 +252,30 @@ function isImageEditProduct(productKey: CurrentEzPicProductKey): boolean {
 }
 
 export const preparableQuoteInputSchema = createQuoteInputSchema.safeExtend({
-	preparation: z
-		.object({
-			idempotencyKey: createGenerationInputSchema.shape.idempotencyKey,
-			expectedCredits: z.string().regex(/^[1-9]\d{0,9}$/),
-		})
-		.optional(),
+	preparation: createGenerationInputSchema,
 });
 
 /** Reuse the ordinary persisted quote; preparation never creates a job or reserves credits. */
 export async function prepareGenerationQuoteForUser(
 	userId: string,
-	input: z.infer<typeof preparableQuoteInputSchema> & {
-		preparation: { idempotencyKey: string; expectedCredits: string };
-	},
+	input: z.infer<typeof preparableQuoteInputSchema>,
 	dependencies = {
-		findQuote: (owner: string, id: string) => findGenerationSubmissionQuote(owner, id, db),
+		findQuote: readSubmissionQuote,
 		createQuote: createQuoteForUser,
-		enforceRateLimit: enforceMediaRateLimit,
 	},
 	timing: FlowTiming = createFlowTiming(),
 ) {
-	const receipt = await createGenerationRateLimitReceipt(
+	const { quoteId, fingerprint, rateLimitReceipt, existing, recover } = await openSubmission(
 		userId,
-		dependencies.enforceRateLimit,
+		{ ...input, ...input.preparation },
 		"media:quote",
+		dependencies.findQuote,
+		timing,
 	);
-	const { quoteId, fingerprint } = generationSubmissionIdentity(userId, {
-		...input,
-		...input.preparation,
-	});
 	const reuse = (quote: NonNullable<Awaited<ReturnType<typeof dependencies.findQuote>>>) => {
-		assertMatchingSubmission(quote, fingerprint, input.preparation.idempotencyKey);
 		if (!quote.job && quote.expiresAt <= new Date()) throw new Error("QUOTE_EXPIRED");
-		return {
-			...quote,
-			fundingSource: input.fundingSource ?? "CREDITS",
-			imagePassUnits: input.fundingSource === "IMAGE_PASS" ? 1 : 0,
-		};
+		return { id: quote.id, expiresAt: quote.expiresAt };
 	};
-	const existing = await dependencies.findQuote(userId, quoteId);
 	if (existing) return reuse(existing);
 	try {
 		return await dependencies.createQuote(
@@ -330,16 +286,18 @@ export async function prepareGenerationQuoteForUser(
 				quoteId,
 				fingerprint,
 				expectedCredits: input.preparation.expectedCredits,
-				rateLimitReceipt: receipt,
-				rateLimitAction: "media:quote",
+				mode: "prepare",
+				rateLimitReceipt,
 			},
 			timing,
 		);
 	} catch (error) {
-		if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-			const winner = await dependencies.findQuote(userId, quoteId);
-			if (winner) return reuse(winner);
-		}
+		// A recorded refusal outlives the short claim. No quote was created or needs recovery.
+		if (error instanceof TextModerationError && error.publicCode === "CONTENT_NOT_ALLOWED")
+			throw error;
+		// The recovery statement also releases this request's review claim.
+		const winner = await recover();
+		if (winner && isDatabaseUniqueConflict(error)) return reuse(winner);
 		throw error;
 	}
 }
@@ -347,27 +305,12 @@ export async function prepareGenerationQuoteForUser(
 export const createQuote = protectedProcedure
 	.route({ method: "POST", path: "/media/quotes", tags: ["Media"] })
 	.input(preparableQuoteInputSchema)
-	.handler(async ({ context: { user, requestId }, input }) => {
+	.handler(async ({ context: { user, requestId, responseHeaders, mediaTiming }, input }) => {
 		try {
-			const timing = createFlowTiming({ requestId });
-			const created = input.preparation
-				? await prepareGenerationQuoteForUser(
-						user.id,
-						{ ...input, preparation: input.preparation },
-						undefined,
-						timing,
-					)
-				: await createQuoteForUser(user.id, input, undefined, undefined, timing);
-			return {
-				fundingSource: created.fundingSource,
-				imagePassUnits: created.imagePassUnits,
-				id: created.id,
-				productKey: created.productKey,
-				catalogVersion: created.catalogVersion,
-				pricingVersion: created.pricingVersion,
-				credits: jsonBigInt(created.credits),
-				expiresAt: created.expiresAt.toISOString(),
-			};
+			responseHeaders?.set("Cache-Control", "private, no-store");
+			const timing = mediaTiming ?? createFlowTiming({ requestId });
+			const created = await prepareGenerationQuoteForUser(user.id, input, undefined, timing);
+			return { expiresAt: created.expiresAt.toISOString() };
 		} catch (error) {
 			throw toMediaOrpcError(error);
 		}

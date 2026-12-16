@@ -273,7 +273,7 @@ describe("consent-controlled website analytics", () => {
 		expect(app.scripts).toHaveLength(2);
 		expect(app.gtag.mock.calls.filter((c) => c[0] === "event")).toHaveLength(2);
 	});
-	it("forwards allowed generation buckets without raw inputs or task identity", () => {
+	it("accepts only validated generation buckets after the dispatcher loads", async () => {
 		const app = harness();
 		app.start();
 		const send = (detail: unknown) => {
@@ -281,6 +281,14 @@ describe("consent-controlled website analytics", () => {
 			Object.assign(event, { detail });
 			app.events.dispatchEvent(event);
 		};
+		const before = {
+			name: "generation_input_observed",
+			properties: { generation: { mediaKind: "image", phase: "editing" } },
+		};
+		app.clarity.mockClear();
+		send(before);
+		expect(app.clarity).not.toHaveBeenCalled();
+		await import("@repo/utils/lib/growth-analytics");
 		send({
 			name: "generation_input_observed",
 			properties: {

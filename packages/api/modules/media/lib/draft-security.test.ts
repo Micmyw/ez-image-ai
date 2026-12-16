@@ -9,9 +9,18 @@ import {
 } from "./draft-security";
 
 describe("draft claim security", () => {
-	it("creates at least 256 bits of unguessable material and stores only its hash", () => {
-		const first = createDraftClaimToken();
-		const second = createDraftClaimToken();
+	it("binds a 256-bit claim to the same upload and server key", () => {
+		const upload = { sessionId: "session", completionTokenHash: "hash" };
+		const first = createDraftClaimToken("server-key", upload);
+		expect(createDraftClaimToken("server-key", upload)).toBe(first);
+		expect(createDraftClaimToken("rotated-key", upload)).not.toBe(first);
+		expect(createDraftClaimToken("server-key", { ...upload, sessionId: "another" })).not.toBe(
+			first,
+		);
+		const second = createDraftClaimToken("server-key", {
+			...upload,
+			completionTokenHash: "another",
+		});
 
 		expect(Buffer.from(first, "base64url")).toHaveLength(32);
 		expect(first).not.toBe(second);

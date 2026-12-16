@@ -17,7 +17,8 @@ vi.mock("react", () => ({
 	},
 }));
 vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => fixture.client }));
-vi.mock("../lib/job-events", () => ({
+vi.mock("../lib/job-events", async (original) => ({
+	...(await original<typeof import("../lib/job-events")>()),
 	connectMediaJobEvents: (input: { jobId: string; url: string; refresh(): Promise<unknown> }) => {
 		const close = vi.fn();
 		fixture.connections.push({ ...input, close });
@@ -49,9 +50,18 @@ afterEach(() => {
 });
 
 describe("shared owner-scoped result subscription lifecycle", () => {
-	it("shares a socket across components observing the same job and closes on the last unmount", () => {
+	it("skips a discarded mount before opening the current account socket", async () => {
+		useJobEvents(options());
+		fixture.cleanups.shift()!();
+		useJobEvents(options());
+		await Promise.resolve();
+		expect(fixture.connections).toHaveLength(1);
+		expect(fixture.client.cancelQueries).not.toHaveBeenCalled();
+	});
+	it("shares a socket across components observing the same job and closes on the last unmount", async () => {
 		useJobEvents(options());
 		useJobEvents(options());
+		await Promise.resolve();
 		expect(fixture.connections).toHaveLength(1);
 		expect(fixture.connections[0]?.url).toBe("wss://app.example/api/media/jobs/job/events");
 		fixture.cleanups.shift()!();
@@ -61,6 +71,7 @@ describe("shared owner-scoped result subscription lifecycle", () => {
 	});
 	it("reads fresh authorized state after cancelling a request which may predate the commit", async () => {
 		useJobEvents(options());
+		await Promise.resolve();
 		await fixture.connections[0]!.refresh();
 		expect(fixture.client.cancelQueries).toHaveBeenCalledExactlyOnceWith({
 			queryKey: options().queryKey,
@@ -83,6 +94,7 @@ describe("shared owner-scoped result subscription lifecycle", () => {
 				}),
 		);
 		useJobEvents(options());
+		await Promise.resolve();
 		const oldRefresh = fixture.connections[0]!.refresh();
 		fixture.cleanups.shift()!();
 		useJobEvents(options("owner-b"));
@@ -94,12 +106,14 @@ describe("shared owner-scoped result subscription lifecycle", () => {
 	});
 	it("does not report an authorized read as successful when its query fails", async () => {
 		useJobEvents(options());
+		await Promise.resolve();
 		fixture.client.refetchQueries.mockRejectedValueOnce(new Error("NOT_FOUND"));
 		await expect(fixture.connections[0]!.refresh()).rejects.toThrow("NOT_FOUND");
 	});
-	it("does not connect in hidden/inactive mode or without an authenticated owner", () => {
+	it("does not connect in hidden/inactive mode or without an authenticated owner", async () => {
 		useJobEvents({ ...options(), enabled: false });
 		useJobEvents({ ...options(), ownerId: undefined });
+		await Promise.resolve();
 		expect(fixture.connections).toHaveLength(0);
 	});
 });

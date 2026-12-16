@@ -30,9 +30,10 @@ test("standalone draw measures the visible CTA and activation with explicit cons
 	);
 	await page.route("**/api/analytics/events", (route) => {
 		const body = route.request().postDataJSON();
-		if (body.event.name === "portrait_pack_observed") {
+		for (const { event } of body.observations) {
+			if (event.name !== "portrait_pack_observed") continue;
 			expect(body.path).toBe("/portrait-packs");
-			observations.push(body.event.properties.portraitPack);
+			observations.push(event.properties.portraitPack);
 		}
 		return route.fulfill({ json: { accepted: true } });
 	});

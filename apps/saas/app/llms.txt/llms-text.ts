@@ -20,8 +20,11 @@ const PUBLIC_PAGES = [
 	],
 	["/pricing", "Free, Pro, Ultimate, and Max plans, monthly credits, and upload limits."],
 	["/models", "Image models available in the editor."],
-	["/create", "Signed-in image editor."],
+	["/create", "Sign in to generate images from text. A reference photo is optional."],
 	["/image-to-image", "Edit an image from a reference and a prompt."],
+	["/compress-image", "Compress JPG, PNG or WebP files locally in the browser for free."],
+	["/blur-image", "Manually blur, pixelate or cover an area of a photo in the browser."],
+	["/heic-to-jpg", "Convert HEIC or HEIF photos to still JPGs in the browser."],
 	["/photo-to-coloring-page", "Turn a photo into a coloring page."],
 	["/photo-to-figurine", "Use a reference photo to make a digital collectible figurine image."],
 	[
@@ -155,9 +158,15 @@ function pageLabel(path: string): string {
 		case "/models":
 			return "Image models";
 		case "/create":
-			return "Editor";
+			return "AI image generator";
 		case "/image-to-image":
 			return "Image to image";
+		case "/compress-image":
+			return "Compress Image";
+		case "/blur-image":
+			return "Blur Image";
+		case "/heic-to-jpg":
+			return "HEIC to JPG";
 		case "/photo-to-coloring-page":
 			return "Photo to coloring page";
 		case "/photo-to-figurine":

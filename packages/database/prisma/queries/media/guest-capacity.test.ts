@@ -13,9 +13,12 @@ function fixture() {
 	const now = new Date("2026-11-15T07:40:00Z");
 	const tx = {
 		$executeRaw: vi.fn().mockResolvedValue(1),
-		$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
-			sql.join("").includes("clock_timestamp") ? [{ now }] : [{ version: 4 }],
-		),
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
+			const stmt = sql.join("");
+			if (stmt.includes("SELECT value,version FROM runtime_config_override"))
+				return override ? [override] : [];
+			return stmt.includes("clock_timestamp") ? [{ now }] : [{ version: 4 }];
+		}),
 		runtimeConfigOverride: {
 			findFirst: vi.fn(async () => override),
 			updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -154,7 +157,7 @@ describe("guest identity capacity", () => {
 	);
 	it("fails closed on an invalid persisted capacity", async () => {
 		const { client, tx } = fixture();
-		tx.runtimeConfigOverride.findFirst.mockResolvedValue({ value: 0, version: 4 });
+		tx.$queryRaw.mockResolvedValueOnce([{ value: 0, version: 4 }]);
 		await expect(resolveGuestPrincipalCapacity(100, client as never)).rejects.toThrow(
 			"GUEST_PRINCIPAL_CAPACITY_INVALID",
 		);

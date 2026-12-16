@@ -1,10 +1,17 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
+import type { ImageEditContext } from "../../../shared/image-edit-context";
+import { createSnapshotReader } from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { createCreditGrant } from "./credits";
-import { findEligibleImageEditParentForOwner } from "./edit-sessions";
+import {
+	findEligibleImageEditParentForOwner,
+	getImageEditSessionForOwner,
+	listImageEditSessionsForOwner,
+} from "./edit-sessions";
+import { getEditorJobInput, getEditorJobOutput, getEditorReference } from "./editor-source";
 import { createGenerationJobTransaction } from "./jobs";
 import {
 	createModeratedGenerationQuoteTransaction,
@@ -26,6 +33,141 @@ describe("image edit session PostgreSQL transaction", () => {
 	});
 
 	afterAll(async () => client?.$disconnect());
+
+	const current = {
+		credits: 20n,
+		productKey: "image-gpt-image-2",
+		skuKey: "gpt-image-2-1k",
+		aspectRatio: "3:2",
+	};
+	const verification = {
+		provider: "test",
+		ruleVersion: ASSET_RULE_VERSION,
+		policyVersion: ASSET_POLICY_VERSION,
+		now: new Date(),
+	};
+
+	it("restores each owner view in one statement, without a private prompt on edit-again or any revoked output", async () => {
+		const f = await createRootFixture(client, current);
+		const { job } = await createRootEdit(client, f);
+		const output = await completeWithApprovedOutput(client, job.id, f.ownerId);
+		const owner = { ownerId: f.ownerId, verification };
+		const request = { ...owner, jobId: job.id, assetId: output.id, parent: true };
+		const reader = createSnapshotReader(safeTestDatabaseUrl(TEST_DATABASE_URL));
+		const read = vi.spyOn(reader, "$queryRaw");
+		try {
+			const input = await getEditorJobInput(request, reader);
+			expect(input).toMatchObject({
+				inputSnapshot: {
+					kind: "image-to-image",
+					sourceAssetId: f.assetId,
+					prompt: expect.any(String),
+				},
+				asset: { id: f.assetId, status: "READY" },
+			});
+			const result = await getEditorJobOutput(request, reader);
+			expect(result).toMatchObject({
+				inputSnapshot: { skuKey: current.skuKey, aspectRatio: current.aspectRatio },
+				asset: { id: output.id, status: "READY" },
+			});
+			expect(JSON.stringify(result)).not.toMatch(
+				/prompt|objectKey|sourceAssetId|editContext|provider|price/i,
+			);
+			expect(await getEditorReference(request, reader)).toMatchObject({ id: output.id });
+			const list = await listImageEditSessionsForOwner({ ...owner, ownerType: "USER" }, reader);
+			const detail = { ...owner, ownerType: "USER" as const, sessionId: list.items[0].id };
+			expect((await getImageEditSessionForOwner(detail, reader))?.jobs[0]).toMatchObject({
+				outputId: output.id,
+			});
+			expect(read).toHaveBeenCalledTimes(5);
+			for (const changed of [
+				{ parent: false },
+				{ assetId: f.assetId },
+				{ assetId: "absent" },
+				{ ownerId: "other" },
+				{ verification: { ...verification, policyVersion: "superseded" } },
+			])
+				expect(await getEditorJobOutput({ ...request, ...changed }, reader)).toBeNull();
+			expect(await getEditorJobInput({ ...request, ownerId: "other" }, reader)).toBeNull();
+			expect(await getEditorReference({ ...request, ownerId: "other" }, reader)).toBeNull();
+			await client.generationJobAsset.updateMany({
+				where: { jobId: job.id, role: "OUTPUT" },
+				data: { assetChecksum: "0".repeat(64) },
+			});
+			expect(await getEditorJobOutput(request, reader)).toBeNull();
+			await client.generationJobAsset.updateMany({
+				where: { jobId: job.id, role: "OUTPUT" },
+				data: { assetChecksum: output.checksum! },
+			});
+			await client.moderationReview.create({
+				data: {
+					targetType: "QUOTE",
+					targetId: f.quoteId,
+					provider: "test",
+					stage: "PROMPT",
+					status: "REJECTED",
+					attemptEpoch: "test",
+					lastErrorCode: "test",
+					firstFailureAt: new Date(),
+					lastFailureAt: new Date(),
+				},
+			});
+			expect(await getEditorJobOutput(request, reader)).toBeNull();
+			expect(await getEditorReference(request, reader)).toBeNull();
+			expect((await getImageEditSessionForOwner(detail, reader))?.jobs[0].outputId).toBeNull();
+		} finally {
+			await reader.$disconnect();
+		}
+	});
+
+	it("only asks the hub about a confirmed direct attempt, then reads the imported output before archival", async () => {
+		const f = await createRootFixture(client, current);
+		const { job } = await createRootEdit(client, f);
+		await client.generationJob.update({
+			where: { id: job.id },
+			data: { status: "PROVIDER_RUNNING" },
+		});
+		const assetId = crypto.randomUUID();
+		const request = { ownerId: f.ownerId, jobId: job.id, assetId, verification, parent: true };
+		const read = () => getEditorJobOutput(request, client);
+		expect(await read()).toBeNull();
+		const attempt = await client.generationAttempt.create({
+			data: {
+				jobId: job.id,
+				attemptNumber: 1,
+				provider: "kie",
+				providerModelId: "test",
+				providerTaskId: crypto.randomUUID(),
+				status: "RUNNING",
+				requestSnapshot: { directOutputReview: false },
+			},
+		});
+		expect(await read()).toBeNull();
+		await client.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { requestSnapshot: { directOutputReview: true }, uncertainSubmission: true },
+		});
+		expect(await read()).toBeNull();
+		await client.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { uncertainSubmission: false },
+		});
+		expect(await read()).toMatchObject({ asset: null, pending: true });
+		const asset = await createReadyImageAsset(
+			client,
+			f.ownerId,
+			"OUTPUT",
+			"image/png",
+			true,
+			assetId,
+		);
+		expect(await read()).toBeNull();
+		await bindOutputToJob(client, job.id, assetId, asset.checksum!);
+		expect(await read()).toMatchObject({ asset: { id: assetId, status: "READY" }, pending: null });
+		expect(await getEditorJobOutput({ ...request, assetId: "missing" }, client)).toBeNull();
+		await client.mediaAsset.update({ where: { id: assetId }, data: { deleteAfter: new Date(0) } });
+		expect(await read()).toBeNull();
+	});
 
 	it.each(["FINALIZING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] as const)(
 		"starts another edit from an approved provider original while parent %s and R2 archive remain unfinished",
@@ -183,6 +325,15 @@ describe("image edit session PostgreSQL transaction", () => {
 		).rejects.toThrow("ASSET_NOT_READY");
 	});
 
+	it("requires the root asset to be frozen in the reviewed quote", async () => {
+		const f = await createRootFixture(client, { credits: 20n });
+		const unbound = await createApprovedQuote(client, f.ownerId, f.assetId, "unbound", null);
+		await expect(createRootEdit(client, { ...f, quoteId: unbound.id })).rejects.toThrow(
+			"NOT_FOUND",
+		);
+		expect(await client.imageEditSession.count({ where: { ownerId: f.ownerId } })).toBe(0);
+		expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(0);
+	});
 	it("replays one root confirmation without creating a second session or job", async () => {
 		const fixture = await createRootFixture(client, { credits: 20n });
 		const first = await createRootEdit(client, fixture);
@@ -695,18 +846,7 @@ async function createApprovedQuote(
 	ownerId: string,
 	sourceAssetId: string,
 	prompt = `edit ${crypto.randomUUID()}`,
-	editContext?:
-		| {
-				kind: "CHILD";
-				parentJobId: string;
-				editSessionId: string;
-				sourceAssetId: string;
-		  }
-		| {
-				kind: "ROOT_RETRY";
-				editSessionId: string;
-				rootAssetId: string;
-		  },
+	editContext: ImageEditContext | null = { kind: "ROOT", rootAssetId: sourceAssetId },
 	options: { productKey?: string; skuKey?: string; aspectRatio?: string } = {},
 ) {
 	const input = {
@@ -750,8 +890,8 @@ async function createReadyImageAsset(
 	kind: "INPUT" | "OUTPUT",
 	mimeType = "image/png",
 	providerOriginal = false,
+	suffix = crypto.randomUUID(),
 ) {
-	const suffix = crypto.randomUUID();
 	const checksum = suffix.replaceAll("-", "").repeat(2);
 	const validUntil = new Date(Date.now() + 60 * 60_000);
 	const asset = await client.mediaAsset.create({

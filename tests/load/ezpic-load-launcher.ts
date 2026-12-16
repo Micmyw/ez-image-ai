@@ -44,9 +44,15 @@ if (!execute) process.exit(0);
 if (process.env.LOAD_EXECUTION_CONFIRMATION !== `${plan.runId}:execute`) {
 	throw new Error("LOAD_EXECUTION_CONFIRMATION must exactly confirm the run before k6 starts");
 }
-if (plan.remote && plan.scenarios.includes("quote-create") && !plan.providerCallsEnabled) {
+if (
+	plan.remote &&
+	!plan.providerCallsEnabled &&
+	plan.scenarios.some(
+		(scenario) => scenario === "quote-create" || scenario === "upload-concurrency",
+	)
+) {
 	throw new Error(
-		"Remote quote-create execution is NOT_COMPLETED until bounded staging Provider calls are explicitly enabled",
+		"Remote generation and upload review require an explicit staging Provider budget",
 	);
 }
 

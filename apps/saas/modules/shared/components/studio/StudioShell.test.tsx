@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
 	creditBalance: "100",
 	creditQueries: vi.fn(),
 	videoAvailable: false,
+	desktop: true,
 	videoNavigationImported: vi.fn(),
 	rumpelstiltskinNavigationImported: vi.fn(),
 }));
@@ -35,9 +36,11 @@ vi.mock("next/dynamic", async () => ({
 }));
 vi.mock("@shared/hooks/use-media-query", () => ({
 	useIsMobile: () => false,
-	useMediaQuery: () => false,
+	useMediaQuery: (query: string) => query === "(width > 1200px)" && state.desktop,
 }));
-vi.mock("@organizations/components/OrganizationSelect", () => ({ OrganzationSelect: () => null }));
+vi.mock("@organizations/components/OrganizationSelect", () => ({
+	OrganzationSelect: () => <span>Organization switcher</span>,
+}));
 vi.mock("../UserMenu", () => ({ UserMenu: () => <button>Account menu</button> }));
 vi.mock("../../../video-v1/VideoNavigationLink", async (importOriginal) => {
 	state.videoNavigationImported();
@@ -50,7 +53,9 @@ vi.mock(
 		return importOriginal();
 	},
 );
-vi.mock("../NotificationCenter", () => ({ NotificationCenter: () => null }));
+vi.mock("../NotificationCenter", () => ({
+	NotificationCenter: () => <span>Unread notifications</span>,
+}));
 vi.mock("./HeaderPurchaseActions", () => ({
 	HeaderPurchaseActions: () => <div>Purchase actions</div>,
 }));
@@ -99,6 +104,7 @@ describe("homepage and signed-in tool navigation", () => {
 		state.creditBalance = "100";
 		state.creditQueries.mockClear();
 		state.videoAvailable = false;
+		state.desktop = true;
 	});
 
 	it.each([
@@ -148,6 +154,17 @@ describe("homepage and signed-in tool navigation", () => {
 		const markup = await renderShell();
 		expect(state.videoNavigationImported).toHaveBeenCalled();
 		expect(markup).toContain('href="/video"');
+	});
+	it("leaves desktop-only queries unmounted while the compact editor drawer is closed", async () => {
+		state.user = { id: "owner" };
+		state.pathname = "/create";
+		state.videoAvailable = true;
+		state.desktop = false;
+		const markup = await renderShell();
+		expect(markup).not.toContain('href="/video"');
+		expect(markup).not.toContain("Organization switcher");
+		expect(markup).not.toContain("Unread notifications");
+		expect(markup).toContain('data-workspace="true"');
 	});
 
 	it("switches sidebar balances to the current session owner's query", async () => {

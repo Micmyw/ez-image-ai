@@ -8,7 +8,6 @@ import { imageModerationCallbackUrl } from "@repo/jobs/orchestration/image-moder
 
 import { handlePhaseWake } from "../../../apps/workflows/src/wake";
 import { createImageModerationCallbackHandler } from "../../../packages/api/modules/media/webhooks/image-moderation-callback";
-import { createScanlessImageModerationWake } from "./scanless-image-callback";
 
 const secret = "scanless-callback-contract-32-character-secret";
 const signingKey = "whsec_scanless_callback_contract";
@@ -25,24 +24,9 @@ const phaseOwner = {
 };
 
 function fixture(signalFails = false) {
-	const calls = { ownerWake: 0, legacyWake: 0, workflowGet: [] as string[], paths: [] as string[] };
+	const calls = { ownerWake: 0, workflowGet: [] as string[], paths: [] as string[] };
 	const sentEvents: Array<{ type: string; payload: unknown }> = [];
 	let persisted = false;
-	const client = {} as Parameters<typeof createScanlessImageModerationWake>[1];
-	const database = {
-		wakeImageModeration: async () => {
-			calls.legacyWake++;
-			return "ready" as const;
-		},
-		wakeImageModerationWithOwner: async (input: typeof identity, receivedClient: typeof client) => {
-			assert.deepEqual(input, identity);
-			assert.equal(receivedClient, client);
-			calls.ownerWake++;
-			await Promise.resolve();
-			persisted = true;
-			return { status: "ready" as const, phaseOwner };
-		},
-	};
 	const workflows: Parameters<typeof handlePhaseWake>[2] = {
 		createBatch: async () => assert.fail("callback must not create a competing Workflow"),
 		get: async (id) => {
@@ -70,7 +54,13 @@ function fixture(signalFails = false) {
 	});
 	const handler = createImageModerationCallbackHandler({
 		environment: () => environment,
-		wake: createScanlessImageModerationWake(database, client),
+		async wake(input) {
+			assert.deepEqual(input, identity);
+			calls.ownerWake++;
+			await Promise.resolve();
+			persisted = true;
+			return { status: "ready", phaseOwner };
+		},
 		dispatch,
 	});
 	const body = JSON.stringify({
@@ -94,7 +84,6 @@ void test("scanless callback preserves the committed owner through both signed p
 	const { handler, request, calls, sentEvents } = fixture();
 	assert.equal((await handler(request)).status, 202);
 	assert.equal(calls.ownerWake, 1);
-	assert.equal(calls.legacyWake, 0);
 	assert.deepEqual(calls.paths, ["/internal/phase-wake"]);
 	assert.deepEqual(calls.workflowGet, [phaseOwner.workflowId]);
 	assert.deepEqual(sentEvents, [
@@ -105,11 +94,10 @@ void test("scanless callback preserves the committed owner through both signed p
 	]);
 });
 
-void test("scanless callback keeps a failed owner signal on the same phase without legacy fallback", async () => {
+void test("scanless callback keeps a failed owner signal on the same phase", async () => {
 	const { handler, request, calls, sentEvents } = fixture(true);
 	assert.equal((await handler(request)).status, 503);
 	assert.equal(calls.ownerWake, 1);
-	assert.equal(calls.legacyWake, 0);
 	assert.deepEqual(calls.paths, ["/internal/phase-wake"]);
 	assert.deepEqual(calls.workflowGet, [phaseOwner.workflowId]);
 	assert.deepEqual(sentEvents, []);

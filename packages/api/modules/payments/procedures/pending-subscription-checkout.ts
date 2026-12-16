@@ -8,7 +8,7 @@ import {
 	readCheckoutRecovery,
 	type RecoverableCheckout,
 } from "@repo/database";
-import { db } from "@repo/database/client";
+import { db, getSnapshotReader } from "@repo/database/client";
 import { dispatchJob } from "@repo/jobs/orchestration/client";
 import { assertCheckoutRecoveryScope, getPaymentProvider } from "@repo/payments";
 import { config as paymentsConfig } from "@repo/payments/config";
@@ -47,10 +47,11 @@ export const getPendingSubscriptionCheckout = protectedProcedure
 	})
 	.input(z.object({}).strict())
 	.output(viewSchema.nullable())
-	.handler(async ({ context: { user, session } }) => {
+	.handler(async ({ context: { user, session, responseHeaders } }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
 		const pending = await getPendingCheckoutForOwner(
 			await ownerFor(user.id, session.activeOrganizationId),
-			db,
+			getSnapshotReader(),
 		);
 		return pending ? checkoutRecoveryView(pending) : null;
 	});

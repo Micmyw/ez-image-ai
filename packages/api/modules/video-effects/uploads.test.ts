@@ -41,8 +41,8 @@ vi.mock("../media/lib/rate-limit", () => ({ enforceMediaRateLimit: vi.fn() }));
 vi.mock("../media/lib/storage-limits", () => ({
 	mediaUploadLimits: () => ({ maximumActiveSessions: 5, maximumReservedBytes: 100_000_000n }),
 }));
-vi.mock("../media/procedures/complete-upload-session", () => ({
-	completeOwnedUploadSession: vi.fn(),
+vi.mock("../video-v1/seal-upload", () => ({
+	sealVideoUpload: vi.fn(),
 }));
 vi.mock("../video-v1/uploads", () => ({ validateVideoUpload: vi.fn() }));
 
@@ -60,7 +60,7 @@ import {
 	normalizeVideoReferenceToPng,
 } from "@repo/storage";
 
-import { completeOwnedUploadSession } from "../media/procedures/complete-upload-session";
+import { sealVideoUpload } from "../video-v1/seal-upload";
 import { completeVideoEffectUpload, createVideoEffectUpload, getVideoEffectInput } from "./uploads";
 
 const source = {
@@ -109,10 +109,11 @@ describe("template canonical immutable photo boundary", () => {
 			} as never);
 			const result = await completeVideoEffectUpload({ id: "owner" }, { sessionId: "session" });
 			expect(getVideoUploadSession).toHaveBeenCalledExactlyOnceWith("owner", "session");
-			expect(completeOwnedUploadSession).toHaveBeenCalledWith({ sessionId: "session" }, "owner", {
-				expectedVerificationEngine: "video-workflow-v1",
-				expectedInputKind: "video-template",
-			});
+			expect(sealVideoUpload).toHaveBeenCalledWith(
+				{ sessionId: "session" },
+				"owner",
+				"video-template",
+			);
 			expect(inspectPrivateImage).not.toHaveBeenCalled();
 			expect(normalizeVideoReferenceToPng).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -152,9 +153,7 @@ describe("template canonical immutable photo boundary", () => {
 		expect(deleteObject).not.toHaveBeenCalled();
 	});
 	it("rejects ordinary upload sessions as template canonical uploads", async () => {
-		vi.mocked(completeOwnedUploadSession).mockRejectedValueOnce(
-			new Error("VIDEO_UPLOAD_NOT_FOUND"),
-		);
+		vi.mocked(sealVideoUpload).mockRejectedValueOnce(new Error("VIDEO_UPLOAD_NOT_FOUND"));
 		await expect(
 			completeVideoEffectUpload({ id: "owner" }, { sessionId: "session" }),
 		).rejects.toThrow("VIDEO_UPLOAD_NOT_FOUND");

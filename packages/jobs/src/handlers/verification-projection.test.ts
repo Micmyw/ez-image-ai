@@ -10,9 +10,9 @@ const mocks = vi.hoisted(() => ({
 	reconcileCopy: vi.fn(async () => ({ terminal: false })),
 	recordOutcome: vi.fn(async () => undefined),
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/database", async (original) => ({
 	...(await original<Record<string, unknown>>()),
+	...(await import("./verification-runtime.fixture")).verificationWrites,
 	recordLockedAssetModerationOutcome: mocks.recordOutcome,
 }));
 vi.mock("@repo/database/media-account-input-copy", async (original) => ({
@@ -64,7 +64,6 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 		owner: { ...owner, leasedUntil: new Date(now.getTime() + 600_000) },
 		providerGate: true,
 		hasCopy: false,
-		legacyMarker: false,
 		failures: 0,
 		previous: null as null | { id: string; lastErrorCode: string; lastFailureAt: Date },
 		adminRejected: false,
@@ -77,7 +76,19 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 	const findUnique = vi.fn(async () => ({ ...asset }));
 	const query = vi.fn(async (sql: TemplateStringsArray) => {
 		const statement = sql.join("?");
-		if (statement.includes('AS "hasLegacyReverificationMarker"')) {
+		if (statement.includes("FROM moderation_review WHERE"))
+			return state.adminRejected ? [{ id: "admin-review" }] : [];
+		if (statement.includes('AS "quoteIds"'))
+			return [{ quoteIds: state.adminRejected ? ["quote"] : null }];
+		if (statement.includes('AS "settlementId"')) {
+			expect(statement).not.toMatch(/inputSnapshot|pricingSnapshot|prompt|routeGraph/);
+			return [];
+		}
+		if (
+			statement.includes('FROM "media_asset" asset') &&
+			statement.includes('AS "hasAccountInputCopy"')
+		) {
+			expect(statement).not.toContain("audit_log");
 			if (asset.verificationEngine !== "legacy") return [];
 			return [
 				{
@@ -86,7 +97,6 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 					workflowId: state.owner.workflowId,
 					epoch: state.owner.epoch,
 					hasAccountInputCopy: state.hasCopy,
-					hasLegacyReverificationMarker: state.legacyMarker,
 					failureCount: state.failures,
 				},
 			];
@@ -103,8 +113,10 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 					phaseOwnerCurrent: state.providerGate && state.owner.epoch === owner.epoch,
 				},
 			];
-		if (statement.includes('clock_timestamp() AS "now"'))
-			return [{ ...state.owner, now: new Date() }];
+		if (statement.includes("SELECT true AS owned")) {
+			if (state.owner.leasedUntil <= new Date()) return [];
+			return [{ ...state.owner, owned: state.owner.epoch === owner.epoch }];
+		}
 		if (statement.includes('RETURNING "verificationSubmissionToken"')) {
 			asset.verificationSubmissionToken ??= "fresh-submission-proof";
 			asset.verificationSubmissionUncertain = true;
@@ -121,13 +133,13 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 			];
 		}
 		if (statement.includes('AS "current"')) return [{ current: state.providerGate }];
-		if (statement.includes('SELECT "phaseKey"')) return [state.owner];
 		if (statement.includes("FOR NO KEY UPDATE OF job")) return [];
 		throw new Error(`UNEXPECTED_REVIEW_SQL:${statement}`);
 	});
 	const tx = {
 		$queryRaw: query,
 		$executeRaw: vi.fn(async () => 1),
+		generationJob: {},
 		mediaAsset: {
 			findUnique,
 			findUniqueOrThrow: findUnique,
@@ -146,15 +158,10 @@ function fixture(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
 				return { count: 1 };
 			}),
 		},
-		auditLog: { findFirst: vi.fn(async () => (state.legacyMarker ? { id: "legacy" } : null)) },
+		auditLog: { findFirst: vi.fn() },
 		moderationReview: {
 			findUnique: vi.fn(async () => state.previous),
 			findFirst: vi.fn(async () => (state.adminRejected ? { id: "admin-review" } : null)),
-		},
-		generationJobAsset: {
-			findMany: vi.fn(async (input: { select?: unknown }) =>
-				input.select && state.adminRejected ? [{ job: { quoteId: "quote" } }] : [],
-			),
 		},
 	};
 	const db = {
@@ -388,13 +395,12 @@ describe("current-transaction verification projections", () => {
 		expect(mocks.reconcileCopy).toHaveBeenCalledTimes(3);
 	});
 
-	it("retains historical inspection, previous review and administrator rejection", async () => {
+	it("applies previous review and administrator rejection without rereading the immutable original", async () => {
 		const f = fixture();
-		f.state.legacyMarker = true;
 		f.state.previous = { id: "historical", lastErrorCode: "OLD_ERROR", lastFailureAt: new Date(0) };
 		f.state.adminRejected = true;
 		expect(await f.run()).toMatchObject({ verificationCommit: { status: "QUARANTINED" } });
-		expect(f.inspect).toHaveBeenCalledOnce();
+		expect(f.inspect).not.toHaveBeenCalled();
 		expect(f.evidence[0]).toMatchObject({
 			status: "REJECTED",
 			reasonCode: "ADMIN_CONTENT_REJECTED",

@@ -1,4 +1,5 @@
 import { ORPCError } from "@orpc/server";
+import { isDatabaseSerializationConflict } from "@repo/database/transaction-errors";
 
 import { TextModerationError } from "./public-moderation-reason";
 
@@ -69,45 +70,27 @@ export function toMediaOrpcError(error: unknown): ORPCError<string, unknown> {
 	});
 }
 
-function isConfirmedTransactionConflict(error: unknown): boolean {
-	if (!error || typeof error !== "object") return false;
-	type AdapterCause = { originalCode?: unknown; kind?: unknown };
-	const details = error as {
-		code?: unknown;
-		cause?: AdapterCause;
-		meta?: { driverAdapterError?: { cause?: AdapterCause } };
-	};
-	if (details.code === "P2034" || details.code === "40001") return true;
-	// An explicit transport/unknown transaction outcome overrides an older cause.
-	// P2010 is Prisma's raw-query wrapper; adapter errors have no top-level code.
-	if (details.code != null && details.code !== "P2010") return false;
-	const cause = details.meta?.driverAdapterError?.cause ?? details.cause;
-	// Recognize only database rollback markers, never query text or an earlier nested
-	// failure behind a transport error. This classification does not authorize replay.
-	return cause?.originalCode === "40001" || cause?.kind === "TransactionWriteConflict";
-}
+// Only complete domain errors can change the editor's retry or funding decision.
+// Database diagnostics can mention quotes, assets and credits after an uncertain commit.
+const publicErrors = new Map<string, MediaErrorCode>([
+	...MEDIA_ERROR_CODES.map((code) => [code, code] as const),
+	["TEXT_MODERATION_REJECT", "CONTENT_NOT_ALLOWED"],
+	["TEXT_MODERATION_REVIEW", "CONTENT_REVIEW_REQUIRED"],
+	["TEXT_MODERATION_ERROR", "SAFETY_CHECK_UNAVAILABLE"],
+	["TEXT_MODERATION_CONFIGURATION_ERROR", "SAFETY_CHECK_UNAVAILABLE"],
+	["ASSET_CONTENT_NOT_ALLOWED", "CONTENT_NOT_ALLOWED"],
+	["ASSET_CONTENT_CHANGED", "ASSET_NOT_READY"],
+	["ASSET_MODERATION_EVIDENCE_STALE", "ASSET_NOT_READY"],
+	["INSUFFICIENT_PAID_CREDITS", "INSUFFICIENT_CREDITS"],
+	["GUEST_PRICE_CHANGED", "PRICE_CHANGED"],
+	["JOB_NOT_FOUND", "NOT_FOUND"],
+]);
 
 export function stableMediaErrorCode(error: unknown): MediaErrorCode {
-	if (error instanceof TextModerationError) return error.publicCode;
-	if (error instanceof MediaPublicError) return error.publicCode;
-	if (isConfirmedTransactionConflict(error)) return "MEDIA_REQUEST_CONFLICT";
-	const message = error instanceof Error ? error.message : "";
-	if (/TEXT_MODERATION_REJECT/.test(message)) return "CONTENT_NOT_ALLOWED";
-	if (/TEXT_MODERATION_REVIEW/.test(message)) return "CONTENT_REVIEW_REQUIRED";
-	if (/TEXT_MODERATION_(ERROR|CONFIGURATION_ERROR)/.test(message))
-		return "SAFETY_CHECK_UNAVAILABLE";
-	for (const code of MEDIA_ERROR_CODES) {
-		// Preserve legacy aliases, but require complete capacity and technical codes
-		// so unrelated diagnostics cannot become an admission or transaction conflict.
-		const exactPublicCode =
-			code === "CONCURRENT_JOB_LIMIT_REACHED" ||
-			code === "PROVIDER_CONCURRENT_JOB_LIMIT_REACHED" ||
-			code === "RATE_LIMITED" ||
-			code === "MEDIA_REQUEST_CONFLICT";
-		if (exactPublicCode ? message === code : message.includes(code)) return code;
-	}
-	if (/credit/i.test(message)) return "INSUFFICIENT_CREDITS";
-	if (/asset/i.test(message)) return "ASSET_NOT_READY";
-	if (/quote.*expired/i.test(message)) return "QUOTE_EXPIRED";
-	return "PROVIDER_UNAVAILABLE";
+	if (error instanceof TextModerationError || error instanceof MediaPublicError)
+		return error.publicCode;
+	if (isDatabaseSerializationConflict(error)) return "MEDIA_REQUEST_CONFLICT";
+	if (!(error instanceof Error)) return "PROVIDER_UNAVAILABLE";
+	if ("code" in error && error.code === "IDEMPOTENCY_CONFLICT") return error.code;
+	return publicErrors.get(error.message) ?? "PROVIDER_UNAVAILABLE";
 }

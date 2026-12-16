@@ -1,20 +1,15 @@
 import { ORPCError } from "@orpc/server";
-import {
-	findEffectivePaidSubscription,
-	getPurchasesByOrganizationId,
-	getPurchasesByUserId,
-	PurchaseSchema,
-} from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { readPurchasesForOwner, type CustomerPurchase } from "@repo/database/purchases";
+import { PurchaseSchema } from "@repo/database/schema";
 import {
 	getPlanIdByProviderPriceId,
 	getPlanPriceByProviderPriceId,
 	resolvePaymentProvider,
-} from "@repo/payments";
+} from "@repo/payments/catalog";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
-import { verifyOrganizationMembership } from "../../organizations/lib/membership";
 
 export const listPurchases = protectedProcedure
 	.route({
@@ -70,8 +65,10 @@ export const listPurchases = protectedProcedure
 			}),
 		),
 	)
-	.handler(async ({ input: { organizationId }, context: { user } }) => {
+	.handler(async ({ input: { organizationId }, context: { user, responseHeaders } }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
 		if (organizationId) {
+			const { verifyOrganizationMembership } = await import("../../organizations/lib/membership");
 			const membership = await verifyOrganizationMembership(organizationId, user.id);
 
 			if (!membership) {
@@ -79,23 +76,15 @@ export const listPurchases = protectedProcedure
 			}
 		}
 
-		const [purchases, effective] = await Promise.all([
-			organizationId ? getPurchasesByOrganizationId(organizationId) : getPurchasesByUserId(user.id),
-			findEffectivePaidSubscription(
-				{
-					ownerType: organizationId ? "ORGANIZATION" : "USER",
-					ownerId: organizationId ?? user.id,
-				},
-				db,
-			),
-		]);
+		const purchases = await readPurchasesForOwner(
+			organizationId
+				? { ownerType: "ORGANIZATION", ownerId: organizationId }
+				: { ownerType: "USER", ownerId: user.id },
+			getSnapshotReader(),
+		);
 
 		return purchases.map((purchase) => {
-			const {
-				mediaSubscription: _mediaSubscription,
-				attribution: _attribution,
-				...publicPurchase
-			} = purchase;
+			const { mediaSubscription: _mediaSubscription, ...publicPurchase } = purchase;
 			const isPlanPurchase = purchase.productKind === "PLAN";
 			const persistedPlan = isPlanPurchase ? resolvePersistedSubscriptionPlan(purchase) : null;
 
@@ -104,7 +93,7 @@ export const listPurchases = protectedProcedure
 				...(persistedPlan
 					? {
 							status: purchase.mediaSubscription!.status.toLowerCase(),
-							isEffectiveSubscription: purchase.mediaSubscription!.id === effective?.id,
+							isEffectiveSubscription: purchase.mediaSubscription!.effective,
 						}
 					: {}),
 				subscription: persistedPlan?.subscription ?? null,
@@ -122,34 +111,7 @@ export const listPurchases = protectedProcedure
 		});
 	});
 
-interface PurchaseWithSubscriptionPlan {
-	type: string;
-	productKind: "PLAN" | "CREDIT_PACK" | "IMAGE_PASS";
-	provider: string;
-	userId: string | null;
-	organizationId: string | null;
-	mediaSubscription: {
-		ownerType: "USER" | "ORGANIZATION";
-		ownerId: string;
-		provider: string;
-		cancelAtPeriodEnd: boolean;
-		cancellationRequestedAt?: Date | null;
-		renewalDisabledAt?: Date | null;
-		cancellationError?: string | null;
-		currentPeriodEnd: Date | null;
-		refundTerminationRequestedAt?: Date | null;
-		refundTerminatedAt?: Date | null;
-		refundTerminationError?: string | null;
-		plan: {
-			provider: string;
-			priceMicros: bigint;
-			currency: string;
-			metadata: unknown;
-		};
-	} | null;
-}
-
-function resolvePersistedSubscriptionPlan(purchase: PurchaseWithSubscriptionPlan): {
+function resolvePersistedSubscriptionPlan(purchase: CustomerPurchase): {
 	planId: "creator" | "ultimate" | "studio";
 	subscription: {
 		cancelAtPeriodEnd: boolean;
@@ -199,18 +161,20 @@ function resolvePersistedSubscriptionPlan(purchase: PurchaseWithSubscriptionPlan
 		planId,
 		subscription: {
 			cancelAtPeriodEnd: subscription.cancelAtPeriodEnd ?? false,
-			currentPeriodEnd: subscription.currentPeriodEnd ?? null,
-			cancellation: subscription.renewalDisabledAt
+			currentPeriodEnd: subscription.currentPeriodEnd
+				? new Date(subscription.currentPeriodEnd)
+				: null,
+			cancellation: subscription.renewalDisabled
 				? "CONFIRMED"
-				: subscription.cancellationRequestedAt || subscription.cancelAtPeriodEnd
-					? subscription.cancellationError
+				: subscription.cancellationRequested || subscription.cancelAtPeriodEnd
+					? subscription.cancellationFailed
 						? "RETRYING"
 						: "PENDING"
 					: null,
-			refundTermination: subscription.refundTerminatedAt
+			refundTermination: subscription.refundTerminated
 				? "COMPLETED"
-				: subscription.refundTerminationRequestedAt
-					? subscription.refundTerminationError
+				: subscription.refundTerminationRequested
+					? subscription.refundTerminationFailed
 						? "RETRYING"
 						: "PENDING"
 					: null,

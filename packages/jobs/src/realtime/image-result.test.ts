@@ -2,8 +2,10 @@ import { TestMediaSafetyAdapter } from "@repo/ai";
 import { isApprovedImageResult } from "@repo/config/image-result";
 import { describe, expect, it, vi } from "vitest";
 
-import { mergeImageResult } from "./image-result";
+import { runWithMediaJobEvents } from "./context";
+import { mergeImageResult, writeImageResult } from "./image-result";
 import { imageResultFixture } from "./image-result.fixture";
+import { jobEventsFixture } from "./job-events.fixture";
 import { submitImageResult, pollImageResult } from "./review-image-result";
 
 function setup() {
@@ -22,16 +24,44 @@ function setup() {
 	});
 	const write = vi.fn(async (value: typeof receipt) => {
 		order.push(value.decision?.decision === "ALLOW" ? "visible" : "accepted-record");
-		return value;
+		return { receipt: value, created: true };
 	});
 	const prepare = vi.fn(async () => {
 		order.push("convert");
 		return { assetUrl: "data:image/jpeg;base64,AA==", bytes: 10, checksum: "a".repeat(64) };
 	});
-	return { receipt, order, submitImage, safety, write, prepare };
+	return {
+		receipt,
+		order,
+		submitImage,
+		safety,
+		write,
+		prepare,
+		claim: vi.fn(async (): Promise<typeof receipt | null> => null),
+	};
 }
 
 describe("callback output critical path", () => {
+	it("never retries a disconnected RPC write over HTTP", async () => {
+		const write = vi.fn().mockRejectedValue(new Error("DISCONNECTED"));
+		const stub = { fetch: vi.fn(), imageResult: write };
+		const binding = jobEventsFixture(stub);
+		const http = vi.fn();
+		vi.stubGlobal("fetch", http);
+		vi.stubEnv("WORKFLOWS_DISPATCH_URL", "https://jobs.example/dispatch");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "x".repeat(32));
+		try {
+			await expect(
+				runWithMediaJobEvents(binding, () => writeImageResult(imageResultFixture())),
+			).rejects.toThrow("DISCONNECTED");
+			expect(write).toHaveBeenCalledOnce();
+			expect(stub.fetch).not.toHaveBeenCalled();
+			expect(http).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllEnvs();
+			vi.unstubAllGlobals();
+		}
+	});
 	it.each(["png", "jpg"])(
 		"submits %s URL before recording; never downloads/converts the source",
 		async (format) => {
@@ -40,7 +70,7 @@ describe("callback output critical path", () => {
 				...f.receipt.completion,
 				outputUrl: `https://tempfile.aiquickdraw.com/result.${format}`,
 			};
-			const receipt = await submitImageResult(f.receipt.context, completion, f);
+			const { receipt } = await submitImageResult(f.receipt.context, completion, f);
 			expect(f.order).toEqual(["seeapi-post", "accepted-record"]);
 			expect(f.prepare).not.toHaveBeenCalled();
 			expect(f.submitImage.mock.calls[0]![0]).toMatchObject({ assetUrl: completion.outputUrl });
@@ -68,7 +98,7 @@ describe("callback output critical path", () => {
 	});
 	it("publishes authentic ALLOW without a database, archive or settlement dependency", async () => {
 		const f = setup();
-		let receipt = await submitImageResult(f.receipt.context, f.receipt.completion, f);
+		let { receipt } = await submitImageResult(f.receipt.context, f.receipt.completion, f);
 		receipt = await pollImageResult(receipt, { ...f, wait: async () => {}, maximumQueries: 1 });
 		expect(isApprovedImageResult(receipt)).toBe(true);
 		expect(f.order).toEqual(["seeapi-post", "accepted-record", "visible"]);
@@ -87,10 +117,138 @@ describe("callback output critical path", () => {
 			now += ms;
 		});
 		await pollImageResult(
-			await submitImageResult(f.receipt.context, f.receipt.completion, { ...f, now: () => now }),
+			(await submitImageResult(f.receipt.context, f.receipt.completion, { ...f, now: () => now }))
+				.receipt,
 			{ ...f, now: () => now, wait },
 		);
 		expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000, 3500]);
+	});
+	it.each(["active", "stopped"] as const)(
+		"follows the %s callback and only retrieves a stalled task",
+		async (mode) => {
+			const f = setup();
+			let now = Date.now();
+			const wait = vi.fn(async (ms: number) => {
+				now += ms;
+			});
+			const { receipt: initial } = await submitImageResult(
+				f.receipt.context,
+				f.receipt.completion,
+				{
+					...f,
+					now: () => now,
+				},
+			);
+			const progress = {
+				...initial,
+				decision: {
+					decision: "REVIEW" as const,
+					reasonCode: "IMAGE_PROCESSING",
+					ruleVersion: initial.submission.ruleVersion,
+				},
+				nextQueryAt: initial.nextQueryAt + 3500,
+			};
+			const current = {
+				...progress,
+				decision: f.receipt.decision,
+				approvedAt: initial.nextQueryAt + 3500,
+			};
+			f.claim.mockResolvedValueOnce(progress);
+			if (mode === "active") f.claim.mockResolvedValueOnce(current);
+			const result = await pollImageResult(initial, {
+				...f,
+				now: () => now,
+				wait,
+			});
+			expect(isApprovedImageResult(result, now)).toBe(true);
+			expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000, 3500]);
+			expect(f.safety.retrieveImage).toHaveBeenCalledTimes(mode === "active" ? 0 : 1);
+			expect(f.submitImage).toHaveBeenCalledOnce();
+			expect(f.claim).toHaveBeenCalledTimes(2);
+		},
+	);
+	it("coalesces a delayed timer and a concurrent polling owner without another provider query", async () => {
+		const f = setup();
+		let now = Date.now();
+		const { receipt } = await submitImageResult(f.receipt.context, f.receipt.completion, {
+			...f,
+			now: () => now,
+		});
+		now = receipt.nextQueryAt + 3_000;
+		f.claim
+			.mockResolvedValueOnce(receipt)
+			.mockResolvedValueOnce({ ...receipt, decision: f.receipt.decision, approvedAt: now });
+		const result = await pollImageResult(receipt, {
+			...f,
+			now: () => now,
+			wait: async (ms) => {
+				now += ms;
+			},
+		});
+		expect(isApprovedImageResult(result, now)).toBe(true);
+		expect(f.claim).toHaveBeenCalledTimes(2);
+		expect(f.safety.retrieveImage).not.toHaveBeenCalled();
+		expect(f.submitImage).toHaveBeenCalledOnce();
+	});
+
+	it.each([20, 1000])(
+		"uses a grant returned %ims after the last due instant only if there is enough lease left",
+		async (lag) => {
+			const f = setup();
+			let now = Date.now();
+			const { receipt } = await submitImageResult(f.receipt.context, f.receipt.completion, {
+				...f,
+				now: () => now,
+			});
+			receipt.nextQueryAt = now + 15_000;
+			f.claim.mockImplementationOnce(async () => {
+				now += lag;
+				return null;
+			});
+			await pollImageResult(receipt, {
+				...f,
+				now: () => now,
+				wait: async (ms) => {
+					now += ms;
+				},
+			});
+			expect(f.claim).toHaveBeenCalledOnce();
+			expect(f.safety.retrieveImage).toHaveBeenCalledTimes(lag < 1000 ? 1 : 0);
+		},
+	);
+
+	it("does not query on an unknown grant or re-submit the review", async () => {
+		const f = setup();
+		const { receipt } = await submitImageResult(f.receipt.context, f.receipt.completion, f);
+		f.claim.mockRejectedValueOnce(new Error("unconfirmed"));
+		await expect(pollImageResult(receipt, { ...f, wait: async () => {} })).rejects.toThrow(
+			"unconfirmed",
+		);
+		expect(f.safety.retrieveImage).not.toHaveBeenCalled();
+		expect(f.submitImage).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a later due time on a stale acceptance response or query", () => {
+		const fixture = imageResultFixture();
+		const current = {
+			...fixture,
+			approvedAt: undefined,
+			decision: {
+				decision: "REVIEW" as const,
+				reasonCode: "IMAGE_PROCESSING",
+				ruleVersion: fixture.submission.ruleVersion,
+			},
+			nextQueryAt: Date.now() + 8000,
+		};
+		expect(
+			mergeImageResult(current, {
+				...current,
+				decision: undefined,
+				nextQueryAt: Date.now() + 9000,
+			}),
+		).toBe(current);
+		expect(mergeImageResult(current, { ...current, nextQueryAt: Date.now() + 2000 })).toBe(current);
+		expect(mergeImageResult(current, fixture).decision?.decision).toBe("ALLOW");
 	});
 	it("never exposes pending, rejected, forged-task or expired results", () => {
 		const f = imageResultFixture();
@@ -104,7 +262,11 @@ describe("callback output critical path", () => {
 	});
 	it("converts proven invalid media once and retains the failed task for diagnostics", async () => {
 		const f = setup();
-		const initial = await submitImageResult(f.receipt.context, f.receipt.completion, f);
+		const { receipt: initial } = await submitImageResult(
+			f.receipt.context,
+			f.receipt.completion,
+			f,
+		);
 		const invalid = {
 			...initial,
 			decision: {
@@ -159,7 +321,7 @@ describe("callback output critical path", () => {
 				...f.receipt.completion,
 				outputUrl: "https://tempfile.aiquickdraw.com/result.webp",
 			};
-			const initial = await submitImageResult(context, completion, f);
+			const { receipt: initial } = await submitImageResult(context, completion, f);
 			const fail = (task: string) => ({
 				decision: "ERROR" as const,
 				reasonCode: "MODERATION_UNAVAILABLE",
@@ -222,7 +384,7 @@ describe("callback output critical path", () => {
 			...f.receipt.completion,
 			outputUrl: "https://tempfile.aiquickdraw.com/result.webp",
 		};
-		const initial = await submitImageResult(context, completion, f);
+		const { receipt: initial } = await submitImageResult(context, completion, f);
 		const task = initial.submission.moderationTaskId;
 		const failure = {
 			decision: "ERROR" as const,

@@ -21,6 +21,17 @@
 	color: #f6f2fb;
 }
 
+@media (min-width: 641px) {
+	.public-footer-navigation .public-footer-groups:has([data-footer-group="free"]) {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+@media (min-width: 1201px) {
+	.public-footer-navigation .public-footer-groups:has([data-footer-group="free"]) {
+		grid-template-columns: 0.9fr 1.15fr 1.2fr 0.9fr 1fr 1.15fr;
+	}
+}
+
 .public-footer-groups ul {
 	display: grid;
 	gap: 10px;

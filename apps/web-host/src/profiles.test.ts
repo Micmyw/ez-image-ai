@@ -69,6 +69,7 @@ describe("deployment profiles", () => {
 					"/manifest.json",
 					"/manifest.webmanifest",
 					"/site.webmanifest",
+					"/_editor-documents/*",
 					"/videos/happywan/fireline.mp4",
 					"/videos/happywan/first-light.mp4",
 					"/videos/happywan/orbit.mp4",

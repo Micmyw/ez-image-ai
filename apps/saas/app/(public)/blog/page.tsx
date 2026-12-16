@@ -1,4 +1,5 @@
-import { getLocale, getTranslations } from "next-intl/server";
+import { NextIntlClientProvider } from "next-intl";
+import { getLocale, getMessages, getTranslations } from "next-intl/server";
 import { notFound } from "next/navigation";
 
 import { BlogDirectory } from "../../../modules/public-content/components/BlogDirectory";
@@ -34,19 +35,24 @@ export default async function BlogPage(props: BlogIndexProps) {
 	const { searchParams } = props ?? {};
 	const locale = await getLocale();
 	const t = await getTranslations();
+	const { guides, effects } = await getMessages();
 	const posts = getAllPublishedBlogPosts(locale);
 	const query = (await searchParams) ?? {};
 	const pagination = paginateContent(posts, query.page);
 	if (!pagination) notFound();
 	return (
 		<PublicPageShell title={t("guides.title")} description={t("guides.description")} compact>
-			<BlogDirectory
-				key={`${typeof query.category === "string" ? query.category : ""}:${typeof query.q === "string" ? query.q : ""}`}
-				posts={posts.map((post) => toVisualBlogCard(post, locale))}
-				page={pagination.page}
-				initialCategory={typeof query.category === "string" ? query.category : ""}
-				initialQuery={typeof query.q === "string" ? query.q : ""}
-			/>
+			<NextIntlClientProvider
+				messages={{ guides, effects: { before: effects.before, after: effects.after } }}
+			>
+				<BlogDirectory
+					key={`${typeof query.category === "string" ? query.category : ""}:${typeof query.q === "string" ? query.q : ""}`}
+					posts={posts.map((post) => toVisualBlogCard(post, locale))}
+					page={pagination.page}
+					initialCategory={typeof query.category === "string" ? query.category : ""}
+					initialQuery={typeof query.q === "string" ? query.q : ""}
+				/>
+			</NextIntlClientProvider>
 		</PublicPageShell>
 	);
 }

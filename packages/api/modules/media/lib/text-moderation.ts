@@ -1,11 +1,8 @@
 import { createHash } from "node:crypto";
 
-import {
-	createMediaSafetyAdapter,
-	createSeeapiTextScanner,
-	type MediaSafetyAdapter,
-	type ModerationDecision,
-} from "@repo/ai";
+import { createSeeapiTextScanner } from "@repo/ai/media/moderation/seeapi-text";
+import { createMediaSafetyAdapter } from "@repo/ai/media/moderation/test-adapter";
+import type { MediaSafetyAdapter, ModerationDecision } from "@repo/ai/media/moderation/types";
 import {
 	moderationConfiguration,
 	assertTestModerationConfiguration,
@@ -32,12 +29,6 @@ export interface TextModerationEvidence extends Omit<ModerationDecision, "decisi
 
 interface ModerateQuoteDependencies<T> {
 	provider: TextModerationEvidence["provider"];
-	findRecentRejection?(input: {
-		userId: string;
-		prompt: string;
-		provider: string;
-		ruleVersion: string;
-	}): Promise<unknown>;
 	moderateText(input: {
 		text: string;
 		ruleVersion: string;
@@ -87,16 +78,6 @@ export async function moderateQuoteInput<T>(
 	dependencies: ModerateQuoteDependencies<T>,
 ): Promise<T> {
 	const text = (input.inputSnapshot as { prompt: string }).prompt;
-	if (dependencies.findRecentRejection) {
-		const previous = await dependencies.findRecentRejection({
-			userId: input.ownerId,
-			prompt: text,
-			provider: dependencies.provider,
-			ruleVersion: TEXT_MODERATION_RULE_VERSION,
-		});
-		const rejection = previous ? TextModerationError.fromRecordedRejection(previous) : null;
-		if (rejection) throw rejection;
-	}
 	// Competing first requests may reuse a quote key with different text before
 	// either quote is stored. Bind the provider identity to the reviewed content.
 	const reviewKey = input.quoteId
@@ -131,7 +112,7 @@ export function createTextModerationAdapter(environment: Record<string, string |
 	provider: TextModerationEvidence["provider"];
 	adapter: Pick<MediaSafetyAdapter, "moderateText">;
 } {
-	if (environment.MEDIA_SAFETY_ADAPTER === "test") {
+	if (imagePromptProvider(environment) === "test") {
 		assertTestModerationConfiguration(environment);
 		return {
 			provider: "test",
@@ -156,10 +137,15 @@ export function createTextModerationAdapter(environment: Record<string, string |
 	};
 }
 
+// Reading an accepted job must not require current provider credentials.
+export function imagePromptProvider(environment: Record<string, string | undefined>) {
+	return environment.MEDIA_SAFETY_ADAPTER === "test" ? "test" : "seeapi";
+}
+
 export function textModerationProviderForEnvironment(
 	environment: Record<string, string | undefined>,
 ): TextModerationEvidence["provider"] {
-	if (environment.MEDIA_SAFETY_ADAPTER === "test") {
+	if (imagePromptProvider(environment) === "test") {
 		assertTestModerationConfiguration(environment);
 		return "test";
 	}

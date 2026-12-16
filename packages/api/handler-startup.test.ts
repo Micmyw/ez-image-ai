@@ -6,6 +6,10 @@ import type { ApiRouterClient } from "./orpc/router";
 
 const probes = vi.hoisted(() => ({
 	loadRouter: vi.fn(),
+	loadState: vi.fn(),
+	read: vi.fn(),
+	loadUploads: vi.fn(),
+	loadActions: vi.fn(),
 	createRpc: vi.fn(),
 	createOpenApi: vi.fn(),
 	loadReferencePlugin: vi.fn(),
@@ -30,8 +34,44 @@ vi.mock("@repo/payments", async (original) => ({
 	...(await original<typeof import("@repo/payments")>()),
 	webhookHandler: probes.paymentRequest,
 }));
+vi.mock("./modules/media/procedures/get-generation-duration", async (original) => {
+	probes.read("duration");
+	return original();
+});
+vi.mock("./modules/media/procedures/get-guest-capability", async (original) => {
+	probes.read("capability");
+	return original();
+});
+vi.mock("./modules/payments/procedures/get-image-pass-offer", async (original) => {
+	probes.read("pass");
+	return original();
+});
 vi.mock("./orpc/router", async (original) => {
 	probes.loadRouter();
+	return original();
+});
+vi.mock("./modules/media/procedures/get-job", async (original) => {
+	probes.loadState("job");
+	return original();
+});
+vi.mock("./modules/media/procedures/get-temporary-reference-status", async (original) => {
+	probes.loadState("reference");
+	return original();
+});
+vi.mock("./modules/media/procedures/complete-guest-upload", async (original) => {
+	probes.loadUploads();
+	return original();
+});
+vi.mock("./modules/media/procedures/submit-generation", async (original) => {
+	probes.loadActions("generation");
+	return original();
+});
+vi.mock("./modules/media/procedures/submit-guest-generation", async (original) => {
+	probes.loadActions("guest");
+	return original();
+});
+vi.mock("./modules/media/procedures/save-reference-prompt", async (original) => {
+	probes.loadActions("reference");
 	return original();
 });
 vi.mock("@orpc/server/fetch", async (original) => {
@@ -84,6 +124,7 @@ describe("website API protocol initialization", () => {
 	beforeEach(() => {
 		vi.resetModules();
 		vi.clearAllMocks();
+		probes.getSession.mockReset();
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.example.com");
 		vi.stubEnv("NEXT_PUBLIC_SITE_NAME", "EzImageAI");
 		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
@@ -93,6 +134,277 @@ describe("website API protocol initialization", () => {
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 	});
+
+	it("keeps page counters, consented observations and consent updates on their own handlers", async () => {
+		const { editor } = await import("./editor");
+		const { runWithDatabaseClient } = await import("@repo/database/client");
+		const $queryRawUnsafe = vi.fn(async () => [{ accepted: true, inserted: [] }]);
+		const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+			editor.request("/api/" + path, {
+				method: "POST",
+				headers: {
+					origin: "https://app.example.com",
+					"content-type": "application/json",
+					...headers,
+				},
+				body: JSON.stringify(body),
+			});
+		await runWithDatabaseClient({ $queryRawUnsafe } as never, async () => {
+			const counter = { path: "/create", source: "direct" };
+			const traffic = await post("analytics/traffic", counter);
+			expect(traffic.headers.get("cache-control")).toBe("private, no-store");
+			expect(await traffic.json()).toEqual({ accepted: true });
+			expect(await (await post("analytics/traffic", counter, { dnt: "1" })).json()).toEqual({
+				accepted: false,
+			});
+			expect(
+				(await post("analytics/traffic", counter, { origin: "https://other.example" })).status,
+			).toBe(403);
+			expect($queryRawUnsafe).toHaveBeenCalledOnce();
+			const hash = "sha256:" + "a".repeat(64);
+			const observation = {
+				path: "/create",
+				observations: [
+					{
+						id: crypto.randomUUID(),
+						event: { name: "page_viewed", properties: { anonymousSessionHash: hash } },
+					},
+				],
+			};
+			const denied = await post("analytics/events", observation);
+			expect(await denied.json()).toEqual({ accepted: false });
+			const accepted = await post("analytics/events", observation, {
+				cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}`,
+			});
+			expect(await accepted.json()).toEqual({ accepted: true });
+			expect($queryRawUnsafe).toHaveBeenCalledTimes(2);
+			expect(probes.getSession).not.toHaveBeenCalled();
+			const consent = await post("rpc/analytics/syncPvuvConsent", {
+				json: { allowed: true, expectedUserId: "other" },
+			});
+			expect(consent.status).toBe(401);
+			expect(probes.getSession).toHaveBeenCalledOnce();
+			expect($queryRawUnsafe).toHaveBeenCalledTimes(2);
+		});
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadState).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+		expect(probes.createOpenApi).toHaveBeenCalledTimes(2);
+		expect(probes.createRpc).toHaveBeenCalledOnce();
+	}, 15_000);
+
+	it("serves first editor reads without loading the entire application router", async () => {
+		vi.stubEnv("BILLING_ENABLED", "false");
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "false");
+		const { editor: app } = await import("./editor");
+		const { runWithDatabaseClient } = await import("@repo/database/client");
+		const findMany = vi.fn(async () => []);
+		const database = {
+			runtimeConfigOverride: { findMany },
+			$queryRaw: vi.fn(async () => [
+				{ version: null, createdAt: null, value: null, initial: null, disabledKeys: [] },
+			]),
+		};
+		const rpc = createORPCClient<ApiRouterClient>(
+			new RPCLink({
+				url: "https://app.example.com/api/rpc",
+				fetch: async (request) => app.fetch(request),
+			}),
+		);
+		await runWithDatabaseClient(database as never, async () => {
+			const offer = await rpc.payments.getImagePassOffer();
+			expect(offer).toEqual({ available: false });
+			expect(probes.read.mock.calls).toEqual([["pass"]]);
+			expect(
+				await rpc.media.getGenerationDuration({
+					productKey: "image-nano-banana-2-lite",
+					skuKey: "nano-banana-2-lite-1k",
+					serviceClass: "STANDARD",
+				}),
+			).toEqual({ kind: "processing" });
+			expect(probes.read.mock.calls).toEqual([["pass"], ["duration"]]);
+			const handshake = await app.request("/api/media/guest-capability");
+			expect(probes.read.mock.calls).toEqual([["pass"], ["duration"], ["capability"]]);
+			expect(handshake.headers.get("cache-control")).toBe("no-store");
+			expect(await handshake.json()).toMatchObject({ enabled: false });
+		});
+		expect(findMany).not.toHaveBeenCalled();
+		expect(database.$queryRaw).not.toHaveBeenCalled();
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadState).not.toHaveBeenCalled();
+		expect(probes.loadUploads).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+		expect(probes.createRpc).toHaveBeenCalledTimes(2);
+		expect(probes.createOpenApi).toHaveBeenCalledOnce();
+		expect(probes.loadReferencePlugin).not.toHaveBeenCalled();
+	}, 15_000);
+
+	it("authenticates sidebar reads without initializing the whole application", async () => {
+		vi.spyOn((await import("@repo/logs")).logger, "error").mockImplementation(() => {});
+		const { editor } = await import("./editor");
+		const rpc = createORPCClient<ApiRouterClient>(
+			new RPCLink({
+				url: "https://app.example.com/api/rpc",
+				fetch: async (request) => editor.fetch(request),
+			}),
+		);
+		for (const read of [
+			() => rpc.payments.listPurchases({}),
+			() => rpc.payments.getProviderAvailability({ planId: "creator", interval: "year" }),
+			() => rpc.payments.getPendingSubscriptionCheckout({}),
+			() => rpc.payments.getSubscriptionCompensation({}),
+			() => rpc.media.getDailyCheckIn({ expectedOwnerId: "owner" }),
+			() => rpc.notifications.unreadCount({}),
+			() => rpc.videoV1.availability(),
+		])
+			await expect(read()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		vi.stubEnv("BILLING_ENABLED", "false");
+		expect(await rpc.payments.getCreditPackProviderAvailability({})).toEqual({ providers: [] });
+		expect(probes.getSession).toHaveBeenCalledTimes(7);
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadState).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+	}, 15_000);
+
+	it("keeps owner-scoped editor RPCs protected without initializing unrelated routers", async () => {
+		vi.stubEnv("BETTER_AUTH_SECRET", "temporary-reference-test");
+		vi.spyOn((await import("@repo/logs")).logger, "error").mockImplementation(() => {});
+		const { app } = await import("./app");
+		const { runWithDatabaseClient } = await import("@repo/database/client");
+		const { signTemporaryReference } =
+			await import("./modules/media/lib/temporary-reference-token");
+		const rpc = createORPCClient<ApiRouterClient>(
+			new RPCLink({
+				url: "https://app.example.com/api/rpc",
+				fetch: async (request) => app.fetch(request),
+			}),
+		);
+		const ownerId = "owner";
+		const assetId = crypto.randomUUID();
+		const now = Date.now();
+		const token = signTemporaryReference({
+			v: 1,
+			ownerId,
+			assetId,
+			contentType: "image/png",
+			bytes: 100,
+			checksum: "a".repeat(64),
+			createdAt: new Date(now).toISOString(),
+			expiresAt: new Date(now + 86_400_000).toISOString(),
+		});
+		const $queryRaw = vi.fn(async () => [{ status: "PENDING" }]);
+		await runWithDatabaseClient({ $queryRaw } as never, async () => {
+			probes.getSession.mockResolvedValueOnce({
+				user: { id: ownerId },
+				session: { id: "session" },
+			});
+			expect(await rpc.media.getTemporaryReferenceStatus({ assetId, token })).toEqual({
+				status: "PENDING",
+				moderationReason: null,
+			});
+			expect(probes.loadState.mock.calls).toEqual([["reference"]]);
+			probes.getSession.mockResolvedValueOnce({ user: { id: "other" }, session: { id: "other" } });
+			await expect(rpc.media.getTemporaryReferenceStatus({ assetId, token })).rejects.toMatchObject(
+				{
+					code: "NOT_FOUND",
+				},
+			);
+			expect(probes.createRpc).toHaveBeenCalledOnce();
+			const unauthenticated = [
+				rpc.media.getTemporaryReferenceStatus({ assetId, token }),
+				rpc.media.getAccountInputCopyStatus({ draftId: "draft" }),
+				rpc.media.getCreditAccount(),
+				rpc.media.getEditSession({ sessionId: "session" }),
+				rpc.media.listEditSessions({ limit: 10 }),
+				rpc.media.renameEditSession({ sessionId: "session", title: "Updated" }),
+				rpc.media.getImagePassBalance(),
+				rpc.media.getGuestAssetAccessUrl({ jobId: "job", assetId, disposition: "inline" }),
+				rpc.media.getGuestEligibility({}),
+				rpc.media.getGuestJob({ jobId: "job" }),
+				rpc.media.getJob({ jobId: "job" }),
+				rpc.media.getAssetAccessUrl({ assetId }),
+				rpc.media.deleteAsset({ assetId }),
+				rpc.media.claimDailyCheckIn({ expectedOwnerId: ownerId, day: "2026-12-01" }),
+				rpc.media.listJobs({}),
+			];
+			await Promise.all(
+				unauthenticated.map((call) => expect(call).rejects.toMatchObject({ code: "UNAUTHORIZED" })),
+			);
+		});
+		expect($queryRaw).toHaveBeenCalledOnce();
+		expect(probes.loadState.mock.calls).toEqual([["reference"], ["job"]]);
+		expect(probes.createRpc).toHaveBeenCalledTimes(15);
+		expect(probes.createOpenApi).not.toHaveBeenCalled();
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadUploads).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+	}, 15_000);
+
+	it.each([
+		["generation", ["createQuote", "submitGeneration", "retryGeneration", "cancelGeneration"]],
+		["guest", ["beginGuestLinkIntent", "completeGuestLinkIntent", "submitGuestGeneration"]],
+		["reference", ["saveReferencePrompt"]],
+	] as const)(
+		"loads only the %s action handler and preserves each identity check",
+		async (group, names) => {
+			vi.spyOn((await import("@repo/logs")).logger, "error").mockImplementation(() => {});
+			const { app } = await import("./app");
+			const guestOnly = new Set(["beginGuestLinkIntent", "submitGuestGeneration"]);
+			probes.getSession.mockImplementation(({ headers }: { headers: Headers }) => ({
+				user: { id: "caller", isAnonymous: !guestOnly.has(headers.get("x-test-method") ?? "") },
+				session: { id: "session" },
+			}));
+			await Promise.all(
+				names.map(async (name) => {
+					const response = await app.request(`/api/rpc/media/${name}`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json", "x-test-method": name },
+						body: JSON.stringify({ json: {} }),
+					});
+					expect(response.status, name).toBe(401);
+				}),
+			);
+			expect(probes.getSession).toHaveBeenCalledTimes(names.length);
+			expect(probes.loadActions.mock.calls).toEqual([[group]]);
+			expect(probes.createRpc).toHaveBeenCalledTimes(names.length);
+			expect(probes.loadRouter).not.toHaveBeenCalled();
+			expect(probes.loadState).not.toHaveBeenCalled();
+			expect(probes.loadUploads).not.toHaveBeenCalled();
+		},
+		15_000,
+	);
+
+	it("streams raw guest uploads before initializing the isolated claim handler", async () => {
+		vi.spyOn((await import("@repo/logs")).logger, "error").mockImplementation(() => {});
+		const { editor } = await import("./editor");
+		const invalid = await editor.request("/api/media/guest-drafts/upload", {
+			method: "POST",
+			body: "not-an-image",
+		});
+		expect(invalid.status).toBe(400);
+		expect(await invalid.json()).toEqual({ message: "GUEST_UPLOAD_INVALID" });
+		expect(probes.createOpenApi).not.toHaveBeenCalled();
+		expect(probes.loadUploads).not.toHaveBeenCalled();
+		const responses = await Promise.all(
+			Array.from({ length: 2 }, async () =>
+				editor.request("/api/media/guest-drafts/upload-completions", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+				}),
+			),
+		);
+		for (const response of responses) {
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({ code: "BAD_REQUEST" });
+		}
+		expect(probes.loadUploads).toHaveBeenCalledOnce();
+		expect(probes.createOpenApi).toHaveBeenCalledOnce();
+		expect(probes.createRpc).not.toHaveBeenCalled();
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadState).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+	}, 15_000);
 
 	it(
 		"loads only the requested protocol and reuses its handler across concurrent and warm requests",
@@ -135,6 +447,9 @@ describe("website API protocol initialization", () => {
 				policy,
 			]);
 			expect(await rpc.analytics.policy()).toEqual(policy);
+			expect(
+				(await app.request("/api/rpc/media/getPublicCatalog", { method: "POST" })).status,
+			).toBe(404);
 			expect(probes.loadRouter).toHaveBeenCalledOnce();
 			expect(probes.createRpc).toHaveBeenCalledOnce();
 			expect(probes.createOpenApi).not.toHaveBeenCalled();
@@ -147,6 +462,7 @@ describe("website API protocol initialization", () => {
 				expect(await response.json()).toEqual(policy);
 			}
 			expect((await requestPolicy()).status).toBe(200);
+			expect((await app.request("/api/media/catalog")).status).toBe(404);
 			expect((await app.request("/api/unknown-route")).status).toBe(404);
 			expect((await app.request("/api/docs", { method: "POST" })).status).toBe(404);
 			expect(probes.createOpenApi).toHaveBeenCalledOnce();
@@ -164,7 +480,12 @@ describe("website API protocol initialization", () => {
 			expect(await spec.json()).toMatchObject({
 				info: { title: "EzImageAI API", version: "1.0.0" },
 				servers: [{ url: "/api" }],
-				paths: { "/analytics/policy": { get: {} }, "/auth/get-session": { get: {} } },
+				paths: {
+					"/analytics/policy": { get: {} },
+					"/auth/get-session": { get: {} },
+					"/media/guest-drafts/upload-completions": { post: {} },
+					"/media/temporary-references/{assetId}/status": { post: {} },
+				},
 			});
 			expect((await app.request("/api/spec.json/")).status).toBe(200);
 			expect(probes.loadReferencePlugin).toHaveBeenCalledOnce();

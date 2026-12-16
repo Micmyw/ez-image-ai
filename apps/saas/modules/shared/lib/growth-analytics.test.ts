@@ -73,8 +73,8 @@ describe("authenticated EzImageAI growth funnel", () => {
 		await funnel.subscriptionActivated("studio");
 		await funnel.guestGenerationAdmitted("guest-job-1");
 		await funnel.guestResultReady("guest-job-1");
-		await funnel.guestResultViewed("guest-asset-1");
-		await funnel.guestWatermarkedDownloaded("guest-asset-1");
+		await funnel.guestResultViewed("guest-job-1");
+		await funnel.guestWatermarkedDownloaded("guest-job-1");
 		await funnel.guestSignInCtaStarted("guest-job-1");
 		await funnel.guestRegisteredSessionEstablished("guest-job-1");
 		await funnel.guestResultGrantCompleted("guest-job-1");

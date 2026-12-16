@@ -19,7 +19,7 @@ import {
 	fingerprintGenerationQuoteSecurityPayload,
 	getAssetGenerationContinuation,
 	getFinalizationContinuation,
-	prepareWorkflowOutboxEvent,
+	prepareWorkflowOutboxDelivery,
 	beginWorkflowOutboxExecution,
 	completeWorkflowOutboxExecution,
 	failWorkflowOutboxExecution,
@@ -124,7 +124,6 @@ describe("generation output transfer runtime", () => {
 		const stream = vi.fn(async () => ({ bytes: PNG_BODY.byteLength, sha256: PNG_CHECKSUM }));
 		const deps = createFinalizationDependencies(process.env, {
 			database: client,
-			deferOutputReview: true,
 			storage: {
 				streamRemoteObjectToStorage: stream,
 				promoteStagedObject: async () => ({
@@ -203,11 +202,12 @@ describe("generation output transfer runtime", () => {
 		};
 		const invoke = vi.fn<InvokeTask>(async (request, context) => {
 			expect(context.runId).toBe("retry-original-workflow");
-			if (request.taskId === "media-prepare-event") {
-				const task = await prepareTargetedEvent(
+			if (request.taskId === "media-execute-event") {
+				const { preparedEvent: task } = await prepareTargetedEvent(
 					{ eventId: request.payload.eventId as string, workerId: context.runId },
 					{
-						prepare: (input) => prepareWorkflowOutboxEvent({ ...input, now: logicalNow }, client),
+						prepare: (input) =>
+							prepareWorkflowOutboxDelivery({ ...input, now: logicalNow }, client),
 						resolve: async () => null,
 						complete: delivery.complete,
 					},
@@ -228,7 +228,7 @@ describe("generation output transfer runtime", () => {
 		});
 		const outputs = new Map<string, unknown>();
 		let retryId = "";
-		const sleepUntil = vi.fn<NonNullable<DurableSteps["sleepUntil"]>>(async (_name, timestamp) => {
+		const sleepUntil = vi.fn<DurableSteps["sleepUntil"]>(async (_name, timestamp) => {
 			const due = new Date(timestamp);
 			const retry = await client.outboxEvent.findUniqueOrThrow({
 				where: { dedupeKey: `generation-finalize-retry:${seeded.jobId}:transfer:1` },
@@ -236,7 +236,7 @@ describe("generation output transfer runtime", () => {
 			retryId = retry.id;
 			expect(retry.availableAt).toEqual(due);
 			expect(
-				await prepareWorkflowOutboxEvent(
+				await prepareWorkflowOutboxDelivery(
 					{
 						eventId: retry.id,
 						workerId: "retry-original-workflow",
@@ -244,7 +244,7 @@ describe("generation output transfer runtime", () => {
 					},
 					client,
 				),
-			).toBeNull();
+			).toEqual({ event: null, retryAfterMs: 1 });
 			expect(await client.outboxEvent.findUniqueOrThrow({ where: { id: retry.id } })).toMatchObject(
 				{ status: "PENDING", leaseToken: null, attempts: 0 },
 			);
@@ -258,8 +258,6 @@ describe("generation output transfer runtime", () => {
 			logicalNow = due;
 		});
 		const steps: DurableSteps = {
-			targetedEventDelivery: true,
-			deferOutputReview: true,
 			async do<T>(name: string, _config: unknown, callback: () => Promise<T>): Promise<T> {
 				if (!outputs.has(name)) outputs.set(name, await callback());
 				return outputs.get(name) as T;
@@ -268,6 +266,9 @@ describe("generation output transfer runtime", () => {
 				throw new Error("Unexpected polling or legacy wait");
 			},
 			sleepUntil,
+			waitForEvent: async () => {
+				throw new Error("Unexpected event wait");
+			},
 		};
 		const initial = { taskId: "media-deliver-events", payload: { eventIds: [source.id] } };
 		await runTask(initial, "retry-original-workflow", steps, invoke);
@@ -399,6 +400,46 @@ describe("generation output transfer runtime", () => {
 		expect(await client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).toEqual(before);
 		expect(await client.outboxEvent.count({ where: { aggregateId: assetId } })).toBe(events);
 	});
+	it("replays a direct private write without scheduling deletion for a nonexistent stage", async () => {
+		const seeded = await seedFinalizingJob([
+			{
+				kind: "remote-url",
+				url: "https://replicate.delivery/direct.png",
+				trust: "untrusted-transfer-candidate",
+			},
+		]);
+		const payload = { jobId: seeded.jobId, version: seeded.version };
+		const direct = vi.fn(
+			async (
+				input: Parameters<typeof import("@repo/storage").tryWriteImmutableGenerationImage>[0],
+			) => {
+				await input.reserve(PNG_BODY.byteLength);
+				return {
+					bytes: PNG_BODY.byteLength,
+					sha256: PNG_CHECKSUM,
+					etag: "direct-etag",
+					versionId: null,
+				};
+			},
+		);
+		const deps = createFinalizationDependencies(process.env, {
+			database: client,
+			storage: { tryWriteImmutableGenerationImage: direct },
+		});
+		const first = await finalizeMedia(payload, deps);
+		expect(first).toMatchObject({
+			outcome: "WAITING_MODERATION",
+			outputReviewEventIds: [expect.any(String)],
+		});
+		expect(await finalizeMedia(payload, deps)).toEqual(first);
+		expect(direct).toHaveBeenCalledOnce();
+		const { aggregateId } = await client.outboxEvent.findUniqueOrThrow({
+			where: { id: first.outputReviewEventIds![0] },
+		});
+		expect(
+			await client.outboxEvent.count({ where: { aggregateId, eventType: "MEDIA_OBJECT_DELETE" } }),
+		).toBe(0);
+	});
 	it("commits first review with transfer and settles after control review without a second heavy finalize", async () => {
 		vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", "true");
 		try {
@@ -416,7 +457,6 @@ describe("generation output transfer runtime", () => {
 			const stream = vi.fn(async () => ({ bytes: PNG_BODY.byteLength, sha256: PNG_CHECKSUM }));
 			const deps = createFinalizationDependencies(process.env, {
 				database: client,
-				deferOutputReview: true,
 				verification: { verify: reviewInHeavy },
 				storage: {
 					streamRemoteObjectToStorage: stream,
@@ -503,10 +543,10 @@ describe("generation output transfer runtime", () => {
 			});
 			const continuation = await getAssetGenerationContinuation(assetId, client);
 			expect(continuation).toEqual({ eventIds: [settlementEvent.id] });
-			const task = await prepareTargetedEvent(
+			const { preparedEvent: task } = await prepareTargetedEvent(
 				{ eventId: continuation.eventIds[0]!, workerId: `review-continuation:${seeded.jobId}` },
 				{
-					prepare: (input) => prepareWorkflowOutboxEvent(input, client),
+					prepare: (input) => prepareWorkflowOutboxDelivery(input, client),
 					resolve: async () => null,
 					complete: (input) => completeWorkflowOutboxExecution(input, client),
 				},
@@ -568,7 +608,6 @@ describe("generation output transfer runtime", () => {
 		const payload = { jobId: seeded.jobId, version: seeded.version };
 		const deps = createFinalizationDependencies(process.env, {
 			database: client,
-			deferOutputReview: true,
 			verification: {
 				verify: async () => {
 					throw new Error("HEAVY_REVIEW_FORBIDDEN");
@@ -683,10 +722,22 @@ describe("generation output transfer runtime", () => {
 					where: { id: placeholder.id },
 					data: { outputTransferLeaseExpiresAt: new Date(0) },
 				});
-				await expect(deps.persistCandidate(claim, claim.candidates[0]!)).resolves.toMatchObject({
-					approved: true,
+				const recovery = await deps.persistCandidate(claim, claim.candidates[0]!);
+				expect(recovery).toMatchObject({
+					approved: false,
+					moderationPending: true,
 					assetId: placeholder.id,
+					outputReviewEventId: expect.any(String),
 				});
+				const review = await client.outboxEvent.findUniqueOrThrow({
+					where: { id: recovery.outputReviewEventId },
+				});
+				expect(review).toMatchObject({
+					eventType: "MEDIA_ASSET_VERIFY",
+					aggregateId: placeholder.id,
+					status: "PENDING",
+				});
+				await verification.verify(review.aggregateId);
 				const asset = await client.mediaAsset.findUniqueOrThrow({ where: { id: placeholder.id } });
 				expect(asset.status).toBe("READY");
 				expect(asset.storageEtag).toBe(before.etag);
@@ -704,6 +755,8 @@ describe("generation output transfer runtime", () => {
 				const cleanup = await client.outboxEvent.findMany({
 					where: { aggregateId: asset.id, eventType: "MEDIA_OBJECT_DELETE" },
 				});
+				// Only the earlier abandoned token lacks proof of a direct write.
+				expect(cleanup).toHaveLength(1);
 				for (const event of cleanup)
 					expect(JSON.stringify(event.payload)).not.toContain(target!.key);
 			} finally {
@@ -789,6 +842,9 @@ describe("generation output transfer runtime", () => {
 			// polling is tested against a fixed application clock.
 			expect(event.availableAt.getTime()).toBeGreaterThanOrEqual(beforeFinalization!.now.getTime());
 			expect(event.availableAt.getTime()).toBeLessThanOrEqual(afterFinalization!.now.getTime());
+			expect(submit).not.toHaveBeenCalled();
+			expect(retrieve).not.toHaveBeenCalled();
+			await verification.verify(assetId);
 			expect(await client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).toMatchObject({
 				verificationProviderTaskId: "persisted-seeapi-task",
 				verificationNextAttemptAt: new Date(started + 5000),
@@ -968,7 +1024,22 @@ describe("generation output transfer runtime", () => {
 		expect(promote).not.toHaveBeenCalled();
 
 		releaseStorage();
-		await expect(first).resolves.toMatchObject({ approved: true });
+		const published = await first;
+		expect(published).toMatchObject({
+			approved: false,
+			moderationPending: true,
+			outputReviewEventId: expect.any(String),
+		});
+		expect(verify).not.toHaveBeenCalled();
+		const review = await client.outboxEvent.findUniqueOrThrow({
+			where: { id: published.outputReviewEventId },
+		});
+		expect(review).toMatchObject({
+			eventType: "MEDIA_ASSET_VERIFY",
+			aggregateId: published.assetId,
+			status: "PENDING",
+		});
+		await verify(review.aggregateId);
 		expect(stream).toHaveBeenCalledTimes(1);
 		expect(promote).toHaveBeenCalledTimes(1);
 		expect(verify).toHaveBeenCalledTimes(1);
@@ -976,6 +1047,11 @@ describe("generation output transfer runtime", () => {
 			where: { jobId: seeded.jobId, role: "OUTPUT" },
 			include: { asset: true },
 		});
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: binding.assetId, eventType: "MEDIA_OBJECT_DELETE" },
+			}),
+		).toBe(1);
 		expect(binding.assetId).toMatch(/^asset_[A-Za-z0-9_-]{32}$/u);
 		expect(binding.assetChecksum).toBe(PNG_CHECKSUM);
 		expect(binding.asset).toMatchObject({
@@ -1013,7 +1089,7 @@ describe("generation output transfer runtime", () => {
 		const promote = vi.fn(async (_input: Parameters<typeof promoteStagedObject>[0]) =>
 			Promise.reject(new Error("promotion must not run")),
 		);
-		const verify = vi.fn(async (_assetId: string) => undefined);
+		const verify = vi.fn(async () => ({ outboxCommitted: false }));
 		const dependencies = createFinalizationDependencies(process.env, {
 			database: client,
 			verification: { verify },
@@ -1066,7 +1142,7 @@ describe("generation output transfer runtime", () => {
 		const watermark = vi.fn(async (_input: Parameters<typeof watermarkStagedGuestImage>[0]) => {
 			throw new GuestWatermarkError("GUEST_CLEAN_STAGE_DELETE_REQUIRED");
 		});
-		const verify = vi.fn(async () => undefined);
+		const verify = vi.fn(async () => ({ outboxCommitted: false }));
 		const dependencies = createFinalizationDependencies(process.env, {
 			database: client,
 			verification: { verify },
@@ -1158,10 +1234,9 @@ describe("generation output transfer runtime", () => {
 						checksum: "f".repeat(64),
 						storageEtag: '"guest-expired-etag"',
 						storageVersionId: "guest-expired-version",
+						directWrite: false,
 						guestWatermark: {
 							version: GUEST_WATERMARK_VERSION,
-							watermarkedAt: new Date(startedAt.getTime() + 20_000),
-							cleanStagingDeletedAt: new Date(startedAt.getTime() + 30_000),
 							deleteAfter,
 						},
 						now: new Date(deleteAfter.getTime() + 1),
@@ -1238,9 +1313,28 @@ describe("generation output transfer runtime", () => {
 			},
 		});
 
-		await expect(dependencies.persistCandidate(claim, claim.candidates[0]!)).resolves.toMatchObject(
-			{ approved: true },
-		);
+		const published = await dependencies.persistCandidate(claim, claim.candidates[0]!);
+		expect(published).toMatchObject({
+			approved: false,
+			moderationPending: true,
+			outputReviewEventId: expect.any(String),
+		});
+		const review = await client.outboxEvent.findUniqueOrThrow({
+			where: { id: published.outputReviewEventId },
+		});
+		expect(review).toMatchObject({
+			eventType: "MEDIA_ASSET_VERIFY",
+			aggregateId: published.assetId,
+			status: "PENDING",
+		});
+		expect(
+			await client.mediaAsset.findUniqueOrThrow({ where: { id: published.assetId } }),
+		).toMatchObject({
+			status: "VERIFYING",
+			checksum: transformedChecksum,
+			watermarkVersion: GUEST_WATERMARK_VERSION,
+		});
+		await verification.verify(review.aggregateId);
 		expect(watermark).toHaveBeenCalledWith(expect.objectContaining({ deleteAfter }));
 		expect(promote).not.toHaveBeenCalled();
 		const output = await client.mediaAsset.findFirstOrThrow({
@@ -1256,6 +1350,11 @@ describe("generation output transfer runtime", () => {
 		const [completedClock] = await client.$queryRaw<Array<{ now: Date }>>`
 			SELECT clock_timestamp() AS "now"`;
 		expect(output.watermarkedAt).toEqual(output.cleanStagingDeletedAt);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: output.id, eventType: "MEDIA_OBJECT_DELETE" },
+			}),
+		).toBe(0);
 		expect(output.cleanStagingDeletedAt?.getTime()).toBeGreaterThanOrEqual(
 			databaseClock.now.getTime(),
 		);
@@ -1294,7 +1393,7 @@ describe("generation output transfer runtime", () => {
 		);
 		const dependencies = createFinalizationDependencies(process.env, {
 			database: client,
-			verification: { verify: vi.fn(async () => undefined) },
+			verification: { verify: vi.fn(async () => ({ outboxCommitted: false })) },
 			storage: { streamRemoteObjectToStorage: stream, promoteStagedObject: promote },
 		});
 
@@ -1350,7 +1449,7 @@ describe("generation output transfer runtime", () => {
 			{ ...process.env, MEDIA_MAX_STORAGE_BYTES: "100" },
 			{
 				database: client,
-				verification: { verify: vi.fn(async () => undefined) },
+				verification: { verify: vi.fn(async () => ({ outboxCommitted: false })) },
 				storage: { streamRemoteObjectToStorage: stream, promoteStagedObject: promote },
 			},
 		);
@@ -1567,7 +1666,7 @@ async function seedFinalizingJob(outputs: ProviderOutput[]) {
 	if (dispatch && ("deferred" in dispatch || "phaseOwnershipLost" in dispatch))
 		throw new Error("Expected available provider capacity");
 	if (!dispatch) throw new Error("Expected dispatch claim");
-	await dispatchStore.recordSynchronousCompletion(
+	await dispatchStore.recordSubmission(
 		dispatch.attemptId,
 		{
 			outcome: "accepted",

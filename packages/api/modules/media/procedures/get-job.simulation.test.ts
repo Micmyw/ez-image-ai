@@ -45,7 +45,7 @@ vi.mock("@repo/database/client", () => {
 			},
 		},
 	};
-	return { db, getDatabaseClient: () => db };
+	return { db, getDatabaseClient: () => db, getSnapshotReader: () => db };
 });
 vi.mock("@repo/database/media-job-status", () => ({
 	getOwnedGenerationJobStatus: async (jobId: string, ownerId: string) => {
@@ -80,6 +80,7 @@ describe("fixed-delay status delivery simulation", () => {
 			createdAt: new Date(0),
 			updatedAt: new Date(),
 			checksum: "a".repeat(64),
+			verificationEngine: "legacy",
 			verificationGeneration: 1,
 			verificationAttemptCount: 1,
 			verificationProvider: boundary.provider,
@@ -122,8 +123,7 @@ describe("fixed-delay status delivery simulation", () => {
 			createdAt: new Date(0),
 			updatedAt: new Date(),
 			reservation: { status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n },
-			_count: { attempts: 0 },
-			attempts: [{ progress: 100, status: "SUCCEEDED", uncertainSubmission: false }],
+			attempt: { progress: 100, status: "SUCCEEDED", uncertainSubmission: false },
 			assets: [{ role: "OUTPUT", position: 0, asset: fixture.asset }],
 		};
 		const samples = [];

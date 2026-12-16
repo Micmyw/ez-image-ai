@@ -5,10 +5,12 @@ import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { logger } from "@repo/logs";
 
 import { safeRpcError } from "./handler-support";
-import { router } from "./router";
+import type { ApiRequestContext } from "./procedures";
 
-export function createOpenApiHandler() {
-	return new OpenAPIHandler(router, {
+export function createOpenApiHandler(
+	router: ConstructorParameters<typeof OpenAPIHandler<ApiRequestContext>>[0],
+) {
+	return new OpenAPIHandler<ApiRequestContext>(router, {
 		plugins: [
 			new SmartCoercionPlugin({
 				schemaConverters: [new ZodToJsonSchemaConverter()],

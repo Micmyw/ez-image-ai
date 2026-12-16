@@ -7,10 +7,17 @@ import {
 	PLAN_ENTITLEMENTS,
 	resolvePlanEntitlement,
 } from "./plans";
-import { DEFAULT_PRODUCT_CONFIG } from "./product";
+import { DEFAULT_PRODUCT_CONFIG, PLAN_IDS } from "./product";
+import { planEntitlementSchema, productConfigSchema } from "./product-schemas";
 import { getPublicConfig } from "./public";
 
 describe("subscription plan catalog", () => {
+	it("validates the built-in defaults without reparsing them on every cold start", () => {
+		expect(productConfigSchema.parse(DEFAULT_PRODUCT_CONFIG)).toEqual(DEFAULT_PRODUCT_CONFIG);
+		expect(PLAN_ENTITLEMENTS.map((plan) => plan.id)).toEqual(PLAN_IDS);
+		for (const plan of PLAN_ENTITLEMENTS) expect(planEntitlementSchema.parse(plan)).toEqual(plan);
+		expect(resolvePlanEntitlement({ planId: "unknown" }, "constructor").id).toBe("free");
+	});
 	it("includes GPT Image 2 1K alongside the two existing free 1K tiers", () => {
 		const free = getPlanEntitlement("free");
 		expect(free.allowedProducts).toEqual([

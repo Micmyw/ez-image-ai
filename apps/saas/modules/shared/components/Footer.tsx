@@ -1,5 +1,6 @@
+"use client";
+
 import { config } from "@config";
-import { cn } from "@repo/ui";
 import { useTranslations } from "next-intl";
 
 import { FeedbackButton } from "./FeedbackButton";
@@ -8,9 +9,9 @@ export function Footer() {
 	const t = useTranslations("common.footer");
 
 	return (
-		<footer className={cn("max-w-6xl py-6 text-xs container text-center text-foreground/60")}>
+		<footer className="max-w-6xl py-6 text-xs container text-center text-foreground/60">
 			<span>
-				© {new Date().getFullYear()} {config.appName}.
+				© {new Date().getUTCFullYear()} {config.appName}.
 			</span>
 			{config.supportEmail && (
 				<>

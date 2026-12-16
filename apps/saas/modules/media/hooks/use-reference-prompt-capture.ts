@@ -1,10 +1,10 @@
 "use client";
 
 import { orpcClient } from "@shared/lib/orpc-client";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
 import type { EditorProductKey } from "../lib/editor-recovery";
-import { scheduleReferencePromptSave } from "../lib/reference-prompt-save";
+import { createReferencePromptSave } from "../lib/reference-prompt-save";
 
 export function useReferencePromptCapture({
 	ownerId,
@@ -19,10 +19,11 @@ export function useReferencePromptCapture({
 	prompt: string;
 	enabled: boolean;
 }) {
-	useEffect(() => {
-		if (!enabled || !ownerId || !assetId || !prompt.trim() || prompt.length > 10_000) return;
-		return scheduleReferencePromptSave({ assetId, productKey, prompt }, (input, signal) =>
+	const schedule = useMemo(() => {
+		if (!ownerId || !assetId || !prompt.trim() || prompt.length > 10_000) return;
+		return createReferencePromptSave({ assetId, productKey, prompt }, (input, signal) =>
 			orpcClient.media.saveReferencePrompt(input, { signal }),
 		);
-	}, [ownerId, assetId, productKey, prompt, enabled]);
+	}, [ownerId, assetId, productKey, prompt]);
+	useEffect(() => (enabled ? schedule?.() : undefined), [enabled, schedule]);
 }

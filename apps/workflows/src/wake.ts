@@ -1,6 +1,7 @@
 import { readBoundedBody, verifyRequest, workflowInstanceId } from "@repo/jobs/orchestration/auth";
-import { parseTaskContinuation, type TaskRequest } from "@repo/jobs/orchestration/contracts";
 import {
+	parseTaskContinuation,
+	type TaskRequest,
 	parseImagePhaseOwner,
 	imagePhaseEventType,
 	type ImagePhaseOwner,
@@ -8,12 +9,11 @@ import {
 import { parseDatabaseConflictRetry } from "@repo/jobs/orchestration/execution-recovery";
 import {
 	parseEventDeliveryResult,
-	parsePreparedEvent,
 	parseTaskRequest,
 	taskDefinition,
 } from "@repo/jobs/orchestration/registry";
 
-import type { WorkflowCreator } from "./dispatch";
+import { createJobInstance, readSignedJob, type WorkflowCreator } from "./dispatch";
 import type { InvocationResult, InvokeTask } from "./orchestrator";
 
 const MAX_FAST_CALLS = 128;
@@ -54,18 +54,12 @@ export function createWakeContinuationScheduler(
 			// new clock sample changes the remaining wait. The due time is data.
 			...(notBefore === undefined || request.taskId === "media-verify-upload" ? {} : { notBefore }),
 		});
-		await workflows.createBatch([
-			{
-				id,
-				params: {
-					kind: "continuation",
-					request,
-					...(notBefore === undefined ? {} : { notBefore }),
-				},
-				retention: { successRetention: "1 day", errorRetention: "7 days" },
-			},
-		]);
-		const instance = await workflows.get(id);
+		const { created, instance } = await createJobInstance(workflows, id, {
+			kind: "task",
+			request,
+			...(notBefore === undefined ? {} : { notBefore }),
+		});
+		if (created && request.taskId === "media-deliver-events") return;
 		const { status } = await instance.status();
 		if (["errored", "terminated"].includes(status) && readOnly) await instance.restart();
 		else if (["errored", "terminated", "unknown", "paused", "waitingForPause"].includes(status))
@@ -169,10 +163,7 @@ export async function handlePhaseWake(
 			payload: value.payload,
 			...(value.trace === undefined ? {} : { trace: value.trace }),
 		});
-		if (
-			!["media-verify-upload", "media-poll-generation"].includes(task.taskId) ||
-			task.payload.allowQuarantinedReverification === true
-		)
+		if (!["media-verify-upload", "media-poll-generation"].includes(task.taskId))
 			throw new Error("INVALID_PHASE_WAKE");
 		owner = parseImagePhaseOwner(value.phaseOwner);
 		eventType = imagePhaseEventType(owner);
@@ -228,49 +219,11 @@ export async function handleWake(
 	defer: (work: Promise<void>) => void,
 	resume: WakeContinuationScheduler,
 ): Promise<Response> {
-	const url = new URL(request.url);
-	if (request.method !== "POST" || url.pathname !== "/internal/wake" || url.search)
-		return new Response("Not found", { status: 404 });
-	if (!secret || secret.length < 32) return new Response("Unavailable", { status: 503 });
-	let body: string;
-	try {
-		body = await readBoundedBody(request);
-	} catch {
-		return new Response("Invalid body", { status: 413 });
-	}
-	if (!(await verifyRequest(secret, "POST", url.pathname, body, request.headers)))
-		return new Response("Unauthorized", { status: 401 });
-	let task: TaskRequest;
-	let id: string;
-	try {
-		const value = JSON.parse(body) as Record<string, unknown>;
-		if (
-			!value ||
-			Object.keys(value).some(
-				(key) => !["taskId", "payload", "idempotencyKey", "trace"].includes(key),
-			) ||
-			typeof value.idempotencyKey !== "string" ||
-			!value.idempotencyKey ||
-			value.idempotencyKey.length > 512
-		)
-			throw new Error("INVALID_WAKE");
-		task = parseTaskRequest({
-			taskId: value.taskId,
-			payload: value.payload,
-			...(value.trace === undefined ? {} : { trace: value.trace }),
-		});
-		if (
-			!["media-verify-upload", "media-poll-generation"].includes(task.taskId) ||
-			task.payload.allowQuarantinedReverification === true
-		)
-			throw new Error("INVALID_WAKE_TASK");
-		id = await workflowInstanceId({
-			idempotencyKey: value.idempotencyKey,
-			task: { taskId: task.taskId, payload: task.payload },
-		});
-	} catch {
+	const job = await readSignedJob(request, secret, "/internal/wake");
+	if (job instanceof Response) return job;
+	const { task, id } = job;
+	if (!["media-verify-upload", "media-poll-generation"].includes(task.taskId))
 		return new Response("Invalid task", { status: 400 });
-	}
 	// No new durable execution is claimed here. The authenticated caller has
 	// already committed its wake; leases, the original Workflow and Outbox own
 	// recovery. waitUntil only lets this optional fast continuation finish.
@@ -301,8 +254,6 @@ export async function runDirectWake(
 	const call = async (task: TaskRequest): Promise<InvocationResult> => {
 		if (Date.now() >= deadline || calls >= MAX_FAST_CALLS) return { status: "expired" };
 		calls++;
-		if (task.taskId === "media-finalize-generation")
-			task = { ...task, payload: { ...task.payload, deferOutputReview: true } };
 		let result: InvocationResult;
 		try {
 			result = await invoke(task, {
@@ -312,7 +263,7 @@ export async function runDirectWake(
 			});
 		} catch {
 			// A lost transport response is not proof that paid work was rejected.
-			// Only queries and receipt preparation may hand off an unknown outcome.
+			// Only an authenticated observation may advance unknown work.
 			return { status: "failed" };
 		}
 		if (result.status === "ok" && task.outboxReceipt) parseEventDeliveryResult(task, result);
@@ -385,12 +336,6 @@ export async function runDirectWake(
 				runId,
 				continuation.notBefore,
 			);
-		} else if (!continuation && result.outputReview) {
-			for (const id of result.outputReview.eventIds)
-				if (!seen.has(id)) {
-					seen.add(id);
-					pending.push(id);
-				}
 		}
 	};
 	await collect(await call(request), request);
@@ -400,33 +345,30 @@ export async function runDirectWake(
 		const batch = pending.splice(0, 4);
 		const outcomes = await Promise.allSettled(
 			batch.map(async (eventId) => {
-				const prepareRequest = { taskId: "media-prepare-event", payload: { eventId } };
-				const prepared = await call(prepareRequest);
-				if (["busy", "expired", "failed"].includes(prepared.status)) {
-					// Preparation cannot execute paid work. If its response was lost,
-					// a new owner still waits for the old lease instead of stealing it.
-					await resume({ taskId: "media-deliver-events", payload: { eventIds: [eventId] } }, runId);
-					return;
+				let wrapper: TaskRequest = {
+					taskId: "media-execute-event",
+					payload: { eventId },
+					trace: { outboxEventId: eventId },
+				};
+				let result = await call(wrapper);
+				const handoff = () =>
+					resume({ taskId: "media-deliver-events", payload: { eventIds: [eventId] } }, runId);
+				if (result.status === "busy" || result.status === "expired") return handoff();
+				if (result.status === "failed") {
+					// A lost response can follow a paid effect. Observe committed state
+					// once, never re-run the event or transfer its lease on uncertainty.
+					wrapper = { ...wrapper, payload: { eventId, recoverOnly: true } };
+					result = await call(wrapper);
 				}
-				if (prepared.status !== "ok") return;
-				if (prepared.preparedEvent === undefined)
-					throw new Error("EVENT_RECEIVER_UPGRADE_REQUIRED");
-				const delivery = parseEventDeliveryResult(prepareRequest, prepared);
+				if (result.status !== "ok") return;
+				const delivery = parseEventDeliveryResult(wrapper, result);
 				if (delivery.eventRetryAfterMs !== undefined)
 					throw new Error("EVENT_RETRY_CLOCK_NOT_NORMALIZED");
-				const child = parsePreparedEvent(delivery.preparedEvent);
-				if (!child) {
-					if (delivery.eventRetryAt !== undefined)
-						// The durable Workflow obtains a fresh DB remainder in its own
-						// clock domain. A wake's wall clock never becomes its deadline.
-						await resume(
-							{ taskId: "media-deliver-events", payload: { eventIds: [eventId] } },
-							runId,
-						);
-					return;
-				}
-				if (child.outboxReceipt?.eventId !== eventId) throw new Error("INVALID_PREPARED_EVENT");
-				await collect(await call(child), child);
+				if (delivery.eventRetryAt !== undefined) return handoff();
+				if (delivery.executedEvent) return collect(result, delivery.executedEvent);
+				if (delivery.eventRecoveryState === "completed") return collect(result, wrapper);
+				const child = delivery.preparedEvent;
+				if (child) await collect(await call(child), child);
 			}),
 		);
 		const failure = outcomes.find((outcome) => outcome.status === "rejected");

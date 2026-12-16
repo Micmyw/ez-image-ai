@@ -6,8 +6,8 @@ import {
 } from "@repo/config/video-pricing.server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./billing", () => ({ findEffectivePaidSubscription: vi.fn() }));
-import { findEffectivePaidSubscription } from "./billing";
+vi.mock("./effective-subscription", () => ({ findEffectivePaidSubscription: vi.fn() }));
+import { findEffectivePaidSubscription } from "./effective-subscription";
 import type { MediaDatabaseClient } from "./types";
 import {
 	assertVideoRetailEligibility,

@@ -3,7 +3,6 @@
 import { DEFAULT_EDITOR_PRODUCT_KEY } from "@media/lib/editor-recovery";
 import { Logo } from "@repo/ui/components/logo";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@repo/ui/components/sheet";
-import { IntentPrefetchLink } from "@shared/components/IntentPrefetchLink";
 import { useMediaQuery } from "@shared/hooks/use-media-query";
 import { ArrowUpRightIcon, MenuIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -38,7 +37,6 @@ export function HeaderNavigationMenu({
 	triggerRef,
 	restoreFocus = true,
 	showAccountActions = true,
-	prefetchWorkspaceLinks = true,
 }: {
 	registered: boolean;
 	account?: ReactNode;
@@ -49,7 +47,6 @@ export function HeaderNavigationMenu({
 	triggerRef?: RefObject<HTMLButtonElement | null>;
 	restoreFocus?: boolean;
 	showAccountActions?: boolean;
-	prefetchWorkspaceLinks?: boolean;
 }) {
 	const t = useTranslations("studio");
 	const common = useTranslations("common.menu");
@@ -63,7 +60,6 @@ export function HeaderNavigationMenu({
 	const setOpen = onOpenChange ?? setLocalOpen;
 	const previousPathname = useRef(pathname);
 	const previouslyCompact = useRef(false);
-	const PricingLink = pricingHref === "/pricing" ? IntentPrefetchLink : Link;
 
 	useEffect(() => {
 		if (previousPathname.current !== pathname) setOpen(false);
@@ -129,29 +125,42 @@ export function HeaderNavigationMenu({
 				onClick={navigate}
 			>
 				<SheetTitle className="sr-only">{t("pageNavigation")}</SheetTitle>
-				<Link href="/" aria-label="EzImageAI" className="studio-drawer-brand">
+				<Link prefetch={false} href="/" aria-label="EzImageAI" className="studio-drawer-brand">
 					<Logo className="studio-header-brand" label="EzImageAI" />
 				</Link>
 				<nav className="studio-drawer-navigation" aria-label={t("pageNavigation")}>
-					<Link href="/create" className="studio-drawer-create" onClick={startFreshCreate}>
+					<Link
+						prefetch={false}
+						href="/create"
+						className="studio-drawer-create"
+						onClick={startFreshCreate}
+					>
 						{t("create")} <ArrowUpRightIcon aria-hidden />
 					</Link>
 					<StudioToolNavigation drawer />
 					{registered && <VideoNavigationLink onNavigate={() => setOpen(false)} />}
 					<div className="studio-drawer-link-group">
-						<PricingLink href={pricingHref}>{common("pricing")}</PricingLink>
+						<Link prefetch={false} href={pricingHref}>
+							{common("pricing")}
+						</Link>
 					</div>
 					{registered && (
 						<div className="studio-drawer-link-group">
 							<p className="studio-drawer-label">{t("workspace")}</p>
-							<Link href="/history" prefetch={prefetchWorkspaceLinks ? undefined : false}>
+							<Link href="/history" prefetch={false}>
 								{t("history")}
 							</Link>
-							<Link href="/assets" prefetch={prefetchWorkspaceLinks ? undefined : false}>
+							<Link href="/assets" prefetch={false}>
 								{t("assets")}
 							</Link>
-							<Link href="/edits">{t("edits")}</Link>
-							{admin && <Link href="/admin">{t("admin")}</Link>}
+							<Link prefetch={false} href="/edits">
+								{t("edits")}
+							</Link>
+							{admin && (
+								<Link prefetch={false} href="/admin">
+									{t("admin")}
+								</Link>
+							)}
 						</div>
 					)}
 				</nav>

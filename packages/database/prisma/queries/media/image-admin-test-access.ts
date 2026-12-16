@@ -1,11 +1,11 @@
 import { IMAGE_SKU_KEYS, type ImageSkuKey } from "@repo/config";
 
-import type { Prisma } from "../../generated/client";
+import type { SnapshotReader } from "../../client";
 
 /** Account-specific image testing only; never changes the subscription or funding source. */
 export async function loadImageAdminTestSkuKeys(
 	ownerId: string,
-	tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+	tx: SnapshotReader,
 ): Promise<ImageSkuKey[]> {
 	const [grant] = await tx.$queryRaw<Array<{ value: unknown; now: Date }>>`
 		SELECT config."value", clock_timestamp() AS "now"

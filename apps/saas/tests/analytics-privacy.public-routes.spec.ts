@@ -222,6 +222,37 @@ for (const choice of [
 	});
 }
 
+test("checks the image pass only near homepage pricing and respects dismissal on Create", async ({
+	page,
+}) => {
+	test.setTimeout(75_000);
+	const observed = await fixtures(page, false);
+	let offerChecks = 0;
+	await page.route("**/api/rpc/payments/getImagePassOffer**", (route) => {
+		offerChecks++;
+		return route.fulfill({ json: { json: { available: true } } });
+	});
+	await page.goto("/#image-editor");
+	await expect.poll(() => observed.traffic.length).toBe(1);
+	const slot = page.locator("#pricing [data-image-pass-slot]");
+	const banner = page.locator('[data-test="image-pass-banner"]');
+	await expect(slot).not.toBeInViewport();
+	await expect(banner).toHaveCount(0);
+	expect(offerChecks).toBe(0);
+
+	await slot.scrollIntoViewIfNeeded();
+	await expect(banner.getByRole("link")).toHaveAttribute("href", "/image-pass");
+	expect(offerChecks).toBe(1);
+	await banner.getByRole("button", { name: "Dismiss image pack offer" }).click();
+	await expect(banner).toHaveCount(0);
+
+	await page.goto("/create");
+	await expect.poll(() => observed.traffic.length).toBe(2);
+	await expect(page.locator("[data-image-pass-slot]")).toBeInViewport();
+	await expect(banner).toHaveCount(0);
+	expect(offerChecks).toBe(1);
+});
+
 test("late notices keep the translated editor in place at a narrow and a landscape viewport", async ({
 	page,
 	context,

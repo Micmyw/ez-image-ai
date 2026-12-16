@@ -16,6 +16,7 @@ export const conversionInputSchema = z
 	})
 	.strict();
 const count = z.number().int().nonnegative();
+const reviewCounts = z.object({ triggered: count, clear: count, unknown: count });
 const steps = z.object({
 	signups: count,
 	generated: count,
@@ -79,6 +80,7 @@ export const conversionOutputSchema = z.object({
 					maturePaid: count,
 					matureNewAccounts: count.optional(),
 					matureNewPayers: count.optional(),
+					nsfw: z.object({ browsers: reviewCounts, attempts: reviewCounts }).optional(),
 				}),
 			),
 		}),

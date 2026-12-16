@@ -6,14 +6,14 @@ import { useEffect, useRef } from "react";
 import { mergeActiveHistory, readActiveHistory, type LoadedHistory } from "../lib/active-history";
 
 export function useActiveHistoryPolling<TItem, TUpdate>(options: {
+	detailKey: (id: string) => QueryKey;
+	read: (id: string, signal: AbortSignal) => Promise<TUpdate>;
 	queryKey: QueryKey;
 	data: LoadedHistory<TItem> | undefined;
 	enabled: boolean;
 	interval: number;
 	getId: (item: TItem) => string;
 	isActive: (item: TItem) => boolean;
-	detailKey: (id: string) => QueryKey;
-	read: (id: string, signal: AbortSignal) => Promise<TUpdate>;
 	merge: (item: TItem, update: TUpdate) => TItem | null;
 }) {
 	const client = useQueryClient();
@@ -32,9 +32,10 @@ export function useActiveHistoryPolling<TItem, TUpdate>(options: {
 		const poll = async () => {
 			const current = latest.current;
 			const data = client.getQueryData<LoadedHistory<TItem>>(queryKey);
-			const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt;
+			const initial = client.getQueryState(queryKey);
 			try {
-				if (!data || controller.signal.aborted) return;
+				if (!data || controller.signal.aborted || initial?.fetchStatus !== "idle") return;
+				const updatedAt = initial.dataUpdatedAt;
 				const updates = await readActiveHistory({
 					data,
 					getId: current.getId,
@@ -48,13 +49,13 @@ export function useActiveHistoryPolling<TItem, TUpdate>(options: {
 							retry: false,
 						}),
 				});
-				if (controller.signal.aborted) return;
+				if (controller.signal.aborted || !updates.size) return;
 				// A list refresh must finish before details can be merged. Otherwise its
 				// slower response could overwrite this newer detail state afterward.
 				const state = client.getQueryState(queryKey);
 				if (state?.fetchStatus !== "idle" || state.dataUpdatedAt !== updatedAt) return;
 				const cached = client.getQueryData<LoadedHistory<TItem>>(queryKey);
-				if (!cached) return;
+				if (cached !== data) return;
 				const next = mergeActiveHistory(cached, updates, current.getId, current.merge);
 				if (next !== cached) client.setQueryData(queryKey, next, { updatedAt });
 			} finally {

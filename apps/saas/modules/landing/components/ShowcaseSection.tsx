@@ -2,9 +2,12 @@ import { getTranslations } from "next-intl/server";
 
 import { SHOWCASE_ITEMS } from "../lib/showcase-items";
 import { LandingArtwork } from "./LandingArtwork";
-import { ShowcaseSectionClient } from "./ShowcaseSectionClient";
+import { ShowcaseSectionClient, type PromptFilters } from "./ShowcaseSectionClient";
 
-export async function ShowcaseSection({ standalone = false }: { standalone?: boolean } = {}) {
+export async function ShowcaseSection({
+	standalone = false,
+	filters,
+}: { standalone?: boolean; filters?: PromptFilters } = {}) {
 	const t = await getTranslations("home.showcase");
 	// Keep the artwork manifest and build-time source hashes on the server. The
 	// interactive grid receives the same image markup without downloading the table.
@@ -20,5 +23,5 @@ export async function ShowcaseSection({ standalone = false }: { standalone?: boo
 			/>,
 		]),
 	);
-	return <ShowcaseSectionClient standalone={standalone} artworks={artworks} />;
+	return <ShowcaseSectionClient standalone={standalone} artworks={artworks} filters={filters} />;
 }

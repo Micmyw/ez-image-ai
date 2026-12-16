@@ -2,28 +2,20 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 
 import { readBoundedBody, verifyRequest } from "@repo/jobs/orchestration/auth";
-import { ExecutionCapacity, parseCapacityWait } from "@repo/jobs/orchestration/capacity";
+import { ExecutionCapacity } from "@repo/jobs/orchestration/capacity";
 import type {
 	TaskRequest,
 	TaskExecutionContext,
 	PollingTickResult,
 } from "@repo/jobs/orchestration/contracts";
 import {
-	serializePollingTickResult,
-	parseOutputReviewContinuation,
-	parseTaskContinuation,
-	parseTaskContinuations,
-	parseImagePhaseOwner,
-} from "@repo/jobs/orchestration/contracts";
+	executeForWorkflow,
+	parseExecutionEnvelope,
+} from "@repo/jobs/orchestration/execution-envelope";
 import {
 	executionFailureEvidence,
 	databaseConflictRetryFor,
 } from "@repo/jobs/orchestration/execution-recovery";
-import {
-	parseEventDeliveryResult,
-	parseTaskRequest,
-	taskDefinition,
-} from "@repo/jobs/orchestration/registry";
 import { logTaskStarted } from "@repo/jobs/orchestration/task-timing";
 
 import { executionDeadline } from "./deadline";
@@ -78,69 +70,14 @@ export function createRuntimeServer(options: {
 			respond(413, { status: "invalid_body" });
 			return;
 		}
-		let request: TaskRequest;
-		let context: TaskExecutionContext;
-		let definition: ReturnType<typeof taskDefinition>;
-		let waitForCapacityMs: number;
-		let supportsImmediatePolling: boolean;
-		let supportsDatabaseConflictRetry: boolean;
+		let envelope: ReturnType<typeof parseExecutionEnvelope>;
 		try {
-			const value = JSON.parse(body);
-			if (
-				!value ||
-				typeof value !== "object" ||
-				Array.isArray(value) ||
-				Object.keys(value).some(
-					(key) =>
-						![
-							"request",
-							"context",
-							"waitForCapacityMs",
-							"supportsImmediatePolling",
-							"supportsDatabaseConflictRetry",
-						].includes(key),
-				)
-			)
-				throw new Error("INVALID_TASK_ENVELOPE");
-			waitForCapacityMs = parseCapacityWait(value.waitForCapacityMs);
-			supportsImmediatePolling = value.supportsImmediatePolling === true;
-			supportsDatabaseConflictRetry = value.supportsDatabaseConflictRetry === true;
-			request = parseTaskRequest(value.request);
-			definition = taskDefinition(request.taskId, options.env ?? process.env);
-			context = value.context;
-			if (
-				!context ||
-				typeof context !== "object" ||
-				Array.isArray(context) ||
-				Object.keys(context).some(
-					(key) => !["attempt", "maxAttempts", "runId", "workflowId", "phaseOwner"].includes(key),
-				) ||
-				!Number.isSafeInteger(context.attempt) ||
-				context.attempt < 1 ||
-				context.attempt > definition.maxAttempts ||
-				context.maxAttempts !== definition.maxAttempts ||
-				typeof context.runId !== "string" ||
-				!context.runId.trim() ||
-				context.runId.length > 256
-			)
-				throw new Error("INVALID_TASK_CONTEXT");
-			if (context.workflowId !== undefined) {
-				if (
-					typeof context.workflowId !== "string" ||
-					!/^[a-zA-Z0-9_-]{1,128}$/.test(context.workflowId) ||
-					context.workflowId !== context.runId
-				)
-					throw new Error("INVALID_WORKFLOW_OWNER");
-				if (context.phaseOwner !== undefined) {
-					context.phaseOwner = parseImagePhaseOwner(context.phaseOwner);
-					if (context.phaseOwner.workflowId !== context.workflowId)
-						throw new Error("INVALID_WORKFLOW_OWNER");
-				}
-			} else if (context.phaseOwner !== undefined) throw new Error("INVALID_WORKFLOW_OWNER");
+			envelope = parseExecutionEnvelope(body, options.env);
 		} catch {
 			respond(400, { status: "invalid_task" });
 			return;
 		}
+		const { request, context, definition, waitForCapacityMs } = envelope;
 		const waiting = new AbortController();
 		const requestedAt = Date.now();
 		const abortWait = () => waiting.abort();
@@ -163,48 +100,10 @@ export function createRuntimeServer(options: {
 			process.exit(1);
 		});
 		try {
-			// Only polling control state crosses back to Workflows. Never serialize
-			// arbitrary handler results (provider data, prompts or media objects).
-			if (request.taskId === "media-poll-generation") {
-				const poll = serializePollingTickResult(
-					await options.poll({ attemptId: request.payload.attemptId as string }, context),
-					supportsImmediatePolling,
-					5,
-				);
-				respond(200, { status: "ok", poll });
-			} else {
-				const result = await options.execute(request, context);
-				const delivery = parseEventDeliveryResult(request, result);
-				const continuation = parseTaskContinuation(
-					(result as { continuation?: unknown } | null)?.continuation,
-				);
-				const continuations = parseTaskContinuations(
-					(result as { continuations?: unknown } | null)?.continuations,
-				);
-				const outputReview =
-					request.taskId === "media-finalize-generation"
-						? parseOutputReviewContinuation(result)
-						: undefined;
-				respond(
-					200,
-					request.taskId === "media-verify-upload"
-						? {
-								status: "ok",
-								poll: serializePollingTickResult(result, supportsImmediatePolling, 1),
-								...delivery,
-							}
-						: {
-								status: "ok",
-								...delivery,
-								...(outputReview ? { outputReview } : {}),
-								...(continuation ? { continuation } : {}),
-								...(continuations ? { continuations } : {}),
-							},
-				);
-			}
+			respond(200, await executeForWorkflow(options, request, context));
 		} catch (error) {
 			outcome = "failed";
-			const retry = databaseConflictRetryFor(error, request, supportsDatabaseConflictRetry);
+			const retry = databaseConflictRetryFor(error, request);
 			process.stderr.write(
 				JSON.stringify({
 					event: "job_execution_failed",

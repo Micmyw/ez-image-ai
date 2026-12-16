@@ -44,7 +44,7 @@ describe("EzPic production-like load plan", () => {
 			remote: false,
 			maximumRequests: 120,
 			maximumExpectedProviderCostMicros: 0n,
-			plannedRequests: 80,
+			plannedRequests: 71,
 			plannedProviderInvocations: 0,
 			plannedProviderCostMicros: 0n,
 			maximumErrorRateBasisPoints: 100,
@@ -62,8 +62,18 @@ describe("EzPic production-like load plan", () => {
 
 	it("rejects a request ceiling below the selected profile's worst-case plan", () => {
 		expect(() =>
-			resolveEzPicProductionLoadPlan({ ...localEnvironment, LOAD_MAX_REQUESTS: "79" }),
-		).toThrow(/LOAD_MAX_REQUESTS.*80/);
+			resolveEzPicProductionLoadPlan({ ...localEnvironment, LOAD_MAX_REQUESTS: "70" }),
+		).toThrow(/LOAD_MAX_REQUESTS.*71/);
+	});
+	it.each([
+		["quote-create", 11],
+		["upload-concurrency", 21],
+		["quote-create,upload-concurrency", 31],
+	] as const)("counts setup and the actual requests for %s", (scenarios, requests) => {
+		expect(
+			resolveEzPicProductionLoadPlan({ ...localEnvironment, LOAD_SCENARIOS: scenarios })
+				.plannedRequests,
+		).toBe(requests);
 	});
 
 	it("derives the landing scenario from LOAD_BASE_URL and ignores the retired split-origin input", () => {
@@ -124,6 +134,7 @@ describe("EzPic production-like load plan", () => {
 		expect(
 			resolveEzPicProductionLoadPlan({
 				...confirmedRemoteEnvironment,
+				LOAD_SCENARIOS: "quote-create",
 				LOAD_PROVIDER_CALLS_ENABLED: "true",
 				LOAD_PROVIDER_COST_PER_CREATE_MICROS: "3500",
 				LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS: "35000",
@@ -136,12 +147,36 @@ describe("EzPic production-like load plan", () => {
 		expect(() =>
 			resolveEzPicProductionLoadPlan({
 				...confirmedRemoteEnvironment,
+				LOAD_SCENARIOS: "quote-create",
 				LOAD_PROVIDER_CALLS_ENABLED: "true",
 				LOAD_PROVIDER_COST_PER_CREATE_MICROS: "3501",
 				LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS: "35000",
 				LOAD_PROVIDER_SPEND_CONFIRMATION: "pr8-local-smoke:35000",
 			}),
 		).toThrow(/planned Provider cost/i);
+	});
+
+	it("counts reference reviews in the same bounded staging budget", () => {
+		const config = {
+			...confirmedRemoteEnvironment,
+			LOAD_PROVIDER_CALLS_ENABLED: "true",
+			LOAD_PROVIDER_COST_PER_CREATE_MICROS: "3500",
+			LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS: "36000",
+			LOAD_PROVIDER_SPEND_CONFIRMATION: "pr8-local-smoke:36000",
+		};
+		expect(() => resolveEzPicProductionLoadPlan(config)).toThrow(/COST_PER_UPLOAD/);
+		expect(() =>
+			resolveEzPicProductionLoadPlan({
+				...config,
+				LOAD_PROVIDER_COST_PER_UPLOAD_MICROS: "101",
+			}),
+		).toThrow(/planned Provider cost/);
+		expect(
+			resolveEzPicProductionLoadPlan({
+				...config,
+				LOAD_PROVIDER_COST_PER_UPLOAD_MICROS: "100",
+			}),
+		).toMatchObject({ plannedProviderInvocations: 20, plannedProviderCostMicros: 36_000n });
 	});
 
 	it("rejects remote targets without opt-in, allowlist, exact confirmation, and staging identity", () => {

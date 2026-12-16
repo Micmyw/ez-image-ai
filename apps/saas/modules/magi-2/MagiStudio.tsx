@@ -47,6 +47,8 @@ import { studioPrice } from "./studio-price";
 import { StudioAction } from "./StudioAction";
 import { useReference } from "./use-reference";
 
+import styles from "./studio.module.css";
+
 type StudioProps = {
 	locale: string;
 	copy: typeof EnglishCopy;
@@ -180,11 +182,11 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 
 	return (
 		<>
-			<div className="magi-workspace" data-test="magi-workspace">
+			<div className={styles.workspace} data-test="magi-workspace">
 				<div
 					role="presentation"
 					ref={editor}
-					className="magi-editor"
+					className={styles.editor}
 					data-test="magi-editor"
 					onDragOver={(event) => {
 						if (!event.dataTransfer.types.includes("Files")) return;
@@ -204,13 +206,13 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 				>
 					<section aria-label={v("newVideo")}>
 						{dragging && (
-							<div className="magi-drop">
+							<div className={styles.drop}>
 								<ImagePlus size={32} />
 								{t("drop")}
 							</div>
 						)}
 
-						<div className="magi-editor-header">
+						<div className={styles.editorHeader}>
 							<span>
 								<Clapperboard size={17} aria-hidden />
 								{t(activeRef ? "imageMode" : "textMode")}
@@ -220,8 +222,8 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 								{t("private")}
 							</span>
 						</div>
-						<div className="magi-prompt-card">
-							<div className="magi-reference">
+						<div className={styles.promptCard}>
+							<div className={styles.reference}>
 								<input
 									hidden
 									type="file"
@@ -237,7 +239,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 								/>
 								<button
 									type="button"
-									className="magi-add-image"
+									className={styles.addImage}
 									disabled={locked}
 									onClick={() => {
 										if (reference.uploadLocal) {
@@ -272,7 +274,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 								{activeRef && (
 									<button
 										type="button"
-										className="magi-remove"
+										className={styles.remove}
 										onClick={reference.remove}
 										disabled={workspace.locked}
 										aria-label={v("removeImage")}
@@ -281,7 +283,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 									</button>
 								)}
 							</div>
-							<div className="magi-field">
+							<div className={styles.field}>
 								<textarea
 									ref={field}
 									id="magi-prompt"
@@ -305,7 +307,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 										onChange({ prompt: event.currentTarget.value });
 									}}
 								/>
-								<div className="magi-prompt-tools">
+								<div className={styles.promptTools}>
 									{undo !== null && (
 										<button
 											type="button"
@@ -325,7 +327,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 									{!draft.prompt && canGenerate && (
 										<button
 											type="button"
-											className="magi-try-prompt"
+											className={styles.tryPrompt}
 											onClick={applyShot}
 											disabled={locked}
 										>
@@ -360,7 +362,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 										</>
 									)}
 									{!activeRef && !draft.prompt && !canGenerate && (
-										<small className="magi-file-hint">
+										<small className={styles.fileHint}>
 											{t("referenceHint", { size: reference.maximumBytes / 1_000_000 })}
 										</small>
 									)}
@@ -372,12 +374,12 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 							<progress value={upload.progress} max={100} aria-label={v("uploadProgress")} />
 						)}
 						{(reference.message || feedback || clipboard) && (
-							<output className="magi-notice">
+							<output className={styles.notice}>
 								{reference.message ?? (clipboard ? t(clipboard) : feedback)}
 							</output>
 						)}
-						<div className="magi-toolbar">
-							<label className="magi-model">
+						<div className={styles.toolbar}>
+							<label className={styles.model}>
 								<VideoModelIcon family={getVideoModel(productKey)!.family} size={17} />
 								<select
 									value={productKey}
@@ -407,7 +409,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 						</div>
 					</section>
 				</div>
-				<div className="magi-policy">
+				<div className={styles.policy}>
 					<Link href="/terms#prohibited-content" prefetch={false}>
 						{t("safety")}
 					</Link>
@@ -418,9 +420,9 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 						</Link>
 					)}
 				</div>
-				<div className="magi-stage" ref={stage}>
+				<div className={styles.stage} ref={stage}>
 					{jobId && (
-						<div className="magi-job-switch">
+						<div className={styles.jobSwitch}>
 							<button
 								type="button"
 								aria-pressed={Boolean(activeJob)}
@@ -454,7 +456,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 					)}
 				</div>
 			</div>
-			<section className="magi-compare" id="compare" aria-labelledby="magi-comparison">
+			<section className={styles.compare} id="compare" aria-labelledby="magi-comparison">
 				<div>
 					<h2 id="magi-comparison">{t("compare")}</h2>
 					<p>{t("compareLead")}</p>
@@ -492,7 +494,7 @@ function StudioSurface({ initialJobId, locale, plan, copy }: StudioProps) {
 				})}
 			</section>
 			{away && !activeJob && (
-				<button className="magi-back" type="button" onClick={focusEditor}>
+				<button className={styles.back} type="button" onClick={focusEditor}>
 					<ArrowUp size={16} aria-hidden />
 					{t("back")}
 				</button>

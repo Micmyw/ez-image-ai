@@ -1,12 +1,19 @@
-import { createHash } from "node:crypto";
-
-import type { GenerationJob, Prisma } from "../../generated/client";
+import type { SqlExecutor } from "../../client";
+import type { GenerationJob, MediaAsset, GenerationJobAsset } from "../../generated/client";
 import {
 	hasCurrentApprovedMediaAssetEvidence,
 	type MediaAssetVerificationBoundary,
 } from "./assets";
+import { generationOutputAssetId } from "./generation-output-target";
+import {
+	latestEvidence,
+	reviewedAssetFields,
+	withLatestDecision,
+	type ReviewedAsset,
+} from "./reviewed-asset";
+import { enqueueImageContinuation } from "./verification-writes";
 
-type FinalizationJob = Pick<
+export type FinalizationJob = Pick<
 	GenerationJob,
 	| "id"
 	| "version"
@@ -40,7 +47,7 @@ export async function completePersistedImageFinalizationInTransaction(
 		/** Transaction-local collector; callers expose these IDs only after commit. */
 		settlementEvents?: Array<{ id: string; availableAt: Date }>;
 	},
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 ): Promise<boolean> {
 	const { job, verification } = input;
 	if (
@@ -85,77 +92,46 @@ export async function completePersistedImageFinalizationInTransaction(
 	) {
 		return false;
 	}
-	const bindings = await tx.generationJobAsset.findMany({
-		where: { jobId: job.id, role: "OUTPUT" },
-		take: attempt.outputCount + 1,
-		select: {
-			id: true,
-			assetId: true,
-			assetChecksum: true,
-			position: true,
-			asset: {
-				select: {
-					id: true,
-					ownerType: true,
-					ownerId: true,
-					kind: true,
-					status: true,
-					retentionClass: true,
-					deleteAfter: true,
-					deletedAt: true,
-					objectKey: true,
-					mimeType: true,
-					byteSize: true,
-					checksum: true,
-					finalizedAt: true,
-					outputTransferToken: true,
-					outputTransferLeaseExpiresAt: true,
-					outputStagingObjectKey: true,
-					outputPromotionMultipartUploadId: true,
-					sourceUrl: true,
-					verificationEngine: true,
-					verificationGeneration: true,
-					verificationAttemptCount: true,
-					verificationProvider: true,
-					verificationRuleVersion: true,
-					verificationPolicyVersion: true,
-					verificationProviderTaskId: true,
-					verificationLeaseToken: true,
-					verificationLeasedUntil: true,
-					verificationSubmissionUncertain: true,
-					verificationValidUntil: true,
-					moderationResults: {
-						orderBy: [
-							{ verificationGeneration: "desc" },
-							{ attemptNumber: "desc" },
-							{ createdAt: "desc" },
-							{ id: "desc" },
-						],
-						take: 1,
-						select: {
-							assetChecksum: true,
-							verificationGeneration: true,
-							attemptNumber: true,
-							evidenceKind: true,
-							provider: true,
-							providerTaskId: true,
-							ruleVersion: true,
-							policyVersion: true,
-							status: true,
-							reasonCode: true,
-							validUntil: true,
-						},
-					},
-				},
-			},
-		},
-	});
+	const rows = await tx.$queryRaw<
+		Array<
+			ReviewedAsset &
+				Pick<GenerationJobAsset, "assetId" | "assetChecksum" | "position"> & {
+					bindingId: string;
+				} & Pick<
+					MediaAsset,
+					| "objectKey"
+					| "finalizedAt"
+					| "outputTransferToken"
+					| "outputTransferLeaseExpiresAt"
+					| "outputStagingObjectKey"
+					| "outputPromotionMultipartUploadId"
+					| "sourceUrl"
+					| "verificationLeaseToken"
+					| "verificationLeasedUntil"
+					| "verificationSubmissionUncertain"
+				>
+		>
+	>`
+		SELECT b.id AS "bindingId",b."assetId",b."assetChecksum",b.position,${reviewedAssetFields},
+			asset."objectKey",asset."finalizedAt",asset."outputTransferToken",asset."outputTransferLeaseExpiresAt",
+			asset."outputStagingObjectKey",asset."outputPromotionMultipartUploadId",asset."sourceUrl",
+			asset."verificationLeaseToken",asset."verificationLeasedUntil",asset."verificationSubmissionUncertain"
+		FROM generation_job_asset b JOIN media_asset asset ON asset.id=b."assetId"
+		${latestEvidence}
+		WHERE b."jobId"=${job.id} AND b.role='OUTPUT' LIMIT ${attempt.outputCount + 1}`;
+	const bindings = rows.map(({ bindingId, assetId, assetChecksum, position, ...asset }) => ({
+		id: bindingId,
+		assetId,
+		assetChecksum,
+		position,
+		asset: withLatestDecision(asset),
+	}));
 	if (bindings.length !== attempt.outputCount) return false;
 	const positions = new Map<string, { position: number; sourceUrl: string }>(
 		Array.from({ length: attempt.outputCount }, (_, position) => {
 			const candidateKey = `${attempt.attemptId}:${position}`;
 			return [
-				`asset_${createHash("sha256").update(`${job.id}:${candidateKey}`).digest("base64url").slice(0, 32)}`,
+				generationOutputAssetId(job.id, candidateKey),
 				{ position, sourceUrl: `provider-output:${candidateKey}` },
 			] as const;
 		}),
@@ -204,47 +180,28 @@ export async function completePersistedImageFinalizationInTransaction(
 	for (const binding of bindings) {
 		const position = positions.get(binding.assetId)!.position;
 		if (binding.position === position) continue;
-		const changed = await tx.generationJobAsset.updateMany({
-			where: {
-				id: binding.id,
-				jobId: job.id,
-				assetId: binding.assetId,
-				role: "OUTPUT",
-				assetChecksum: binding.assetChecksum,
-			},
-			data: { position },
-		});
-		if (changed.count !== 1) return false;
+		const changed = await tx.$executeRaw`
+			UPDATE generation_job_asset SET position=${position}
+			WHERE id=${binding.id} AND "jobId"=${job.id} AND "assetId"=${binding.assetId}
+				AND role='OUTPUT' AND "assetChecksum"=${binding.assetChecksum}`;
+		if (changed !== 1) return false;
 	}
-	const changed = await tx.generationJob.updateMany({
-		where: {
-			id: job.id,
-			version: job.version,
-			executionEngine: "legacy",
-			status: "FINALIZING",
-			productKey: job.productKey,
-			ownerType: job.ownerType,
-			ownerId: job.ownerId,
-			serviceClass: job.serviceClass,
-			guestTrialId: null,
-			fundingSource: job.fundingSource,
-			failureCode: null,
-		},
-		data: { finalizationStage: null, finalizationErrorCode: null, nextFinalizeAt: null },
-	});
-	if (changed.count !== 1) return false;
-	const settlement = await tx.outboxEvent.upsert({
-		where: { dedupeKey: `generation-settle:${job.id}` },
-		create: {
+	const changed = await tx.$executeRaw`
+		UPDATE generation_job SET "finalizationStage"=NULL,"finalizationErrorCode"=NULL,"nextFinalizeAt"=NULL,"updatedAt"=clock_timestamp()
+		WHERE id=${job.id} AND version=${job.version} AND "executionEngine"='legacy' AND status='FINALIZING'
+			AND "productKey"=${job.productKey} AND "ownerType"='USER' AND "ownerId"=${job.ownerId}
+			AND "serviceClass"=${job.serviceClass}::"GenerationServiceClass" AND "guestTrialId" IS NULL
+			AND "fundingSource"=${job.fundingSource} AND "failureCode" IS NULL`;
+	if (changed !== 1) return false;
+	await enqueueImageContinuation(
+		tx,
+		{
 			eventType: "GENERATION_SETTLE",
-			aggregateType: "GENERATION_JOB",
-			aggregateId: job.id,
+			jobId: job.id,
+			version: job.version,
 			dedupeKey: `generation-settle:${job.id}`,
-			payload: { jobId: job.id, version: job.version },
 		},
-		update: {},
-	});
-	if (input.settlementEvents && ["PENDING", "LEASED"].includes(settlement.status))
-		input.settlementEvents.push({ id: settlement.id, availableAt: settlement.availableAt });
+		input.settlementEvents,
+	);
 	return true;
 }

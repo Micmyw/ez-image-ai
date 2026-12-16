@@ -1,5 +1,8 @@
 import { ORPCError } from "@orpc/server";
-import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
+import {
+	MEDIA_VERIFICATION_POLICY_VERSION,
+	MEDIA_VERIFICATION_RULE_VERSION,
+} from "@repo/ai/media/moderation/types";
 import { imageModerationProviderForEnvironment } from "@repo/config";
 import {
 	getOwnedMediaAsset,

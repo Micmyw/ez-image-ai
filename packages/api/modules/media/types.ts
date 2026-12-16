@@ -1,11 +1,11 @@
-import { mediaModelInputSchema } from "@repo/ai";
+import { mediaModelInputSchema } from "@repo/ai/media/catalog/schemas";
 import { EZPIC_PRODUCT_KEYS, productModelKeySchema } from "@repo/config";
 import { z } from "zod";
 
 import { isValidCurrentEzPicImageSelection } from "./lib/public-generation-input";
 
 export const createQuoteInputSchema = z
-	.object({
+	.strictObject({
 		productKey: z.enum(EZPIC_PRODUCT_KEYS),
 		fundingSource: z.enum(["CREDITS", "IMAGE_PASS"]).optional(),
 		generationAccess: z.literal("paid").optional(),
@@ -22,12 +22,13 @@ export const createQuoteInputSchema = z
 		});
 	});
 
-export const createGenerationInputSchema = z.object({
-	fundingSource: z.enum(["CREDITS", "IMAGE_PASS"]).optional(),
-	quoteId: z.string().min(1).max(128),
-	idempotencyKey: z.string().trim().min(8).max(128),
-	parentJobId: z.string().min(1).max(128).optional(),
-});
+// Preparation and Generate always share the same key and displayed price.
+export const createGenerationInputSchema = z
+	.object({
+		idempotencyKey: z.string().trim().min(8).max(128),
+		expectedCredits: z.string().regex(/^[1-9]\d{0,9}$/),
+	})
+	.strict();
 
 export const jobIdInputSchema = z.object({ jobId: z.string().min(1).max(128) });
 export const cursorInputSchema = z.object({
@@ -35,10 +36,16 @@ export const cursorInputSchema = z.object({
 	limit: z.number().int().min(1).max(100).default(20),
 });
 
-export const listJobsInputSchema = cursorInputSchema.extend({
-	status: z.enum(["active", "succeeded", "failed", "canceled"]).optional(),
-	productKey: productModelKeySchema.optional(),
-});
+export const listJobsInputSchema = z.union([
+	cursorInputSchema
+		.extend({
+			status: z.enum(["active", "succeeded", "failed", "canceled"]).optional(),
+			productKey: productModelKeySchema.optional(),
+		})
+		.strict(),
+	z.strictObject({ recent: z.literal(true) }),
+	z.strictObject({ jobIds: z.array(jobIdInputSchema.shape.jobId).min(1).max(50) }),
+]);
 
 export const listAssetsInputSchema = cursorInputSchema.extend({
 	kind: z.enum(["image", "video"]).optional(),

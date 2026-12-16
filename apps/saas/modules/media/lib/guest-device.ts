@@ -1,16 +1,37 @@
 const DATABASE_NAME = "ezpic-guest-device";
 const STORE_NAME = "identity";
 const DEVICE_KEY = "guest-device-id";
+let pending: Promise<string> | undefined;
 
-export async function getGuestDeviceId(): Promise<string> {
+export function getGuestDeviceId(): Promise<string> {
+	// Share concurrent callers only. A later action must respect cleared site data.
+	return (pending ??= loadDeviceId().finally(() => {
+		pending = undefined;
+	}));
+}
+
+async function loadDeviceId(): Promise<string> {
 	if (typeof indexedDB === "undefined") return crypto.randomUUID();
 	const database = await openDatabase();
 	try {
-		const existing = await readDeviceId(database);
-		if (existing && isUuid(existing)) return existing;
-		const deviceId = crypto.randomUUID();
-		await writeDeviceId(database, deviceId);
-		return deviceId;
+		// A single transaction also serializes the first edit in separate tabs.
+		return await new Promise<string>((resolve, reject) => {
+			const transaction = database.transaction(STORE_NAME, "readwrite");
+			const store = transaction.objectStore(STORE_NAME);
+			const request = store.get(DEVICE_KEY);
+			let deviceId: string;
+			transaction.onabort = () => reject(new Error("GUEST_DEVICE_UNAVAILABLE"));
+			transaction.oncomplete = () => resolve(deviceId);
+			request.onsuccess = () => {
+				const existing = request.result;
+				if (typeof existing === "string" && isUuid(existing)) {
+					deviceId = existing;
+					return;
+				}
+				deviceId = crypto.randomUUID();
+				store.put(deviceId, DEVICE_KEY);
+			};
+		});
 	} finally {
 		database.close();
 	}
@@ -26,23 +47,6 @@ function openDatabase(): Promise<IDBDatabase> {
 			}
 		};
 		request.onsuccess = () => resolve(request.result);
-	});
-}
-
-function readDeviceId(database: IDBDatabase): Promise<string | null> {
-	return new Promise((resolve, reject) => {
-		const request = database.transaction(STORE_NAME).objectStore(STORE_NAME).get(DEVICE_KEY);
-		request.onerror = () => reject(new Error("GUEST_DEVICE_UNAVAILABLE"));
-		request.onsuccess = () => resolve(typeof request.result === "string" ? request.result : null);
-	});
-}
-
-function writeDeviceId(database: IDBDatabase, deviceId: string): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const transaction = database.transaction(STORE_NAME, "readwrite");
-		transaction.onerror = () => reject(new Error("GUEST_DEVICE_UNAVAILABLE"));
-		transaction.oncomplete = () => resolve();
-		transaction.objectStore(STORE_NAME).put(deviceId, DEVICE_KEY);
 	});
 }
 

@@ -2,81 +2,17 @@ import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-async function mockCatalog(page: Page) {
+import { disabledExcept, observeGenerationSubmissions } from "./fixtures/image-availability";
+
+async function mockAvailability(page: Page) {
 	await page.route("**/api/analytics/**", (route) => route.fulfill({ status: 204 }));
-	const product = {
-		key: "image-nano-banana-2",
-		label: "Nano Banana 2",
-		description: "Private image editing",
-		credits: "9",
-		accessHint: "paid-account",
-		aspectRatios: ["1:1", "4:5"],
-		skuMatrix: {
-			defaultSkuKey: "nano-banana-2-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "nano-banana-2-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 9,
-					aspectRatios: ["1:1", "4:5"],
-					controls: [
-						{
-							key: "outputFormat",
-							label: "Format",
-							defaultValue: "png",
-							options: [{ key: "png", label: "PNG" }],
-						},
-					],
-				},
-			],
-		},
-	};
-	const products = [
-		product,
-		{
-			...product,
-			key: "image-gpt-image-2-6-sunburst",
-			label: "GPT Image 2.6 Sunburst",
-			credits: "25",
-			skuMatrix: {
-				...product.skuMatrix,
-				defaultSkuKey: "gpt-image-2-6-sunburst-1k",
-				cells: [
-					{ ...product.skuMatrix.cells[0], skuKey: "gpt-image-2-6-sunburst-1k", credits: 25 },
-				],
-			},
-		},
-	];
 	await page.route("**/api/media/guest-capability", (route) =>
 		route.fulfill({
 			json: {
 				version: "sheru-local-fixture",
 				enabled: true,
 				reason: null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				products,
-				queueEstimate: { kind: "capacity" },
-			},
-		}),
-	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "sheru-local-fixture",
-					pricingVersion: "sheru-local-fixture",
-					products: products.map((product) => ({
-						...product,
-						inputKinds: ["text-to-image", "image-to-image"],
-					})),
-				},
+				disabledProducts: disabledExcept("image-nano-banana-2", "image-gpt-image-2-6-sunburst"),
 			},
 		}),
 	);
@@ -89,13 +25,9 @@ for (const width of [1440, 390, 320]) {
 		test.setTimeout(120_000);
 		await page.setViewportSize({ width, height: 1000 });
 		await page.emulateMedia({ reducedMotion: "reduce" });
-		await mockCatalog(page);
-		const generationRequests: string[] = [];
-		await page.route("**/api/media/guest-*/**", (route) => {
-			if (route.request().url().includes("/guest-generations"))
-				generationRequests.push(route.request().url());
-			return route.abort();
-		});
+		await mockAvailability(page);
+		const generationRequests = observeGenerationSubmissions(page);
+		await page.route("**/api/media/guest-drafts/upload", (route) => route.abort());
 		await page.goto("/");
 		await page.addLocatorHandler(
 			page.getByRole("button", { name: "Close previews", exact: true }),

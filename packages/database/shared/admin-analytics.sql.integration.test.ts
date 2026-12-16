@@ -9,6 +9,7 @@ import {
 	buildAdminAnalyticsReport,
 } from "./admin-analytics";
 import { readAdminAnalyticsFacts, type AdminAnalyticsQuery } from "./admin-analytics-reader";
+import { CONVERSION_SQL } from "./conversion-funnel";
 
 const connectionString =
 	process.env.ADMIN_ANALYTICS_TEST_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
@@ -138,6 +139,47 @@ describe.skipIf(!enabled)("admin analytics production SQL in isolated PostgreSQL
 			client.release();
 		}
 		await pool?.end();
+	});
+
+	it("matches a session-bound admission and projects only explicit, bound NSFW evidence", async () => {
+		await client!.query("BEGIN");
+		try {
+			await client!.query(`
+				CREATE TEMP TABLE generation_job (id text, "submittedByUserId" text, "productKey" text,
+					"createdAt" timestamptz, "terminalAt" timestamptz, status text, "failureCode" text);
+				CREATE TEMP TABLE growth_event (id text, name text, "createdAt" timestamptz, "sessionHash" text, diagnostics jsonb);
+				CREATE TEMP TABLE generation_job_asset ("jobId" text, "assetId" text, role text, "assetChecksum" text);
+				CREATE TEMP TABLE asset_moderation_result (id text, "assetId" text, status text, "evidenceKind" text,
+					"assetChecksum" text, "reasonCode" text, provider text, "providerTaskId" text, "rawEnvelope" jsonb, "createdAt" timestamptz);
+				INSERT INTO generation_job SELECT id, 'user', 'image-gpt-image-2', '2026-10-20 11:00Z', '2026-10-20 11:01Z', 'FAILED', 'CONTENT_NOT_ALLOWED'
+					FROM unnest(ARRAY['input','output','technical','other','mismatch','late','no-label']) AS id;
+				INSERT INTO growth_event SELECT browser, 'generation_journey_confirmed_v1','2026-10-20 11:00:02Z', browser,
+					jsonb_build_object('stage','job_admitted','jobHash','sha256:' || encode(sha256(convert_to('real:growth-task:output','UTF8')),'hex'))
+					FROM unnest(ARRAY['fake','real']) AS browser;
+				INSERT INTO generation_job_asset SELECT id,id,CASE WHEN id = 'input' THEN 'INPUT' ELSE 'OUTPUT' END,'checksum' FROM generation_job;
+				INSERT INTO asset_moderation_result SELECT "assetId","assetId",
+					CASE WHEN "assetId" = 'technical' THEN 'ERROR' ELSE 'REJECTED' END,role,'checksum',
+					'SEEAPI_CONTENT_NOT_ALLOWED','seeapi',CASE WHEN "assetId" = 'mismatch' THEN 'wrong' ELSE 'task' END,
+					jsonb_build_object('evidence',jsonb_build_object('requestId','task','models',jsonb_build_array('nsfw-filter-2'),
+						'seeapi',jsonb_build_object('taskId','task','flagged',true,'specialCare','[]'::jsonb,
+							'nsfw',CASE "assetId" WHEN 'other' THEN '["other"]'::jsonb WHEN 'no-label' THEN '[]'::jsonb ELSE '["nudity"]'::jsonb END))),
+					CASE WHEN "assetId" = 'late' THEN '2026-10-20 11:02Z' ELSE '2026-10-20 11:00:10Z' END::timestamptz
+					FROM generation_job_asset;
+			`);
+			const { rows } = await client!.query(CONVERSION_SQL.jobs, [
+				new Date("2026-10-20T10:00Z"),
+				now,
+			]);
+			expect(rows).toHaveLength(7);
+			expect(rows.filter((j) => j.nsfwRejected).map((j) => j.id)).toEqual(["input", "output"]);
+			expect(rows.filter((j) => j.inputRejected).map((j) => j.id)).toEqual(["input"]);
+			expect(rows.filter((j) => j.admissionEventId)).toMatchObject([
+				{ id: "output", admissionEventId: "real" },
+			]);
+			expect(JSON.stringify(rows)).not.toMatch(/rawEnvelope|nudity|checksum/);
+		} finally {
+			await client!.query("ROLLBACK");
+		}
 	});
 
 	it("executes all seven queries, deduplicates annual projections, and excludes test money", async () => {

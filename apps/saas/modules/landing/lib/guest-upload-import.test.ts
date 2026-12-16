@@ -45,10 +45,10 @@ it("keeps upload transport and hashing outside the initial guest capability impo
 	expect(initialCode).toContain("/api/media/guest-capability");
 	expect(initialCode).toContain("SOURCE_IMAGE_TOO_LARGE");
 	for (const protocol of [
-		"/api/media/guest-drafts/upload-intents",
+		"x-ezpic-upload-status",
 		"/api/media/guest-drafts/upload-completions",
 		"SHA-256",
-		"XMLHttpRequest",
+		"x-turnstile-token",
 	]) {
 		expect(initialCode.includes(protocol), `${protocol} must wait for an upload action`).toBe(
 			false,

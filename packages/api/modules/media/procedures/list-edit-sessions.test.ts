@@ -7,10 +7,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.getSession } } }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-edit-sessions", () => ({
 	listImageEditSessionsForOwner: mocks.listImageEditSessionsForOwner,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ getSnapshotReader: () => ({}) }));
 
 import { listEditSessions } from "./list-edit-sessions";
 
@@ -32,7 +32,7 @@ describe("listEditSessions", () => {
 					title: "Product hero",
 					createdAt: new Date("2026-08-25T00:00:00.000Z"),
 					updatedAt: new Date("2026-08-25T02:00:00.000Z"),
-					_count: { jobs: 3 },
+					versionCount: 3,
 				},
 			],
 			hasMore: true,

@@ -54,6 +54,46 @@ function receive(options: { beforeRead?: () => Promise<void> } = {}) {
 }
 
 describe("bounded private image stream", () => {
+	it.each([1, 3])(
+		"forwards %i Worker-sized blocks with one write per block and a withheld tail",
+		async (blocks) => {
+			const size = 256 * 1024;
+			const body = Buffer.alloc(blocks * size + 1, 32);
+			png.copy(body);
+			body[body.length - 1] = 91;
+			const chunks = receive();
+			const source = new ReadableStream<Uint8Array>({
+				start(c) {
+					c.enqueue(body.subarray(0, size));
+					c.enqueue(new Uint8Array());
+					c.enqueue(body.subarray(size));
+					c.close();
+				},
+			});
+			await writeValidatedPrivateImageStream({
+				...base,
+				source,
+				contentLength: body.length,
+				expectedSha256: createHash("sha256").update(body).digest("hex"),
+			});
+			expect(chunks.map((chunk) => chunk.length)).toEqual([...Array(blocks).fill(size), 1]);
+			expect(Buffer.concat(chunks).equals(body)).toBe(true);
+		},
+	);
+	it("never releases the last guest byte on a checksum mismatch across large writes", async () => {
+		const bytes = Buffer.alloc(2 * 256 * 1024 + 1, 73);
+		png.copy(bytes);
+		const chunks = receive();
+		await expect(
+			writeValidatedPrivateImageStream({
+				...base,
+				source: Readable.from([bytes.subarray(0, 3), bytes.subarray(3)]),
+				contentLength: bytes.length,
+				expectedSha256: "0".repeat(64),
+			}),
+		).rejects.toThrow("UPLOAD_CHECKSUM_MISMATCH");
+		expect(Buffer.concat(chunks).length).toBeLessThan(bytes.length);
+	});
 	it.each(["image/svg+xml", "image/gif"])(
 		"keeps %s on the guarded validated path",
 		(contentType) => {

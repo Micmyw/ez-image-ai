@@ -6,9 +6,11 @@ import {
 	resolveCheckoutReviewWithStore,
 	hasCheckoutFinancialReceipt,
 	type CheckoutRecoveryPersistence,
+	type CheckoutSummary,
 	type OwnedCheckoutRecoveryInput,
 	type CheckoutRecoveryResultInput,
 } from "../../shared/checkout-recovery";
+import type { SnapshotReader } from "../client";
 import type { Prisma } from "../generated/client";
 import { runSerializable, type MediaTransactionClient } from "./media/types";
 export {
@@ -179,20 +181,21 @@ export function finishCheckoutRecovery(
 ) {
 	return finishCheckoutRecoveryWithStore(input, checkoutRecoveryStore(client));
 }
-export function getPendingCheckoutForOwner(
+export async function getPendingCheckoutForOwner(
 	owner: { ownerType: "USER" | "ORGANIZATION"; ownerId: string },
-	client: MediaTransactionClient,
+	client: SnapshotReader,
 ) {
-	return client.paymentCheckoutIntent.findFirst({
-		where: {
-			...owner,
-			productKind: "PLAN",
-			provider: { in: ["paypal", "waffo"] },
-			status: { in: ["CREATED", "PROVIDER_CREATING", "PROVIDER_PENDING", "REVIEW"] },
-		},
-		include: { billingPlan: true },
-		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-	});
+	// Resuming still loads and validates the complete checkout twice. The
+	// editor only needs its status, without a second query for plan data.
+	const [pending] = await client.$queryRaw<CheckoutSummary[]>`
+		SELECT id, provider, "planKey", "interval", status::text, "checkoutRecovery",
+			"providerCheckoutUrl", "expiresAt"
+		FROM payment_checkout_intent
+		WHERE "ownerType" = ${owner.ownerType}::"OwnerType" AND "ownerId" = ${owner.ownerId}
+			AND "productKind" = 'PLAN' AND provider IN ('paypal', 'waffo')
+			AND status IN ('CREATED', 'PROVIDER_CREATING', 'PROVIDER_PENDING', 'REVIEW')
+		ORDER BY "createdAt" DESC, id DESC LIMIT 1`;
+	return pending ?? null;
 }
 /** Hourly recovery also covers lost workers and browser tabs closed before return. */
 export async function recoverPendingCheckouts(

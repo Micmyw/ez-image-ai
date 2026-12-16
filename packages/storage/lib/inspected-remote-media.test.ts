@@ -1,9 +1,22 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { Readable } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { openInspectedRemoteMedia, type RemoteMediaRequestOptions } from "./stream-copy";
+import {
+	openInspectedRemoteBody,
+	openInspectedRemoteMedia,
+	type RemoteMediaRequestOptions,
+} from "./stream-copy";
+
+vi.mock("node:https", () => ({
+	request: (_url: string, _options: unknown, receive: (stream: Readable) => void) => {
+		const response = Object.assign(Readable.from([png, png]), { statusCode: 200, headers: {} });
+		return Object.assign(new EventEmitter(), {
+			end: () => process.nextTick(() => receive(response)),
+		});
+	},
+}));
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const policy = {
@@ -13,7 +26,10 @@ const policy = {
 	resolve: async () => [{ address: "8.8.8.8", family: 4 as const }],
 };
 
-function open(source: Readable, options: Partial<RemoteMediaRequestOptions> = {}) {
+function open(
+	source: Readable,
+	options: Partial<RemoteMediaRequestOptions> & { maximumBytes?: number } = {},
+) {
 	const request = vi.fn(async () => ({ status: 200, headers: {}, stream: source }));
 	return {
 		request,
@@ -49,6 +65,25 @@ function stalledSource() {
 }
 
 describe("inspected supplier download reuse", () => {
+	it("keeps a fast Node response paused until the inspection reader owns it", async () => {
+		const { body } = await openInspectedRemoteBody("https://cdn.provider.test/output", policy);
+		expect(Buffer.from(await new Response(body).arrayBuffer())).toEqual(Buffer.concat([png, png]));
+	});
+
+	it("cancels the Node transport when a browser disconnects mid-preview", async () => {
+		const f = stalledSource();
+		const { body } = await openInspectedRemoteBody("https://cdn.provider.test/output", {
+			...policy,
+			request: async () => ({ status: 200, headers: {}, stream: f.source }),
+		});
+		const reader = body.getReader();
+		expect((await reader.read()).value).toEqual(png);
+		const pending = reader.read();
+		await reader.cancel();
+		expect((await pending).done).toBe(true);
+		expect(f.cancelled).toHaveBeenCalledOnce();
+	});
+
 	it.each([1, 3, 8, 64, 1024])("replays every byte with %s-byte supplier chunks", async (size) => {
 		const body = Buffer.concat([png, Buffer.alloc(4096, 0x51)]);
 		const chunks: Buffer[] = [];
@@ -60,6 +95,22 @@ describe("inspected supplier download reuse", () => {
 		expect(opened.url.toString()).toBe("https://cdn.provider.test/output");
 		expect(await collect(opened.stream)).toEqual(body);
 		expect(f.request).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([true, false])(
+		"enforces the delivery byte limit on the prefetched prefix and later chunks (%s)",
+		async (single) => {
+			const chunks = single ? [Buffer.concat([png, png])] : [png, png];
+			const upstream = Readable.from(chunks);
+			const { stream } = await open(upstream, { maximumBytes: png.length }).result;
+			await expect(collect(stream)).rejects.toMatchObject({ code: "OUTPUT_MEDIA_SIZE_EXCEEDED" });
+			expect(upstream.destroyed).toBe(true);
+		},
+	);
+	it("allows exactly the authorized byte limit without a separate transform", async () => {
+		const { stream } = await open(Readable.from([png, png]), { maximumBytes: png.length * 2 })
+			.result;
+		expect(await collect(stream)).toEqual(Buffer.concat([png, png]));
 	});
 
 	it("preserves a supplier chunk larger than the detection prefix", async () => {

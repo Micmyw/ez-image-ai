@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import sitemap from "../../../app/sitemap";
 import { GET } from "../../../app/sitemap-images.xml/route";
+import { freeImageTools, toolCover } from "../../free-tools/catalog";
+import { screenshotUrl, toolContent } from "../../free-tools/content";
 import { getPublicImageSitemapEntries } from "./image-sitemap";
 
 const baseUrl = "https://www.ezpic.test";
@@ -17,7 +19,7 @@ describe("public image sitemap", () => {
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", baseUrl);
 		const pageUrls = new Set(sitemap().map(({ url }) => url));
 		const entries = getPublicImageSitemapEntries(baseUrl);
-		expect(entries).toHaveLength(20);
+		expect(entries).toHaveLength(23);
 		expect(new Set(entries.map(({ url }) => url)).size).toBe(entries.length);
 		for (const entry of entries) {
 			expect(pageUrls.has(entry.url), entry.url).toBe(true);
@@ -28,11 +30,21 @@ describe("public image sitemap", () => {
 				const url = new URL(image);
 				expect(url.origin).toBe(baseUrl);
 				expect(url.pathname).toMatch(
-					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine)\/.+\.webp$/,
+					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine|image-tools(?:\/guides)?)\/.+\.webp$/,
 				);
 				expect(url.search).toBe("");
 				expect(existsSync(path.join(publicRoot, url.pathname)), image).toBe(true);
 			}
+		}
+	});
+	it.each(freeImageTools)("lists full guide screenshots on $href only", ({ id, href }) => {
+		const pages = getPublicImageSitemapEntries(baseUrl);
+		const shots = toolContent[id].guide.map(({ shot }) => baseUrl + screenshotUrl(shot));
+		expect(shots).toHaveLength(3);
+		expect(pages.find(({ url }) => url === baseUrl + href)?.images).toEqual(shots);
+		for (const shot of shots) {
+			expect(shot).not.toContain("-preview.webp");
+			expect(pages.filter(({ images }) => images.includes(shot))).toHaveLength(1);
 		}
 	});
 	it("lists the public figurine reference and its three style previews", () => {
@@ -82,12 +94,17 @@ describe("public image sitemap", () => {
 		]);
 	});
 
-	it("covers the homepage recipes and both stages of the coloring example", () => {
+	it("lists homepage tools and gallery images once, plus both stages of the coloring example", () => {
 		const entries = getPublicImageSitemapEntries(baseUrl);
 		const home = entries.find(({ url }) => url === `${baseUrl}/`)!;
-		expect(home.images.length).toBeGreaterThanOrEqual(16);
+		expect(home.images).toHaveLength(16);
+		expect(new Set(home.images).size).toBe(home.images.length);
+		for (const { id } of freeImageTools) expect(home.images).toContain(baseUrl + toolCover(id));
+		expect(home.images.some((image) => image.includes("/citrus-pool-"))).toBe(false);
 		expect(home.images.filter((image) => image.includes("/case-"))).toHaveLength(13);
 		expect(home.images.some((image) => image.includes("case-birthday-portrait-"))).toBe(true);
+		expect(home.images.some((image) => image.includes("case-tangerine-camera-"))).toBe(true);
+		expect(home.images.some((image) => image.includes("case-lunar-greenhouse-"))).toBe(true);
 		expect(home.images.some((image) => image.includes("case-mediterranean-room-"))).toBe(true);
 		const coloring = entries.find(({ url }) => url.endsWith("/models/nano-banana-2"))!;
 		expect(coloring.images).toHaveLength(6);

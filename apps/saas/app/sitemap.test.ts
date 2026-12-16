@@ -37,6 +37,9 @@ describe("consolidated SaaS sitemap", () => {
 				"/magi-2",
 				"/happywan",
 				"/image-to-image",
+				"/compress-image",
+				"/blur-image",
+				"/heic-to-jpg",
 				"/photo-to-coloring-page",
 				"/photo-to-figurine",
 				"/christmas-wallpaper",
@@ -101,7 +104,10 @@ describe("consolidated SaaS sitemap", () => {
 			entries.map((entry) => [new URL(entry.url).pathname, entry.lastModified]),
 		);
 		expect(dates).toMatchObject({
-			"/": "2026-12-12",
+			"/": "2026-12-15",
+			"/compress-image": "2026-12-15",
+			"/blur-image": "2026-12-15",
+			"/heic-to-jpg": "2026-12-15",
 			"/image-to-image": "2026-09-21",
 			"/magi-2": "2026-12-13",
 			"/happywan": "2026-12-13",
@@ -132,11 +138,21 @@ describe("consolidated SaaS sitemap", () => {
 			"/nano-banana-3": "2026-12-11",
 			"/docs": "2026-10-04",
 			"/docs/credits": "2026-11-29",
-			"/docs/image-editing": "2026-10-23",
+			"/docs/image-editing": "2026-12-15",
 			"/docs/privacy": "2026-11-02",
 			"/docs/quick-start": "2026-12-07",
 		});
 	});
+
+	it.each(["/compress-image", "/blur-image", "/heic-to-jpg"])(
+		"lists %s only once in English",
+		(path) => {
+			const entries = sitemap().filter(({ url }) => new URL(url).pathname === path);
+			expect(entries).toHaveLength(1);
+			expect(entries[0]?.url).toBe("https://www.ezpic.test" + path);
+			expect(entries[0]?.alternates).toBeUndefined();
+		},
+	);
 
 	it("lists a canonical figurine tool for each translated language", () => {
 		const path = "https://www.ezpic.test/photo-to-figurine";

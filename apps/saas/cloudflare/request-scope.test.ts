@@ -35,197 +35,96 @@ function setup() {
 }
 
 describe("Workers request resource lifetime", () => {
-	it.each([
-		["/api/media/guest-drafts/upload-completions", "application/json; charset=utf-8", true],
-		["/api/media/guest-drafts/upload-completions", "text/event-stream", false],
-		["/api/media/guest-drafts/upload-preparations", "application/json", false],
-	] as const)(
-		"releases the database independently of an unread completion JSON (%s, %s)",
-		async (path, contentType, earlyRelease) => {
-			using log = vi.spyOn(console, "info").mockImplementation(() => {});
-			const state = setup();
-			const parent = deferred<void>();
-			const child = deferred<void>();
-			const childAdded = deferred<void>();
-			const response = await runScopedWorkerRequest(
-				new Request(`https://example.test${path}`, { method: "POST" }),
-				{},
-				state.context,
-				state.scope,
-				async (_request, _env, context) => {
-					context.waitUntil(
-						parent.promise.then(() => {
-							context.waitUntil(child.promise);
-							childAdded.resolve();
-						}),
-					);
-					return new Response('{"status":"PENDING"}', { headers: { "content-type": contentType } });
-				},
-			);
-			expect(state.dispose).not.toHaveBeenCalled();
-			parent.resolve();
-			await childAdded.promise;
-			expect(state.dispose).not.toHaveBeenCalled();
-			child.resolve();
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			if (earlyRelease) {
-				// A client can disappear without a pull/cancel callback on the returned body.
-				expect(state.dispose).toHaveBeenCalledOnce();
-				expect(log).not.toHaveBeenCalledWith(
-					"guest.upload.worker",
-					expect.objectContaining({ stage: "body-finished" }),
-				);
-			} else {
-				expect(state.dispose).not.toHaveBeenCalled();
-			}
-			expect(await response.text()).toBe('{"status":"PENDING"}');
-			await Promise.all(state.tasks);
-			expect(state.dispose).toHaveBeenCalledOnce();
-		},
-	);
-	it("distinguishes a returned response, a blocked first read, and an enqueued reply", async () => {
-		const bodyFinished = deferred<void>();
-		using log = vi.spyOn(console, "info").mockImplementation((name, row) => {
-			if (name === "guest.upload.worker" && row?.stage === "body-finished") bodyFinished.resolve();
-		});
+	it("returns already serialized editor bytes untouched and drains deferred descendants before disposal", async () => {
 		const state = setup();
-		const wake = deferred<void>();
-		const upstreamRead = deferred<void>();
-		let source!: ReadableStreamDefaultController<Uint8Array>;
-		const body = new ReadableStream<Uint8Array>(
-			{
-				start(controller) {
-					source = controller;
-				},
-				pull() {
-					upstreamRead.resolve();
-				},
-			},
-			{ highWaterMark: 0 },
-		);
-		const response = await runScopedWorkerRequest(
-			new Request("https://example.test/api/media/guest-drafts/upload-completions", {
-				method: "POST",
-			}),
+		const parent = deferred<void>();
+		const child = deferred<void>();
+		const childAdded = deferred<void>();
+		const reply = Response.json({ status: "PENDING" });
+		const outgoing = await runScopedWorkerRequest(
+			new Request("https://example.test/api/rpc/media/getJob", { method: "POST" }),
 			{},
 			state.context,
 			state.scope,
-			async (_request, _env, context) => {
-				context.waitUntil(wake.promise);
-				return new Response(body, { headers: { "x-request-id": "guest-test" } });
+			async (_req, _env, context) => {
+				context.waitUntil(
+					parent.promise.then(() => {
+						context.waitUntil(child.promise);
+						childAdded.resolve();
+					}),
+				);
+				return reply;
 			},
+			"direct-json",
 		);
-		const stages = () =>
-			log.mock.calls.filter(([name]) => name === "guest.upload.worker").map(([, row]) => row.stage);
-		expect(stages()).toEqual(["response-ready"]);
-		const reader = response.body!.getReader();
-		const first = reader.read();
-		await upstreamRead.promise;
-		expect(stages()).toEqual(["response-ready", "body-read-started"]);
-		source.enqueue(new Uint8Array([1]));
-		await first;
-		expect(stages()).toEqual(["response-ready", "body-read-started", "first-chunk-enqueued"]);
-		source.close();
-		await reader.read();
-		await bodyFinished.promise;
-		expect(stages().at(-1)).toBe("body-finished");
+		expect(outgoing).toBe(reply);
 		expect(state.dispose).not.toHaveBeenCalled();
-		wake.resolve();
+		parent.resolve();
+		await childAdded.promise;
+		expect(state.dispose).not.toHaveBeenCalled();
+		child.resolve();
 		await Promise.all(state.tasks);
-		expect(stages().slice(-2)).toEqual(["background-drained", "scope-disposed"]);
+		expect(state.dispose).toHaveBeenCalledOnce();
+		expect(await outgoing.json()).toEqual({ status: "PENDING" });
 	});
 
-	it("records cancellation even while the upstream cancel is still pending", async () => {
-		using log = vi.spyOn(console, "info").mockImplementation(() => {});
+	it("returns an authorized original unchanged and releases the pool before a slow download", async () => {
 		const state = setup();
-		const release = deferred<void>();
-		const cancelStarted = deferred<void>();
+		const cancel = vi.fn();
+		const reply = new Response(new ReadableStream({ cancel }), {
+			headers: { "Content-Type": "image/jpeg" },
+		});
 		const response = await runScopedWorkerRequest(
-			new Request("https://example.test/api/media/guest-drafts/upload-completions", {
-				method: "POST",
-			}),
+			new Request("https://example.test/api/media/original"),
 			{},
 			state.context,
 			state.scope,
-			async () =>
-				new Response(
-					new ReadableStream({
-						cancel() {
-							cancelStarted.resolve();
-							return release.promise;
-						},
-					}),
-				),
+			async () => reply,
+			"original",
 		);
-		const cancel = response.body!.cancel();
-		await cancelStarted.promise;
-		expect(log).toHaveBeenCalledWith(
-			"guest.upload.worker",
-			expect.objectContaining({ stage: "body-cancel-started" }),
+		await Promise.all(state.tasks);
+		expect(response).toBe(reply);
+		expect(state.dispose).toHaveBeenCalledOnce();
+		expect(response.body?.locked).toBe(false);
+		await response.body!.cancel();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it("still tracks an unexpected stream on an editor path until it closes", async () => {
+		const state = setup();
+		const response = await runScopedWorkerRequest(
+			new Request("https://example.test/api/rpc/media/createQuote", { method: "POST" }),
+			{},
+			state.context,
+			state.scope,
+			async () => new Response("stream", { headers: { "content-type": "text/event-stream" } }),
+			"direct-json",
 		);
 		expect(state.dispose).not.toHaveBeenCalled();
-		release.resolve();
+		await response.text();
+		await Promise.all(state.tasks);
+		expect(state.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the scope alive until async cancellation finishes", async () => {
+		const state = setup();
+		const canceled = deferred<void>();
+		const body = new ReadableStream({ cancel: () => canceled.promise });
+		const response = await runScopedWorkerRequest(
+			new Request("https://example.test/stream"),
+			{},
+			state.context,
+			state.scope,
+			async () => new Response(body),
+		);
+		const cancel = response.body!.cancel();
+		await Promise.resolve();
+		expect(state.dispose).not.toHaveBeenCalled();
+		canceled.resolve();
 		await cancel;
 		await Promise.all(state.tasks);
-		expect(log).toHaveBeenCalledWith(
-			"guest.upload.worker",
-			expect.objectContaining({ stage: "body-finished", outcome: "canceled" }),
-		);
+		expect(state.dispose).toHaveBeenCalledOnce();
 	});
-	it.each([
-		["/api/media/guest-drafts/upload-completions", "POST", true],
-		["/api/media/guest-drafts/upload-preparations", "POST", false],
-		["/api/media/guest-drafts/upload-completions", "GET", false],
-	] as const)(
-		"reports stream and background completion separately for %s %s",
-		async (path, method, traced) => {
-			const log = vi.spyOn(console, "info").mockImplementation(() => {});
-			const state = setup();
-			const wake = deferred<void>();
-			try {
-				const response = await runScopedWorkerRequest(
-					new Request(`https://example.test${path}`, { method }),
-					{},
-					state.context,
-					state.scope,
-					async (_request, _env, context) => {
-						context.waitUntil(wake.promise);
-						return new Response("ready", { headers: { "x-request-id": "test-request" } });
-					},
-				);
-				expect(await response.text()).toBe("ready");
-				expect(state.dispose).not.toHaveBeenCalled();
-				if (traced)
-					expect(log).toHaveBeenCalledWith(
-						"guest.upload.worker",
-						expect.objectContaining({
-							requestId: "test-request",
-							stage: "body-finished",
-							outcome: "closed",
-						}),
-					);
-				expect(log).not.toHaveBeenCalledWith(
-					"guest.upload.worker",
-					expect.objectContaining({ stage: "scope-disposed" }),
-				);
-				wake.resolve();
-				await Promise.all(state.tasks);
-				if (traced)
-					expect(log).toHaveBeenCalledWith(
-						"guest.upload.worker",
-						expect.objectContaining({
-							requestId: "test-request",
-							stage: "scope-disposed",
-							elapsedMs: expect.any(Number),
-						}),
-					);
-				else expect(log).not.toHaveBeenCalled();
-			} finally {
-				wake.resolve();
-				log.mockRestore();
-			}
-		},
-	);
 	it("returns admission before a registered wake and holds DB scope after response cancellation", async () => {
 		const state = setup();
 		const wake = deferred<void>();
@@ -409,8 +308,32 @@ describe("Workers request resource lifetime", () => {
 		await Promise.all(state.tasks);
 		expect(state.dispose).toHaveBeenCalledTimes(1);
 	});
+	it("releases the database when binding setup fails before the handler", async () => {
+		const state = setup();
+		const handler = vi.fn();
+		const failure = new Error("binding unavailable");
+		await expect(
+			runScopedWorkerRequest(
+				new Request("https://example.test/"),
+				{},
+				state.context,
+				{
+					run: () => {
+						throw failure;
+					},
+					dispose: state.dispose,
+				},
+				handler,
+			),
+		).rejects.toBe(failure);
+		expect(handler).not.toHaveBeenCalled();
+		expect(state.tasks).toHaveLength(0);
+		expect(state.dispose).toHaveBeenCalledOnce();
+	});
+
 	it("keeps request scope through lazy response streaming and disposes after completion", async () => {
 		const state = setup();
+		const enter = vi.spyOn(state.scope, "run");
 		const response = await runScopedWorkerRequest(
 			new Request("https://example.test/"),
 			{},
@@ -438,6 +361,7 @@ describe("Workers request resource lifetime", () => {
 		expect(response.headers.get("x-request-test")).toBe("preserved");
 		expect(await response.text()).toBe("complete");
 		await Promise.all(state.tasks);
+		expect(enter).toHaveBeenCalledOnce();
 		expect(state.dispose).toHaveBeenCalledTimes(1);
 	});
 
@@ -467,7 +391,9 @@ describe("Workers request resource lifetime", () => {
 
 	it("disposes on client cancellation while preserving the stream cancellation reason", async () => {
 		const state = setup();
-		const cancel = vi.fn();
+		const cancel = vi.fn(() => {
+			expect(state.storage.getStore()).toBe("request-database");
+		});
 		const response = await runScopedWorkerRequest(
 			new Request("https://example.test/"),
 			{},

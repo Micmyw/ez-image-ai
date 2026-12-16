@@ -1,25 +1,25 @@
 import { ORPCError } from "@orpc/server";
-import { auth } from "@repo/auth";
 import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import { GENERATION_JOURNEY_OBSERVED } from "@repo/config/generation-journey";
 import {
 	growthExperimentVariant,
-	HOMEPAGE_HEADLINE_EXPERIMENT,
+	isHomepageHeadlineExperiment,
 } from "@repo/config/growth-experiments";
 import { PORTRAIT_PACK_OBSERVED } from "@repo/config/portrait-packs";
-import { recordGrowthEvent } from "@repo/database";
+import { recordGrowthObservations } from "@repo/database/analytics";
+import { hasSessionCredentials } from "@repo/utils/auth-cookie";
 import {
 	firstTouchAttributionSchema,
 	sanitizeFirstTouchAttribution,
 } from "@repo/utils/lib/acquisition-attribution";
 import { acquisitionSource, analyticsDevice } from "@repo/utils/lib/analytics-dimensions";
 import {
-	growthAnalyticsPath,
 	isAuthenticationAnalyticsPath,
 	publicAnalyticsPath,
 	sanitizeGrowthAnalyticsPath,
 } from "@repo/utils/lib/analytics-page";
 import { analyticsCookieValue, resolveAnalyticsPolicy } from "@repo/utils/lib/analytics-policy";
+import { isImageObservation, MAX_IMAGE_OBSERVATIONS } from "@repo/utils/lib/conversion-transport";
 import {
 	growthAnalyticsEventSchema,
 	containsSensitiveAnalyticsData,
@@ -40,20 +40,28 @@ export const ingestGrowthEvent = publicProcedure
 		method: "POST",
 		path: "/analytics/events",
 		tags: ["Analytics"],
-		summary: "Record a consented browser observation",
+		summary: "Record consented browser observations",
 		description:
 			"Allowlisted observations only. Identity, time and device are resolved on the server; never confirms payment.",
 	})
 	.input(
 		z
 			.object({
-				id: z.uuid(),
-				event: growthAnalyticsEventSchema,
+				observations: z
+					.array(z.object({ id: z.uuid(), event: growthAnalyticsEventSchema }).strict())
+					.min(1)
+					.max(MAX_IMAGE_OBSERVATIONS),
 				firstTouch: firstTouchAttributionSchema.optional(),
 				path: z.string().max(256).nullable(),
 			})
 			.strict()
-			.refine((value) => JSON.stringify(value).length <= 4096),
+			.refine(({ observations, ...context }) => {
+				const headerSize = JSON.stringify(context).length;
+				return (
+					new Set(observations.map(({ id }) => id)).size === observations.length &&
+					observations.every((item) => JSON.stringify(item).length + headerSize <= 4096)
+				);
+			}),
 	)
 	.output(z.object({ accepted: z.boolean() }))
 	.handler(async ({ input, context }) => {
@@ -70,75 +78,89 @@ export const ingestGrowthEvent = publicProcedure
 			return { accepted: false };
 		const sessionHash = readGrowthAnalyticsSessionHash(cookie);
 		if (
+			!sessionHash ||
 			!resolveAnalyticsPolicy(context.headers).analyticsAllowed ||
-			!hasGrowthAnalyticsConsent(cookie) ||
-			((input.event.name === PORTRAIT_PACK_OBSERVED ||
-				input.event.properties.experiment?.experimentId === "editor-outfit-v1") &&
-				analyticsCookieValue(cookie, "consent") !== "true") ||
-			!sessionHash
-		)
-			return { accepted: false };
-		if (
-			sessionHash !== input.event.properties.anonymousSessionHash ||
-			containsSensitiveAnalyticsData(input.event)
-		)
-			throw new ORPCError("BAD_REQUEST");
-		const session = await auth.api.getSession({ headers: context.headers });
-		const user = session?.user && !isAnonymousUser(session.user) ? session.user : null;
-		const experiment = input.event.properties.experiment;
-		if (experiment?.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT && input.path !== "/")
-			return { accepted: false };
-		if (
-			experiment &&
-			experiment.variant !== growthExperimentVariant(experiment.experimentId, sessionHash)
-		)
-			throw new ORPCError("BAD_REQUEST");
-		const firstTouch = sanitizeFirstTouchAttribution(input.firstTouch, origin);
-		const path = input.path ? sanitizeGrowthAnalyticsPath(input.path, origin) : null;
-		if (
-			input.event.properties.journey?.stage === "auth_viewed" &&
-			!isAuthenticationAnalyticsPath(path)
-		)
-			return { accepted: false };
-		if (
-			input.event.name === "page_viewed" &&
-			(!path || !publicAnalyticsPath(new URL(path, origin)))
+			!hasGrowthAnalyticsConsent(cookie)
 		)
 			return { accepted: false };
 		const agent = context.headers.get("user-agent") ?? "";
 		if (/bot|spider|crawler|headless/i.test(agent)) return { accepted: false };
+
+		const path = input.path ? sanitizeGrowthAnalyticsPath(input.path, origin) : null;
+		const { observations } = input;
+		// A decoded result and its view event may arrive in either order.
+		// Never allow a group to fan out into multiple vendor reports.
+		let report = observations.length === 1 ? observations[0] : undefined;
+		for (const item of observations) {
+			const { event } = item;
+			const { anonymousSessionHash, experiment, journey } = event.properties;
+			if (observations.length > 1) {
+				if (!isImageObservation(event)) throw new ORPCError("BAD_REQUEST");
+				if (journey?.stage === "result_visible") {
+					if (report) throw new ORPCError("BAD_REQUEST");
+					report = item;
+				}
+			}
+			if (
+				(event.name === PORTRAIT_PACK_OBSERVED ||
+					experiment?.experimentId === "editor-outfit-v1") &&
+				analyticsCookieValue(cookie, "consent") !== "true"
+			)
+				return { accepted: false };
+			if (sessionHash !== anonymousSessionHash || containsSensitiveAnalyticsData(event))
+				throw new ORPCError("BAD_REQUEST");
+			if (experiment && isHomepageHeadlineExperiment(experiment.experimentId) && input.path !== "/")
+				return { accepted: false };
+			if (
+				experiment &&
+				experiment.variant !== growthExperimentVariant(experiment.experimentId, sessionHash)
+			)
+				throw new ORPCError("BAD_REQUEST");
+			if (journey?.stage === "auth_viewed" && !isAuthenticationAnalyticsPath(path))
+				return { accepted: false };
+			if (event.name === "page_viewed" && (!path || !publicAnalyticsPath(new URL(path, origin))))
+				return { accepted: false };
+		}
+		const firstTouch = sanitizeFirstTouchAttribution(input.firstTouch, origin);
+		const session = hasSessionCredentials(context.headers)
+			? await (await import("@repo/auth")).auth.api.getSession({ headers: context.headers })
+			: null;
+		const user = session?.user && !isAnonymousUser(session.user) ? session.user : null;
 		const internal = user?.role === "admin" || Boolean(session?.session.impersonatedBy);
-		const receipt = await recordGrowthEvent({
-			id: input.id,
+		const { accepted, inserted } = await recordGrowthObservations({
 			sessionHash,
 			userId: user?.id ?? null,
 			internal,
-			name: input.event.name,
-			path: path ? growthAnalyticsPath(new URL(path, origin)) : null,
+			path,
 			source: acquisitionSource(firstTouch),
 			medium: firstTouch?.utmMedium ?? null,
 			campaign: firstTouch?.utmCampaign ?? null,
 			device: analyticsDevice(agent),
-			productKind: input.event.properties.productKind ?? null,
-			errorCategory: input.event.properties.errorCategory ?? null,
-			diagnostics: growthDiagnosticProjection(input.event),
+			observations: observations.map(({ id, event }) => ({
+				id,
+				name: event.name,
+				productKind: event.properties.productKind ?? null,
+				errorCategory: event.properties.errorCategory ?? null,
+				diagnostics: growthDiagnosticProjection(event),
+			})),
 		});
-		const taskHash = input.event.properties.task_hash;
-		if (!receipt.accepted || internal) return receipt;
+		if (!accepted || internal || !report || !inserted.includes(report.id)) return { accepted };
+		const { id, event } = report;
+		const taskHash = event.properties.task_hash;
 		const identity = { visitorId: pvuvVisitorId(cookie), userId: user?.id, timestamp: Date.now() };
 		const homeWatercolor =
 			path === "/" &&
-			input.event.name === "homepage_idea_selected" &&
-			input.event.properties.homepageIdea === "watercolor" &&
-			input.event.properties.homepagePlacement === "showcase";
+			event.name === "homepage_idea_selected" &&
+			event.properties.homepageIdea === "watercolor" &&
+			event.properties.homepagePlacement === "showcase";
 		const example = homeWatercolor
 			? "watercolor"
-			: path === "/image-to-image" && input.event.name === "photo_example_selected"
-				? input.event.properties.photoExample
+			: path === "/image-to-image" && event.name === "photo_example_selected"
+				? event.properties.photoExample
 				: undefined;
 		if (
-			input.event.name === GENERATION_JOURNEY_OBSERVED &&
-			input.event.properties.journey?.stage === "result_visible" &&
+			event.name === GENERATION_JOURNEY_OBSERVED &&
+			event.properties.journey?.stage === "result_visible" &&
 			taskHash
 		) {
 			// Report a decoded, visible preview without exporting its URL, task ID or draft.
@@ -151,19 +173,16 @@ export const ingestGrowthEvent = publicProcedure
 			await reportPvuvEvent({
 				...identity,
 				name: "photo_example_selected",
-				key: input.id,
+				key: id,
 				props: { example, entry: homeWatercolor ? "homepage" : "image_to_image" },
 			});
-		} else if (
-			input.event.name === "result_version_selected" &&
-			input.event.properties.resultVersion
-		) {
+		} else if (event.name === "result_version_selected" && event.properties.resultVersion) {
 			await reportPvuvEvent({
 				...identity,
 				name: "result_version_selected",
-				key: input.id,
-				props: { version: input.event.properties.resultVersion },
+				key: id,
+				props: { version: event.properties.resultVersion },
 			});
 		}
-		return receipt;
+		return { accepted };
 	});

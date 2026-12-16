@@ -1,11 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { runWithMediaJobEvents } from "../realtime/context";
+import { jobEventsFixture } from "../realtime/job-events.fixture";
 import { deleteStorageObject } from "./cleanup-storage-object";
 import { deliverOutboxEvent } from "./deliver-outbox-event";
 import { dispatchOutbox } from "./dispatch-outbox";
 
 describe("outbox delivery routes", () => {
+	it("does not let an outbox payload or unregistered route choose a provider", async () => {
+		const trigger = vi.fn();
+		const resolveDispatchRoute = vi.fn(async () => null);
+		const event = {
+			id: "event",
+			aggregateId: "job",
+			eventType: "GENERATION_DISPATCH",
+			payload: { jobId: "job", version: 0, dispatchHint: ["kie", "nano-banana-2-lite"] },
+			leaseToken: "lease",
+			attempts: 1,
+		};
+		await deliverOutboxEvent(event, { trigger, resolveDispatchRoute });
+		await deliverOutboxEvent(
+			{ ...event, dispatchHint: ["kie", "unknown"] },
+			{ trigger, resolveDispatchRoute },
+		);
+		expect(resolveDispatchRoute).toHaveBeenCalledTimes(2);
+		expect(trigger).not.toHaveBeenCalled();
+	});
 	it("preserves query-only recovery intent when scheduled delivery resumes a review", async () => {
 		const trigger = vi.fn();
 		await deliverOutboxEvent(
@@ -53,12 +73,12 @@ describe("outbox delivery routes", () => {
 			leaseToken: "lease",
 			attempts: 1,
 		};
-		const send = vi.fn(async () => Response.json({ persisted: true, eventId }));
+		const send = vi.fn(async () => eventId);
 		const dependencies = { trigger: vi.fn(), resolveDispatchRoute: vi.fn() };
-		await runWithMediaJobEvents({ idFromName: (id) => id, get: () => ({ fetch: send }) }, () =>
+		await runWithMediaJobEvents(jobEventsFixture({ publish: send }), () =>
 			deliverOutboxEvent(event, dependencies),
 		);
-		expect(send).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledExactlyOnceWith({ jobId: "job", eventId });
 		expect(dependencies.trigger).not.toHaveBeenCalled();
 		await expect(
 			deliverOutboxEvent({ ...event, aggregateId: "another-job" }, dependencies),
@@ -183,58 +203,34 @@ describe("outbox delivery routes", () => {
 		},
 	);
 
-	it("routes guest eligibility through the durable admission worker and waits for its result", async () => {
+	it("does not trigger generation when its dispatch route is unavailable", async () => {
+		const eventType = "GENERATION_DISPATCH";
 		const trigger = vi.fn(async () => undefined);
-		const triggerAndWait = vi.fn(async () => undefined);
+		const resolveDispatchRoute = vi.fn(async () => null);
 		await deliverOutboxEvent(
 			{
-				id: "guest-event-1",
-				eventType: "GUEST_GENERATION_ELIGIBLE",
-				aggregateId: "guest-job-1",
-				payload: { jobId: "guest-job-1", trialId: "guest-trial-1" },
-				leaseToken: "guest-lease-1",
+				id: "event-1",
+				eventType,
+				aggregateId: "job-1",
+				payload: { jobId: "job-1", version: 3 },
+				leaseToken: "lease-1",
 				attempts: 1,
 			},
-			{ trigger, triggerAndWait, resolveDispatchRoute: vi.fn() },
+			{ trigger, resolveDispatchRoute },
 		);
-
-		expect(triggerAndWait).toHaveBeenCalledWith("media-admit-guest-generation", {
-			jobId: "guest-job-1",
-			trialId: "guest-trial-1",
-		});
+		expect(resolveDispatchRoute).toHaveBeenCalledOnce();
+		expect(resolveDispatchRoute).toHaveBeenCalledWith("job-1");
 		expect(trigger).not.toHaveBeenCalled();
 	});
-
-	it.each(["JOB_CREATED", "GENERATION_DISPATCH"])(
-		"does not trigger %s when its dispatch route is unavailable",
-		async (eventType) => {
-			const trigger = vi.fn(async () => undefined);
-			const resolveDispatchRoute = vi.fn(async () => null);
-			await deliverOutboxEvent(
-				{
-					id: "event-1",
-					eventType,
-					aggregateId: "job-1",
-					payload: { version: 3 },
-					leaseToken: "lease-1",
-					attempts: 1,
-				},
-				{ trigger, resolveDispatchRoute },
-			);
-			expect(resolveDispatchRoute).toHaveBeenCalledOnce();
-			expect(resolveDispatchRoute).toHaveBeenCalledWith("job-1");
-			expect(trigger).not.toHaveBeenCalled();
-		},
-	);
 
 	it("pins the resolved provider route into every generation dispatch payload", async () => {
 		const trigger = vi.fn(async () => undefined);
 		await deliverOutboxEvent(
 			{
 				id: "event-pinned-route",
-				eventType: "JOB_CREATED",
+				eventType: "GENERATION_DISPATCH",
 				aggregateId: "job-1",
-				payload: { version: 3 },
+				payload: { jobId: "job-1", version: 3 },
 				leaseToken: "lease-1",
 				attempts: 1,
 			},
@@ -295,7 +291,7 @@ describe("outbox delivery routes", () => {
 		};
 
 		await dispatchOutbox(
-			{ workerId: "worker-1" },
+			{ workerId: "worker-1", scope: "recovery" },
 			{
 				store,
 				deliver: (leasedEvent) =>
@@ -319,22 +315,52 @@ describe("outbox delivery routes", () => {
 		);
 	});
 
-	it.each(["MEDIA_ASSET_VERIFY", "MEDIA_ASSET_MODERATION_REQUESTED"])(
-		"never silently completes %s",
-		async (eventType) => {
-			const trigger = vi.fn(async () => undefined);
-			await deliverOutboxEvent(
-				{
-					id: "event-1",
-					eventType,
-					aggregateId: "asset-1",
-					payload: { assetId: "asset-1" },
-					leaseToken: "lease-1",
-					attempts: 1,
-				},
-				{ trigger, resolveDispatchRoute: vi.fn() },
+	it("uses only the current verification event with an explicit asset", async () => {
+		const trigger = vi.fn(async () => undefined);
+		const deps = { trigger, resolveDispatchRoute: vi.fn() };
+		const event = {
+			id: "event-1",
+			eventType: "MEDIA_ASSET_VERIFY",
+			aggregateId: "asset-1",
+			payload: { assetId: "asset-1" },
+			leaseToken: "lease-1",
+			attempts: 1,
+		};
+		for (const eventType of ["MEDIA_ASSET_MODERATION_REQUESTED", "MEDIA_ASSET_LEGACY_REVERIFY"])
+			await expect(deliverOutboxEvent({ ...event, eventType }, deps)).rejects.toThrow(
+				"Unsupported outbox event type",
 			);
-			expect(trigger).toHaveBeenCalledWith("media-verify-upload", { assetId: "asset-1" });
+		expect(trigger).not.toHaveBeenCalled();
+		await deliverOutboxEvent(event, deps);
+		expect(trigger).toHaveBeenCalledExactlyOnceWith("media-verify-upload", { assetId: "asset-1" });
+	});
+	it.each([
+		"GENERATION_DISPATCH",
+		"GENERATION_SETTLE",
+		"GENERATION_FINALIZE",
+		"GENERATION_FINALIZE_RETRY",
+		"MEDIA_OUTPUT_ARCHIVE",
+		"MEDIA_ASSET_VERIFY",
+	])(
+		"rejects missing or contradictory %s subjects before starting any handler",
+		async (eventType) => {
+			const deps = { trigger: vi.fn(), resolveDispatchRoute: vi.fn() };
+			for (const payload of [{}, { assetId: "another", jobId: "another" }])
+				await expect(
+					deliverOutboxEvent(
+						{
+							id: "event",
+							eventType,
+							aggregateId: "original",
+							payload,
+							leaseToken: "lease",
+							attempts: 1,
+						},
+						deps,
+					),
+				).rejects.toThrow("OUTBOX_IMAGE_SUBJECT_MISMATCH");
+			expect(deps.trigger).not.toHaveBeenCalled();
+			expect(deps.resolveDispatchRoute).not.toHaveBeenCalled();
 		},
 	);
 
@@ -417,23 +443,27 @@ describe("outbox delivery routes", () => {
 		expect(triggerAndWait).toHaveBeenCalledWith(taskId, payload);
 	});
 
-	it("routes the fenced legacy re-verification event with explicit authorization", async () => {
-		const trigger = vi.fn(async () => undefined);
-		await deliverOutboxEvent(
-			{
-				id: "event-legacy-reverify",
-				eventType: "MEDIA_ASSET_LEGACY_REVERIFY",
-				aggregateId: "asset-1",
-				payload: { assetId: "asset-1" },
-				leaseToken: "lease-1",
-				attempts: 1,
-			},
-			{ trigger, resolveDispatchRoute: vi.fn() },
-		);
-		expect(trigger).toHaveBeenCalledWith("media-verify-upload", {
-			assetId: "asset-1",
-			allowQuarantinedReverification: true,
-		});
+	it.each([
+		{ allowQuarantinedReverification: true },
+		{ allowQuarantinedReverification: false },
+		{ queryOnly: "true" },
+		{ requiresGeneratedImageProcessing: 1 },
+	])("rejects unsupported verification instructions %j before dispatch", async (instructions) => {
+		const trigger = vi.fn();
+		await expect(
+			deliverOutboxEvent(
+				{
+					id: "event-reverify",
+					eventType: "MEDIA_ASSET_VERIFY",
+					aggregateId: "asset-1",
+					payload: { assetId: "asset-1", ...instructions },
+					leaseToken: "lease-1",
+					attempts: 1,
+				},
+				{ trigger, resolveDispatchRoute: vi.fn() },
+			),
+		).rejects.toThrow("INVALID_VERIFICATION_PAYLOAD");
+		expect(trigger).not.toHaveBeenCalled();
 	});
 
 	it("completes a soft-delete outbox event after storage cleanup and keeps replay safe", async () => {
@@ -476,10 +506,10 @@ describe("outbox delivery routes", () => {
 				},
 			});
 
-		await dispatchOutbox({ workerId: "worker-1" }, { store, deliver });
+		await dispatchOutbox({ workerId: "worker-1", scope: "cleanup" }, { store, deliver });
 		expect(sequence).toEqual(["storage-delete", "cleanup-complete", "outbox-complete"]);
 
-		await dispatchOutbox({ workerId: "worker-1" }, { store, deliver });
+		await dispatchOutbox({ workerId: "worker-1", scope: "cleanup" }, { store, deliver });
 		expect(deleteObject).toHaveBeenCalledOnce();
 		expect(sequence).toEqual([
 			"storage-delete",
@@ -532,7 +562,7 @@ describe("outbox delivery routes", () => {
 			release: vi.fn(async () => undefined),
 		};
 		await dispatchOutbox(
-			{ workerId: "worker-1" },
+			{ workerId: "worker-1", scope: "cleanup" },
 			{
 				store,
 				deliver: (leasedEvent) =>

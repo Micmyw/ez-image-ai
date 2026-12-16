@@ -9,7 +9,6 @@ export type LandingGeneratorStage =
 	| "checking"
 	| "ready"
 	| "preparing"
-	| "uploading"
 	| "verifying"
 	| "claiming"
 	| "handoff"
@@ -152,8 +151,7 @@ export function landingDisabledReason(input: {
 	turnstileReady: boolean;
 }): LandingDisabledReason | null {
 	if (input.stage === "checking") return "checking";
-	if (["preparing", "uploading", "verifying", "claiming", "handoff"].includes(input.stage))
-		return "busy";
+	if (["preparing", "verifying", "claiming", "handoff"].includes(input.stage)) return "busy";
 	if (!input.capabilityEnabled) return "unavailable";
 	if (!input.productSelected) return "product";
 	if ((input.requiresSource ?? true) && !input.hasSource) return "source";

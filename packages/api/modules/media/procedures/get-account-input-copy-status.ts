@@ -1,6 +1,6 @@
 import { ORPCError } from "@orpc/server";
-import { getAccountInputCopyStatus as getCopyStatus } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { getAccountInputCopyStatus as getCopyStatus } from "@repo/database/media-account-input-copy";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
@@ -15,7 +15,10 @@ export const getAccountInputCopyStatus = protectedProcedure
 	.output(accountInputCopyStatusSchema)
 	.handler(async ({ context, input }) => {
 		context.responseHeaders?.set("Cache-Control", "private, no-store");
-		const status = await getCopyStatus({ ownerId: context.user.id, draftId: input.draftId }, db);
+		const status = await getCopyStatus(
+			{ ownerId: context.user.id, draftId: input.draftId },
+			getSnapshotReader(),
+		);
 		if (!status) throw new ORPCError("NOT_FOUND");
 		return publicAccountInputCopyStatus(status);
 	});

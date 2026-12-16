@@ -172,7 +172,7 @@ test.describe("subscription upgrade checkout recovery", () => {
 			"false",
 		);
 		await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits");
-		const promptInput = page.getByLabel(/edit instruction|image prompt/i);
+		const promptInput = page.getByRole("textbox", { name: /edit instruction|image prompt/i });
 		await promptInput.fill(prompt);
 		await expect(promptInput).toHaveValue(prompt);
 		await page.locator('[data-test="editor-output-settings-trigger"]').click();
@@ -259,11 +259,24 @@ test.describe("subscription upgrade checkout recovery", () => {
 		await expect(page).toHaveURL(/\/checkout-return\?/);
 		await expect(checkoutStatus).toContainText("Your subscription is confirmed");
 		expect(await creditGrants(user.id)).toEqual(grantsBeforeReturn);
+		const repeatedEditorRequests: string[] = [];
+		page.on("request", (request) => {
+			const url = new URL(request.url());
+			if (
+				url.pathname === "/create" &&
+				url.searchParams.has("model") &&
+				(request.isNavigationRequest() || request.headers().rsc === "1")
+			)
+				repeatedEditorRequests.push(url.pathname);
+		});
 		await page.getByTestId("subscription-continue").click();
 
 		await expect(page).toHaveURL(/\/create\?model=image-gpt-image-2$/, { timeout: 15_000 });
 		await expect(page.getByText(/your paid plan is active/i)).toBeVisible();
-		await expect(page.getByLabel(/edit instruction|image prompt/i)).toHaveValue(prompt);
+		expect(repeatedEditorRequests).toEqual([]);
+		await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toHaveValue(
+			prompt,
+		);
 		await expect(page.getByRole("button", { name: /^Model: / })).toContainText("GPT Image 2");
 		await expect(page.getByRole("img", { name: /selected source image/i })).toBeVisible();
 		await expect(page.locator('[data-test="generation-submit"]')).toBeEnabled();

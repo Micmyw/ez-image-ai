@@ -3,7 +3,7 @@ import type {
 	completeWorkflowOutboxExecution,
 	deferWorkflowOutboxExecution,
 	failWorkflowOutboxExecution,
-	prepareWorkflowOutboxEvent,
+	prepareWorkflowOutboxDelivery,
 } from "@repo/database";
 
 import { GenerationTransferRequiresHeavyError } from "../contracts";
@@ -22,7 +22,7 @@ import {
 } from "../orchestration/registry";
 import { outboxTaskTrace } from "../orchestration/task-timing";
 import { workerExecutorLane } from "../orchestration/worker-executors";
-import { deliverOutboxEvent } from "./deliver-outbox-event";
+import { deliverOutboxEvent, validVerificationPayload } from "./deliver-outbox-event";
 
 type Event = NonNullable<Awaited<ReturnType<typeof beginWorkflowOutboxExecution>>["event"]>;
 type Resolution = Parameters<typeof deliverOutboxEvent>[1]["resolveDispatchRoute"];
@@ -48,14 +48,18 @@ export async function prepareTargetedEvent(
 	input: { eventId: string; workerId: string },
 	dependencies: {
 		prepare(
-			input: Parameters<typeof prepareWorkflowOutboxEvent>[0],
-		): ReturnType<typeof prepareWorkflowOutboxEvent>;
+			input: Parameters<typeof prepareWorkflowOutboxDelivery>[0],
+		): ReturnType<typeof prepareWorkflowOutboxDelivery>;
 		resolve: Resolution;
 		complete(input: { eventId: string; workerId: string; leaseToken: string }): Promise<boolean>;
 	},
-): Promise<TaskRequest | null> {
-	const event = await dependencies.prepare(input);
-	if (!event) return null;
+): Promise<{ preparedEvent: TaskRequest | null; eventRetryAfterMs?: number }> {
+	const { event, retryAfterMs } = await dependencies.prepare(input);
+	if (!event)
+		return {
+			preparedEvent: null,
+			...(retryAfterMs === undefined ? {} : { eventRetryAfterMs: retryAfterMs }),
+		};
 	let request: TaskRequest | null = null;
 	await deliverOutboxEvent(event, {
 		resolveDispatchRoute: dependencies.resolve,
@@ -79,14 +83,14 @@ export async function prepareTargetedEvent(
 			workerId: input.workerId,
 			leaseToken: event.leaseToken,
 		});
-	return request;
+	return { preparedEvent: request };
 }
 
 /** One request scope for control work; durable waits and heavy admission remain outside it. */
 export async function executeFusedTargetedEvent(
 	input: { eventId: string; recoverOnly?: boolean },
 	dependencies: {
-		prepare(): Promise<{ preparedEvent: TaskRequest | null; eventRetryAfterMs?: number }>;
+		prepare(): ReturnType<typeof prepareTargetedEvent>;
 		execute(request: TaskRequest): Promise<unknown>;
 		recover(): Promise<
 			| {
@@ -113,7 +117,7 @@ export async function executeFusedTargetedEvent(
 	} catch (error) {
 		// The receipt handler released its guard only after a confirmed rollback.
 		// Continue under the ordinary child retry budget, never replay the wrapper.
-		if (databaseConflictRetryFor(error, child, true)) return { preparedEvent: child };
+		if (databaseConflictRetryFor(error, child)) return { preparedEvent: child };
 		throw error;
 	}
 	const delivery = parseEventDeliveryResult(child, result);
@@ -206,7 +210,7 @@ export async function executeTargetedEvent(
 		};
 	} catch (error) {
 		if (
-			databaseConflictRetryFor(error, request, true) ||
+			databaseConflictRetryFor(error, request) ||
 			(["media-finalize-generation", "media-archive-output"].includes(request.taskId) &&
 				error instanceof GenerationTransferRequiresHeavyError)
 		) {
@@ -238,21 +242,21 @@ function assertReceiptTask(event: Event, request: TaskRequest): void {
 		if (
 			request.taskId !== "media-archive-output" ||
 			target.assetId !== event.aggregateId ||
-			(payload.assetId !== undefined && payload.assetId !== event.aggregateId)
+			payload.assetId !== event.aggregateId
 		)
 			return invalid();
 		return;
 	}
-	if (
-		event.aggregateType === "MEDIA_ASSET" &&
-		["MEDIA_ASSET_VERIFY", "MEDIA_ASSET_MODERATION_REQUESTED"].includes(event.eventType)
-	) {
+	if (event.aggregateType === "MEDIA_ASSET" && event.eventType === "MEDIA_ASSET_VERIFY") {
 		if (
 			request.taskId !== "media-verify-upload" ||
 			target.assetId !== event.aggregateId ||
-			(payload.assetId !== undefined && payload.assetId !== event.aggregateId) ||
-			(target.allowQuarantinedReverification === true) !==
-				(payload.allowQuarantinedReverification === true)
+			payload.assetId !== event.aggregateId ||
+			!validVerificationPayload(payload) ||
+			(payload.queryOnly === true && target.queryOnly !== true) ||
+			(payload.requiresGeneratedImageProcessing === true &&
+				target.queryOnly !== true &&
+				target.requiresGeneratedImageProcessing !== true)
 		)
 			return invalid();
 		return;
@@ -260,14 +264,14 @@ function assertReceiptTask(event: Event, request: TaskRequest): void {
 	if (
 		event.aggregateType !== "GENERATION_JOB" ||
 		target.jobId !== event.aggregateId ||
-		(payload.jobId !== undefined && payload.jobId !== event.aggregateId) ||
+		payload.jobId !== event.aggregateId ||
 		target.version !==
 			(typeof payload.version === "number" && Number.isSafeInteger(payload.version)
 				? payload.version
 				: 0)
 	)
 		return invalid();
-	if (["JOB_CREATED", "GENERATION_DISPATCH"].includes(event.eventType)) {
+	if (event.eventType === "GENERATION_DISPATCH") {
 		if (dispatchRouteForTask(request.taskId)?.mediaKind !== "image") return invalid();
 		return;
 	}

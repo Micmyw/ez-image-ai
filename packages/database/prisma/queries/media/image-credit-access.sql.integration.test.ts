@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { PaidCreditFundingPostgresPort } from "../../../test-support/paid-credit-funding-postgres-port";
-import { hasSpendablePurchasedImageCredits } from "./image-credit-access";
+import { hasSpendablePurchasedImageCredits, imageCreditBalanceSql } from "./image-credit-access";
 
 const database = new PaidCreditFundingPostgresPort();
 beforeAll(async () => {
 	await database.initialize();
 	await database.rows(`ALTER TABLE ${database.table("credit_lot")} ADD COLUMN "expiresAt" timestamptz;
+		ALTER TABLE ${database.table("credit_account")} ADD COLUMN "reservedCredits" bigint DEFAULT 0, ADD COLUMN "creditDebt" bigint DEFAULT 0, ADD COLUMN version int DEFAULT 0;
 		ALTER TABLE ${database.table("credit_pack_fulfillment")} ADD COLUMN "expiresAt" timestamptz DEFAULT '2099-01-01';`);
 });
 beforeEach(async () => {
@@ -19,7 +20,12 @@ afterAll(() => database.close());
 const access = (ownerId = "owner") =>
 	database.read(async (tx) => {
 		await tx.$queryRaw`SELECT set_config('search_path', ${database.schema}, true)`;
-		return hasSpendablePurchasedImageCredits(ownerId, tx);
+		const paid = await hasSpendablePurchasedImageCredits(ownerId, tx);
+		const [summary] = await tx.$queryRaw<
+			{ hasPaidCredits: boolean }[]
+		>`${imageCreditBalanceSql(ownerId)}`;
+		expect(summary?.hasPaidCredits).toBe(paid);
+		return paid;
 	});
 async function pack() {
 	// A discounted pack with bonus credits has no per-credit revenue threshold.

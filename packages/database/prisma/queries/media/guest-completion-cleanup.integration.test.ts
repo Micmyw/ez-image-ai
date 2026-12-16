@@ -9,6 +9,7 @@ import { finalizeGuestDraftFromReadyUploadTransaction } from "./drafts";
 import type { MediaTransactionClient } from "./types";
 
 let db: PrismaClient;
+const statements: string[] = [];
 const prefix = `guest-completion-cleanup-${randomUUID()}`;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -19,7 +20,12 @@ beforeAll(async () => {
 	const url = new URL(connectionString);
 	if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || !/test/i.test(url.pathname))
 		throw new Error("UNSAFE_TEST_DATABASE");
-	db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+	const client = new PrismaClient({
+		adapter: new PrismaPg({ connectionString }),
+		log: [{ emit: "event", level: "query" }],
+	});
+	client.$on("query", ({ query }) => statements.push(query));
+	db = client;
 	await db.$connect();
 });
 
@@ -123,7 +129,7 @@ function deferred<T>() {
 }
 
 /** Pause after a real database write while its actual PostgreSQL locks remain held. */
-function pauseWriter(model: "mediaAsset" | "generationDraft", method: "update" | "create") {
+function pauseWriter(model: "mediaAsset" | "generationDraft") {
 	const entered = deferred<number>();
 	const release = deferred<void>();
 	const started = deferred<number>();
@@ -138,20 +144,30 @@ function pauseWriter(model: "mediaAsset" | "generationDraft", method: "update" |
 						Array<{ pid: number }>
 					>`SELECT pg_backend_pid() AS pid`;
 					started.resolve(backend!.pid);
+					const pause = async (value: unknown) => {
+						entered.resolve(backend!.pid);
+						await release.promise;
+						return value;
+					};
 					const wrapped = new Proxy(tx, {
 						get(target, key) {
 							const value = Reflect.get(target, key);
+							if (model === "generationDraft" && key === "$queryRaw") {
+								return async (sql: TemplateStringsArray, ...args: unknown[]) => {
+									const result = await Reflect.apply(value, target, [sql, ...args]);
+									return sql.join("?").includes("INSERT INTO generation_draft")
+										? pause(result)
+										: result;
+								};
+							}
 							if (key !== model) return typeof value === "function" ? value.bind(target) : value;
 							return new Proxy(value, {
 								get(delegate, action) {
 									const call = Reflect.get(delegate, action);
-									if (action !== method)
+									if (action !== "update")
 										return typeof call === "function" ? call.bind(delegate) : call;
 									return async (...args: unknown[]) => {
-										const result = await Reflect.apply(call, delegate, args);
-										entered.resolve(backend!.pid);
-										await release.promise;
-										return result;
+										return pause(await Reflect.apply(call, delegate, args));
 									};
 								},
 							});
@@ -214,7 +230,11 @@ describe("guest completion and administrator cleanup locking", () => {
 					attempts++;
 					// Spend most of the budget inside the real PostgreSQL transaction.
 					await tx.$executeRaw`SELECT pg_sleep(6.1)`;
-					return operation(tx);
+					statements.length = 0;
+					const result = await operation(tx);
+					// Excludes the artificial delay and transaction setup/commit.
+					expect(statements.length).toBeLessThanOrEqual(6);
+					return result;
 				}, options),
 		} as MediaTransactionClient;
 
@@ -243,8 +263,8 @@ describe("guest completion and administrator cleanup locking", () => {
 		item.input.verification.now = new Date(expiredAt.getTime() - 1000);
 		const plan = await preview(item.id);
 		expect(plan.assetCount).toBe(1);
-		const cleanup = pauseWriter("mediaAsset", "update");
-		const completion = pauseWriter("generationDraft", "create");
+		const cleanup = pauseWriter("mediaAsset");
+		const completion = pauseWriter("generationDraft");
 		const deleting = execute(plan, cleanup.client);
 		await cleanup.entered;
 		const completing = finalizeGuestDraftFromReadyUploadTransaction(item.input, completion.client);
@@ -274,8 +294,8 @@ describe("guest completion and administrator cleanup locking", () => {
 		const plan = await preview(item.id);
 		expect(plan.assetCount).toBe(1);
 		await item.createCompletedSession(item.input.expiresAt);
-		const completion = pauseWriter("generationDraft", "create");
-		const cleanup = pauseWriter("mediaAsset", "update");
+		const completion = pauseWriter("generationDraft");
+		const cleanup = pauseWriter("mediaAsset");
 		const completing = finalizeGuestDraftFromReadyUploadTransaction(item.input, completion.client);
 		await completion.entered;
 		const deleting = execute(plan, cleanup.client);

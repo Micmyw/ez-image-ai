@@ -8,6 +8,17 @@ import { conversionOutputSchema } from "./conversion-types";
 import { adminAnalyticsFunnelInputSchema, adminAnalyticsReportInputSchema } from "./types";
 
 describe("admin analytics operation contracts", () => {
+	it("keeps only aggregate review counts for a headline variant", () => {
+		const schema =
+			conversionOutputSchema.shape.experiments.element.shape.variants.element.shape.nsfw;
+		const browsers = { triggered: 1, clear: 2, unknown: 3 };
+		const counts = { browsers, attempts: { triggered: 2, clear: 4, unknown: 3 } };
+		expect(schema.parse({ ...counts, actionRef: "private" })).toEqual(counts);
+		expect(schema.parse(undefined)).toBeUndefined();
+		expect(schema.safeParse({ ...counts, browsers: { ...browsers, clear: -1 } }).success).toBe(
+			false,
+		);
+	});
 	it("preserves portrait pack CTA observations through the response schema", () => {
 		const row = { placement: "public-page", cta: "draw", exposed: 3, clicked: 2 };
 		expect(conversionOutputSchema.shape.portraitPacks.parse([row])).toEqual([row]);

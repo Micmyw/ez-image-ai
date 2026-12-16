@@ -41,49 +41,103 @@ function store() {
 		blocked: false,
 		clock: now,
 	};
+	const saveEvent = vi.fn(async (assetId: unknown) => {
+		state.events.push({
+			id: "verification-event",
+			eventType: "MEDIA_ASSET_VERIFY",
+			aggregateId: assetId,
+		});
+		return [{ id: "verification-event" }];
+	});
+	const commitActive = vi.fn(() => true);
 	const tx = {
 		$executeRaw: vi.fn(async () => 1),
-		$queryRaw: vi.fn(async () => [{ now: state.clock }]),
-		storageUsageReservation: {
-			aggregate: vi.fn(async () => ({ _sum: { bytes: 0n } })),
-			count: vi.fn(async () => 0),
-			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
-				id: "reservation",
-				...data,
-			})),
-			findUnique: vi.fn(async () => state.reservation),
-			updateMany: vi.fn(async () => {
-				state.reservation.status = "COMMITTED";
-				return { count: 1 };
-			}),
-		},
-		subscription: { findMany: vi.fn(async () => []) },
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
-		runtimeConfigOverride: {
-			findFirst: vi.fn(async () => (state.blocked ? { id: "disabled" } : null)),
-		},
-		mediaAsset: {
-			findUnique: vi.fn(async () => state.asset),
-			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...params: unknown[]) => {
+			const command = sql.join("?");
+			if (command.includes("INSERT INTO storage_usage_reservation"))
+				return [{ id: "reservation", bytes: BigInt(reference.bytes), denial: null }];
+			if (command.includes("FROM admission LEFT JOIN reserved"))
+				return state.clock >= state.reservation.expiresAt
+					? [{ denial: "TEMPORARY_REFERENCE_EXPIRED" }]
+					: [{ id: "reservation", bytes: state.reservation.bytes, denial: null }];
+			if (command.includes("WITH matched AS MATERIALIZED")) {
+				const row = state.reservation;
+				const [id, ownerId, key, bytes, expiresAt] = params;
+				if (
+					row.id !== id ||
+					row.ownerType !== "USER" ||
+					ownerId !== row.ownerId ||
+					row.bytes !== bytes ||
+					row.referenceKey !== key ||
+					row.expiresAt.getTime() !== (expiresAt as Date).getTime()
+				)
+					return [];
+				const fresh = row.status === "ACTIVE";
+				if (fresh && commitActive()) row.status = "COMMITTED";
+				if (row.status !== "COMMITTED") return [];
+				return [{ fresh, now: state.clock, disabled: state.blocked }];
+			}
+			if (command.includes("FROM media_asset WHERE id=")) {
+				const [, id, key, owner, bytes, expiresAt] = params;
+				const r = state.reservation;
+				if (
+					r.status !== "COMMITTED" ||
+					owner !== r.ownerId ||
+					r.ownerType !== "USER" ||
+					r.referenceKey !== key ||
+					r.bytes !== bytes ||
+					r.expiresAt.getTime() !== (expiresAt as Date).getTime()
+				)
+					return [];
+				return [state.asset?.id === id ? state.asset : { id: null }];
+			}
+			if (command.includes("INSERT INTO media_asset")) {
+				const [
+					id,
+					ownerId,
+					objectKey,
+					mimeType,
+					byteSize,
+					checksum,
+					finalizedAt,
+					deleteAfter,
+					verificationProvider,
+					verificationRuleVersion,
+					verificationPolicyVersion,
+					verificationDeadlineAt,
+				] = params;
 				state.asset = {
+					id,
+					ownerId,
+					objectKey,
+					mimeType,
+					byteSize,
+					checksum,
+					finalizedAt,
+					deleteAfter,
+					verificationProvider,
+					verificationRuleVersion,
+					verificationPolicyVersion,
+					verificationDeadlineAt,
+					kind: "INPUT",
+					status: "VERIFYING",
+					ownerType: "USER",
+					verificationGeneration: 1,
 					verificationEngine: "legacy",
 					verificationAttemptCount: 0,
 					verificationProviderTaskId: null,
 					verificationSubmissionToken: null,
 					verificationSubmissionUncertain: false,
 					deletedAt: null,
-					...data,
 				};
-				return state.asset;
-			}),
-		},
-		outboxEvent: {
-			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-				state.events.push({ id: "verification-event", ...data });
-				return { id: "verification-event" };
-			}),
-		},
+				return saveEvent(id);
+			}
+			return [{ now: state.clock, pending: 0, reserved: 0n }];
+		}),
+		storageUsageReservation: { findUnique: vi.fn(async () => state.reservation) },
 	};
+	const queries = (part: string) =>
+		tx.$queryRaw.mock.calls.filter(([sql]) => sql.join("?").includes(part));
 	const client = {
 		$transaction: vi.fn(
 			async (
@@ -114,11 +168,11 @@ function store() {
 		adoptTemporaryReference(
 			{
 				value: reference,
+				fenceInitialReview: false,
 				ownerId: reference.ownerId,
 				assetIds: [reference.assetId],
 				now: state.clock,
-				expectedRuleVersion: verification.ruleVersion,
-				expectedPolicyVersion: verification.policyVersion,
+				verification,
 			},
 			tx as never,
 		);
@@ -133,7 +187,7 @@ function store() {
 			},
 			client as never,
 		);
-	return { state, tx, client, commit, adopt, reserve };
+	return { state, tx, client, commit, adopt, reserve, saveEvent, commitActive, queries };
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -161,6 +215,8 @@ describe.each(["false", "true"])(
 			const f = store();
 			expect(await f.commit()).toEqual({ reference, continuationEventIds: ["verification-event"] });
 			expect(f.state.reservation.status).toBe("COMMITTED");
+			expect(f.tx.storageUsageReservation.findUnique).not.toHaveBeenCalled();
+			expect(f.queries("FROM media_asset")).toHaveLength(0);
 			expect(f.state.asset).toMatchObject({
 				id: reference.assetId,
 				ownerId: reference.ownerId,
@@ -177,23 +233,18 @@ describe.each(["false", "true"])(
 			expect(f.state.events).toMatchObject([
 				{ eventType: "MEDIA_ASSET_VERIFY", aggregateId: reference.assetId },
 			]);
-			expect(f.tx.storageUsageReservation.updateMany).toHaveBeenCalledExactlyOnceWith({
-				where: {
-					id: "reservation",
-					status: "ACTIVE",
-					ownerType: "USER",
-					ownerId: reference.ownerId,
-					referenceKey: `temporary-reference:${reference.assetId}`,
-					bytes: BigInt(reference.bytes),
-					expiresAt: new Date(reference.expiresAt),
-				},
-				data: { status: "COMMITTED" },
-			});
+			expect(f.queries("UPDATE storage_usage_reservation")).toHaveLength(1);
+			expect(f.queries("INSERT INTO media_asset")[0]![0].join("?")).toContain(
+				"INSERT INTO outbox_event",
+			);
+			expect(f.queries("FOR UPDATE")).toHaveLength(enabled === "true" ? 1 : 0);
+			expect(f.tx.$executeRaw).toHaveBeenCalledOnce();
+			expect(f.tx.$queryRaw).toHaveBeenCalledTimes(enabled === "true" ? 3 : 2);
 		});
 
 		it("rolls back the quota commit and asset if durable event creation fails", async () => {
 			const f = store();
-			f.tx.outboxEvent.create.mockRejectedValueOnce(new Error("commit failed"));
+			f.saveEvent.mockRejectedValueOnce(new Error("commit failed"));
 			await expect(f.commit()).rejects.toThrow("commit failed");
 			expect(f.state.reservation.status).toBe("ACTIVE");
 			expect(f.state.asset).toBeNull();
@@ -208,10 +259,10 @@ describe.each(["false", "true"])(
 			});
 			const before = structuredClone(f.state.asset);
 			expect(await f.commit()).toEqual({ reference, continuationEventIds: [] });
-			expect(await f.adopt()).toEqual({ reference });
+			expect(await f.adopt()).toMatchObject({ reference, asset: before });
 			expect(f.state.asset).toEqual(before);
-			expect(f.tx.mediaAsset.create).toHaveBeenCalledOnce();
-			expect(f.tx.outboxEvent.create).toHaveBeenCalledOnce();
+			expect(f.queries("INSERT INTO media_asset")).toHaveLength(1);
+			expect(f.saveEvent).toHaveBeenCalledOnce();
 		});
 
 		it.each(["environment", "runtime"])(
@@ -240,7 +291,7 @@ describe.each(["false", "true"])(
 			const f = store();
 			Object.assign(f.state.reservation, change);
 			await expect(f.commit()).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
-			expect(f.tx.mediaAsset.create).not.toHaveBeenCalled();
+			expect(f.queries("INSERT INTO media_asset")).toHaveLength(0);
 		});
 
 		it("checks the database clock after admission locks and retains expiry for abandoned uploads", async () => {
@@ -273,10 +324,14 @@ describe.each(["false", "true"])(
 			Object.assign(f.state.asset!, change);
 			await expect(f.adopt()).rejects.toThrow("ASSET_NOT_READY");
 			await expect(f.commit()).rejects.toThrow("ASSET_NOT_READY");
-			expect(f.tx.outboxEvent.create).toHaveBeenCalledOnce();
+			expect(f.saveEvent).toHaveBeenCalledOnce();
 		});
 
-		it.each([{ verificationRuleVersion: "old-rule" }, { verificationPolicyVersion: "old-policy" }])(
+		it.each([
+			{ verificationProvider: "other" },
+			{ verificationRuleVersion: "old-rule" },
+			{ verificationPolicyVersion: "old-policy" },
+		])(
 			"refuses stale policy while preserving the same pending provider task: %s",
 			async (change) => {
 				const f = store();
@@ -285,25 +340,12 @@ describe.each(["false", "true"])(
 				await expect(f.adopt()).rejects.toThrow("ASSET_MODERATION_EVIDENCE_STALE");
 				await expect(f.commit()).rejects.toThrow("ASSET_MODERATION_EVIDENCE_STALE");
 				expect(f.state.asset?.verificationProviderTaskId).toBe("pending-task");
-				expect(f.tx.outboxEvent.create).toHaveBeenCalledOnce();
+				expect(f.saveEvent).toHaveBeenCalledOnce();
 			},
 		);
 
-		it("preserves untouched legacy g1 inputs during receiver-first deployment", async () => {
-			const f = store();
-			await f.commit();
-			Object.assign(f.state.asset!, {
-				verificationProvider: null,
-				verificationRuleVersion: null,
-				verificationPolicyVersion: null,
-			});
-			const before = structuredClone(f.state.asset);
-			expect(await f.adopt()).toEqual({ reference });
-			expect(f.state.asset).toEqual(before);
-			expect(f.tx.outboxEvent.create).toHaveBeenCalledOnce();
-		});
-
 		it.each([
+			{},
 			{ verificationAttemptCount: 1 },
 			{ verificationProviderTaskId: "accepted-task" },
 			{ verificationSubmissionToken: "uncertain-submission" },
@@ -311,7 +353,7 @@ describe.each(["false", "true"])(
 			{ verificationLeaseToken: "active-lease" },
 			{ verificationProvider: "retired-provider" },
 		])(
-			"does not extend legacy empty-policy compatibility to review work that has started: %s",
+			"rejects missing review policy even before the first provider attempt: %s",
 			async (started) => {
 				const f = store();
 				await f.commit();
@@ -323,7 +365,9 @@ describe.each(["false", "true"])(
 				});
 				const before = structuredClone(f.state.asset);
 				await expect(f.adopt()).rejects.toThrow("ASSET_MODERATION_EVIDENCE_STALE");
+				await expect(f.commit()).rejects.toThrow("ASSET_MODERATION_EVIDENCE_STALE");
 				expect(f.state.asset).toEqual(before);
+				expect(f.saveEvent).toHaveBeenCalledOnce();
 			},
 		);
 	},
@@ -386,16 +430,17 @@ describe("temporary reference isolation and rollback boundaries", () => {
 		const f = store();
 		f.state.clock = new Date(reference.expiresAt);
 		await expect(f.reserve()).rejects.toThrow("TEMPORARY_REFERENCE_EXPIRED");
-		expect(f.tx.storageUsageReservation.create).not.toHaveBeenCalled();
+		expect(f.queries("FROM admission LEFT JOIN reserved")).toHaveLength(1);
+		expect(f.tx.storageUsageReservation.findUnique).not.toHaveBeenCalled();
 	});
 
 	it("rolls back preparation when a competing ACTIVE reservation transition wins", async () => {
 		vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", "true");
 		const f = store();
-		f.tx.storageUsageReservation.updateMany.mockResolvedValueOnce({ count: 0 });
+		f.commitActive.mockReturnValueOnce(false);
 		await expect(f.commit()).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
 		expect(f.state.reservation.status).toBe("ACTIVE");
-		expect(f.tx.mediaAsset.create).not.toHaveBeenCalled();
-		expect(f.tx.outboxEvent.create).not.toHaveBeenCalled();
+		expect(f.queries("INSERT INTO media_asset")).toHaveLength(0);
+		expect(f.saveEvent).not.toHaveBeenCalled();
 	});
 });

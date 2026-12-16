@@ -1,6 +1,6 @@
 import { resolvePlanEntitlement } from "@repo/config";
-import { findEffectivePaidSubscription } from "@repo/database";
 import { db } from "@repo/database/client";
+import { findEffectivePaidSubscription } from "@repo/database/media-effective-subscription";
 
 interface LoadUserPlanEntitlementOptions {
 	now?: Date;
@@ -11,21 +11,16 @@ export async function loadUserPlanEntitlement(
 	userId: string,
 	options: LoadUserPlanEntitlementOptions = {},
 ) {
-	return (await loadUserPlanAccess(userId, options)).entitlement;
-}
-
-/** One request-local read; admission transactions still recheck mutable policy. */
-export async function loadUserPlanAccess(
-	userId: string,
-	options: LoadUserPlanEntitlementOptions = {},
-) {
-	const now = options.now ?? new Date();
 	const subscription = await findEffectivePaidSubscription(
-		{ ownerType: "USER", ownerId: userId, now },
+		{ ownerType: "USER", ownerId: userId, now: options.now },
 		options.client ?? db,
 	);
+	return resolvePlanEntitlement(subscription?.plan.metadata, subscription?.plan.name);
+}
+
+export function resolvePlanAccess(plan: { metadata: unknown; name: string } | null) {
 	return {
-		entitlement: resolvePlanEntitlement(subscription?.plan.metadata, subscription?.plan.name),
-		hasEffectivePaidSubscription: subscription !== null,
+		entitlement: resolvePlanEntitlement(plan?.metadata, plan?.name),
+		hasEffectivePaidSubscription: Boolean(plan),
 	};
 }

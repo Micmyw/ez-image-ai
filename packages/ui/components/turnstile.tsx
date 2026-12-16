@@ -59,14 +59,21 @@ export function Turnstile({
 				action,
 				appearance: "interaction-only",
 				theme: "auto",
-				callback: (token) => callbacks.current.onToken(token),
-				"error-callback": () => callbacks.current.onError?.(),
-				"expired-callback": () => callbacks.current.onExpire?.(),
+				callback: (token) => {
+					if (!disposed) callbacks.current.onToken(token);
+				},
+				"error-callback": () => {
+					if (!disposed) callbacks.current.onError?.();
+				},
+				"expired-callback": () => {
+					if (!disposed) callbacks.current.onExpire?.();
+				},
 			});
 		};
 
 		if (window.turnstile) {
-			renderWidget();
+			// A replayed or immediately replaced mount must not start a challenge.
+			queueMicrotask(renderWidget);
 		} else {
 			let existing = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SCRIPT}"]`);
 			if (existing?.dataset.turnstileFailed === "true") {

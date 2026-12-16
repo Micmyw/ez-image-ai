@@ -1,12 +1,12 @@
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import { call } from "@orpc/server";
+import { call, type InferRouterInputs } from "@orpc/server";
 import { growthExperimentVariant } from "@repo/config/growth-experiments";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), record: vi.fn(), report: vi.fn() }));
 vi.mock("@repo/utils/lib/pvuv-server", () => ({ reportPvuvEvent: mocks.report }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.session } } }));
-vi.mock("@repo/database", () => ({ recordGrowthEvent: mocks.record }));
+vi.mock("@repo/database/analytics", () => ({ recordGrowthObservations: mocks.record }));
 import { ingestGrowthEvent } from "./ingest";
 
 const hash = `sha256:${"a".repeat(64)}`;
@@ -18,12 +18,18 @@ const input = {
 	},
 	path: "/pricing",
 };
+function observation({ id, event, ...context }: { id: string; event: unknown; path: string }) {
+	return { ...context, observations: [{ id, event }] };
+}
 function invoke(body: unknown = input, values: Record<string, string> = {}) {
-	return call(ingestGrowthEvent, body as typeof input, {
+	return ingest(observation(body as typeof input), values);
+}
+function ingest(body: unknown, values: Record<string, string> = {}) {
+	return call(ingestGrowthEvent, body as InferRouterInputs<typeof ingestGrowthEvent>, {
 		context: {
 			headers: new Headers({
 				origin: "https://ezimageai.com",
-				cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}`,
+				cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; better-auth.session_token=fixture`,
 				"user-agent": "Mozilla/5.0 iPhone Mobile",
 				...values,
 			}),
@@ -37,9 +43,121 @@ beforeEach(() => {
 		user: { id: "customer", email: "user@example.test", role: "user", isAnonymous: false },
 		session: {},
 	});
-	mocks.record.mockReset().mockResolvedValue({ accepted: true });
+	mocks.record.mockReset().mockResolvedValue({ accepted: true, inserted: [input.id] });
 });
 describe("consented first-party ingestion", () => {
+	it("checks a whole image group before resolving identity and saving once", async () => {
+		const upload = {
+			id: crypto.randomUUID(),
+			event: { name: "source_upload_completed", properties: { anonymousSessionHash: hash } },
+		};
+		const visible = {
+			id: input.id,
+			event: {
+				name: "generation_journey_observed_v1",
+				properties: {
+					anonymousSessionHash: hash,
+					task_hash: hash,
+					journey: { version: 1, stage: "result_visible" },
+				},
+			},
+		};
+		const path = "/create?job=private";
+		const group = { path, observations: [upload, visible] };
+		for (const observations of [
+			[],
+			[upload, upload],
+			[visible, { ...visible, id: crypto.randomUUID() }],
+			[upload, { id: input.id, event: input.event }],
+			[
+				upload,
+				{
+					...visible,
+					event: {
+						...visible.event,
+						properties: {
+							...visible.event.properties,
+							anonymousSessionHash: "sha256:" + "b".repeat(64),
+						},
+					},
+				},
+			],
+			[
+				upload,
+				{
+					...visible,
+					event: {
+						...visible.event,
+						properties: { ...visible.event.properties, prompt: "private" },
+					},
+				},
+			],
+			Array.from({ length: 13 }, () => ({ ...upload, id: crypto.randomUUID() })),
+		])
+			await expect(ingest({ path, observations })).rejects.toThrow();
+		await expect(ingest(input)).rejects.toThrow();
+		expect(await ingest(group, { "sec-gpc": "1" })).toEqual({ accepted: false });
+		expect(mocks.session).not.toHaveBeenCalled();
+		expect(mocks.record).not.toHaveBeenCalled();
+		expect(await ingest(group)).toEqual({ accepted: true });
+		expect(mocks.session).toHaveBeenCalledOnce();
+		expect(mocks.record).toHaveBeenCalledOnce();
+		expect(mocks.record).toHaveBeenCalledWith(
+			expect.objectContaining({
+				path: "/create",
+				userId: "customer",
+				observations: [
+					expect.objectContaining({ id: upload.id, name: upload.event.name }),
+					expect.objectContaining({ id: visible.id, name: visible.event.name }),
+				],
+			}),
+		);
+		expect(mocks.report).toHaveBeenCalledOnce();
+		expect(await ingest({ path, observations: [visible, upload] })).toEqual({ accepted: true });
+		expect(mocks.report).toHaveBeenCalledTimes(2);
+		mocks.report.mockClear();
+		mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [upload.id] });
+		expect(await ingest(group)).toEqual({ accepted: true });
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
+	it("keeps a consented pre-job NSFW observation private and bound to a generation action", async () => {
+		const observation = {
+			version: 1,
+			stage: "generation_failed_observed",
+			actionRef: "6d4d1ea9-00c7-41e9-891b-be44e97016e1",
+			publicModel: "image-gpt-image-2",
+			reason: "nsfw_rejected",
+		};
+		const body = (journey: unknown) => ({
+			...input,
+			path: "/",
+			event: {
+				name: "generation_journey_observed_v1",
+				properties: { anonymousSessionHash: hash, journey },
+			},
+		});
+		mocks.session.mockResolvedValue(null);
+		await invoke(body(observation), { cookie: "consent=false" });
+		expect(mocks.record).not.toHaveBeenCalled();
+		await invoke(body(observation));
+		expect(mocks.record).toHaveBeenCalledWith(
+			expect.objectContaining({
+				observations: [expect.objectContaining({ diagnostics: observation })],
+				userId: null,
+				sessionHash: hash,
+			}),
+		);
+		for (const invalid of [
+			{ ...observation, stage: "generate_clicked" },
+			{ ...observation, actionRef: undefined },
+			{ ...observation, publicModel: undefined },
+			{ ...observation, prompt: "private" },
+			{ ...observation, jobHash: hash },
+		])
+			await expect(invoke(body(invalid))).rejects.toThrow();
+		expect(mocks.record).toHaveBeenCalledTimes(1);
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
 	it("forwards only a recorded, visible result with a hashed task and consent, including a guest's PVUV visitor", async () => {
 		const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
 		const headers = {
@@ -71,7 +189,7 @@ describe("consented first-party ingestion", () => {
 		mocks.record.mockResolvedValueOnce({ accepted: false });
 		await invoke(body, headers);
 		mocks.session.mockResolvedValue({ user: { id: "admin", role: "admin" }, session: {} });
-		await invoke(body, headers);
+		await invoke(body, { cookie: `${headers.cookie}; __Secure-better-auth.session_token=fixture` });
 		expect(mocks.report).not.toHaveBeenCalled();
 	});
 	it.each([
@@ -131,6 +249,24 @@ describe("consented first-party ingestion", () => {
 		);
 	});
 
+	it.each(["homepage-headline-v1", "homepage-headline-v2"] as const)(
+		"only accepts %s exposures on the homepage",
+		async (experimentId) => {
+			const experiment = { experimentId, variant: growthExperimentVariant(experimentId, hash) };
+			const event = {
+				name: "experiment_exposed",
+				properties: { anonymousSessionHash: hash, experiment },
+			};
+			expect(await invoke({ ...input, event, path: "/create" })).toEqual({ accepted: false });
+			expect(mocks.record).not.toHaveBeenCalled();
+			expect(await invoke({ ...input, event, path: "/" })).toEqual({ accepted: true });
+			expect(mocks.record).toHaveBeenCalledWith(
+				expect.objectContaining({
+					observations: [expect.objectContaining({ diagnostics: experiment })],
+				}),
+			);
+		},
+	);
 	it("requires explicit consent for outfit experiment measurements and only stores the assigned arm", async () => {
 		const experiment = {
 			experimentId: "editor-outfit-v1",
@@ -147,7 +283,9 @@ describe("consented first-party ingestion", () => {
 		expect(mocks.record).not.toHaveBeenCalled();
 		expect(await invoke(body)).toEqual({ accepted: true });
 		expect(mocks.record).toHaveBeenLastCalledWith(
-			expect.objectContaining({ diagnostics: experiment }),
+			expect.objectContaining({
+				observations: [expect.objectContaining({ diagnostics: experiment })],
+			}),
 		);
 	});
 	it("stores only portrait-CTA dimensions and denies observations without analytics consent", async () => {
@@ -163,9 +301,10 @@ describe("consented first-party ingestion", () => {
 		expect(await invoke(body)).toEqual({ accepted: true });
 		expect(mocks.record).toHaveBeenCalledWith(
 			expect.objectContaining({
-				name: "portrait_pack_observed",
 				path: "/portrait-packs",
-				diagnostics: portraitPack,
+				observations: [
+					expect.objectContaining({ name: "portrait_pack_observed", diagnostics: portraitPack }),
+				],
 			}),
 		);
 		mocks.record.mockClear();
@@ -190,7 +329,11 @@ describe("consented first-party ingestion", () => {
 			},
 		});
 		expect(mocks.record).toHaveBeenCalledWith(
-			expect.objectContaining({ diagnostics: { task_hash: hash, latencyBucket: "15-59s" } }),
+			expect.objectContaining({
+				observations: [
+					expect.objectContaining({ diagnostics: { task_hash: hash, latencyBucket: "15-59s" } }),
+				],
+			}),
 		);
 	});
 	it.each(["generate_clicked", "guest_draft_submit_started"])(
@@ -208,7 +351,11 @@ describe("consented first-party ingestion", () => {
 					properties: { anonymousSessionHash: hash, journey },
 				},
 			});
-			expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({ diagnostics: journey }));
+			expect(mocks.record).toHaveBeenCalledWith(
+				expect.objectContaining({
+					observations: [expect.objectContaining({ diagnostics: journey })],
+				}),
+			);
 			mocks.record.mockClear();
 			for (const event of [
 				{
@@ -244,7 +391,9 @@ describe("consented first-party ingestion", () => {
 		expect(mocks.record).toHaveBeenCalledWith(
 			expect.objectContaining({
 				path: "/auth/login",
-				diagnostics: { version: 1, stage: "auth_viewed" },
+				observations: [
+					expect.objectContaining({ diagnostics: { version: 1, stage: "auth_viewed" } }),
+				],
 			}),
 		);
 		mocks.record.mockClear();
@@ -272,11 +421,15 @@ describe("consented first-party ingestion", () => {
 			});
 			expect(mocks.record).toHaveBeenCalledWith(
 				expect.objectContaining({
-					diagnostics: {
-						homepageIdea: "birthday-card",
-						homepagePlacement: "quick-start",
-						homepageVariant,
-					},
+					observations: [
+						expect.objectContaining({
+							diagnostics: {
+								homepageIdea: "birthday-card",
+								homepagePlacement: "quick-start",
+								homepageVariant,
+							},
+						}),
+					],
 				}),
 			);
 		},
@@ -293,7 +446,11 @@ describe("consented first-party ingestion", () => {
 			event: { name, properties: { anonymousSessionHash: hash, photoStyle: "watercolor" } },
 		});
 		expect(mocks.record).toHaveBeenCalledWith(
-			expect.objectContaining({ name, diagnostics: { photoStyle: "watercolor" } }),
+			expect.objectContaining({
+				observations: [
+					expect.objectContaining({ name, diagnostics: { photoStyle: "watercolor" } }),
+				],
+			}),
 		);
 	});
 	it.each([
@@ -314,9 +471,13 @@ describe("consented first-party ingestion", () => {
 		});
 		expect(mocks.record).toHaveBeenCalledWith(
 			expect.objectContaining({
-				name: "homepage_idea_selected",
 				path: "/",
-				diagnostics: { homepageIdea, homepagePlacement: "quick-start" },
+				observations: [
+					expect.objectContaining({
+						name: "homepage_idea_selected",
+						diagnostics: { homepageIdea, homepagePlacement: "quick-start" },
+					}),
+				],
 			}),
 		);
 	});
@@ -339,9 +500,13 @@ describe("consented first-party ingestion", () => {
 				});
 				expect(mocks.record).toHaveBeenLastCalledWith(
 					expect.objectContaining({
-						name,
 						path: "/",
-						diagnostics: { homepageIdea, homepagePlacement: "showcase" },
+						observations: [
+							expect.objectContaining({
+								name,
+								diagnostics: { homepageIdea, homepagePlacement: "showcase" },
+							}),
+						],
 					}),
 				);
 			}
@@ -372,7 +537,10 @@ describe("consented first-party ingestion", () => {
 		};
 		await invoke(body);
 		expect(mocks.record).toHaveBeenCalledWith(
-			expect.objectContaining({ userId: "customer", diagnostics: experiment }),
+			expect.objectContaining({
+				userId: "customer",
+				observations: [expect.objectContaining({ diagnostics: experiment })],
+			}),
 		);
 		mocks.record.mockClear();
 		await expect(
@@ -433,13 +601,15 @@ describe("consented first-party ingestion", () => {
 			new Request("https://ezimageai.com/api/analytics/events", {
 				method: "POST",
 				headers,
-				body: JSON.stringify(input),
+				body: JSON.stringify(observation(input)),
 			}),
 			{ prefix: "/api", context: { headers } },
 		);
 		expect(result.matched).toBe(true);
 		expect(result.response?.status).toBe(200);
 		expect(await result.response?.json()).toEqual({ accepted: true });
+		expect(mocks.session).not.toHaveBeenCalled();
+		expect(mocks.record).toHaveBeenCalledWith(expect.objectContaining({ userId: null }));
 	});
 	it("requires both consent and a matching session cookie", async () => {
 		expect(await invoke(input, { cookie: "consent=false" })).toEqual({ accepted: false });

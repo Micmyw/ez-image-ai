@@ -1,4 +1,5 @@
 import { FIGURINE_PATH } from "../../../figurine/lib/presets";
+import { freeToolGroup } from "../../../free-tools/catalog";
 import { PUBLIC_PAGE_LANGUAGES, publicPagePath } from "../../../public-content/lib/indexing";
 
 export function localizedPublicHref(path: string, locale: string | null) {
@@ -15,12 +16,16 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 		links: [
 			{
 				href: "/create",
+				category: "Create & edit",
+				preview: "generate",
 				labelKey: "studio.tools.imageToImage",
 				descriptionKey: "studio.tools.imageToImageDescription",
 				icon: "image",
 			},
 			{
 				href: "/image-to-image",
+				category: "Create & edit",
+				preview: "remix",
 				labelKey: "imageToImage.name",
 				descriptionKey: "imageToImage.navigationDescription",
 				icon: "image",
@@ -81,6 +86,8 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 		links: [
 			{
 				href: FIGURINE_PATH,
+				category: "Photo effects",
+				preview: "figurine",
 				localized: true,
 				labelKey: "figurine.name",
 				descriptionKey: "figurine.navigationDescription",
@@ -88,42 +95,56 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 			},
 			{
 				href: "/portrait-packs",
+				category: "Photo effects",
+				preview: "portraits",
 				labelKey: "portraitPacks.name",
 				descriptionKey: "portraitPacks.navigationDescription",
 				icon: "image",
 			},
 			{
 				href: "/ai-svg-generator",
+				category: "Create & edit",
+				preview: "vector",
 				labelKey: "studio.tools.svgGenerator",
 				descriptionKey: "studio.tools.svgGeneratorDescription",
 				icon: "image",
 			},
 			{
 				href: "/ai-gif-generator",
+				category: "Create & edit",
+				preview: "animation",
 				labelKey: "studio.tools.gifGenerator",
 				descriptionKey: "studio.tools.gifGeneratorDescription",
 				icon: "image",
 			},
 			{
 				href: "/christmas-wallpaper",
+				category: "Wallpapers",
+				preview: "christmas",
 				labelKey: "christmas.name",
 				descriptionKey: "christmas.navigationDescription",
 				icon: "image",
 			},
 			{
 				href: "/gta-6-wallpaper",
+				category: "Wallpapers",
+				preview: "sunset",
 				labelKey: "gta.wallpaperName",
 				descriptionKey: "gta.wallpaperDescription",
 				icon: "image",
 			},
 			{
 				href: "/gta-loading-screen-generator",
+				category: "Wallpapers",
+				preview: "loading",
 				labelKey: "gta.loadingName",
 				descriptionKey: "gta.loadingDescription",
 				icon: "image",
 			},
 			{
 				href: "/photo-to-coloring-page",
+				category: "Photo effects",
+				preview: "coloring",
 				labelKey: "coloring.name",
 				descriptionKey: "coloring.navigationDescription",
 				icon: "image",
@@ -199,7 +220,23 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 	},
 ] as const;
 
-export type PublicNavigationGroup = (typeof PUBLIC_NAVIGATION_GROUPS)[number];
+const [image, video, tools, models, resources] = PUBLIC_NAVIGATION_GROUPS;
+export const imageDestinations = [...tools.links, ...image.links];
+const englishNavigation = [
+	{ ...image, links: [...image.links, ...tools.links] },
+	video,
+	freeToolGroup,
+	models,
+	resources,
+] as const;
+
+export function publicNavigation(locale: string) {
+	return locale === "en" ? englishNavigation : PUBLIC_NAVIGATION_GROUPS;
+}
+
+export type PublicNavigationGroup =
+	| (typeof PUBLIC_NAVIGATION_GROUPS)[number]
+	| (typeof englishNavigation)[number];
 export type PublicNavigationLink = PublicNavigationGroup["links"][number];
 
 export const PUBLIC_FOOTER_GROUPS = PUBLIC_NAVIGATION_GROUPS.map((group) => ({
@@ -213,3 +250,8 @@ export const PUBLIC_FOOTER_GROUPS = PUBLIC_NAVIGATION_GROUPS.map((group) => ({
 				]
 			: group.links,
 }));
+
+export function publicFooterGroups(locale: string) {
+	if (locale !== "en") return PUBLIC_FOOTER_GROUPS;
+	return [...PUBLIC_FOOTER_GROUPS.slice(0, 3), freeToolGroup, ...PUBLIC_FOOTER_GROUPS.slice(3)];
+}

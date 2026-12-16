@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
-	EZPIC_PRODUCT_KEYS,
-	isEzPicProductEnvironmentEnabled,
+	disabledEzPicProductKeysFromEnvironment,
 	parseMediaEnabledProviders,
 	parseMediaRecoveryProviders,
 } from "@repo/config";
@@ -28,11 +27,6 @@ export interface ExecutableRouteGraphOptions {
 	generationEnabled?: boolean;
 	disabledProductKeys?: ReadonlySet<string>;
 	openRouterImageRoutesCertified?: boolean;
-}
-
-export interface ExecutableCatalogRouteGraphEntry<T extends { routes: readonly CatalogRoute[] }> {
-	entry: T;
-	routes: readonly CatalogRoute[];
 }
 
 export interface RouteGraphSnapshot {
@@ -74,13 +68,6 @@ export function locallyExecutableProviderKeysFromEnvironment(
 	);
 }
 
-/** @deprecated Use configuredProviderKeysFromEnvironment for API graph construction. */
-export function enabledProviderKeysFromEnvironment(
-	environment: Record<string, string | undefined> = process.env,
-): ReadonlySet<ProviderKey> {
-	return configuredProviderKeysFromEnvironment(environment);
-}
-
 export function recoveryProviderKeysFromEnvironment(
 	environment: Record<string, string | undefined> = process.env,
 ): ReadonlySet<ProviderKey> {
@@ -90,25 +77,13 @@ export function recoveryProviderKeysFromEnvironment(
 export function configuredRouteGraphOptionsFromEnvironment(
 	environment: Record<string, string | undefined> = process.env,
 ): ExecutableRouteGraphOptions {
-	const disabledProductKeys = new Set<string>();
-	for (const productKey of EZPIC_PRODUCT_KEYS) {
-		if (!isEzPicProductEnvironmentEnabled(productKey, environment)) {
-			disabledProductKeys.add(productKey);
-		}
-	}
+	const disabledProductKeys = disabledEzPicProductKeysFromEnvironment(environment);
 	return {
 		enabledProviders: configuredProviderKeysFromEnvironment(environment),
 		generationEnabled: environment.MEDIA_GENERATION_ENABLED === "true",
 		disabledProductKeys,
 		openRouterImageRoutesCertified: environment.MEDIA_OPENROUTER_IMAGE_ROUTES_CERTIFIED === "true",
 	};
-}
-
-/** @deprecated This API graph helper now intentionally uses configured, not local, providers. */
-export function executableRouteGraphOptionsFromEnvironment(
-	environment: Record<string, string | undefined> = process.env,
-): ExecutableRouteGraphOptions {
-	return configuredRouteGraphOptionsFromEnvironment(environment);
 }
 
 export function isStaticDispatchRoute(
@@ -125,7 +100,7 @@ export function createRouteGraphSnapshot(input: {
 	pricingVersion: string;
 	routes: readonly CatalogRoute[];
 }): RouteGraphSnapshot {
-	const allowedRoutes = canonicalRoutes(input.routes);
+	const allowedRoutes = sortRoutes(input.routes.map((route) => catalogRouteSchema.parse(route)));
 	if (allowedRoutes.length === 0) throw new Error("Route graph cannot be empty");
 	const maximumRouteCostMicros = Math.max(
 		...allowedRoutes.map((route) => route.providerCostMicros),
@@ -151,7 +126,8 @@ export function parseRouteGraphSnapshot(input: {
 }): RouteGraphSnapshot | null {
 	const parsed = routeGraphSnapshotSchema.safeParse(input.routeGraph);
 	if (!parsed.success) return null;
-	const allowedRoutes = canonicalRoutes(parsed.data.allowedRoutes);
+	// Zod has already validated and copied each route, including field order.
+	const allowedRoutes = sortRoutes(parsed.data.allowedRoutes);
 	const maximumRouteCostMicros = Math.max(
 		...allowedRoutes.map((route) => route.providerCostMicros),
 	);
@@ -167,26 +143,6 @@ export function parseRouteGraphSnapshot(input: {
 	return { allowedRoutes, maximumRouteCostMicros, graphFingerprint };
 }
 
-export function executableRouteGraph<
-	T extends { key: string; mediaKind: "image" | "video"; routes: readonly CatalogRoute[] },
->(
-	entries: readonly T[],
-	options: ExecutableRouteGraphOptions,
-): ExecutableCatalogRouteGraphEntry<T>[] {
-	return entries.flatMap((entry) => {
-		if (options.generationEnabled === false || options.disabledProductKeys?.has(entry.key)) {
-			return [];
-		}
-		const routes = entry.routes.filter(
-			(route) =>
-				options.enabledProviders.has(route.provider) &&
-				(route.provider !== "openrouter" || options.openRouterImageRoutesCertified === true) &&
-				isStaticDispatchRoute(entry.mediaKind, route.provider, route.providerModelId),
-		);
-		return routes.length > 0 ? [{ entry, routes }] : [];
-	});
-}
-
 export function chooseCatalogRoute(
 	routes: readonly CatalogRoute[],
 	randomValue = Math.random(),
@@ -200,17 +156,16 @@ export function chooseCatalogRoute(
 	return routes[routes.length - 1]!;
 }
 
-function canonicalRoutes(routes: readonly CatalogRoute[]): CatalogRoute[] {
-	return routes
-		.map((route) => catalogRouteSchema.parse(route))
-		.sort((left, right) => {
-			const provider = left.provider.localeCompare(right.provider);
-			if (provider !== 0) return provider;
-			const model = left.providerModelId.localeCompare(right.providerModelId);
-			if (model !== 0) return model;
-			const cost = left.providerCostMicros - right.providerCostMicros;
-			return cost !== 0 ? cost : left.weight - right.weight;
-		});
+function sortRoutes(routes: CatalogRoute[]): CatalogRoute[] {
+	if (routes.length < 2) return routes;
+	return routes.sort((left, right) => {
+		const provider = left.provider.localeCompare(right.provider);
+		if (provider !== 0) return provider;
+		const model = left.providerModelId.localeCompare(right.providerModelId);
+		if (model !== 0) return model;
+		const cost = left.providerCostMicros - right.providerCostMicros;
+		return cost !== 0 ? cost : left.weight - right.weight;
+	});
 }
 
 function routeGraphFingerprint(input: {

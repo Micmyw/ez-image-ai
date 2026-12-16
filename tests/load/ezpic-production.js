@@ -36,18 +36,14 @@ const LATENCY_KEYS = {
 	"signed-url": "LOAD_SIGNED_URL_P95_MS",
 	"admin-aggregate": "LOAD_ADMIN_AGGREGATE_P95_MS",
 };
-const REQUEST_WEIGHTS = {
-	marketing: 1,
-	"upload-concurrency": 2,
-	"quote-create": 2,
-	polling: 1,
-	"signed-url": 1,
-	"admin-aggregate": 1,
-};
 const PROFILE_ITERATIONS = { smoke: 10, steady: 1000, peak: 2000 };
 const plan = assertPlan(__ENV);
+const referencePng = plan.scenarios.includes("upload-concurrency")
+	? open("../../apps/saas/public/images/branding/apple-touch-icon.png", "b")
+	: null;
 
 export const options = {
+	maxRedirects: 0,
 	scenarios: buildK6Scenarios(plan),
 	thresholds: buildThresholds(plan),
 };
@@ -72,30 +68,34 @@ export function marketing() {
 }
 
 export function uploadConcurrency() {
-	const response = http.post(
-		`${plan.saasOrigin}${safeEzPicLoadPath(__ENV.LOAD_UPLOAD_PATH || "/api/media/upload-sessions")}`,
-		JSON.stringify(requiredJsonObject("LOAD_UPLOAD_BODY")),
-		{ headers: userHeaders(), timeout: "20s" },
-	);
-	METRICS["upload-concurrency"].add(response.timings.duration);
-	const payload = safeJson(response);
-	const sessionId = payload?.sessionId || payload?.id || payload?.session?.id;
-	const created = check(response, {
-		"upload session created": (result) => result.status >= 200 && result.status < 300,
-		"upload session id returned": () => typeof sessionId === "string" && sessionId.length > 0,
-	});
-	if (!created || typeof sessionId !== "string") return;
-	const abortPath = safeEzPicLoadPath(
-		(
-			__ENV.LOAD_UPLOAD_ABORT_PATH_TEMPLATE || "/api/media/upload-sessions/{sessionId}/abort"
-		).replace("{sessionId}", encodeURIComponent(sessionId)),
-	);
-	const aborted = http.post(`${plan.saasOrigin}${abortPath}`, "{}", {
-		headers: userHeaders(),
+	if (plan.remote && !plan.providerCallsEnabled)
+		fail("Remote upload review requires the confirmed Provider budget");
+	const response = http.post(`${plan.saasOrigin}/api/media/temporary-references`, referencePng, {
+		headers: {
+			...userHeaders(),
+			Origin: plan.saasOrigin,
+			"Content-Type": "image/png",
+			"X-Upload-Size": String(referencePng.byteLength),
+			"X-Upload-Id": `ezpic-load-${plan.runId}-${__VU}-${__ITER}`,
+		},
 		timeout: "20s",
+		redirects: 0,
 	});
-	METRICS["upload-concurrency"].add(aborted.timings.duration);
-	check(aborted, { "upload session cleanup accepted": (result) => result.status < 300 });
+	record("upload-concurrency", response, (status) => status === 200);
+	const { assetId, token } = safeJson(response) ?? {};
+	if (
+		!check(response, {
+			"private reference issued": () =>
+				typeof assetId === "string" && !!assetId && typeof token === "string" && !!token,
+		})
+	)
+		return;
+	const review = http.post(
+		`${plan.saasOrigin}/api/rpc/media/getTemporaryReferenceStatus`,
+		JSON.stringify({ json: { assetId, token } }),
+		{ headers: userHeaders(), timeout: "20s", redirects: 0 },
+	);
+	check(review, { "private reference readable": (result) => result.status === 200 });
 }
 
 export function quoteCreate(data) {
@@ -119,25 +119,10 @@ export function quoteCreate(data) {
 
 	if (!plan.providerCallsEnabled)
 		fail("Remote quote/create requires the confirmed Provider budget");
-	const quote = http.post(
-		`${plan.saasOrigin}${safeEzPicLoadPath(__ENV.LOAD_QUOTE_PATH || "/api/media/quotes")}`,
-		JSON.stringify(requiredJsonObject("LOAD_QUOTE_BODY")),
-		{ headers: userHeaders(), timeout: "20s" },
-	);
-	METRICS["quote-create"].add(quote.timings.duration);
-	const quotePayload = safeJson(quote);
-	const quoteId = quotePayload?.quoteId || quotePayload?.id || quotePayload?.quote?.id;
-	const quoted = check(quote, {
-		"quote accepted": (result) => result.status >= 200 && result.status < 300,
-		"quote id returned": () => typeof quoteId === "string" && quoteId.length > 0,
-	});
-	if (!quoted || typeof quoteId !== "string") return;
-	const createBody = requiredJsonObject("LOAD_CREATE_BODY");
 	const created = http.post(
-		`${plan.saasOrigin}${safeEzPicLoadPath(__ENV.LOAD_CREATE_PATH || "/api/media/generations")}`,
+		`${plan.saasOrigin}${safeEzPicLoadPath(__ENV.LOAD_SUBMIT_PATH || "/api/media/generations/submit")}`,
 		JSON.stringify({
-			...createBody,
-			quoteId,
+			...requiredJsonObject("LOAD_SUBMIT_BODY"),
 			idempotencyKey: `k6:${data.runId}:${__VU}:${__ITER}`,
 		}),
 		{ headers: userHeaders(), timeout: "20s" },
@@ -165,7 +150,7 @@ export function signedUrl() {
 			assetId,
 		),
 	);
-	const response = http.get(`${plan.saasOrigin}${path}`, {
+	const response = http.post(`${plan.saasOrigin}${path}`, "{}", {
 		headers: userHeaders(),
 		timeout: "10s",
 	});
@@ -254,7 +239,8 @@ function assertPlan(environment) {
 	}
 	const iterationsPerScenario = PROFILE_ITERATIONS[profile];
 	const plannedRequests =
-		iterationsPerScenario * scenarios.reduce((sum, scenario) => sum + REQUEST_WEIGHTS[scenario], 0);
+		1 +
+		iterationsPerScenario * (scenarios.length + Number(scenarios.includes("upload-concurrency")));
 	const maximumRequests = positiveInteger(environment.LOAD_MAX_REQUESTS, "LOAD_MAX_REQUESTS", 1e6);
 	if (plannedRequests > maximumRequests) {
 		throw new Error(`LOAD_MAX_REQUESTS is below the planned ${plannedRequests} request ceiling`);
@@ -280,7 +266,8 @@ function assertPlan(environment) {
 		"LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS",
 	);
 	if (providerCallsEnabled) {
-		if (!scenarios.includes("quote-create")) throw new Error("Provider calls require quote-create");
+		if (!scenarios.includes("quote-create") && !scenarios.includes("upload-concurrency"))
+			throw new Error("Provider calls require generation or upload review");
 		if (maximumExpectedProviderCostMicros <= 0)
 			throw new Error("Provider cost budget must be positive");
 		if (
@@ -289,12 +276,14 @@ function assertPlan(environment) {
 		) {
 			throw new Error("LOAD_PROVIDER_SPEND_CONFIRMATION must exactly confirm run and budget");
 		}
-		const perCreate = positiveInteger(
-			environment.LOAD_PROVIDER_COST_PER_CREATE_MICROS,
-			"LOAD_PROVIDER_COST_PER_CREATE_MICROS",
-			Number.MAX_SAFE_INTEGER,
-		);
-		if (iterationsPerScenario * perCreate > maximumExpectedProviderCostMicros) {
+		const cost = (scenario, key) =>
+			scenarios.includes(scenario)
+				? positiveInteger(environment[key], key, Number.MAX_SAFE_INTEGER)
+				: 0;
+		const perIteration =
+			cost("quote-create", "LOAD_PROVIDER_COST_PER_CREATE_MICROS") +
+			cost("upload-concurrency", "LOAD_PROVIDER_COST_PER_UPLOAD_MICROS");
+		if (iterationsPerScenario * perIteration > maximumExpectedProviderCostMicros) {
 			throw new Error("Planned Provider cost exceeds LOAD_MAX_EXPECTED_PROVIDER_COST_MICROS");
 		}
 	} else if (maximumExpectedProviderCostMicros !== 0) {
@@ -328,7 +317,7 @@ function adminHeaders() {
 }
 
 function sessionHeaders(value) {
-	return { "Content-Type": "application/json", Cookie: value };
+	return { "Content-Type": "application/json", Cookie: value, Origin: plan.saasOrigin };
 }
 
 function safeJson(response) {

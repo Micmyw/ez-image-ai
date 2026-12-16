@@ -4,7 +4,6 @@ import { TestMediaSafetyAdapter } from "@repo/ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const boundary = vi.hoisted(() => ({ claim: vi.fn(), complete: vi.fn(), reserve: vi.fn() }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/database", async () => ({
 	...(await vi.importActual<typeof import("@repo/database")>("@repo/database")),
 	claimGenerationOutputTransferTransaction: boundary.claim,
@@ -53,12 +52,12 @@ function fixture(
 	const promote = vi.fn();
 	const verify = vi.fn();
 	const database = {
-		generationJob: { findUnique: vi.fn(async () => ({ id: "job" })) },
-		mediaAsset: { findUnique: vi.fn(async () => input.placeholder ?? null) },
+		$queryRaw: vi.fn(async () => [
+			{ matches: true, objectKey: null, productKey: "image-nano-banana", ...input.placeholder },
+		]),
 	};
 	const dependencies = createFinalizationDependencies(process.env, {
 		database: database as never,
-		store: { findPersistedCandidate: async () => null } as never,
 		streamingTransfersOnly: true,
 		safety: new TestMediaSafetyAdapter("ALLOW"),
 		verification: { verify },
@@ -266,23 +265,10 @@ describe("streaming finalization admission", () => {
 		expect(state.source.destroyed).toBe(true);
 		expect(boundary.claim).not.toHaveBeenCalled();
 	});
-	it.each([
-		"outputTransferToken",
-		"outputTransferLeaseExpiresAt",
-		"outputStagingObjectKey",
-		"outputPromotionMultipartUploadId",
-	])("leaves existing %s recovery with heavy without claiming or opening GET", async (field) => {
+	it("leaves existing transfer recovery with heavy without claiming or opening GET", async () => {
 		const state = fixture({
 			contentLength: "32",
-			placeholder: {
-				ownerType: "USER",
-				ownerId: "owner",
-				kind: "OUTPUT",
-				sourceUrl: "provider-output:attempt:0",
-				status: "VERIFYING",
-				mimeType: "image/png",
-				[field]: "existing",
-			},
+			placeholder: { objectKey: "stored", mimeType: "image/png", transferInProgress: true },
 		});
 		await expect(state.run()).rejects.toBeInstanceOf(GenerationTransferRequiresHeavyError);
 		expect(state.inspect).not.toHaveBeenCalled();

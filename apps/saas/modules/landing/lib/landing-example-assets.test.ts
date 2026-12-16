@@ -6,6 +6,8 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 
 import artworkVariants from "./landing-artwork-variants.json";
+import portraits from "./portrait-frames.json";
+import product from "./product-scene.json";
 
 const publicRoot = path.resolve(import.meta.dirname, "../../../public");
 const vectorAssets = [
@@ -35,6 +37,32 @@ const generatedAssets = [
 ] as const;
 
 describe("landing visual example assets", () => {
+	it("delivers matched, versioned WebP frames within the homepage image budget", async () => {
+		for (const [key, variants] of Object.entries({ ...portraits, ...product })) {
+			const widths = ["ad", "catalog"].includes(key) ? [768, 1280, 1664] : [160, 768, 1280, 1664];
+			expect(Object.keys(variants).map(Number), key).toEqual(widths);
+			for (const [size, src] of Object.entries(variants)) {
+				const width = Number(size);
+				const bytes = readFileSync(path.join(publicRoot, src));
+				const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+				expect(src).toBe(`/images/landing/frames/${key}-${width}.${hash}.webp`);
+				expect(await sharp(bytes).metadata()).toMatchObject({
+					format: "webp",
+					width,
+					height: (width * 9) / 16,
+				});
+				expect(bytes.byteLength, src).toBeLessThan(
+					width === 160
+						? 8 * 1024
+						: width === 768
+							? 70 * 1024
+							: width === 1280
+								? 140 * 1024
+								: 225 * 1024,
+				);
+			}
+		}
+	});
 	it("ships correctly sized, content-versioned thumbnails for every homepage image", async () => {
 		const expectedSources = [
 			"/images/models/gpt-image-2-6-sunburst/citrus-pool.webp",

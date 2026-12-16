@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { seedPendingImageDraft } from "../../../test-support/pending-image-draft";
 import { PrismaClient } from "../../generated/client";
 import { markMediaAssetDeletedTransaction } from "./assets";
 import {
 	claimGenerationDraftTransaction,
-	createGenerationDraftTransaction,
+	expireGenerationDrafts,
 	transferGuestGenerationDraftToRegisteredUserInTransaction,
 } from "./drafts";
 
@@ -31,6 +32,89 @@ describe("draft ownership storage accounting", () => {
 	afterEach(() => vi.unstubAllEnvs());
 	afterAll(async () => client?.$disconnect());
 
+	it.each([false, true])(
+		"expires a batch once and retains its exact cleanup intent (auto delete %s)",
+		async (enabled) => {
+			vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", enabled ? "true" : "TRUE");
+			const first = await createDraft(40n);
+			const second = await createDraft(40n);
+			const other = await createDraft(40n);
+			const ids = [first.id, second.id];
+			const at = new Date(Date.now() + 120_000);
+			expect(await expireGenerationDrafts(at, client, [])).toBe(0);
+			expect(await expireGenerationDrafts(new Date(), client, ids)).toBe(0);
+			const counts = await Promise.all([
+				expireGenerationDrafts(at, client, ids),
+				expireGenerationDrafts(at, client, ids),
+			]);
+			expect(counts[0]! + counts[1]!).toBe(2);
+			expect(
+				await client.generationDraft.count({ where: { id: { in: ids }, status: "EXPIRED" } }),
+			).toBe(2);
+			expect(await client.generationDraft.findUnique({ where: { id: other.id } })).toMatchObject({
+				status: "ACTIVE",
+			});
+			for (const draft of [first, second]) {
+				const asset = await client.mediaAsset.findUniqueOrThrow({ where: { id: draft.assetId } });
+				expect(asset.deletedAt).toEqual(enabled ? at : null);
+				expect(asset.status).toBe(enabled ? "DELETED" : "VERIFYING");
+				expect(await client.outboxEvent.findMany({ where: { aggregateId: asset.id } })).toEqual([
+					expect.objectContaining({
+						dedupeKey: `media-draft-expire-cleanup:${draft.id}`,
+						eventType: "MEDIA_OBJECT_DELETE",
+						payload: { assetId: asset.id, objectKey: asset.objectKey },
+					}),
+				]);
+			}
+		},
+	);
+	it("does not enqueue deletion for a transferred asset or a competing successful claim", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
+		const moved = await createDraft(40n);
+		const claimed = await createDraft(40n);
+		await client.generationDraft.update({
+			where: { id: moved.id },
+			data: { ownerId: randomUUID() },
+		});
+		const expiration = new Date(Date.now() + 120_000);
+		let sweeping!: Promise<number>;
+		await client.$transaction(async (tx) => {
+			await tx.generationDraft.update({ where: { id: claimed.id }, data: { status: "SUBMITTED" } });
+			sweeping = expireGenerationDrafts(expiration, client, [moved.id, claimed.id]);
+			await tx.$queryRaw`SELECT 1`;
+		});
+		expect(await sweeping).toBe(1);
+		const ids = [moved.assetId, claimed.assetId];
+		expect(await client.outboxEvent.count({ where: { aggregateId: { in: ids } } })).toBe(0);
+		expect(await client.mediaAsset.count({ where: { id: { in: ids }, deletedAt: null } })).toBe(2);
+	});
+	it("rolls back the whole batch if a cleanup intent conflicts", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
+		const first = await createDraft(40n);
+		const second = await createDraft(40n);
+		await client.outboxEvent.create({
+			data: {
+				eventType: "MEDIA_OBJECT_DELETE",
+				aggregateType: "MEDIA_ASSET",
+				aggregateId: first.assetId,
+				dedupeKey: `media-draft-expire-cleanup:${first.id}`,
+				payload: { assetId: first.assetId },
+			},
+		});
+		const ids = [first.id, second.id];
+		await expect(
+			expireGenerationDrafts(new Date(Date.now() + 120_000), client, ids),
+		).rejects.toThrow();
+		expect(
+			await client.generationDraft.count({ where: { id: { in: ids }, status: "ACTIVE" } }),
+		).toBe(2);
+		expect(
+			await client.mediaAsset.count({
+				where: { id: { in: [first.assetId, second.assetId] }, deletedAt: null },
+			}),
+		).toBe(2);
+		expect(await client.outboxEvent.count({ where: { aggregateId: second.assetId } })).toBe(0);
+	});
 	it("rolls back ownership and verification dispatch when claiming would exceed aggregate quota", async () => {
 		vi.stubEnv("MEDIA_MAX_STORAGE_BYTES", "100");
 		const ownerId = randomUUID();
@@ -47,6 +131,72 @@ describe("draft ownership storage accounting", () => {
 			0,
 		);
 		await expect(usage(ownerId)).resolves.toBe(60n);
+	});
+
+	it("observes live product and global switches in the ownership read without consuming a disabled claim", async () => {
+		const draft = await createDraft(40n);
+		const userId = randomUUID();
+		const take = () =>
+			claimGenerationDraftTransaction(
+				{
+					claimTokenHash: draft.claimTokenHash,
+					userId,
+					allowedProductKeys: [productKey, "image-gpt-image-2"],
+				},
+				client,
+			);
+		for (const [configKey, expected] of [
+			["media.generation.enabled", "DRAFT_SERVICE_UNAVAILABLE"],
+			[`media.model.${productKey}.enabled`, "DRAFT_UNAVAILABLE"],
+		] as const) {
+			const off = await client.runtimeConfigOverride.create({
+				data: {
+					configKey,
+					version:
+						((await client.runtimeConfigOverride.aggregate({ _max: { version: true } }))._max
+							.version ?? 0) + 1,
+					value: false,
+					reason: "draft claim switch test",
+					createdByUserId: userId,
+				},
+			});
+			try {
+				await expect(take()).rejects.toThrow(expected);
+				await expect(claim(draft.claimTokenHash, userId)).rejects.toThrow(
+					"DRAFT_SERVICE_UNAVAILABLE",
+				);
+				expect(
+					await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } }),
+				).toMatchObject({ status: "ACTIVE" });
+				expect(await usage(userId)).toBe(0n);
+			} finally {
+				await client.runtimeConfigOverride.update({
+					where: { id: off.id },
+					data: { active: false },
+				});
+			}
+		}
+		await expect(take()).resolves.toMatchObject({ id: draft.id, productKey });
+		await expect(usage(userId)).resolves.toBe(40n);
+	});
+
+	it("permits only one owner when different accounts race for a draft", async () => {
+		const draft = await createDraft(40n);
+		const users = [randomUUID(), randomUUID()];
+		const results = await Promise.allSettled(users.map((id) => claim(draft.claimTokenHash, id)));
+		expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+		const winner = results.findIndex((result) => result.status === "fulfilled");
+		const loser = 1 - winner;
+		expect(results[loser]).toMatchObject({
+			reason: expect.objectContaining({ message: "DRAFT_UNAVAILABLE" }),
+		});
+		expect(await usage(users[winner]!)).toBe(40n);
+		expect(await usage(users[loser]!)).toBe(0n);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: draft.assetId, eventType: "MEDIA_ASSET_VERIFY" },
+			}),
+		).toBe(1);
 	});
 
 	it("accounts exact-limit claims once across replay and retains bytes until physical cleanup", async () => {
@@ -161,28 +311,13 @@ function claim(claimTokenHash: string, userId: string) {
 async function createDraft(bytes: bigint) {
 	const assetId = randomUUID();
 	const claimTokenHash = randomUUID();
-	const draft = await createGenerationDraftTransaction(
-		{
-			claimTokenHash,
-			productKey,
-			input: {
-				kind: "image-to-image",
-				prompt: "Storage quota regression",
-				skuKey: "nano-banana-2-lite-1k",
-				aspectRatio: "auto",
-			},
-			expiresAt: new Date(Date.now() + 60_000),
-			asset: {
-				id: assetId,
-				objectKey: `users/draft/assets/${assetId}/original.png`,
-				byteSize: bytes,
-				mimeType: "image/png",
-				checksum: "a".repeat(64),
-				finalizedAt: new Date(),
-			},
-		},
-		client,
-	);
+	const draft = await seedPendingImageDraft(client, {
+		claimTokenHash,
+		id: assetId,
+		objectKey: `users/draft/assets/${assetId}/original.png`,
+		byteSize: bytes,
+		checksum: "a".repeat(64),
+	});
 	return { ...draft, assetId, claimTokenHash };
 }
 

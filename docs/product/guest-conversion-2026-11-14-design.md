@@ -8,6 +8,12 @@ The subsequent request prioritizes feasibility and measured timing of proposal 3
 
 ## Decisions
 
+### December 15 — From the first tap to a visible result
+
+The guest picker accepts a file before hydration and hands that selection to the normal validation path once. Preserve the visitor's current prompt, including an intentional deletion. Start local preparation, eligibility and upload verification together. Once the upload starts, obtain a separate proof for Generate. Never treat an in-progress photo as an empty text-only draft. Concurrent first edits in the same browser share a device identity and retain separate submission keys.
+
+Show a guest preview only after an authorized ready response with the watermark confirmed. A notification alone cannot authorize a preview. Follow the current Generate action once when the image loads, leaving room for the header and any consent notice. A visitor who starts typing, scrolls away or switches tabs controls the page position. Restoration does not start a new automatic scroll. Count a view only after the approved image decodes and becomes visible in a foreground tab.
+
 ### November 16: generate in the current composer
 
 Eligible guest image edits begin from the original Generate click on `/` or `/create`. The existing signed draft claim and anonymous session setup run in the background; neither `/draft/continue` nor `/try` is a navigation step. Progress, the approved result and download stay in the mounted composer. The guest workspace loads on demand, starting in parallel with preparation after the click.

@@ -1,13 +1,7 @@
-import { getSession } from "@auth/lib/server";
 import { config } from "@config";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { FeedbackRewardEntry } from "@shared/components/FeedbackRewardEntry";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
+import { ImageEditorSession } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { getLocale, getTranslations } from "next-intl/server";
 import Image from "next/image";
@@ -19,7 +13,7 @@ import { EffectControls, EffectExampleStage } from "../../effects/components/Eff
 import { EffectEditorProvider } from "../../effects/components/EffectEditorProvider";
 import { EffectPresetCard } from "../../effects/components/EffectPresetCard";
 import { resolveEffectPreset, type EffectPageContent } from "../../effects/lib/types";
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { getContentHeadings, getReadingMinutes } from "../lib/blog-markdown";
 import { blogStructuredData, formatBlogDate, serializeBlogJsonLd } from "../lib/blog-presentation";
 import { BLOG_EDITORIAL_TEAM, type BlogPost } from "../lib/blog-types";
@@ -95,7 +89,7 @@ export async function PhotoIdeaArticle({
 					<div className="effect-workbench-controls">
 						<EffectControls />
 						<Suspense fallback={<output>{t("effects.loadingEditor")}</output>}>
-							<PhotoIdeaGenerationWorkspace searchParams={searchParams} />
+							<ImageToolWorkspace searchParams={searchParams} withSidebar={false} />
 						</Suspense>
 						<FeedbackRewardEntry supportEmail={config.supportEmail} />
 					</div>
@@ -104,7 +98,7 @@ export async function PhotoIdeaArticle({
 			</section>,
 		];
 	}
-	return (
+	const article = (
 		<PublicPageShell
 			compact
 			title={post.title}
@@ -259,21 +253,5 @@ export async function PhotoIdeaArticle({
 			)}
 		</PublicPageShell>
 	);
-}
-
-async function PhotoIdeaGenerationWorkspace({
-	searchParams,
-}: {
-	searchParams: Promise<CreatePageFilters>;
-}) {
-	const session = await getSession();
-	return session && !isAnonymousUser(session.user) ? (
-		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
-				<RegisteredEditor searchParams={searchParams} />
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
-	) : (
-		<LandingGenerator />
-	);
+	return <ImageEditorSession>{article}</ImageEditorSession>;
 }

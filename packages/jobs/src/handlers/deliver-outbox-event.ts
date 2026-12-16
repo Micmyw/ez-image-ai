@@ -1,4 +1,5 @@
 import type { ProviderKey } from "@repo/ai";
+import { STATIC_DISPATCH_ROUTE_MANIFEST } from "@repo/ai/media/catalog/dispatch-manifest";
 import { isMediaAssetStorageReservationReference } from "@repo/config";
 
 import type { OutboxLease } from "../contracts";
@@ -23,7 +24,7 @@ export async function deliverOutboxEvent(
 	switch (event.eventType) {
 		case "MEDIA_OUTPUT_ARCHIVE":
 			return dependencies.trigger("media-archive-output", {
-				assetId: requiredString(payload.assetId, event.aggregateId),
+				assetId: imageSubject(event, payload.assetId),
 			});
 		case "MEDIA_JOB_UPDATED":
 			if (payload.eventId !== event.id || payload.jobId !== event.aggregateId)
@@ -44,11 +45,6 @@ export async function deliverOutboxEvent(
 			)
 				throw new Error("MODERATION_ALERT_DELIVERY_UNAVAILABLE");
 			return dependencies.deliverModerationAlert(requiredString(payload.incidentId), payload.state);
-		case "GUEST_GENERATION_ELIGIBLE":
-			return triggerAndWait(dependencies, "media-admit-guest-generation", {
-				jobId: requiredString(payload.jobId, event.aggregateId),
-				trialId: requiredString(payload.trialId),
-			});
 		case "PAYMENT_EVENT_RECEIVED":
 			return dependencies.trigger("media-process-payment-event", {
 				paymentEventId: requiredString(payload.paymentEventId),
@@ -71,12 +67,22 @@ export async function deliverOutboxEvent(
 			// These are durable domain records for audit and future notifications. The
 			// payment event that created them has already completed all credit mutations.
 			return;
-		case "JOB_CREATED":
+
 		case "GENERATION_DISPATCH": {
-			const route = await dependencies.resolveDispatchRoute(event.aggregateId);
+			const jobId = imageSubject(event, payload.jobId);
+			// Only a server-projected, single registered route can select the executor.
+			// The locked claim checks the full graph, price and switches before submission.
+			const hint = event.dispatchHint;
+			const route =
+				(hint &&
+					STATIC_DISPATCH_ROUTE_MANIFEST.find(
+						(r) =>
+							r.mediaKind === "image" && r.provider === hint[0] && r.providerModelId === hint[1],
+					)) ??
+				(await dependencies.resolveDispatchRoute(jobId));
 			if (!route) return;
 			return dependencies.trigger(route.taskId, {
-				jobId: event.aggregateId,
+				jobId,
 				version: integerValue(payload.version, 0),
 				provider: route.provider,
 				providerModelId: route.providerModelId,
@@ -89,12 +95,12 @@ export async function deliverOutboxEvent(
 		case "GENERATION_FINALIZE":
 		case "GENERATION_FINALIZE_RETRY":
 			return dependencies.trigger("media-finalize-generation", {
-				jobId: event.aggregateId,
+				jobId: imageSubject(event, payload.jobId),
 				version: integerValue(payload.version, 0),
 			});
 		case "GENERATION_SETTLE":
 			return dependencies.trigger("media-settle-generation", {
-				jobId: event.aggregateId,
+				jobId: imageSubject(event, payload.jobId),
 				version: integerValue(payload.version, 0),
 			});
 		case "GENERATION_CANCEL_REQUESTED":
@@ -102,23 +108,17 @@ export async function deliverOutboxEvent(
 				jobId: event.aggregateId,
 				version: integerValue(payload.version, 0),
 			});
-		case "MEDIA_ASSET_LEGACY_REVERIFY":
+		case "MEDIA_ASSET_VERIFY": {
+			const assetId = imageSubject(event, payload.assetId);
+			if (!validVerificationPayload(payload)) throw new Error("INVALID_VERIFICATION_PAYLOAD");
 			return dependencies.trigger("media-verify-upload", {
-				assetId: requiredString(payload.assetId, event.aggregateId),
-				allowQuarantinedReverification: true,
-			});
-		case "MEDIA_ASSET_VERIFY":
-		case "MEDIA_ASSET_MODERATION_REQUESTED":
-			return dependencies.trigger("media-verify-upload", {
-				assetId: requiredString(payload.assetId, event.aggregateId),
+				assetId,
 				...(payload.queryOnly === true ? { queryOnly: true } : {}),
 				...(payload.requiresGeneratedImageProcessing === true
 					? { requiresGeneratedImageProcessing: true }
 					: {}),
-				...(payload.allowQuarantinedReverification === true
-					? { allowQuarantinedReverification: true }
-					: {}),
 			});
+		}
 		case "MEDIA_OBJECT_DELETE":
 			return triggerCleanup(dependencies, "media-delete-object", {
 				assetId: requiredString(payload.assetId, event.aggregateId),
@@ -140,6 +140,31 @@ export async function deliverOutboxEvent(
 		default:
 			throw new Error(`Unsupported outbox event type: ${event.eventType}`);
 	}
+}
+
+const verificationFields = new Set([
+	"assetId",
+	"queryOnly",
+	"requiresGeneratedImageProcessing",
+	"verificationGeneration",
+	"originalDueAt",
+	"ownerType",
+	"ownerId",
+]);
+
+export function validVerificationPayload(payload: Record<string, unknown>) {
+	return (
+		Object.keys(payload).every((key) => verificationFields.has(key)) &&
+		(payload.queryOnly === undefined || typeof payload.queryOnly === "boolean") &&
+		(payload.requiresGeneratedImageProcessing === undefined ||
+			typeof payload.requiresGeneratedImageProcessing === "boolean")
+	);
+}
+
+function imageSubject(event: OutboxLease, id: unknown) {
+	if (!event.aggregateId || id !== event.aggregateId)
+		throw new Error("OUTBOX_IMAGE_SUBJECT_MISMATCH");
+	return event.aggregateId;
 }
 
 function triggerUploadCleanup(

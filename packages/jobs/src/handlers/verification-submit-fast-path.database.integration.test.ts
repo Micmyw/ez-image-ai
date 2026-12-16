@@ -1,13 +1,20 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { SeeapiSafetyAdapter, TestMediaSafetyAdapter, type ModerationSubmission } from "@repo/ai";
 import {
+	createMediaUploadSessionTransaction,
+	completeMediaUploadSessionTransaction,
 	getImagePhaseOwner,
 	prepareWorkflowOutboxDelivery,
-	wakeImageModerationWithOwner,
+	wakeImageModeration,
 	type ImagePhaseOwner,
 } from "@repo/database";
-import { runWithDatabaseClient } from "@repo/database/client";
-import { PrismaClient, type Prisma } from "@repo/database/generated-client";
+import {
+	createWorkerDatabaseScope,
+	getDatabaseClient,
+	runWithDatabaseClient,
+	runWithDatabaseClientConstructionObserver,
+} from "@repo/database/client";
+import { PrismaClient } from "@repo/database/generated-client";
 import {
 	recoverImageVerificationPersistence,
 	readImageVerificationQueryRecovery,
@@ -90,6 +97,7 @@ describe("verification submission fast path with real PostgreSQL", () => {
 	async function fixture(
 		input: {
 			kind?: "INPUT" | "OUTPUT";
+			guest?: boolean;
 			callback?: boolean;
 			status?: "queued" | "processing" | "succeeded" | "unknown";
 			legacyAdapter?: boolean;
@@ -101,20 +109,57 @@ describe("verification submission fast path with real PostgreSQL", () => {
 		const provider = input.provider === "isolated" ? `fast-path-${assetId}` : "seeapi";
 		assetIds.push(assetId);
 		if (provider !== "seeapi") providerNames.push(provider);
-		await client.mediaAsset.create({
-			data: {
-				id: assetId,
-				ownerType: "USER",
-				ownerId: `fast-path-owner-${assetId}`,
-				kind: input.kind ?? "OUTPUT",
-				status: "VERIFYING",
-				objectKey: `users/fast-path/assets/${assetId}/original.png`,
-				mimeType: "image/png",
-				byteSize: 16n,
-				checksum: "a".repeat(64),
-				finalizedAt: new Date(),
-			},
-		});
+		if (input.guest) {
+			const ownerId = "owner-" + assetId;
+			const sessionId = crypto.randomUUID();
+			const token = crypto.randomUUID();
+			const checksum = "a".repeat(64);
+			await createMediaUploadSessionTransaction(
+				{
+					assetId,
+					sessionId,
+					ownerType: "USER",
+					ownerId,
+					kind: "INPUT",
+					verificationEngine: "legacy",
+					objectKey: `users/${ownerId}/assets/${assetId}/original.png`,
+					stagingObjectKey: `users/${ownerId}/staging/${sessionId}/nonce.png`,
+					mimeType: "image/png",
+					expectedBytes: 16n,
+					tokenHash: crypto.randomUUID(),
+					expiresAt: new Date(Date.now() + 60_000),
+					multipartUploadId: null,
+					limits: { maximumActiveSessions: 5, maximumReservedBytes: 1_000_000n },
+					guest: {
+						finalizationToken: token,
+						capabilityVersion: "test",
+						browserSubjectHash: "f".repeat(64),
+						originHash: "b".repeat(64),
+						expectedSha256: checksum,
+						deleteAfter: new Date(Date.now() + 120_000),
+					},
+				},
+				client,
+			);
+			await completeMediaUploadSessionTransaction(
+				{ sessionId, ownerId, checksum, finalizationToken: token, storageEtag: "fixture" },
+				client,
+			);
+		} else
+			await client.mediaAsset.create({
+				data: {
+					id: assetId,
+					ownerType: "USER",
+					ownerId: `fast-path-owner-${assetId}`,
+					kind: input.kind ?? "OUTPUT",
+					status: "VERIFYING",
+					objectKey: `users/fast-path/assets/${assetId}/original.png`,
+					mimeType: "image/png",
+					byteSize: 16n,
+					checksum: "a".repeat(64),
+					finalizedAt: new Date(),
+				},
+			});
 		let onPost: ((callbackUrl: string | undefined) => Promise<void>) | undefined;
 		let getStatus: "processing" | "succeeded" = "processing";
 		let getFlagged = false;
@@ -199,34 +244,177 @@ describe("verification submission fast path with real PostgreSQL", () => {
 		return owner;
 	}
 
+	it.each([
+		["INPUT", false],
+		["OUTPUT", false],
+		["GUEST", false],
+		["INPUT", true],
+		["GUEST", true],
+		["OUTPUT", true],
+	] as const)(
+		"handles signed %s (flagged=%s) and duplicate retrieval with SQL only",
+		async (kind, flagged) => {
+			const f = await fixture(kind === "GUEST" ? { kind: "INPUT", guest: true } : { kind });
+			const job = flagged && kind === "INPUT" ? await bindWaitingJob(f) : undefined;
+			if (job)
+				await client.outboxEvent.create({
+					data: {
+						eventType: "GENERATION_DISPATCH",
+						aggregateType: "GENERATION_JOB",
+						aggregateId: job.id,
+						dedupeKey: `generation-dispatch:${job.id}:0`,
+						payload: { jobId: job.id, version: 0 },
+					},
+				});
+			const head = vi.fn(async () => ({
+				contentLength: 16,
+				contentType: "image/png",
+				etag: "fixture",
+				metadata: {},
+			}));
+			const header = vi.fn(async () => Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
+			const prepare = vi.fn(async () => "https://private.example/fast-path.png");
+			if (kind === "GUEST")
+				Object.assign(f.options.safety!, { imageInputProfile: "seeapi-nsfw-filter-2" });
+			const workflowId = "sql-" + f.assetId;
+			const created = vi.fn();
+			f.onPost(async (url) => {
+				const identity = verifyImageModerationCallbackUrl(url!, callbackEnvironment)!;
+				expect(await wakeImageModeration(identity, client)).toMatchObject({ status: "recorded" });
+			});
+			const run = async (owner?: ImagePhaseOwner) => {
+				const scope = createWorkerDatabaseScope(process.env.TEST_DATABASE_URL!, { direct: true });
+				try {
+					return await runWithDatabaseClientConstructionObserver(created, () =>
+						scope.run(async () => {
+							const db = getDatabaseClient();
+							const deps = createDatabaseVerifyUploadDependencies(db, {
+								...f.options,
+								headObject: head,
+								readMediaHeader: header,
+								prepareImageModeration: prepare,
+								onVerificationError: (error) => {
+									throw error;
+								},
+							});
+							vi.spyOn(databaseVerifyUploadDependencies, "verify").mockImplementation(deps.verify);
+							return parsePollingTickResult(
+								await executeTask(
+									{
+										taskId: "media-verify-upload",
+										payload: { assetId: f.assetId, ...(owner ? { queryOnly: true } : {}) },
+									},
+									{
+										runId: workflowId,
+										workflowId,
+										attempt: 1,
+										maxAttempts: 1,
+										...(owner ? { phaseOwner: owner } : {}),
+									},
+								),
+							);
+						}),
+					);
+				} finally {
+					await scope.dispose();
+				}
+			};
+			expect(await run()).toMatchObject({
+				done: false,
+				queryOnly: true,
+				waitSeconds: 0,
+				retryImmediately: true,
+			});
+			expect(f.submit).toHaveBeenCalledOnce();
+			expect(f.retrieve).not.toHaveBeenCalled();
+			const owner = await currentOwner(f.assetId);
+			f.completeOnGet(flagged);
+			expect(await run(owner)).toMatchObject({ done: true });
+			expect(await run(owner)).toMatchObject({ done: true });
+			expect(f.submit).toHaveBeenCalledOnce();
+			expect(f.retrieve).toHaveBeenCalledOnce();
+			expect(await f.read()).toMatchObject({
+				status: flagged ? "QUARANTINED" : "READY",
+				verificationProviderTaskId: f.taskId,
+				verificationLeaseToken: null,
+				verificationAttemptCount: 2,
+			});
+			expect(
+				await client.assetModerationResult.findMany({
+					where: { assetId: f.assetId },
+					orderBy: { attemptNumber: "asc" },
+				}),
+			).toMatchObject([
+				{ status: "PENDING", attemptNumber: 1, providerTaskId: f.taskId },
+				{ status: flagged ? "REJECTED" : "APPROVED", attemptNumber: 2, providerTaskId: f.taskId },
+			]);
+			expect(created).not.toHaveBeenCalled();
+			if (job) {
+				expect(
+					await client.generationJob.findUniqueOrThrow({ where: { id: job.id } }),
+				).toMatchObject({
+					status: "FINALIZING",
+					version: 1,
+					failureCode: "INPUT_REVERIFICATION_REJECTED",
+				});
+				expect(
+					await client.outboxEvent.findMany({
+						where: { aggregateId: job.id },
+						orderBy: { eventType: "asc" },
+					}),
+				).toMatchObject([
+					{
+						eventType: "GENERATION_DISPATCH",
+						status: "PROCESSED",
+						attempts: 0,
+						processedAt: expect.any(Date),
+					},
+					{
+						eventType: "GENERATION_SETTLE",
+						status: "PENDING",
+						payload: { jobId: job.id, version: 1 },
+					},
+				]);
+			}
+			expect(head).toHaveBeenCalledTimes(kind === "INPUT" ? 2 : 0);
+			expect(header).toHaveBeenCalledTimes(kind === "INPUT" ? 2 : 0);
+			if (kind === "GUEST")
+				expect(prepare).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						checksum: "a".repeat(64),
+						storageEtag: "fixture",
+						objectKey: (await f.read()).objectKey,
+					}),
+				);
+		},
+	);
+
 	it.each([false, true])(
 		"recovers a rolled-back pending commit without overriding flagged=%s",
 		async (flagged) => {
-			const f = await inputContinuationFixture("processing");
-			const workflowId = `persistence-${f.assetId}`;
-			const originalTransaction = client.$transaction.bind(client);
 			let injected = false;
-			vi.spyOn(client, "$transaction").mockImplementation((async (
-				body: (tx: Prisma.TransactionClient) => Promise<unknown>,
-				options?: object,
-			) =>
-				originalTransaction(async (tx) => {
-					const createEvidence = tx.assetModerationResult.createMany.bind(tx.assetModerationResult);
-					tx.assetModerationResult.createMany = (async (
-						args: Parameters<typeof createEvidence>[0],
-					) => {
-						if (!injected && args && !Array.isArray(args.data) && args.data.status === "PENDING") {
+			const interrupted = client.$extends({
+				query: {
+					async $queryRaw({ args, query }) {
+						const result = await query(args);
+						if (
+							!injected &&
+							args.sql.includes("INSERT INTO asset_moderation_result") &&
+							args.values.includes("PENDING")
+						) {
 							injected = true;
-							// Real transaction rollback after the provider task binding committed.
+							// Roll back the combined evidence, lease release and poll event after the binding committed.
 							throw Object.assign(new Error("fixture transaction expired"), { code: "P2028" });
 						}
-						return createEvidence(args);
-					}) as typeof tx.assetModerationResult.createMany;
-					return body(tx);
-				}, options)) as typeof client.$transaction);
+						return result;
+					},
+				},
+			}) as unknown as PrismaClient;
+			const f = await inputContinuationFixture("processing", interrupted);
+			const workflowId = `persistence-${f.assetId}`;
 			f.onPost(async (callbackUrl) => {
 				const identity = verifyImageModerationCallbackUrl(callbackUrl!, callbackEnvironment)!;
-				expect(await wakeImageModerationWithOwner(identity, client)).toMatchObject({
+				expect(await wakeImageModeration(identity, client)).toMatchObject({
 					status: "recorded",
 				});
 			});
@@ -343,7 +531,7 @@ describe("verification submission fast path with real PostgreSQL", () => {
 			data: { lastError: "RECOVERY_REQUIRED" },
 		});
 		const pendingAsset = await f.read();
-		await wakeImageModerationWithOwner(
+		await wakeImageModeration(
 			{
 				assetId: f.assetId,
 				generation: 1,
@@ -496,8 +684,7 @@ describe("verification submission fast path with real PostgreSQL", () => {
 		expect((await f.read()).verificationSubmissionUncertain).toBe(true);
 	});
 
-	async function inputContinuationFixture(status: "succeeded" | "processing" = "succeeded") {
-		const f = await fixture({ kind: "INPUT", status });
+	async function bindWaitingJob(f: Awaited<ReturnType<typeof fixture>>) {
 		const asset = await f.read();
 		const identity = {
 			ownerType: "USER" as const,
@@ -520,7 +707,17 @@ describe("verification submission fast path with real PostgreSQL", () => {
 			},
 		});
 		jobIds.push(job.id);
-		const deps = f.dependencies({
+		return job;
+	}
+
+	async function inputContinuationFixture(
+		status: "succeeded" | "processing" = "succeeded",
+		database = client,
+	) {
+		const f = await fixture({ kind: "INPUT", status });
+		const job = await bindWaitingJob(f);
+		const deps = createDatabaseVerifyUploadDependencies(database, {
+			...f.options,
 			headObject: async () => ({
 				contentLength: 16,
 				contentType: "image/png",
@@ -756,7 +953,7 @@ describe("verification submission fast path with real PostgreSQL", () => {
 		f.onPost(async (callbackUrl) => {
 			const identity = verifyImageModerationCallbackUrl(callbackUrl!, callbackEnvironment);
 			if (!identity) throw new Error("MISSING_SIGNED_FIXTURE_CALLBACK");
-			callbackStatus = (await wakeImageModerationWithOwner(identity, client)).status;
+			callbackStatus = (await wakeImageModeration(identity, client)).status;
 		});
 		const deps = f.dependencies();
 		vi.spyOn(databaseVerifyUploadDependencies, "verify").mockImplementation(deps.verify);

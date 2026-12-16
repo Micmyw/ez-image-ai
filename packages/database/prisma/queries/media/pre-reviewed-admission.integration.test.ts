@@ -11,7 +11,10 @@ import {
 	settleCredits,
 } from "./credits";
 import { createGenerationJobTransaction } from "./jobs";
-import { fingerprintGenerationQuoteSecurityPayload } from "./quotes";
+import {
+	createModeratedGenerationQuoteTransaction,
+	fingerprintGenerationQuoteSecurityPayload,
+} from "./quotes";
 import type { CreateGenerationJobInput, CreateGenerationJobResult } from "./types";
 
 let client: PrismaClient;
@@ -168,7 +171,7 @@ describe("pre-reviewed temporary image admission with PostgreSQL", () => {
 		expect(result.continuationEventIds).toHaveLength(1);
 		expect(
 			await client.outboxEvent.findUnique({ where: { id: result.continuationEventIds![0] } }),
-		).toMatchObject({ eventType: "JOB_CREATED", aggregateId: result.job.id });
+		).toMatchObject({ eventType: "GENERATION_DISPATCH", aggregateId: result.job.id });
 		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
 		expect(
 			await client.creditLedgerEntry.count({ where: { accountId: f.account.id, type: "RESERVE" } }),
@@ -177,47 +180,60 @@ describe("pre-reviewed temporary image admission with PostgreSQL", () => {
 		expect(isolation).toEqual(["ReadCommitted"]);
 	});
 
-	it("admits all 50 independent pre-reviewed owners without a provisional transaction or extra review", async () => {
-		const fixtures: Fixture[] = [];
-		for (let index = 0; index < 50; index += 1)
-			fixtures.push(await createPreReviewedAdmissionFixture(client));
-		const isolation: string[] = [];
-		const observed = observedTransactions(isolation);
-		const results = await Promise.allSettled(
-			fixtures.map((f) => createGenerationJobTransaction(f.input(), observed)),
-		);
-		const failures = results.flatMap((result) =>
-			result.status === "rejected"
-				? [
-						{
-							name: result.reason?.name,
-							code: result.reason?.code,
-							message: result.reason?.message,
-						},
-					]
-				: [],
-		);
-		expect(failures).toEqual([]);
-		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(50);
-		expect(isolation).toEqual(Array.from({ length: 50 }, () => "ReadCommitted"));
-		for (let index = 0; index < fixtures.length; index += 1) {
-			const f = fixtures[index]!;
-			const result = results[index]!;
-			if (result.status === "rejected") throw result.reason;
-			expect(result.value.replayed).toBe(false);
-			expect(result.value.verificationAssetId).toBeUndefined();
-			expect(result.value.continuationEventIds).toHaveLength(1);
-			expect(
-				await client.outboxEvent.findUnique({
-					where: { id: result.value.continuationEventIds![0] },
-				}),
-			).toMatchObject({ eventType: "JOB_CREATED", aggregateId: result.value.job.id });
-			expect(await client.outboxEvent.count({ where: { aggregateId: f.asset.id } })).toBe(0);
-			expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(1);
-			expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
-			expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
-		}
-	});
+	it.each(["immediate", "stored"] as const)(
+		"admits 50 independent %s pre-reviewed owners without a provisional transaction or extra review",
+		async (mode) => {
+			const fixtures: Fixture[] = [];
+			for (let index = 0; index < 50; index += 1)
+				fixtures.push(await createPreReviewedAdmissionFixture(client));
+			const isolation: string[] = [];
+			const observed = observedTransactions(isolation);
+			const requests = fixtures.map((f) => f.input());
+			if (mode === "stored") {
+				for (const request of requests) {
+					await createModeratedGenerationQuoteTransaction(request.preparedQuote!, client);
+					delete request.preparedQuote;
+					request.storedTemporaryRoot = true;
+				}
+			}
+			const results = await Promise.allSettled(
+				requests.map((request) => createGenerationJobTransaction(request, observed)),
+			);
+			const failures = results.flatMap((result) =>
+				result.status === "rejected"
+					? [
+							{
+								name: result.reason?.name,
+								code: result.reason?.code,
+								message: result.reason?.message,
+							},
+						]
+					: [],
+			);
+			expect(failures).toEqual([]);
+			expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(50);
+			expect(isolation).toEqual(Array.from({ length: 50 }, () => "ReadCommitted"));
+			for (let index = 0; index < fixtures.length; index += 1) {
+				const f = fixtures[index]!;
+				const result = results[index]!;
+				if (result.status === "rejected") throw result.reason;
+				expect(result.value.replayed).toBe(false);
+				expect(result.value.verificationAssetId).toBeUndefined();
+				expect(result.value.continuationEventIds).toHaveLength(1);
+				expect(
+					await client.outboxEvent.findUnique({
+						where: { id: result.value.continuationEventIds![0] },
+					}),
+				).toMatchObject({ eventType: "GENERATION_DISPATCH", aggregateId: result.value.job.id });
+				expect(await client.outboxEvent.count({ where: { aggregateId: f.asset.id } })).toBe(0);
+				expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(1);
+				expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(
+					1,
+				);
+				expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+			}
+		},
+	);
 
 	it("replays the same key concurrently with one job, reserve and durable dispatch", async () => {
 		const f = await createPreReviewedAdmissionFixture(client);
@@ -377,7 +393,7 @@ describe("pre-reviewed temporary image admission with PostgreSQL", () => {
 			if (result.status === "rejected")
 				expect(result.reason.message).toBe(
 					kind === "quote"
-						? "Quote expired"
+						? "QUOTE_EXPIRED"
 						: kind === "temporary reference"
 							? "TEMPORARY_REFERENCE_EXPIRED"
 							: "INSUFFICIENT_CREDITS",

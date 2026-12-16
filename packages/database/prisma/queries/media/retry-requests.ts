@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { EZPIC_PRODUCT_KEYS, LEGACY_EZPIC_PRODUCT_KEYS } from "@repo/config";
 
+import { parseImageEditContext, type ImageEditContext } from "../../../shared/image-edit-context";
 import type { Prisma } from "../../generated/client";
 import {
 	generationFundingSource,
@@ -35,9 +36,7 @@ export interface GenerationRetryOperation {
 	editContext?: GenerationRetryEditContext;
 }
 
-export type GenerationRetryEditContext =
-	| { kind: "ROOT_RETRY"; editSessionId: string; rootAssetId: string }
-	| { kind: "CHILD"; parentJobId: string; editSessionId: string; sourceAssetId: string };
+export type GenerationRetryEditContext = Exclude<ImageEditContext, { kind: "ROOT" }>;
 
 export interface ClaimGenerationRetryRequestInput {
 	ownerType: "USER" | "ORGANIZATION";
@@ -722,8 +721,9 @@ function parseRetryOperation(value: Prisma.JsonValue): GenerationRetryOperation 
 	] as const;
 	if (stringFields.some((field) => typeof record[field] !== "string")) return null;
 	if (record.normalizedInput === undefined || record.pricingSnapshot === undefined) return null;
-	const editContext = parseRetryEditContext(record.editContext);
-	if (record.editContext !== undefined && !editContext) return null;
+	const editContext = parseImageEditContext(record.editContext);
+	if (editContext?.kind === "ROOT" || (record.editContext !== undefined && !editContext))
+		return null;
 	const operation = {
 		sourceJobId: record.sourceJobId as string,
 		productKey: record.productKey as string,
@@ -746,37 +746,6 @@ function parseRetryOperation(value: Prisma.JsonValue): GenerationRetryOperation 
 	} catch {
 		return null;
 	}
-}
-
-function parseRetryEditContext(
-	value: Prisma.JsonValue | undefined,
-): GenerationRetryEditContext | null {
-	if (!isJsonObject(value)) return null;
-	if (
-		value.kind === "ROOT_RETRY" &&
-		typeof value.editSessionId === "string" &&
-		typeof value.rootAssetId === "string"
-	) {
-		return {
-			kind: "ROOT_RETRY",
-			editSessionId: value.editSessionId,
-			rootAssetId: value.rootAssetId,
-		};
-	}
-	if (
-		value.kind === "CHILD" &&
-		typeof value.parentJobId === "string" &&
-		typeof value.editSessionId === "string" &&
-		typeof value.sourceAssetId === "string"
-	) {
-		return {
-			kind: "CHILD",
-			parentJobId: value.parentJobId,
-			editSessionId: value.editSessionId,
-			sourceAssetId: value.sourceAssetId,
-		};
-	}
-	return null;
 }
 
 function retryQuoteInputSnapshot(operation: GenerationRetryOperation): Prisma.InputJsonValue {

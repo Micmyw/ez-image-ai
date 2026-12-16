@@ -95,7 +95,7 @@ describe("request-local fused legacy admission", () => {
 		{ taskId: "media-verify-upload", payload: { assetId: "asset", queryOnly: true } },
 		{
 			taskId: "media-verify-upload",
-			payload: { assetId: "asset", allowQuarantinedReverification: true },
+			payload: { assetId: "asset", requiresGeneratedImageProcessing: true },
 		},
 		{
 			taskId: "media-dispatch-image-gemini-gemini-2.5-flash-image",

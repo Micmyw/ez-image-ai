@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("./effective-subscription", async (importActual) => ({
+	...(await importActual<typeof import("./effective-subscription")>()),
+	findEffectivePaidSubscription: lookup,
+}));
+
 const runtime = vi.hoisted(() => ({ client: undefined as unknown }));
-vi.mock("../../client", () => ({ getDatabaseClient: () => runtime.client }));
+vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
+	getDatabaseClient: () => runtime.client,
+}));
 // These storage transactions must never settle or release credits.
 vi.mock("./credits", () => ({
 	settleCreditsInTransaction: () => {
@@ -12,10 +21,8 @@ vi.mock("./credits", () => ({
 	},
 }));
 
-import {
-	createMediaUploadSessionTransaction,
-	reserveGenerationOutputStorageTransaction,
-} from "./assets";
+import { createMediaUploadSessionTransaction } from "./assets";
+import { reserveGenerationOutputStorageTransaction } from "./output-transfer";
 import { claimVideoOutputStorage } from "./video-v1-fulfillment";
 
 const owner = { ownerType: "USER" as const, ownerId: "owner-a" };
@@ -136,23 +143,30 @@ function fixture(
 		outputTransferLeaseExpiresAt: new Date(Date.now() + 60_000),
 		outputStagingObjectKey: "private-staging",
 	};
+	lookup
+		.mockReset()
+		.mockResolvedValue(
+			paid ? { plan: { metadata: { planId: "creator" }, name: "creator" } } : null,
+		);
 	const tx = {
-		$executeRaw: async () => 1,
-		$queryRaw: async () => [{ now: new Date() }],
-		subscription: {
-			findMany: async () =>
-				paid
-					? [
-							{
-								id: "subscription-a",
-								provider: "paypal",
-								status: "ACTIVE",
-								periods: [{ paidAmount: 100n, refundedAmount: 0n }],
-							},
-						]
-					: [],
+		$executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			if (sql.join("?").includes("INSERT INTO storage_usage_reservation")) {
+				const [ownerType, ownerId, bytes, referenceKey] = values;
+				reservations.push({ ownerType, ownerId, bytes, referenceKey });
+			}
+			return 1;
 		},
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
+		$queryRaw: async (sql: TemplateStringsArray, ...args: unknown[]) => {
+			if (sql.join("?").includes("WITH locked_transfer"))
+				return [{ ...image, kind: "OUTPUT", verificationEngine: "legacy", observedAt: new Date() }];
+			if (!sql.join("?").includes("WITH quota AS MATERIALIZED"))
+				return [{ id: null, denial: "STORAGE_QUOTA_EXCEEDED" }];
+			const [assetId, ownerType, ownerId] = args;
+			const bound =
+				assetId === image.id && ownerType === owner.ownerType && ownerId === policyOwnerId;
+			return [{ reserved: 1000n, status: null, snapshot: bound ? pricingSnapshot : null }];
+		},
+
 		generationJob: {
 			findUnique: async () => job,
 			findFirst: async ({ where }: { where: { id: string; ownerId?: string } }) =>
@@ -163,17 +177,6 @@ function fixture(
 		},
 		generationJobAsset: {
 			findMany: async () => [],
-			findFirst: async ({
-				where,
-			}: {
-				where: { assetId: string; role: string; job: typeof owner };
-			}) =>
-				where.assetId === image.id &&
-				where.role === "OUTPUT" &&
-				where.job.ownerId === policyOwnerId &&
-				where.job.ownerType === owner.ownerType
-					? { job }
-					: null,
 			create: async () => ({}),
 		},
 		mediaAsset: {

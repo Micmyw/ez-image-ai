@@ -5,11 +5,11 @@ import {
 	type TemporaryReference,
 } from "@repo/config";
 
+import type { SnapshotReader } from "../../client";
 import { isConfirmedAdultReference } from "./confirmed-adult-reference";
-import type { MediaDatabaseClient } from "./types";
 
 interface TemporaryReferenceStatusRow {
-	status: "NOT_STARTED" | "PENDING" | "APPROVED" | "AVAILABLE" | "UNAVAILABLE";
+	status: "NOT_STARTED" | "PENDING" | "APPROVED" | "UNAVAILABLE";
 	moderationStatus: string | null;
 	reasonCode: string | null;
 }
@@ -22,12 +22,13 @@ export async function getTemporaryReferenceStatus(
 		verification: { provider: string | null; ruleVersion: string; policyVersion: string };
 		now?: Date;
 	},
-	client: MediaDatabaseClient,
+	client: SnapshotReader,
 ): Promise<TemporaryReferenceStatusRow | null> {
 	const { reference, verification } = input;
 	assertTemporaryReferenceUsable(reference, input.ownerId, reference.assetId, input.now);
 	// One bounded read also handles a valid pure upload with no speculative review.
 	// The committed reservation, immutable object and expiry stay bound to the signed receipt.
+	// A null evidence lookup key skips pending verdicts within the same snapshot.
 	const [row] = await client.$queryRaw<
 		Array<TemporaryReferenceStatusRow & { adultEvidence: unknown; taskId: string | null }>
 	>`
@@ -56,7 +57,8 @@ export async function getTemporaryReferenceStatus(
 				THEN evidence."rawEnvelope" END AS "adultEvidence"
 		FROM "storage_usage_reservation" reservation
 		LEFT JOIN "media_asset" asset ON asset."id" = ${reference.assetId}
-		LEFT JOIN "asset_moderation_result" evidence ON evidence."assetId" = asset."id"
+		LEFT JOIN "asset_moderation_result" evidence ON evidence."assetId" =
+			CASE WHEN asset."status" NOT IN ('UPLOADING', 'VERIFYING') THEN asset."id" END
 			AND evidence."verificationGeneration" = asset."verificationGeneration"
 			AND evidence."attemptNumber" = asset."verificationAttemptCount"
 			AND evidence."assetChecksum" = asset."checksum"

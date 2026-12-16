@@ -8,7 +8,7 @@ vi.mock("../../client", () => ({
 	}),
 }));
 import { finalizeGuestDraftFromReadyUploadTransaction } from "./drafts";
-import { loadGuestUploadCompletion } from "./guest-bootstrap";
+import { readGuestUploadReview } from "./guest-runtime";
 
 const now = new Date("2026-10-19T12:00:00Z");
 const validUntil = new Date("2026-10-20T12:00:00Z");
@@ -66,64 +66,58 @@ function asset(
 	};
 }
 function fixture(value: ReturnType<typeof asset> | null) {
+	const state = { now, expiresAt: validUntil, finalTime: now, deletedAt: null as Date | null };
+	const write = vi.fn((..._args: unknown[]) => [
+		{ id: "draft-1", expiresAt: validUntil, checkedAt: state.finalTime },
+	]);
 	const tx = {
+		write,
 		$executeRaw: vi.fn(),
-		$queryRaw: vi.fn().mockResolvedValue([{ now }]),
-		mediaUploadSession: {
-			findFirst: vi
-				.fn()
-				.mockResolvedValue(
-					value
-						? { id: "session-1", assetId: value.id, asset: value, expiresAt: validUntil }
-						: null,
-				),
-			updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-		},
-		generationDraft: {
-			create: vi.fn().mockResolvedValue({ id: "draft-1", expiresAt: validUntil }),
-		},
-		guestSessionBootstrap: {
-			count: vi.fn().mockResolvedValue(0),
-			create: vi.fn().mockResolvedValue({ id: "bootstrap-1" }),
-		},
+		$queryRaw: vi.fn((parts: TemplateStringsArray, ..._args: unknown[]) => {
+			const sql = parts.join("?");
+			if (sql.includes("WITH token")) return value ? [{ assetId: value.id }] : [];
+			if (sql.includes("JOIN media_asset asset") && value) {
+				const evidence = value.moderationResults[0];
+				return [
+					{
+						...value,
+						now: state.now,
+						expiresAt: state.expiresAt,
+						evidence,
+						validUntil: evidence?.validUntil,
+						rawEnvelope: evidence && "rawEnvelope" in evidence ? evidence.rawEnvelope : null,
+						deletedAt: state.deletedAt ?? value.deletedAt,
+					},
+				];
+			}
+			if (sql.includes("INSERT INTO guest_session_bootstrap")) return write(..._args);
+			throw new Error("Unexpected database read");
+		}),
 	};
 	return {
 		tx,
+		state,
 		client: { $transaction: async (operation: (tx: unknown) => unknown) => operation(tx) },
 	};
 }
 describe("guest upload terminal projection", () => {
 	it("rereads a tombstoned asset after the cleanup binding lock and never consumes the claim", async () => {
 		const value = asset("READY", "APPROVED", "ALLOW");
-		const { tx, client } = fixture(value);
-		tx.mediaUploadSession.findFirst
-			.mockResolvedValueOnce({ assetId: value.id } as never)
-			.mockResolvedValueOnce({
-				id: "session-1",
-				assetId: value.id,
-				asset: { ...value, status: "DELETED", deletedAt: now },
-				expiresAt: validUntil,
-			} as never);
+		const { tx, client, state } = fixture(value);
+		state.deletedAt = now;
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
-		expect(tx.generationDraft.create).not.toHaveBeenCalled();
+		expect(tx.write).not.toHaveBeenCalled();
 	});
 	it.each(["session", "evidence", "draft"])(
 		"uses the database clock after waiting when the %s deadline has elapsed",
 		async (deadline) => {
 			const value = asset("READY", "APPROVED", "ALLOW");
-			const { tx, client } = fixture(value);
+			const { tx, client, state } = fixture(value);
 			const later = new Date(now.getTime() + 1_000);
-			tx.$queryRaw.mockResolvedValue([{ now: later }]);
-			if (deadline === "session")
-				tx.mediaUploadSession.findFirst.mockResolvedValue({
-					id: "session-1",
-					assetId: value.id,
-					asset: value,
-					expiresAt: later,
-				});
+			state.now = later;
+			if (deadline === "session") state.expiresAt = later;
 			if (deadline === "evidence") value.verificationValidUntil = later;
 			await expect(
 				finalizeGuestDraftFromReadyUploadTransaction(
@@ -133,13 +127,12 @@ describe("guest upload terminal projection", () => {
 			).rejects.toThrow(
 				deadline === "evidence" ? "GUEST_UPLOAD_SAFETY_UNAVAILABLE" : "GUEST_UPLOAD_UNAVAILABLE",
 			);
-			expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
-			expect(tx.generationDraft.create).not.toHaveBeenCalled();
+			expect(tx.write).not.toHaveBeenCalled();
 		},
 	);
 	it("rechecks deadlines after the bootstrap capacity fence", async () => {
-		const { tx, client } = fixture(asset("READY", "APPROVED", "ALLOW"));
-		tx.$queryRaw.mockResolvedValueOnce([{ now }]).mockResolvedValueOnce([{ now: validUntil }]);
+		const { state, client } = fixture(asset("READY", "APPROVED", "ALLOW"));
+		state.finalTime = validUntil;
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
@@ -149,8 +142,7 @@ describe("guest upload terminal projection", () => {
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledOnce();
-		expect(tx.generationDraft.create).toHaveBeenCalledOnce();
+		expect(tx.write).toHaveBeenCalledOnce();
 	});
 	it("can commit a valid upload when the locked work takes just over six seconds", async () => {
 		const { tx, client } = fixture(asset("READY", "APPROVED", "ALLOW"));
@@ -170,9 +162,15 @@ describe("guest upload terminal projection", () => {
 			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
 		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
 		expect(transaction).toHaveBeenCalledOnce();
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledOnce();
-		expect(tx.generationDraft.create).toHaveBeenCalledOnce();
-		expect(tx.guestSessionBootstrap.create).toHaveBeenCalledOnce();
+		expect(tx.write).toHaveBeenCalledOnce();
+		expect(tx.$queryRaw.mock.calls.map(([sql]) => sql.join("?"))).toEqual([
+			expect.stringContaining("WITH token AS MATERIALIZED"),
+			expect.stringContaining("JOIN media_asset asset"),
+			expect.stringMatching(
+				/UPDATE media_upload_session[\s\S]*INSERT INTO generation_draft[\s\S]*INSERT INTO guest_session_bootstrap[\s\S]*clock_timestamp\(\)/,
+			),
+		]);
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
 	});
 
 	it("retries the same guarded draft transaction once after an expired commit", async () => {
@@ -194,11 +192,8 @@ describe("guest upload terminal projection", () => {
 			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
 		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
 		expect(transaction).toHaveBeenCalledTimes(2);
-		expect(committed.tx.mediaUploadSession.updateMany).toHaveBeenCalledExactlyOnceWith(
-			rolledBack.tx.mediaUploadSession.updateMany.mock.calls[0]?.[0],
-		);
-		expect(committed.tx.generationDraft.create).toHaveBeenCalledExactlyOnceWith(
-			rolledBack.tx.generationDraft.create.mock.calls[0]?.[0],
+		expect(committed.tx.write).toHaveBeenCalledExactlyOnceWith(
+			...rolledBack.tx.write.mock.calls[0]!,
 		);
 	});
 
@@ -240,8 +235,7 @@ describe("guest upload terminal projection", () => {
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, { $transaction: transaction } as never),
 		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		expect(consumed.tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
-		expect(consumed.tx.generationDraft.create).not.toHaveBeenCalled();
+		expect(consumed.tx.write).not.toHaveBeenCalled();
 	});
 	it.each([{ deletedAt: now }, { deleteAfter: now }])(
 		"rejects a no-longer-available asset even with an otherwise valid approval %s",
@@ -252,7 +246,7 @@ describe("guest upload terminal projection", () => {
 			await expect(
 				finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 			).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-			expect(tx.generationDraft.create).not.toHaveBeenCalled();
+			expect(tx.write).not.toHaveBeenCalled();
 		},
 	);
 	it("does not label an unrecognized technical rejection as prohibited content", async () => {
@@ -272,8 +266,7 @@ describe("guest upload terminal projection", () => {
 			await expect(
 				finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 			).rejects.toThrow(error);
-			expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
-			expect(tx.generationDraft.create).not.toHaveBeenCalled();
+			expect(tx.write).not.toHaveBeenCalled();
 		},
 	);
 	it("offers a separate project only for matched adult-only evidence and never issues a rejected draft", async () => {
@@ -295,7 +288,7 @@ describe("guest upload terminal projection", () => {
 		});
 		seeapi.specialCare.push("other safety flag");
 		await expect(run()).rejects.not.toHaveProperty("moderationReason");
-		expect(tx.generationDraft.create).not.toHaveBeenCalled();
+		expect(tx.write).not.toHaveBeenCalled();
 	});
 	it("keeps a genuinely unfinished review pending before issuing a draft", async () => {
 		const { client } = fixture(asset("VERIFYING", "PENDING", "IMAGE_PROCESSING"));
@@ -329,8 +322,7 @@ describe("guest upload terminal projection", () => {
 			await expect(
 				finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 			).rejects.toThrow("GUEST_UPLOAD_SAFETY_UNAVAILABLE");
-			expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
-			expect(tx.generationDraft.create).not.toHaveBeenCalled();
+			expect(tx.write).not.toHaveBeenCalled();
 		},
 	);
 	it.each([
@@ -349,8 +341,7 @@ describe("guest upload terminal projection", () => {
 			await expect(
 				finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 			).rejects.toThrow(code);
-			expect(tx.generationDraft.create).not.toHaveBeenCalled();
-			expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
+			expect(tx.write).not.toHaveBeenCalled();
 		},
 	);
 	it("refuses a consumed or unavailable session before creating a draft", async () => {
@@ -358,80 +349,47 @@ describe("guest upload terminal projection", () => {
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		expect(tx.mediaUploadSession.findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					tokenHash: request.completionTokenHash,
-					guestCompletionConsumedAt: null,
-				}),
-			}),
-		);
+		const [sql, ...args] = tx.$queryRaw.mock.calls[0]!;
+		expect(sql.join("?")).toContain('"guestCompletionConsumedAt" IS NULL');
+		expect(args).toContain(request.completionTokenHash);
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
 	});
-	it.each([
-		["COMPLETED", "VERIFYING", validUntil, true],
-		["COMPLETED", "VERIFYING", null, true],
-		["COMPLETED", "VERIFYING", now, false],
-		["PENDING", "VERIFYING", validUntil, false],
-		["COMPLETED", "READY", validUntil, false],
-		["COMPLETED", "QUARANTINED", validUntil, false],
-	] as const)(
-		"projects a wait hint only for a sealed, live review (%s, %s, %s)",
-		async (status, assetStatus, deleteAfter, reviewPending) => {
-			const session = {
-				status,
-				assetId: "asset-1",
-				expectedBytes: 4n,
-				stagingObjectKey: "stage",
-				guestCapabilityVersion: "v1",
-				guestExpectedSha256: "a".repeat(64),
-				ownerId: "guest",
-				mimeType: "image/png",
-				assetStatus,
-				deleteAfter,
-			};
-			const result = await loadGuestUploadCompletion(
-				{
-					sessionId: "session-1",
-					completionTokenHash: "token-hash",
-					originHash: "origin-hash",
-					capabilityVersion: "v1",
-					expectedSha256: session.guestExpectedSha256,
-					now,
-				},
-				{ $queryRaw: vi.fn().mockResolvedValue([session]) } as never,
-			);
-			expect(result).toMatchObject({ assetId: "asset-1", reviewPending });
-		},
-	);
-	it("retains the original secret/origin/content and expiry checks on completion retry", async () => {
+	it("requires the signed browser binding, owner, content, approval session and current expiry on each check", async () => {
 		const query = vi.fn().mockResolvedValue([]);
 		const input = {
 			sessionId: "session-1",
+			ownerId: "owner-1",
+			assetId: "asset-1",
 			completionTokenHash: "owner-token-hash",
 			capabilityVersion: "capability-v1",
 			originHash: "origin-hash",
 			expectedSha256: "a".repeat(64),
 			now,
 		};
-		await expect(loadGuestUploadCompletion(input, { $queryRaw: query } as never)).rejects.toThrow(
-			"GUEST_UPLOAD_UNAVAILABLE",
-		);
+		await expect(
+			readGuestUploadReview(input, { $queryRaw: query } as never, ["model"]),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
 		expect(query).toHaveBeenCalledOnce();
 		const [parts, ...bindings] = query.mock.calls[0]!;
 		expect(bindings).toEqual([
 			input.sessionId,
+			input.assetId,
+			input.ownerId,
 			input.completionTokenHash,
 			input.capabilityVersion,
 			input.originHash,
 			input.expectedSha256,
 			now,
+			expect.objectContaining({ values: expect.arrayContaining([["model"]]) }),
 		]);
 		const sql = parts.join("?");
 		for (const predicate of [
-			'"guestCompletionConsumedAt" IS NULL',
-			'"expiresAt" > ?',
+			'"guestCompletionConsumedAt" IS NOT NULL',
+			'"expiresAt" > greatest(?,clock_timestamp())',
 			"\"retentionClass\" = 'GUEST_TRIAL'",
 			'"deletedAt" IS NULL',
+			"s.status = 'COMPLETED'",
+			'"deleteAfter" > clock_timestamp()',
 		])
 			expect(sql).toContain(predicate);
 	});

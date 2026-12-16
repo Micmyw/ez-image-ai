@@ -1,17 +1,10 @@
-import { getSession } from "@auth/lib/server";
 import { config } from "@config";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { FeedbackRewardEntry } from "@shared/components/FeedbackRewardEntry";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
 import Link from "next/link";
 import { Suspense } from "react";
 
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { PhotoIdeaRecommendations } from "../../public-content/components/PhotoIdeaRecommendations";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { INSPIRATION, type ModelPageContent } from "../lib/model-pages";
@@ -34,7 +27,9 @@ export function ModelPage({
 		<main className="model-page">
 			<section id="image-editor" className="model-hero">
 				<nav aria-label="Breadcrumb" className="model-breadcrumb">
-					<Link href="/models">AI models</Link>
+					<Link prefetch={false} href="/models">
+						AI models
+					</Link>
 					<span aria-hidden="true">/</span>
 					<span>{model.name}</span>
 				</nav>
@@ -51,7 +46,7 @@ export function ModelPage({
 				</ul>
 				<div className="model-generator">
 					<Suspense fallback={<ModelGeneratorFallback />}>
-						<ModelGenerator modelKey={model.key} searchParams={searchParams} />
+						<ImageToolWorkspace searchParams={searchParams} guestKey={model.key} />
 					</Suspense>
 					<FeedbackRewardEntry supportEmail={config.supportEmail} />
 				</div>
@@ -154,30 +149,12 @@ export function ModelPage({
 			</section>
 			<ModelRecommendations model={model} />
 			<footer className="model-footer">
-				<Link href="/">EzImageAI</Link>
+				<Link prefetch={false} href="/">
+					EzImageAI
+				</Link>
 				<PublicFooterLinks className="model-footer-links" />
 			</footer>
 		</main>
-	);
-}
-
-async function ModelGenerator({
-	modelKey,
-	searchParams,
-}: {
-	modelKey: string;
-	searchParams: Promise<CreatePageFilters>;
-}) {
-	const session = await getSession();
-	const registered = session && !isAnonymousUser(session.user);
-	return registered ? (
-		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
-				<RegisteredEditor searchParams={searchParams} />
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
-	) : (
-		<LandingGenerator key={modelKey} />
 	);
 }
 

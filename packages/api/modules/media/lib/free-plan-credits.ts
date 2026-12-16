@@ -1,12 +1,13 @@
-import { ensureOneTimeLoginCreditGrant } from "@repo/database";
 import { db } from "@repo/database/client";
+import { ensureOneTimeLoginCreditGrant } from "@repo/database/media-login-bonus";
 import { logger } from "@repo/logs";
 import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
 
-async function attemptOneTimeLoginBonus(userId: string) {
+/** Called only after a balance or preflight read did not find a matching receipt. */
+export async function grantMissingLoginBonus(userId: string) {
 	if (!canReceiveNewFreeAllowance()) return;
 	try {
-		await ensureOneTimeLoginCreditGrant({ ownerId: userId }, db);
+		await ensureOneTimeLoginCreditGrant({ ownerId: userId, receiptChecked: true }, db);
 	} catch (error) {
 		// A promotional retry must not block an already funded account. Existing
 		// generation eligibility and spendable-balance checks still run unchanged.
@@ -16,13 +17,4 @@ async function attemptOneTimeLoginBonus(userId: string) {
 			errorType: error instanceof Error ? error.name : "UnknownError",
 		});
 	}
-}
-
-export async function ensureFreePlanCreditsForUser(userId: string, _now = new Date()) {
-	await attemptOneTimeLoginBonus(userId);
-}
-
-/** This wrapper intentionally has no grant-status contract. */
-export async function ensureFreePlanCreditsForGeneration(userId: string, _now = new Date()) {
-	await attemptOneTimeLoginBonus(userId);
 }

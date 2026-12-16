@@ -22,6 +22,23 @@ async function signed(value: unknown = { ...root, idempotencyKey: "callback:one"
 }
 
 describe("authenticated callback direct wake", () => {
+	it("skips status only for a newly created event continuation and rejects a paused duplicate", async () => {
+		const status = vi.fn().mockResolvedValue({ status: "paused" });
+		const get = vi.fn().mockResolvedValue({ status });
+		const createBatch = vi
+			.fn()
+			.mockResolvedValue([])
+			.mockImplementationOnce(async ([{ id }]) => [{ id, status }]);
+		const schedule = createWakeContinuationScheduler({ createBatch, get });
+		const task = { taskId: "media-deliver-events", payload: { eventIds: ["dispatch"] } };
+		await schedule(task, "wake");
+		expect(get).not.toHaveBeenCalled();
+		expect(status).not.toHaveBeenCalled();
+		await expect(schedule(task, "wake")).rejects.toThrow("WAKE_CONTINUATION_UNAVAILABLE");
+		expect(get).toHaveBeenCalledExactlyOnceWith(createBatch.mock.calls[0]![0][0].id);
+		expect(status).toHaveBeenCalledOnce();
+	});
+
 	it.each([
 		["media-finalize-generation", "OUTPUT_TRANSFER_CLAIM_CONFLICT", "BEFORE_TRANSFER_LEASE"],
 		["media-settle-generation", "SETTLEMENT_TRANSACTION_CONFLICT", "TRANSACTION_ROLLED_BACK"],
@@ -52,23 +69,99 @@ describe("authenticated callback direct wake", () => {
 		},
 	);
 	it.each(["failure", "lost-response"])(
-		"persists a failed prepare for fenced re-preparation: %s",
+		"observes the same event after %s without replaying or handing off unknown work",
 		async (failure) => {
 			const invoke = vi.fn<InvokeTask>().mockResolvedValueOnce({
 				...done,
-				poll: { ...done.poll, continuation: { eventIds: ["finalize"] } },
+				poll: { ...done.poll, continuation: { eventIds: ["submit"] } },
 			});
 			if (failure === "lost-response") invoke.mockRejectedValueOnce(new Error("lost"));
 			else invoke.mockResolvedValueOnce({ status: "failed" });
-			const resume = vi.fn().mockResolvedValue(undefined);
+			invoke.mockResolvedValueOnce({
+				status: "ok",
+				preparedEvent: null,
+				eventRecoveryState: "held",
+				continuation: { eventIds: ["untrusted"] },
+			});
+			const resume = vi.fn();
 			await runDirectWake(root, "wake", invoke, resume);
-			expect(invoke).toHaveBeenCalledTimes(2);
-			expect(resume).toHaveBeenCalledExactlyOnceWith(
-				{ taskId: "media-deliver-events", payload: { eventIds: ["finalize"] } },
-				"wake",
-			);
+			expect(
+				invoke.mock.calls.slice(1).map(([{ taskId, payload }]) => ({ taskId, payload })),
+			).toEqual([
+				{ taskId: "media-execute-event", payload: { eventId: "submit" } },
+				{ taskId: "media-execute-event", payload: { eventId: "submit", recoverOnly: true } },
+			]);
+			expect(resume).not.toHaveBeenCalled();
 		},
 	);
+	it("hands off only a confirmed no-work signal or an accepted poll", async () => {
+		for (const busy of [true, false]) {
+			const invoke = vi
+				.fn<InvokeTask>()
+				.mockResolvedValueOnce({ ...done, continuation: { eventIds: ["submit"] } })
+				.mockResolvedValueOnce({ status: busy ? "busy" : "failed" })
+				.mockResolvedValueOnce({
+					status: "ok",
+					preparedEvent: null,
+					eventRecoveryState: "completed",
+					continuation: { eventIds: [], pollAttemptId: "accepted" },
+				});
+			const resume = vi.fn().mockResolvedValue(undefined);
+			await runDirectWake(root, "wake", invoke, resume);
+			expect(invoke).toHaveBeenCalledTimes(busy ? 2 : 3);
+			expect(resume).toHaveBeenCalledExactlyOnceWith(
+				busy
+					? { taskId: "media-deliver-events", payload: { eventIds: ["submit"] } }
+					: { taskId: "media-poll-generation", payload: { attemptId: "accepted" } },
+				"wake",
+			);
+		}
+	});
+	it("never runs a paid child returned by a recovery observation", async () => {
+		const invoke = vi
+			.fn<InvokeTask>()
+			.mockResolvedValueOnce({ ...done, continuation: { eventIds: ["submit"] } })
+			.mockResolvedValueOnce({ status: "failed" })
+			.mockResolvedValueOnce({
+				status: "ok",
+				preparedEvent: {
+					taskId: "media-dispatch-image-kie-nano-banana-2",
+					payload: { jobId: "job", version: 0 },
+					outboxReceipt: receipt("submit"),
+				},
+			});
+		const resume = vi.fn();
+		await expect(runDirectWake(root, "wake", invoke, resume)).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledTimes(3);
+		expect(resume).not.toHaveBeenCalled();
+	});
+	it("defers an executed pending review using its bound query receipt", async () => {
+		const review = {
+			taskId: "media-verify-upload",
+			payload: { assetId: "output" },
+			outboxReceipt: receipt("review"),
+		};
+		const invoke = vi
+			.fn<InvokeTask>()
+			.mockResolvedValueOnce({ ...done, continuation: { eventIds: ["review"] } })
+			.mockResolvedValueOnce({
+				status: "ok",
+				preparedEvent: null,
+				executedEvent: review,
+				deliveryState: "pending",
+				poll: { done: false, queryOnly: true, waitSeconds: 2 },
+			});
+		const resume = vi.fn().mockResolvedValue(undefined);
+		const start = Date.now();
+		await runDirectWake(root, "wake", invoke, resume);
+		expect(invoke).toHaveBeenCalledTimes(2);
+		expect(resume).toHaveBeenCalledExactlyOnceWith(
+			{ ...review, payload: { ...review.payload, queryOnly: true } },
+			"wake",
+			expect.any(Number),
+		);
+		expect(resume.mock.calls[0]![2]).toBeGreaterThanOrEqual(start + 2000);
+	});
 	it("persists an event that is not yet due when prepare cannot claim it", async () => {
 		const dueAt = Date.now() + 811;
 		const invoke = vi
@@ -256,7 +349,7 @@ describe("authenticated callback direct wake", () => {
 			await runDirectWake(review, "pending-wake", invoke, scheduler);
 			expect(createBatch).toHaveBeenCalledOnce();
 			expect(createBatch.mock.calls[0]![0][0].params).toEqual({
-				kind: "continuation",
+				kind: "task",
 				request: { ...review, payload: { assetId: "asset", queryOnly: true } },
 				notBefore: now + 1_250,
 			});
@@ -344,7 +437,7 @@ describe("authenticated callback direct wake", () => {
 		await scheduler(task, "callback-two");
 		expect(createBatch.mock.calls[0]![0][0].id).toBe(createBatch.mock.calls[1]![0][0].id);
 		expect(createBatch.mock.calls[0]![0][0].params).toEqual({
-			kind: "continuation",
+			kind: "task",
 			request: task,
 		});
 		await expect(
@@ -433,34 +526,38 @@ describe("authenticated callback direct wake", () => {
 			},
 		};
 		const invoke = vi.fn<InvokeTask>(async (task) => {
-			if (task.taskId === "media-prepare-event")
-				return { status: "ok", preparedEvent: tasks[task.payload.eventId as string]! };
+			if (task.taskId === "media-execute-event") {
+				const child = tasks[task.payload.eventId as string]!;
+				if (child.taskId === "media-finalize-generation")
+					return { status: "ok", preparedEvent: child };
+				return {
+					status: "ok",
+					preparedEvent: null,
+					executedEvent: child,
+					deliveryState: "completed",
+					...(child.taskId === "media-verify-upload"
+						? { poll: { ...done.poll, continuation: { eventIds: ["settle"] } } }
+						: { continuation: { eventIds: [] } }),
+				};
+			}
 			if (!task.outboxReceipt)
 				return {
 					...done,
 					poll: { ...done.poll, continuation: { eventIds: ["transfer", "transfer"] } },
 				};
 			if (task.taskId === "media-finalize-generation") {
-				expect(task.payload.deferOutputReview).toBe(true);
+				expect(task.payload).not.toHaveProperty("deferOutputReview");
 				return { status: "ok", deliveryState: "completed", continuation: { eventIds: ["review"] } };
 			}
-			if (task.taskId === "media-verify-upload")
-				return {
-					...done,
-					deliveryState: "completed",
-					poll: { ...done.poll, continuation: { eventIds: ["settle"] } },
-				};
-			return { status: "ok", deliveryState: "completed", continuation: { eventIds: [] } };
+			throw new Error("Control work must execute inside the event");
 		});
 		await runDirectWake(root, "wake", invoke, vi.fn().mockResolvedValue(undefined));
 		expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
 			"media-verify-upload",
-			"media-prepare-event",
+			"media-execute-event",
 			"media-finalize-generation",
-			"media-prepare-event",
-			"media-verify-upload",
-			"media-prepare-event",
-			"media-settle-generation",
+			"media-execute-event",
+			"media-execute-event",
 		]);
 		expect(new Set(invoke.mock.calls.map(([, context]) => context.runId))).toEqual(
 			new Set(["wake"]),

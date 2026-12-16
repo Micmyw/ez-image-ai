@@ -6,24 +6,31 @@ import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+	createLazyDatabaseClient,
+	createSnapshotReader,
+	getRequestSqlDatabase,
+	runWithDatabaseClient,
+} from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { getAdminMediaDiagnostics } from "./admin-diagnostics";
+import { completeMediaUploadSessionTransaction } from "./assets";
+import { createCreditGrant, hasMatchingCreditGrant, reserveCredits } from "./credits";
 import {
-	claimMediaUploadSessionFinalizationTransaction,
-	completeMediaUploadSessionTransaction,
-} from "./assets";
-import { createCreditGrant } from "./credits";
-import {
+	claimGuestSubmission,
+	findGuestSubmission,
+	releaseGuestSubmission,
 	createGuestGenerationTransaction,
 	recordGuestAdmissionDenial,
-	getGuestJobSnapshot,
-	getGuestOwnedResultAssetForAccess,
 } from "./guest-admission";
 import {
+	consumeGuestTurnstileTokenHash,
 	createGuestMediaUploadIntentTransaction,
-	getGuestUploadIntentReplay,
 } from "./guest-bootstrap";
+import { getGuestJobSnapshot } from "./guest-job-status";
 import { expireGuestJobBeforeProvider } from "./guest-retention";
+import { readGuestRuntimeSwitches } from "./guest-runtime";
+import { guestJobSubscriptionExpiry } from "./job-notifications";
 import { createGenerationJobTransaction } from "./jobs";
 import {
 	createModeratedGenerationQuote,
@@ -62,6 +69,61 @@ describe("guest generation admission", () => {
 		await client?.$disconnect();
 	});
 	afterEach(() => vi.unstubAllEnvs());
+
+	it("claims external guest checks once per owner and fences a stale release", async () => {
+		const fixture = await createGuestFixture("guest-checks");
+		const accepted = guestAdmissionInput(fixture, { idempotencyKey: "concurrent-claim" });
+		const request = {
+			...accepted.quote.inputSnapshot,
+			ownerId: fixture.ownerId,
+			idempotencyKey: accepted.idempotencyKey,
+			productKey: accepted.quote.productKey,
+			browserSubjectHash: accepted.browserSubjectHash,
+			turnstileTokenHash: accepted.turnstile.tokenHash,
+			subjectHash: hashFixture(`guest-submission:${fixture.ownerId}`),
+			verification: accepted.assetModeration,
+			now: fixture.now,
+		};
+		const claim = (patch = {}) => claimGuestSubmission({ ...request, ...patch }, [], client);
+		const scope = { action: "media:image-claim", subjectHash: request.subjectHash };
+		expect(
+			await claim({ verification: { ...request.verification, policyVersion: "old" } }),
+		).toMatchObject({ leaseId: null, source: undefined });
+		expect(await client.rateLimitBucket.count({ where: scope })).toBe(0);
+		const results = await Promise.all(
+			Array.from({ length: 8 }, (_, i) =>
+				claim({
+					idempotencyKey: `attempt-${i}`,
+					turnstileTokenHash: hashFixture(`token-${i}`),
+				}),
+			),
+		);
+		expect(results.filter((row) => "busy" in row)).toHaveLength(7);
+		const first = await client.rateLimitBucket.findFirstOrThrow({ where: scope });
+		expect(results).toContainEqual(expect.objectContaining({ leaseId: first.id }));
+		await client.rateLimitBucket.update({
+			where: { id: first.id },
+			data: { windowEnd: new Date(1_000) },
+		});
+		const next = await claim();
+		if (!("leaseId" in next) || !next.leaseId)
+			throw new Error("Expected an expired claim to be replaced");
+		expect(next.leaseId).not.toBe(first.id);
+		expect(await releaseGuestSubmission(first.id, client)).toBe(0);
+		expect(await claim()).toEqual({ busy: true });
+		expect(await releaseGuestSubmission(next.leaseId, client)).toBe(1);
+		expect(await claim()).toMatchObject({ leaseId: expect.any(String) });
+		const job = await createGuestAdmission(accepted);
+		expect(await claim()).toMatchObject({ jobId: job.jobId, created: false });
+		expect(await findGuestSubmission(request, client)).toMatchObject({
+			jobId: job.jobId,
+			created: false,
+		});
+		await expect(
+			findGuestSubmission({ ...request, prompt: "Another edit" }, client),
+		).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+		expect(await findGuestSubmission({ ...request, ownerId: "other" }, client)).toBeNull();
+	});
 
 	it("admits a guest image while another owner's video occupies provider execution capacity", async () => {
 		vi.stubEnv("VIDEO_V1_PROVIDER_CONCURRENCY", "1");
@@ -116,7 +178,6 @@ describe("guest generation admission", () => {
 					idempotencyKey: "image-with-video",
 					inputAssetIds: [],
 					expectedModerationRuleVersion: input.quote.moderation.ruleVersion,
-					maximumConcurrentJobs: 1,
 				},
 				client,
 			),
@@ -200,63 +261,177 @@ describe("guest generation admission", () => {
 		};
 	}
 
+	function guestUpload(browserSubjectHash: string) {
+		const id = randomUUID();
+		const now = new Date();
+		return {
+			assetId: `upload-asset-${id}`,
+			sessionId: id,
+			ownerType: "USER" as const,
+			ownerId: `upload-owner-${id}`,
+			kind: "INPUT" as const,
+			objectKey: `test/${id}/final.png`,
+			stagingObjectKey: `test/${id}/staging.png`,
+			mimeType: "image/png",
+			expectedBytes: 6n * 1024n * 1024n,
+			completionTokenHash: hashFixture(id),
+			expiresAt: new Date(now.getTime() + 30 * 60_000),
+			multipartUploadId: null,
+			limits: { maximumActiveSessions: 1, maximumReservedBytes: 10n * 1024n * 1024n },
+			capabilityVersion: "test-upload-v1",
+			promotionPeriod: "test-upload",
+			originHash: hashFixture("origin"),
+			expectedSha256: hashFixture(id),
+			deleteAfter: new Date(now.getTime() + 86_400_000),
+			finalizationToken: crypto.randomUUID(),
+			abuseLimits: {
+				maximumGlobalRequestsPerMinute: 100,
+				maximumGlobalRequestsPerHour: 100,
+			},
+			browserSubjectHash,
+		};
+	}
+
+	it("admits and seals the exact bytes through a single request pool without loading the query compiler", async ({
+		onTestFinished,
+	}) => {
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		onTestFinished(() => reader.$disconnect());
+		const input = guestUpload(hashFixture(randomUUID()));
+		const token = {
+			tokenHash: hashFixture(randomUUID()),
+			challengeTimestamp: new Date(),
+			expiresAt: input.expiresAt,
+		};
+		await runWithDatabaseClient(
+			createLazyDatabaseClient(() => {
+				throw new Error("unexpected Prisma initialization");
+			}),
+			async () => {
+				const sql = getRequestSqlDatabase();
+				await expect(consumeGuestTurnstileTokenHash(token, sql)).resolves.toBe(true);
+				await expect(consumeGuestTurnstileTokenHash(token, sql)).resolves.toBe(false);
+				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("CREATED");
+				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("EXISTS");
+				const lease = {
+					sessionId: input.sessionId,
+					ownerId: input.ownerId,
+					finalizationToken: input.finalizationToken,
+					checksum: input.expectedSha256,
+				};
+				await expect(
+					completeMediaUploadSessionTransaction({ ...lease, checksum: hashFixture("wrong") }, sql),
+				).rejects.toThrow("GUEST_UPLOAD_METADATA_MISMATCH");
+				const result = await completeMediaUploadSessionTransaction(lease, sql);
+				expect(result).toMatchObject({
+					id: input.assetId,
+					byteSize: input.expectedBytes,
+					checksum: input.expectedSha256,
+					status: "VERIFYING",
+					reviewEventId: expect.any(String),
+				});
+				await expect(
+					completeMediaUploadSessionTransaction({ ...lease, finalizationToken: "old" }, sql),
+				).resolves.toMatchObject({ id: input.assetId, checksum: input.expectedSha256 });
+				await expect(
+					completeMediaUploadSessionTransaction({ ...lease, ownerId: "different" }, sql),
+				).rejects.toThrow("not found for owner");
+			},
+			reader,
+		);
+		expect(
+			await client.storageUsageReservation.findUniqueOrThrow({
+				where: { referenceKey: `media-upload:${input.sessionId}` },
+			}),
+		).toMatchObject({ bytes: input.expectedBytes, status: "COMMITTED" });
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: input.assetId, eventType: "MEDIA_ASSET_VERIFY" },
+			}),
+		).toBe(1);
+	});
+
+	it("grants one upload lease across racing callers, including after a committed counter without a session", async () => {
+		const browser = hashFixture(randomUUID());
+		const upload = guestUpload(browser);
+		// Reject the storage write after the browser receipt committed.
+		await expect(
+			createGuestMediaUploadIntentTransaction(
+				{ ...upload, limits: { ...upload.limits, maximumActiveSessions: 0 } },
+				client,
+			),
+		).rejects.toThrow("ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED");
+		expect(await client.mediaUploadSession.count({ where: { id: upload.sessionId } })).toBe(0);
+		expect(await client.guestAbuseBucket.count({ where: { subjectHash: upload.sessionId } })).toBe(
+			1,
+		);
+		await expect(
+			createGuestMediaUploadIntentTransaction(
+				{ ...upload, expectedSha256: hashFixture("changed") },
+				client,
+			),
+		).rejects.toThrow("GUEST_UPLOAD_REQUEST_CONFLICT");
+		const attempts = Array.from({ length: 8 }, () => ({
+			...upload,
+			finalizationToken: randomUUID(),
+		}));
+		const results = await Promise.all(
+			attempts.map((input) => createGuestMediaUploadIntentTransaction(input, client)),
+		);
+		expect(results.filter((value) => value === "CREATED")).toHaveLength(1);
+		expect(results.filter((value) => value === "EXISTS")).toHaveLength(7);
+		const winner = attempts[results.indexOf("CREATED")]!;
+		const session = await client.mediaUploadSession.findUniqueOrThrow({
+			where: { id: upload.sessionId },
+		});
+		expect(session).toMatchObject({
+			status: "FINALIZING",
+			finalizationToken: winner.finalizationToken,
+		});
+		expect(await client.storageUsageReservation.count({ where: { ownerId: upload.ownerId } })).toBe(
+			1,
+		);
+		expect(
+			await client.auditLog.count({
+				where: { targetId: upload.sessionId, action: "MEDIA_UPLOAD_SESSION_CREATED" },
+			}),
+		).toBe(1);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: upload.assetId, eventType: "MEDIA_OBJECT_DELETE" },
+			}),
+		).toBe(1);
+		expect(
+			await client.guestAbuseBucket.findFirst({
+				where: { subjectHash: browser, scope: "guest-upload:browser:hour" },
+			}),
+		).toMatchObject({ requestCount: 1n });
+		await expect(createGuestMediaUploadIntentTransaction(upload, client)).resolves.toBe("EXISTS");
+	});
+
 	it("keeps guest replacement uploads bounded without pooling sealed image bytes", async () => {
 		const browserSubjectHash = hashFixture(`upload-browser-${randomUUID()}`);
-		const make = () => {
-			const id = randomUUID();
-			const now = new Date();
-			return {
-				assetId: `upload-asset-${id}`,
-				sessionId: id,
-				ownerType: "USER" as const,
-				ownerId: `upload-owner-${id}`,
-				kind: "INPUT" as const,
-				objectKey: `test/${id}/final.png`,
-				stagingObjectKey: `test/${id}/staging.png`,
-				mimeType: "image/png",
-				expectedBytes: 6n * 1024n * 1024n,
-				completionTokenHash: hashFixture(id),
-				expiresAt: new Date(now.getTime() + 30 * 60_000),
-				multipartUploadId: null,
-				limits: { maximumActiveSessions: 1, maximumReservedBytes: 10n * 1024n * 1024n },
-				capabilityVersion: "test-upload-v1",
-				promotionPeriod: "test-upload",
-				originHash: hashFixture("origin"),
-				expectedSha256: hashFixture(id),
-				deleteAfter: new Date(now.getTime() + 86_400_000),
-				ipHash: hashFixture("same-ip"),
-				subnetHash: hashFixture("same-subnet"),
-				abuseLimits: {
-					maximumRequestsPerMinute: 100,
-					maximumGlobalRequestsPerMinute: 100,
-					maximumGlobalRequestsPerHour: 100,
-				},
-				browserSubjectHash,
-			};
-		};
-		const first = make();
-		const second = make();
-		const third = make();
+		const first = guestUpload(browserSubjectHash);
+		const second = guestUpload(browserSubjectHash);
+		const third = guestUpload(browserSubjectHash);
 		await createGuestMediaUploadIntentTransaction(first, client);
 		await createGuestMediaUploadIntentTransaction(second, client);
 		await expect(createGuestMediaUploadIntentTransaction(third, client)).rejects.toThrow(
 			"GUEST_UPLOAD_PREVIOUS_PENDING",
 		);
-		// Exercise the real lease/commit protocol with fixture bytes; no storage/provider call.
-		const claim = await claimMediaUploadSessionFinalizationTransaction(
-			{ sessionId: second.sessionId, ownerId: second.ownerId },
-			client,
-		);
-		if (claim.outcome !== "CLAIMED") throw new Error("EXPECTED_FRESH_FINALIZATION_CLAIM");
-		await expect(createGuestMediaUploadIntentTransaction(third, client)).rejects.toThrow(
-			"GUEST_UPLOAD_PREVIOUS_PENDING",
-		);
+		const started = await client.mediaUploadSession.findUniqueOrThrow({
+			where: { id: second.sessionId },
+		});
+		expect(started).toMatchObject({
+			status: "FINALIZING",
+			finalizationToken: second.finalizationToken,
+		});
 		await completeMediaUploadSessionTransaction(
 			{
 				sessionId: second.sessionId,
 				ownerId: second.ownerId,
 				checksum: second.expectedSha256,
-				finalizationToken: claim.finalizationToken,
+				finalizationToken: second.finalizationToken,
 			},
 			client,
 		);
@@ -273,21 +448,20 @@ describe("guest generation admission", () => {
 			assetId: first.assetId,
 			completionTokenHash: first.completionTokenHash,
 			sha256: first.expectedSha256,
-			originHash: first.originHash,
 			capabilityVersion: first.capabilityVersion,
 			bytes: first.expectedBytes,
 			mimeType: first.mimeType,
 			now: new Date(),
 		};
-		await expect(getGuestUploadIntentReplay(replayInput, client)).resolves.toMatchObject({
-			sessionId: first.sessionId,
+		await expect(readGuestRuntimeSwitches(client, [], replayInput)).resolves.toMatchObject({
+			replay: { sessionId: first.sessionId, originHash: first.originHash, matches: true },
 		});
 		await expect(
-			getGuestUploadIntentReplay(
-				{ ...replayInput, sha256: hashFixture("different-bytes") },
-				client,
-			),
-		).rejects.toThrow("GUEST_UPLOAD_REQUEST_CONFLICT");
+			readGuestRuntimeSwitches(client, [], {
+				...replayInput,
+				sha256: hashFixture("different-bytes"),
+			}),
+		).resolves.toMatchObject({ replay: { matches: false } });
 		await expect(
 			createGuestMediaUploadIntentTransaction(
 				{ ...first, expectedSha256: hashFixture("different-bytes") },
@@ -298,6 +472,14 @@ describe("guest generation admission", () => {
 			where: { scope: "guest-upload:browser:hour", subjectHash: browserSubjectHash },
 		});
 		expect(bucket?.requestCount).toBe(3n);
+		const receipts = await client.guestAbuseBucket.findMany({
+			where: { subjectHash: { in: [first.sessionId, second.sessionId, third.sessionId] } },
+		});
+		expect(receipts).toHaveLength(3);
+		for (const receipt of receipts) {
+			expect(receipt.scope).toBe(`guest-upload-active:${browserSubjectHash}`);
+			expect(receipt.requestCount).toBe(1n);
+		}
 	});
 
 	it("keeps one lifetime browser trial across sessions, dates, campaigns and abuse cleanup", async () => {
@@ -330,10 +512,45 @@ describe("guest generation admission", () => {
 		expect(await client.creditReservation.count()).toBe(1);
 	});
 
+	it("limits guest event tickets to the exact owner, trial job and remaining lifetime", async () => {
+		const fixture = await createGuestFixture("guest-events");
+		const job = await createGuestAdmission(
+			guestAdmissionInput(fixture, { idempotencyKey: "guest-events" }),
+		);
+		const expiry = (owner = fixture.ownerId, jobId = job.jobId) =>
+			guestJobSubscriptionExpiry(owner, jobId, client);
+		const trial = await client.guestMediaTrial.findUniqueOrThrow({ where: { id: job.trialId } });
+		expect(await expiry()).toBe(trial.expiresAt.getTime());
+		expect(await expiry(randomUUID())).toBeNull();
+		expect(await expiry(fixture.ownerId, randomUUID())).toBeNull();
+		await client.guestMediaTrial.update({
+			where: { id: job.trialId },
+			data: {
+				createdAt: new Date(0),
+				projectedDispatchAt: new Date(1),
+				estimateExpiresAt: new Date(2),
+				expiresAt: new Date(3),
+			},
+		});
+		expect(await expiry()).toBeNull();
+	});
+
 	it("preserves same-owner lifetime issuance and admitted replay across region changes", async () => {
 		const fixture = await createGuestFixture("lifetime-owner");
 		const input = guestAdmissionInput(fixture, { idempotencyKey: "lifetime-owner-first" });
 		const first = await createGuestAdmission(input);
+		const replacement = { ...input.turnstile, tokenHash: hashFixture("fresh-replay-token") };
+		await expect(createGuestAdmission({ ...input, turnstile: replacement })).resolves.toMatchObject(
+			{
+				jobId: first.jobId,
+				created: false,
+			},
+		);
+		expect(
+			await client.guestAbuseBucket.count({
+				where: { scope: "guest-turnstile-token", subjectHash: replacement.tokenHash },
+			}),
+		).toBe(0);
 		const next = await createGuestFixture(
 			"lifetime-owner-next",
 			fixture.now,
@@ -396,9 +613,7 @@ describe("guest generation admission", () => {
 			}),
 		).toBe(1);
 		expect(await client.creditReservation.count()).toBe(1);
-		expect(
-			await client.outboxEvent.count({ where: { eventType: "GUEST_GENERATION_ELIGIBLE" } }),
-		).toBe(1);
+		expect(await client.outboxEvent.count({ where: { eventType: "GENERATION_DISPATCH" } })).toBe(1);
 	});
 
 	it.each(["excluded", "unverified"] as const)(
@@ -437,13 +652,25 @@ describe("guest generation admission", () => {
 		}
 	});
 
-	it("commits exactly one sponsored graph under a deterministic 32-way replay", async () => {
+	it("commits one sponsored graph for 32 concurrent requests with distinct quote expiries", async () => {
 		const fixture = await createGuestFixture("replay");
 		const input = guestAdmissionInput(fixture, { idempotencyKey: "guest-replay-0001" });
-		const results = await concurrentBarrier(32, () => createGuestAdmission(input));
+		let nextMillis = fixture.now.getTime();
+		const results = await concurrentBarrier(32, () => {
+			const request = guestAdmissionInput(fixture, { idempotencyKey: input.idempotencyKey });
+			request.now = new Date(nextMillis++);
+			request.quote.expiresAt = new Date(request.now.getTime() + 10 * 60_000);
+			request.quote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(
+				request.quote,
+			);
+			return createGuestAdmission(request);
+		});
 
 		expect(new Set(results.map((result) => result.jobId)).size).toBe(1);
 		const jobId = results[0]!.jobId;
+		const winners = results.filter((r) => r.created);
+		expect(winners).toHaveLength(1);
+		expect(results.filter((r) => !r.created && "eventId" in r)).toHaveLength(0);
 		const trial = await client.guestMediaTrial.findUniqueOrThrow({
 			where: { currentJobId: jobId },
 		});
@@ -464,7 +691,7 @@ describe("guest generation admission", () => {
 				}),
 				client.generationJobAsset.count({ where: { jobId, role: "INPUT" } }),
 				client.outboxEvent.count({
-					where: { aggregateId: jobId, eventType: "GUEST_GENERATION_ELIGIBLE" },
+					where: { aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
 				}),
 			]),
 		).resolves.toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
@@ -475,12 +702,243 @@ describe("guest generation admission", () => {
 			sponsorCredits: 5n,
 		});
 		expect(account).toMatchObject({ spendableCredits: 0n, reservedCredits: 5n });
+		const job = await client.generationJob.findUniqueOrThrow({
+			where: { id: jobId },
+			include: { quote: true },
+		});
+		expect(job.inputSnapshot).toEqual(input.quote.inputSnapshot);
+		expect(job.inputSnapshot).toEqual(job.quote.inputSnapshot);
+		expect(job.pricingSnapshot).toEqual(job.quote.pricingSnapshot);
+		expect(
+			await client.auditLog.count({
+				where: { targetId: job.quoteId, action: "MEDIA_TEXT_MODERATION_ALLOWED" },
+			}),
+		).toBe(1);
 		await expect(
 			client.outboxEvent.findFirstOrThrow({
-				where: { aggregateId: jobId, eventType: "GUEST_GENERATION_ELIGIBLE" },
+				where: { aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
 			}),
-		).resolves.toMatchObject({ availableAt: trial.projectedDispatchAt });
+		).resolves.toMatchObject({
+			id: winners[0]!.eventId,
+			status: "PENDING",
+			payload: { jobId, version: 0 },
+		});
+		await expect(
+			client.generationJob.findUniqueOrThrow({ where: { id: jobId } }),
+		).resolves.toMatchObject({
+			status: "DISPATCH_QUEUED",
+			version: 0,
+			dispatchEligibleAt: null,
+		});
+		expect(await client.outboxEvent.count({ where: { aggregateId: jobId } })).toBe(1);
+		expect(await client.generationAttempt.count({ where: { jobId } })).toBe(0);
 	});
+
+	it("binds raced replays to the original input, price and valid review fingerprint", async () => {
+		const fixture = await createGuestFixture("quote-replay");
+		const key = { idempotencyKey: "guest-quote-replay" };
+		const original = guestAdmissionInput(fixture, key);
+		const { jobId } = await createGuestAdmission(original);
+		const retry = guestAdmissionInput(fixture, key);
+		retry.quote.expiresAt = new Date(original.quote.expiresAt.getTime() + 17);
+		await expect(createGuestAdmission(retry)).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+		retry.quote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(
+			retry.quote,
+		);
+		await expect(createGuestAdmission(retry)).resolves.toMatchObject({ jobId, created: false });
+		for (const change of [
+			{ inputSnapshot: { ...retry.quote.inputSnapshot, prompt: "Make the sky green" } },
+			{ costMicros: retry.quote.costMicros + 1n },
+			{ pricingSnapshot: { settlementPolicy: { maxCharge: "10" } } },
+		]) {
+			const quote = { ...retry.quote, ...change, moderation: { ...original.quote.moderation } };
+			await expect(createGuestAdmission({ ...retry, quote })).rejects.toThrow(
+				"IDEMPOTENCY_CONFLICT",
+			);
+			quote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(quote);
+			await expect(createGuestAdmission({ ...retry, quote })).rejects.toThrow(
+				"IDEMPOTENCY_CONFLICT",
+			);
+		}
+		expect(await client.generationQuote.findFirstOrThrow()).toMatchObject({
+			expiresAt: original.quote.expiresAt,
+			inputFingerprint: original.quote.moderation.inputFingerprint,
+		});
+		expect(await client.creditReservation.count()).toBe(1);
+	});
+
+	it.each(["draft", "quote", "challenge", "review"] as const)(
+		"rolls back a trial when the %s expires at the last incident lock",
+		async (kind) => {
+			const [clock] = await client.$queryRaw<
+				Array<{ deadline: Date }>
+			>`SELECT clock_timestamp()+interval '1 second' AS deadline`;
+			const deadline = clock!.deadline;
+			const f = await createGuestFixture(
+				"deadline-" + kind,
+				new Date(deadline.getTime() - 1_000),
+				undefined,
+				undefined,
+				kind === "review" ? deadline : undefined,
+			);
+			const input = guestAdmissionInput(f, { idempotencyKey: "deadline-" + kind });
+			if (kind === "draft")
+				await client.generationDraft.update({
+					where: { id: f.draftId },
+					data: { expiresAt: deadline },
+				});
+			if (kind === "challenge") input.turnstile.expiresAt = deadline;
+			if (kind === "quote") {
+				input.quote.expiresAt = deadline;
+				input.quote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(
+					input.quote,
+				);
+			}
+			Object.assign(input.quote.moderation, {
+				retry: {
+					failures: 0,
+					lastErrorCode: "",
+					startedAt: f.now.toISOString(),
+					lastFailureAt: f.now.toISOString(),
+				},
+			});
+			const reader = createSnapshotReader(safeTestDatabaseUrl());
+			let admission: ReturnType<typeof createGuestAdmission> | undefined;
+			try {
+				await client.$transaction(async (tx) => {
+					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('moderation-incident:test:TEXT',0))`;
+					admission = runWithDatabaseClient(client, () => createGuestAdmission(input), reader);
+					// Observe early failure without swallowing it when the test joins the contender.
+					void admission.catch(() => undefined);
+					for (;;) {
+						const [state] = await tx.$queryRaw<Array<{ blocked: boolean; now: Date }>>`
+                        SELECT clock_timestamp() AS now, EXISTS(
+                           SELECT FROM pg_locks waiting JOIN pg_locks held USING (locktype,database,classid,objid,objsubid) WHERE held.pid=pg_backend_pid() AND held.granted AND NOT waiting.granted AND held.locktype='advisory'
+                        ) AS blocked`;
+						if (state!.blocked) break;
+						if (state!.now >= deadline) throw new Error("GUEST_NOT_BLOCKED");
+						await new Promise((resolve) => setTimeout(resolve, 10));
+					}
+					await tx.$executeRaw`SELECT pg_sleep(GREATEST(0,extract(epoch FROM ${deadline}::timestamptz-clock_timestamp()))+0.01)`;
+				});
+				await expect(admission).rejects.toThrow(
+					kind === "quote"
+						? "GUEST_CONFIGURATION_ERROR"
+						: kind === "challenge"
+							? "TURNSTILE_EXPIRED"
+							: "GUEST_INPUT_UNAVAILABLE",
+				);
+			} finally {
+				await Promise.allSettled([admission]);
+				await reader.$disconnect();
+			}
+			expect(await countGuestBusinessGraph(f.ownerId)).toEqual(emptyGuestBusinessGraph());
+			expect(await client.guestTrialEntitlement.count()).toBe(0);
+			expect(await client.guestRiskBudgetBucket.count()).toBe(0);
+		},
+	);
+
+	it.each(["new", "funded", "debt"] as const)(
+		"preserves the credit contract for a %s guest account",
+		async (kind) => {
+			const f = await createGuestFixture(`sponsored-${kind}`);
+			const input = guestAdmissionInput(f, { idempotencyKey: `sponsored-${kind}` });
+			const identity = { ownerType: "USER" as const, ownerId: f.ownerId };
+			const admit = async () => {
+				const reader = createSnapshotReader(safeTestDatabaseUrl());
+				const statements = vi.spyOn(reader.getPool(), "connect");
+				try {
+					const result = await runWithDatabaseClient(
+						client,
+						() => createGuestAdmission(input),
+						reader,
+					);
+					expect(statements).toHaveBeenCalledOnce();
+					return result;
+				} finally {
+					await reader.$disconnect();
+				}
+			};
+			const account =
+				kind !== "new"
+					? await client.creditAccount.create({
+							data: { ...identity, creditDebt: kind === "debt" ? 1n : 0n },
+						})
+					: null;
+			if (kind === "debt") {
+				await expect(admit()).rejects.toThrow("INSUFFICIENT_CREDITS");
+				expect(
+					await client.creditAccount.findUniqueOrThrow({ where: { id: account!.id } }),
+				).toMatchObject({ creditDebt: 1n, spendableCredits: 0n, reservedCredits: 0n });
+				expect(await client.creditLedgerEntry.count({ where: { accountId: account!.id } })).toBe(0);
+				expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(0);
+				expect(await client.generationQuote.count({ where: { ownerId: f.ownerId } })).toBe(0);
+				expect(
+					await client.auditLog.count({
+						where: { actorUserId: f.ownerId, action: "MEDIA_TEXT_MODERATION_ALLOWED" },
+					}),
+				).toBe(0);
+				expect(
+					await client.outboxEvent.count({ where: { eventType: "GENERATION_DISPATCH" } }),
+				).toBe(0);
+				expect(
+					await client.guestTrialEntitlement.count({ where: { subjectKey: `owner:${f.ownerId}` } }),
+				).toBe(0);
+				return;
+			}
+			if (account)
+				await createCreditGrant(
+					{ accountId: account.id, referenceKey: `independent-grant:${account.id}`, amount: 3n },
+					client,
+				);
+			const { jobId, trialId, resultExpiresAt } = await admit();
+			const reserved = await client.creditAccount.findUniqueOrThrow({
+				where: { ownerType_ownerId: identity },
+			});
+			expect(reserved).toMatchObject({
+				spendableCredits: account ? 3n : 0n,
+				reservedCredits: 5n,
+				creditDebt: 0n,
+				freeGenerationCount: 0,
+				version: account ? 3 : 2,
+			});
+			expect(
+				await hasMatchingCreditGrant(
+					{
+						...identity,
+						amount: 5n,
+						referenceKey: `guest-trial:${trialId}:grant`,
+						expiresAt: resultExpiresAt,
+						metadata: { guestTrialId: trialId, promotionPeriod: input.promotionPeriod },
+					},
+					client,
+				),
+			).toBe(true);
+			const reservation = await reserveCredits(
+				{ accountId: reserved.id, jobId, amount: 5n, referenceKey: `job:${jobId}:reserve` },
+				client,
+			);
+			expect(reservation).toMatchObject({ jobId, status: "ACTIVE", amount: 5n });
+			expect(await client.creditLedgerEntry.count({ where: { accountId: reserved.id } })).toBe(
+				account ? 3 : 2,
+			);
+			expect(
+				await client.creditLot.findUniqueOrThrow({
+					where: {
+						accountId_grantReferenceKey: {
+							accountId: reserved.id,
+							grantReferenceKey: `guest-trial:${trialId}:grant`,
+						},
+					},
+				}),
+			).toMatchObject({
+				grantedAmount: 5n,
+				reservedAmount: 5n,
+				remainingAmount: 0n,
+				expiresAt: resultExpiresAt,
+			});
+		},
+	);
 
 	it("persists the immutable abuse-evidence expiry from the admission TTL", async () => {
 		const fixture = await createGuestFixture("evidence-expiry");
@@ -515,7 +973,6 @@ describe("guest generation admission", () => {
 		await createGuestAdmission(
 			guestAdmissionInput(admitted, {
 				idempotencyKey: "guest-capacity-a",
-				maximumGlobalQueueDepth: 1,
 			}),
 		);
 		const rejected = await createGuestFixture("capacity-b");
@@ -524,7 +981,6 @@ describe("guest generation admission", () => {
 			createGuestAdmission(
 				guestAdmissionInput(rejected, {
 					idempotencyKey: "guest-capacity-b",
-					maximumGlobalQueueDepth: 1,
 				}),
 			),
 		).resolves.toMatchObject({ stage: "WAITING" });
@@ -542,7 +998,6 @@ describe("guest generation admission", () => {
 		const oldAdmission = await createGuestAdmission(
 			guestAdmissionInput(oldFixture, {
 				idempotencyKey: "guest-old-promotion",
-				maximumGlobalQueueDepth: 1,
 				// One 23k quote fits; two would breach this limit if promotion risk leaked.
 				riskBudgetMicros: 30_000n,
 			}),
@@ -575,7 +1030,6 @@ describe("guest generation admission", () => {
 			createGuestAdmission(
 				guestAdmissionInput(currentFixture, {
 					idempotencyKey: "guest-current-promotion",
-					maximumGlobalQueueDepth: 1,
 				}),
 			),
 		).resolves.toMatchObject({ stage: "WAITING" });
@@ -687,7 +1141,7 @@ describe("guest generation admission", () => {
 		expect(slow.projectedDispatchAt).toEqual(new Date(slowFixture.now.getTime() + 120_000));
 		await expect(
 			client.generationJob.findUniqueOrThrow({ where: { id: slow.jobId } }),
-		).resolves.toMatchObject({ dispatchEligibleAt: slowFixture.now });
+		).resolves.toMatchObject({ status: "DISPATCH_QUEUED", dispatchEligibleAt: null });
 
 		const closedFixture = await createGuestFixture("risk-closed", fixtureNow, "promotion-closed");
 		await client.guestRiskBudgetBucket.create({
@@ -713,14 +1167,14 @@ describe("guest generation admission", () => {
 		await createGuestAdmission(
 			guestAdmissionInput(first, {
 				idempotencyKey: "guest-rate-first",
-				maximumRequestsPerMinute: 1,
+				maximumGlobalRequestsPerMinute: 1,
 				abuseEvidenceTtlMs: evidenceTtlMs,
 			}),
 		);
 		const denied = await createGuestFixture("rate-denied", now);
 		const input = guestAdmissionInput(denied, {
 			idempotencyKey: "guest-rate-denied",
-			maximumRequestsPerMinute: 1,
+			maximumGlobalRequestsPerMinute: 1,
 			abuseEvidenceTtlMs: evidenceTtlMs,
 		});
 
@@ -824,9 +1278,6 @@ describe("guest generation admission", () => {
 		const first = await createGuestFixture("promotion-isolation-a", now, "promotion-a");
 		const second = await createGuestFixture("promotion-isolation-b", now, "promotion-b");
 		const limits = {
-			maximumRequestsPerIpPerTenMinutes: 1,
-			maximumRequestsPerIpPerDay: 1,
-			maximumRequestsPerSubnetPerDay: 1,
 			maximumGlobalRequestsPerMinute: 2,
 			maximumGlobalRequestsPerHour: 2,
 		};
@@ -910,6 +1361,40 @@ describe("guest generation admission", () => {
 				select: { requestCount: true },
 			}),
 		).resolves.toEqual({ requestCount: 1n });
+	});
+
+	it("reserves only the available campaign budget under independent concurrent admissions", async () => {
+		const now = guestAdmissionTestTime(25);
+		const promotion = "concurrent-risk";
+		const fixtures = await Promise.all(
+			Array.from({ length: 8 }, (_, index) => createGuestFixture(`risk-${index}`, now, promotion)),
+		);
+		const outcomes = await concurrentSettledBarrier(
+			fixtures.map(
+				(fixture, index) => () =>
+					createGuestAdmission(
+						guestAdmissionInput(fixture, {
+							idempotencyKey: `guest-risk-concurrent-${index}`,
+							riskBudgetMicros: 50_000n,
+						}),
+					),
+			),
+		);
+		const winners = outcomes.filter((result) => result.status === "fulfilled");
+		// Two 20k holds fit below the 45k cutoff. A third must roll back completely.
+		expect(winners).toHaveLength(2);
+		for (const [index, outcome] of outcomes.entries()) {
+			if (outcome.status === "fulfilled") continue;
+			expect(outcome.reason).toMatchObject({ message: "GUEST_RISK_CAPACITY" });
+			await expect(countGuestBusinessGraph(fixtures[index]!.ownerId)).resolves.toEqual(
+				emptyGuestBusinessGraph(),
+			);
+		}
+		await expect(
+			client.guestRiskBudgetBucket.findFirst({
+				where: { promotionPeriod: promotion, subjectHash: "global" },
+			}),
+		).resolves.toMatchObject({ reservedMicros: 40_000n, consumedMicros: 0n });
 	});
 
 	it("admits exactly N concurrent global requests across promotions", async () => {
@@ -1029,8 +1514,6 @@ describe("guest generation admission", () => {
 		const rejected = await createGuestFixture("device-active-rejected", undefined, promotionPeriod);
 		const targetedLimits = {
 			deviceHash: sharedDeviceHash,
-			maximumAcceptedTrialsPerDevicePerDay: 2,
-			maximumActiveJobsPerDevice: 1,
 		};
 
 		await createGuestAdmission(
@@ -1072,10 +1555,6 @@ describe("guest generation admission", () => {
 						idempotencyKey: `guest-ip-active-${index}`,
 						ipHash: sharedIpHash,
 						subnetHash: sharedSubnetHash,
-						maximumActiveJobsPerIp: 1,
-						maximumRequestsPerIpPerTenMinutes: 1,
-						maximumRequestsPerIpPerDay: 1,
-						maximumRequestsPerSubnetPerDay: 1,
 					}),
 				),
 			).resolves.toMatchObject({ stage: "WAITING" });
@@ -1091,21 +1570,22 @@ describe("guest generation admission", () => {
 			const admitted = await createGuestAdmission(
 				guestAdmissionInput(fixture, {
 					idempotencyKey: `guest-queue-age-${index}`,
-					queueTtlMs: 600_000,
 					queueCapacity: 1,
-					maximumGlobalQueueDepth: 25,
 				}),
 			);
 			if (index === 11)
 				expect(admitted.projectedDispatchAt).toEqual(new Date(now.getTime() + 660_000));
 			await expect(
 				client.generationJob.findUniqueOrThrow({ where: { id: admitted.jobId } }),
-			).resolves.toMatchObject({ dispatchEligibleAt: now });
+			).resolves.toMatchObject({ status: "DISPATCH_QUEUED", dispatchEligibleAt: null });
 			await expect(
 				client.outboxEvent.findFirstOrThrow({
-					where: { aggregateId: admitted.jobId, eventType: "GUEST_GENERATION_ELIGIBLE" },
+					where: { aggregateId: admitted.jobId, eventType: "GENERATION_DISPATCH" },
 				}),
-			).resolves.toMatchObject({ availableAt: now });
+			).resolves.toMatchObject({
+				status: "PENDING",
+				payload: { jobId: admitted.jobId, version: 0 },
+			});
 		}
 		expect(await client.guestMediaTrial.count({ where: { promotionPeriod } })).toBe(12);
 	}, 30_000);
@@ -1124,9 +1604,7 @@ describe("guest generation admission", () => {
 					createGuestAdmission(
 						guestAdmissionInput(fixture, {
 							idempotencyKey: `guest-queue-depth-${index}`,
-							queueTtlMs: 1,
 							queueCapacity: 1,
-							maximumGlobalQueueDepth: 25,
 							maximumGlobalRequestsPerMinute: 1000,
 							maximumGlobalRequestsPerHour: 1000,
 							riskBudgetMicros: null,
@@ -1140,7 +1618,8 @@ describe("guest generation admission", () => {
 			await client.generationJob.count({
 				where: {
 					ownerId: { in: fixtures.map((fixture) => fixture.ownerId) },
-					dispatchEligibleAt: now,
+					status: "DISPATCH_QUEUED",
+					dispatchEligibleAt: null,
 				},
 			}),
 		).toBe(32);
@@ -1168,12 +1647,7 @@ describe("guest generation admission", () => {
 			const promotionPeriod = `promotion-${limitName}-${randomUUID()}`;
 			const sharedHash = hashFixture(`shared:${limitName}`);
 			const isolationOverrides = {
-				maximumActiveJobsPerIp: limit + 1,
-				maximumRequestsPerIpPerTenMinutes: limit + 1,
-				maximumRequestsPerIpPerDay: limit + 1,
-				maximumRequestsPerSubnetPerDay: limit + 1,
 				maximumGlobalRequestsPerMinute: limit + 1,
-				maximumGlobalQueueDepth: limit + 1,
 				queueCapacity: limit + 1,
 				riskBudgetMicros: BigInt(limit + 1) * 35_000n,
 				[limitName]: limit,
@@ -1238,12 +1712,157 @@ describe("guest generation admission", () => {
 		expect(result.estimateExpiresAt).toEqual(new Date(fixture.now.getTime() + 3 * 60_000));
 		await expect(
 			client.generationJob.findUniqueOrThrow({ where: { id: result.jobId } }),
-		).resolves.toMatchObject({ dispatchEligibleAt: fixture.now });
+		).resolves.toMatchObject({ status: "DISPATCH_QUEUED", dispatchEligibleAt: null });
 		await expect(
 			client.outboxEvent.findFirstOrThrow({
-				where: { aggregateId: result.jobId, eventType: "GUEST_GENERATION_ELIGIBLE" },
+				where: { aggregateId: result.jobId, eventType: "GENERATION_DISPATCH" },
 			}),
-		).resolves.toMatchObject({ availableAt: fixture.now });
+		).resolves.toMatchObject({ status: "PENDING", payload: { jobId: result.jobId, version: 0 } });
+	});
+
+	it("omits immutable input on guest refresh without weakening owner and grant checks", async () => {
+		const fixture = await createGuestFixture("status-refresh");
+		const input = guestAdmissionInput(fixture, { idempotencyKey: "guest-status-refresh" });
+		const { jobId } = await createGuestAdmission(input);
+		const initial = {
+			jobId,
+			ownerId: fixture.ownerId,
+			now: fixture.now,
+			verification: input.assetModeration,
+		};
+		const first = await getGuestJobSnapshot(initial, client);
+		expect(first?.inputPrompt).toBe(input.quote.inputSnapshot.prompt);
+		const refresh = { ...initial, knownInput: true as const };
+		const next = await getGuestJobSnapshot(refresh, client);
+		expect(next).not.toHaveProperty("inputPrompt");
+		expect(next).not.toHaveProperty("versionSelection");
+		expect({
+			...next,
+			inputPrompt: first?.inputPrompt,
+			versionSelection: first?.versionSelection,
+		}).toEqual(first);
+		expect(await getGuestJobSnapshot({ ...refresh, ownerId: randomUUID() }, client)).toBeNull();
+		expect(
+			await getGuestJobSnapshot(
+				{
+					jobId,
+					now: fixture.now,
+					knownInput: true,
+					verification: input.assetModeration,
+					registeredUserId: fixture.ownerId,
+				},
+				client,
+			),
+		).toBeNull();
+	});
+
+	it("only probes early delivery for the active signed guest attempt", async () => {
+		const fixture = await createGuestFixture("direct-review");
+		const input = guestAdmissionInput(fixture, { idempotencyKey: "guest-direct-review" });
+		const { jobId } = await createGuestAdmission(input);
+		const read = async () =>
+			(
+				await getGuestJobSnapshot(
+					{
+						ownerId: fixture.ownerId,
+						jobId,
+						now: fixture.now,
+						verification: input.assetModeration,
+					},
+					client,
+				)
+			)?.directReview;
+		const status = (
+			status: "SUBMITTING" | "PROVIDER_RUNNING" | "FINALIZING" | "NEEDS_RECONCILIATION",
+		) => client.generationJob.update({ where: { id: jobId }, data: { status } });
+		const data = {
+			jobId,
+			provider: "kie",
+			providerModelId: "test",
+			requestSnapshot: { directOutputReview: true },
+			status: "RUNNING" as const,
+		};
+		const attempt = await client.generationAttempt.create({ data: { ...data, attemptNumber: 1 } });
+		expect(await read()).toBeUndefined();
+		await status("SUBMITTING");
+		expect(await read()).toBeUndefined();
+		await status("PROVIDER_RUNNING");
+		expect(await read()).toBeUndefined();
+		await client.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { providerTaskId: randomUUID() },
+		});
+		expect(await read()).toBe(true);
+		await status("NEEDS_RECONCILIATION");
+		expect(await read()).toBeUndefined();
+		await status("FINALIZING");
+		expect(await read()).toBe(true);
+		await client.generationAttempt.create({
+			data: { ...data, attemptNumber: 2, providerTaskId: randomUUID(), requestSnapshot: {} },
+		});
+		expect(await read()).toBeUndefined();
+	});
+
+	it("does not release or replace a guest attempt without a confirmed provider task", async () => {
+		const fixture = await createGuestFixture("attempt-fence");
+		const { jobId, trialId } = await createGuestAdmission(
+			guestAdmissionInput(fixture, { idempotencyKey: "attempt-fence" }),
+		);
+		await client.generationAttempt.create({
+			data: {
+				jobId,
+				attemptNumber: 1,
+				provider: "test",
+				providerModelId: "test",
+				requestSnapshot: { submissionPhase: "pre_send" },
+				status: "SUBMISSION_UNCERTAIN",
+				uncertainSubmission: true,
+			},
+		});
+		await expect(
+			client.$transaction((tx) => expireGuestJobBeforeProvider({ jobId, now: fixture.now }, tx)),
+		).resolves.toEqual({ outcome: "SKIPPED" });
+		expect(await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).toMatchObject({
+			status: "ACTIVE",
+			releasedAmount: 0n,
+		});
+		expect(
+			await client.guestMediaTrial.findUniqueOrThrow({ where: { id: trialId } }),
+		).toMatchObject({ currentJobId: jobId, riskState: "HELD", replacementCount: 0 });
+	});
+
+	it("rolls back expiry when the campaign hold is missing, then releases exactly once under contention", async () => {
+		const fixture = await createGuestFixture("expiry-hold");
+		const { jobId, trialId } = await createGuestAdmission(
+			guestAdmissionInput(fixture, { idempotencyKey: "expiry-hold" }),
+		);
+		const expire = () =>
+			client.$transaction((tx) =>
+				expireGuestJobBeforeProvider({ jobId, now: fixture.now, createReplacement: false }, tx),
+			);
+		const where = { promotionPeriod: fixture.promotionPeriod, subjectHash: "global" };
+		await client.guestRiskBudgetBucket.updateMany({ where, data: { reservedMicros: 0n } });
+		await expect(expire()).rejects.toThrow("GUEST_RISK_RESERVATION_UNAVAILABLE");
+		expect(await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).toMatchObject({
+			status: "ACTIVE",
+			releasedAmount: 0n,
+		});
+		expect(await client.generationJob.findUniqueOrThrow({ where: { id: jobId } })).toMatchObject({
+			status: "DISPATCH_QUEUED",
+		});
+		await client.guestRiskBudgetBucket.updateMany({ where, data: { reservedMicros: 20_000n } });
+		expect(await Promise.all([expire(), expire()])).toEqual(
+			expect.arrayContaining([{ outcome: "EXPIRED", jobId }, { outcome: "SKIPPED" }]),
+		);
+		expect(
+			await client.guestMediaTrial.findUniqueOrThrow({ where: { id: trialId } }),
+		).toMatchObject({ currentJobId: null, riskState: "RELEASED", replacementCount: 0 });
+		expect(await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).toMatchObject({
+			status: "RELEASED",
+			releasedAmount: 5n,
+		});
+		expect(await client.guestTrialEntitlement.count({ where: { trialId } })).toBe(2);
+		expect(await client.generationJob.count({ where: { ownerId: fixture.ownerId } })).toBe(1);
 	});
 
 	it("reprojects a pre-provider replacement from remaining queue capacity", async () => {
@@ -1269,7 +1888,7 @@ describe("guest generation admission", () => {
 			client.outboxEvent.findFirstOrThrow({
 				where: {
 					aggregateId: expired.replacementJobId,
-					eventType: "GUEST_GENERATION_ELIGIBLE",
+					eventType: "GENERATION_DISPATCH",
 				},
 			}),
 		]);
@@ -1278,8 +1897,34 @@ describe("guest generation admission", () => {
 			projectedDispatchAt,
 			estimateExpiresAt: new Date(replacementNow.getTime() + 2 * 60_000),
 		});
-		expect(replacement.dispatchEligibleAt).toEqual(replacementNow);
-		expect(event.availableAt).toEqual(replacementNow);
+		const source = await client.generationJob.findUniqueOrThrow({ where: { id: original.jobId } });
+		expect(replacement).toMatchObject({
+			status: "DISPATCH_QUEUED",
+			dispatchEligibleAt: null,
+			inputSnapshot: source.inputSnapshot,
+			pricingSnapshot: source.pricingSnapshot,
+			creditsReserved: source.creditsReserved,
+		});
+		expect(await client.generationJobAsset.findMany({ where: { jobId: replacement.id } })).toEqual([
+			expect.objectContaining({
+				assetId: fixture.assetId,
+				assetChecksum: fixture.checksum,
+				role: "INPUT",
+				position: 0,
+			}),
+		]);
+		expect(
+			await client.generationQuote.findUniqueOrThrow({ where: { id: replacement.quoteId } }),
+		).toMatchObject({
+			inputSnapshot: source.inputSnapshot,
+			pricingSnapshot: source.pricingSnapshot,
+			moderationDecision: "ALLOW",
+			expiresAt: trial.expiresAt,
+		});
+		expect(event).toMatchObject({
+			status: "PENDING",
+			payload: { jobId: replacement.id, version: replacement.version },
+		});
 	});
 
 	it("replaces a pre-provider job while its real expiry is still live despite an overlong display estimate", async () => {
@@ -1351,7 +1996,7 @@ describe("guest generation admission", () => {
 		expect(attemptCount).toBe(0);
 		await expect(
 			client.generationJob.findUniqueOrThrow({ where: { id: trial.currentJobId! } }),
-		).resolves.toMatchObject({ dispatchEligibleAt: replacementNow });
+		).resolves.toMatchObject({ status: "DISPATCH_QUEUED", dispatchEligibleAt: null });
 		await expect(
 			client.creditReservation.count({
 				where: { job: { ownerId: fixture.ownerId }, status: "ACTIVE" },
@@ -1414,6 +2059,56 @@ describe("guest generation admission", () => {
 		expect(bucket.expiresAt).toEqual(later.resultExpiresAt);
 	});
 
+	it("rechecks Turnstile expiry against the database clock without consuming the token", async () => {
+		const fixture = await createGuestFixture("expired-token", new Date(Date.now() - 6 * 60_000));
+		const input = guestAdmissionInput(fixture, { idempotencyKey: "expired-turnstile" });
+		await expect(createGuestAdmission(input)).rejects.toThrow("TURNSTILE_EXPIRED");
+		expect(await client.guestAbuseBucket.count({ where: { scope: "guest-turnstile-token" } })).toBe(
+			0,
+		);
+		await expect(countGuestBusinessGraph(fixture.ownerId)).resolves.toEqual(
+			emptyGuestBusinessGraph(),
+		);
+	});
+
+	it.each(["expired-draft", "newer-denial"] as const)(
+		"blocks admission after approval becomes unusable (%s)",
+		async (reason) => {
+			const fixture = await createGuestFixture(reason);
+			if (reason === "expired-draft") {
+				await client.generationDraft.update({
+					where: { id: fixture.draftId },
+					data: { expiresAt: new Date(0) },
+				});
+			} else {
+				await client.assetModerationResult.create({
+					data: {
+						assetId: fixture.assetId,
+						assetChecksum: fixture.checksum,
+						verificationGeneration: 2,
+						attemptNumber: 1,
+						evidenceKind: "INPUT",
+						provider: "test",
+						providerTaskId: `rejected-${fixture.assetId}`,
+						ruleVersion: "media-safety-rule-v1",
+						policyVersion: "media-safety-policy-v1",
+						status: "REJECTED",
+						reasonCode: "POLICY_REJECTED",
+						categories: {},
+						rawEnvelope: {},
+						createdAt: new Date(fixture.now.getTime() - 1),
+					},
+				});
+			}
+			await expect(
+				createGuestAdmission(guestAdmissionInput(fixture, { idempotencyKey: reason })),
+			).rejects.toThrow("GUEST_INPUT_UNAVAILABLE");
+			await expect(countGuestBusinessGraph(fixture.ownerId)).resolves.toEqual(
+				emptyGuestBusinessGraph(),
+			);
+		},
+	);
+
 	it("rejects a link-fenced draft without creating sponsor or job rows", async () => {
 		const fixture = await createGuestFixture("link-fenced");
 		await client.guestLinkIntent.create({
@@ -1466,14 +2161,15 @@ describe("guest generation admission", () => {
 			const snapshot = await getGuestJobSnapshot(accessInput, client);
 			expect(snapshot).toMatchObject({
 				stage: rejected ? "FINISHING" : "READY",
-				resultAssetId: rejected ? null : assetId,
+				approvedResult: rejected ? null : { id: assetId },
 			});
 			const replay = await createGuestAdmission(input);
 			expect(replay).toMatchObject({
 				stage: rejected ? "FINISHING" : "READY",
-				resultAssetId: rejected ? null : assetId,
+				approvedResult: rejected ? null : { id: assetId },
 			});
-			const access = await getGuestOwnedResultAssetForAccess(accessInput, client);
+			const access = (await getGuestJobSnapshot({ ...accessInput, knownInput: true }, client))
+				?.approvedResult;
 			expect(access?.id ?? null).toBe(rejected ? null : assetId);
 			expect(
 				await client.generationJob.findUnique({
@@ -1512,8 +2208,7 @@ describe("guest generation admission", () => {
 				jobId: admitted.jobId,
 				trialId: admitted.trialId,
 				stage: expectedStage,
-				watermarked: expectedReady,
-				resultAssetId: expectedReady ? resultAssetId : null,
+				approvedResult: expectedReady ? { id: resultAssetId } : null,
 			});
 		},
 	);
@@ -1523,6 +2218,7 @@ describe("guest generation admission", () => {
 		now = new Date(),
 		promotionPeriod = "launch-2026-08",
 		existing?: GuestFixture,
+		reviewDeadline?: Date,
 	) {
 		const suffix = `${label}-${randomUUID()}`;
 		const ownerId = existing?.ownerId ?? `guest-${suffix}`;
@@ -1577,7 +2273,7 @@ describe("guest generation admission", () => {
 				verificationProviderTaskId: `moderation-${suffix}`,
 				verificationRuleVersion: "media-safety-rule-v1",
 				verificationPolicyVersion: "media-safety-policy-v1",
-				verificationValidUntil: validUntil,
+				verificationValidUntil: reviewDeadline ?? validUntil,
 			},
 		});
 		await client.assetModerationResult.create({
@@ -1595,7 +2291,7 @@ describe("guest generation admission", () => {
 				reasonCode: "ALLOW",
 				categories: {},
 				rawEnvelope: {},
-				validUntil,
+				validUntil: reviewDeadline ?? validUntil,
 				createdAt: now,
 			},
 		});
@@ -1784,24 +2480,13 @@ function guestAdmissionInput(
 		idempotencyKey: string;
 		browserSubjectHash?: string;
 		abuseEvidenceTtlMs?: number;
-		maximumRequestsPerMinute?: number;
 		maximumGlobalRequestsPerMinute?: number;
-		maximumGlobalQueueDepth?: number;
-		queueTtlMs?: number;
 		queueCapacity?: number;
 		riskBudgetMicros?: bigint | null;
 		sourceSessionHash?: string;
 		deviceHash?: string;
 		ipHash?: string;
 		subnetHash?: string;
-		maximumActiveJobsPerGuest?: number;
-		maximumAcceptedTrialsPerSessionPerDay?: number;
-		maximumActiveJobsPerDevice?: number;
-		maximumAcceptedTrialsPerDevicePerDay?: number;
-		maximumActiveJobsPerIp?: number;
-		maximumRequestsPerIpPerTenMinutes?: number;
-		maximumRequestsPerIpPerDay?: number;
-		maximumRequestsPerSubnetPerDay?: number;
 		maximumGlobalRequestsPerHour?: number;
 	},
 ) {
@@ -1847,23 +2532,10 @@ function guestAdmissionInput(
 		sourceAssetChecksum: fixture.checksum,
 		now: fixture.now,
 		retentionMs: 24 * 60 * 60_000,
-		queueTtlMs: overrides.queueTtlMs ?? 10 * 60_000,
 		serviceTimeMs: 60_000,
 		queueCapacity: overrides.queueCapacity ?? 1,
 		maximumBytes: 10 * 1024 * 1024,
-		maximumGlobalQueueDepth: overrides.maximumGlobalQueueDepth ?? 100,
-		maximumActiveJobsPerGuest: overrides.maximumActiveJobsPerGuest ?? 1,
-		maximumRequestsPerMinute: overrides.maximumRequestsPerMinute ?? 100,
-		maximumRequestsPerIpPerHour: 100,
-		maximumAcceptedTrialsPerSessionPerDay: overrides.maximumAcceptedTrialsPerSessionPerDay ?? 1,
-		maximumActiveJobsPerDevice: overrides.maximumActiveJobsPerDevice ?? 1,
-		maximumAcceptedTrialsPerDevicePerDay: overrides.maximumAcceptedTrialsPerDevicePerDay ?? 1,
-		maximumActiveJobsPerIp: overrides.maximumActiveJobsPerIp ?? 2,
-		maximumRequestsPerIpPerTenMinutes: overrides.maximumRequestsPerIpPerTenMinutes ?? 100,
-		maximumRequestsPerIpPerDay: overrides.maximumRequestsPerIpPerDay ?? 100,
-		maximumRequestsPerSubnetPerDay: overrides.maximumRequestsPerSubnetPerDay ?? 100,
-		maximumGlobalRequestsPerMinute:
-			overrides.maximumGlobalRequestsPerMinute ?? overrides.maximumRequestsPerMinute ?? 100,
+		maximumGlobalRequestsPerMinute: overrides.maximumGlobalRequestsPerMinute ?? 100,
 		maximumGlobalRequestsPerHour: overrides.maximumGlobalRequestsPerHour ?? 100,
 		abuseEvidenceTtlMs: overrides.abuseEvidenceTtlMs ?? 30 * 24 * 60 * 60_000,
 		riskBudgetMicros:

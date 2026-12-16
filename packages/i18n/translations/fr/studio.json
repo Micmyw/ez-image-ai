@@ -127,6 +127,8 @@
 			"outputUnavailable": "Résultat indisponible",
 			"thumbnailAlt": "Miniature privée du résultat",
 			"legacyProduct": "Retouche antérieure",
+			"loadFailed": "Impossible de charger vos retouches. Réessayez.",
+			"renameFailed": "Impossible d’enregistrer ce titre. Réessayez.",
 			"renameLabel": "Titre de la session",
 			"renamePlaceholder": "Nommer cette retouche",
 			"rename": "Renommer",

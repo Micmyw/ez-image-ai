@@ -6,13 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const implicitClient = vi.hoisted(() => ({ current: null as unknown }));
 
-// Only substitute the unavailable generated module's SQL-builder export. No
-// PrismaClient or ledger decision is mocked; every row operation reaches pg.
-vi.mock("#prisma-runtime-client", async () => {
-	const { join } = await import("@prisma/client/runtime/client");
-	return { Prisma: { join } };
-});
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
+	getSnapshotReader: (client: unknown) => client,
 	getDatabaseClient: () => {
 		if (implicitClient.current) return implicitClient.current;
 		throw new Error("Unexpected implicit database connection");
@@ -36,6 +32,10 @@ const fixture = new CreditAdmissionPostgresFixture();
 const simulatedProviderPosts: string[] = [];
 beforeAll(async () => {
 	await fixture.initialize();
+	// Even text-only replay checks for unresolved inputs before dispatch.
+	await fixture.rows(
+		`CREATE TABLE ${fixture.table("media_asset")} (id text PRIMARY KEY, status text, "deletedAt" timestamptz)`,
+	);
 	await initializeNativeDispatchTables();
 });
 beforeEach(async () => {
@@ -656,7 +656,6 @@ async function quote(ownerId: string, key: string, decision = "ALLOW") {
 		idempotencyKey: key,
 		inputAssetIds: [],
 		expectedModerationRuleVersion: "fixture-policy",
-		maximumConcurrentJobs: 1,
 	};
 }
 const submit = (input: Awaited<ReturnType<typeof quote>>) =>

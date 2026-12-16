@@ -10,12 +10,15 @@ vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
 vi.mock("@repo/database/client", () => ({
 	db: { billingPlan: { findUnique: vi.fn() } },
 }));
-vi.mock("@repo/payments", () => ({
+vi.mock("@repo/payments/catalog", () => ({
 	getProviderPriceIdByPlanId: vi.fn(),
 	isPaymentProviderCheckoutAvailable: vi.fn(),
 	paymentProviderNames: ["stripe", "paypal", "waffo"],
 }));
-vi.mock("../provider-availability", () => ({ resolveProviderAvailability }));
+vi.mock("../provider-availability", () => ({
+	checkoutPaymentProviderNames: ["paypal", "waffo"],
+	resolveProviderAvailability,
+}));
 
 import { auth } from "@repo/auth";
 

@@ -44,6 +44,7 @@ export async function buildChristmasResultPreview(app) {
 		"@shared/lib/growth-analytics": `export const saasGrowthFunnel = { generationSucceeded: async () => {}, generationFailed: async () => {} };`,
 		"@repo/utils/lib/growth-analytics-browser": `
 let revision = 0;
+export const readBrowserGenerationDiagnostics = () => undefined;
 export const growthConsentRevision = () => revision;
 export const invalidatePendingBrowserGrowthAnalytics = () => { revision++; };
 export const registerBrowserGrowthAnalytics = () => {};
@@ -80,7 +81,7 @@ createRoot(document.getElementById("christmas-account-fixture")).render(
 			format: "iife",
 			platform: "browser",
 			jsx: "automatic",
-			loader: { ".css": "empty" },
+			loader: { ".css": "empty", ".module.css": "empty" },
 			define: { "process.env.NODE_ENV": '"production"' },
 			nodePaths: [path.join(app, "node_modules")],
 			plugins: [

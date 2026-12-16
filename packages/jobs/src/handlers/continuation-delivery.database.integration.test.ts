@@ -3,7 +3,7 @@ import {
 	claimOutboxBatch,
 	completeOutboxEvent,
 	deferOutboxEvent,
-	prepareWorkflowOutboxEvent,
+	prepareWorkflowOutboxDelivery,
 	beginWorkflowOutboxExecution,
 	completeWorkflowOutboxExecution,
 	failWorkflowOutboxExecution,
@@ -45,7 +45,7 @@ it("retains the committed execution fence when begin's response is lost without 
 		},
 	});
 	try {
-		const prepared = await prepareWorkflowOutboxEvent(
+		const { event: prepared } = await prepareWorkflowOutboxDelivery(
 			{ eventId: event.id, workerId: "lost-begin", now },
 			database,
 		);
@@ -111,7 +111,7 @@ it.each([
 			},
 		});
 		try {
-			const prepared = await prepareWorkflowOutboxEvent(
+			const { event: prepared } = await prepareWorkflowOutboxDelivery(
 				{ eventId: event.id, workerId: "safe-rollback", now },
 				database,
 			);
@@ -197,7 +197,7 @@ it.each([false, true])(
 			prepareTargetedEvent(
 				{ eventId: event.id, workerId },
 				{
-					prepare: (input) => prepareWorkflowOutboxEvent({ ...input, now }, database),
+					prepare: (input) => prepareWorkflowOutboxDelivery({ ...input, now }, database),
 					resolve: async () => ({
 						taskId: "media-dispatch-image-kie-nano-banana-2",
 						provider: "kie",
@@ -207,7 +207,7 @@ it.each([false, true])(
 				},
 			);
 		try {
-			const task = await prepare("old-workflow");
+			const { preparedEvent: task } = await prepare("old-workflow");
 			await expect(executeTargetedEvent(task!, deps)).rejects.toThrow("UNKNOWN_EXECUTION_OUTCOME");
 			const held = await database.outboxEvent.findUniqueOrThrow({ where: { id: event.id } });
 			expect(held.lastError).toEqual(
@@ -221,18 +221,21 @@ it.each([false, true])(
 				await prepareTargetedEvent(
 					{ eventId: event.id, workerId: "old-workflow" },
 					{
-						prepare: (input) => prepareWorkflowOutboxEvent({ ...input, now }, database),
+						prepare: (input) => prepareWorkflowOutboxDelivery({ ...input, now }, database),
 						resolve: async () => null,
 						complete: deps.complete,
 					},
 				),
-			).toBeNull();
+			).toEqual({ preparedEvent: null });
 			expect(await database.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).toEqual(
 				held,
 			);
-			expect(await prepare("other-workflow")).toBeNull();
+			expect(await prepare("other-workflow")).toMatchObject({
+				preparedEvent: null,
+				eventRetryAfterMs: expect.any(Number),
+			});
 			now = new Date(held.leasedUntil!.getTime() + 1);
-			const replacement = await prepare("recovery-workflow");
+			const { preparedEvent: replacement } = await prepare("recovery-workflow");
 			expect(replacement!.outboxReceipt!.leaseToken).not.toBe(task!.outboxReceipt!.leaseToken);
 			expect(
 				(await database.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).lastError,
@@ -265,10 +268,10 @@ it("cannot mark a committed ACK as failed when its response is lost", async () =
 	);
 	const recover = vi.fn(async () => ({ continuation: { eventIds: [] } }));
 	try {
-		const task = await prepareTargetedEvent(
+		const { preparedEvent: task } = await prepareTargetedEvent(
 			{ eventId: event.id, workerId: "lost-ack" },
 			{
-				prepare: (input) => prepareWorkflowOutboxEvent({ ...input, now }, database),
+				prepare: (input) => prepareWorkflowOutboxDelivery({ ...input, now }, database),
 				resolve: async () => null,
 				complete: (input) => completeWorkflowOutboxExecution({ ...input, now }, database),
 			},
@@ -300,24 +303,25 @@ it("cannot mark a committed ACK as failed when its response is lost", async () =
 });
 
 it.each([
-	"JOB_CREATED",
 	"GENERATION_DISPATCH",
 	"GENERATION_FINALIZE",
 	"GENERATION_FINALIZE_RETRY",
 	"GENERATION_SETTLE",
 	"MEDIA_ASSET_VERIFY",
-	"MEDIA_ASSET_MODERATION_REQUESTED",
+	"MEDIA_OUTPUT_ARCHIVE",
 ])(
-	"shares the %s claim and lease across direct delivery, scan, lost response and old payload recovery",
+	"shares the %s claim and lease across direct delivery, scan, lost response and recovery",
 	async (eventType) => {
 		const now = new Date("1890-01-01T00:00:00Z");
+		const aggregateId = crypto.randomUUID();
+		const asset = eventType.startsWith("MEDIA");
 		const event = await database.outboxEvent.create({
 			data: {
 				eventType,
-				aggregateType: eventType.startsWith("MEDIA") ? "MEDIA_ASSET" : "GENERATION_JOB",
-				aggregateId: crypto.randomUUID(),
+				aggregateType: asset ? "MEDIA_ASSET" : "GENERATION_JOB",
+				aggregateId,
 				dedupeKey: `direct:${crypto.randomUUID()}`,
-				payload: {},
+				payload: asset ? { assetId: aggregateId } : { jobId: aggregateId },
 				availableAt: now,
 			},
 		});
@@ -325,7 +329,7 @@ it.each([
 		try {
 			const [direct, scan] = await Promise.all([
 				claimOutboxBatch({ ...claim, workerId: "direct", eventIds: [event.id] }, database),
-				claimOutboxBatch({ ...claim, workerId: "scan" }, database),
+				claimOutboxBatch({ ...claim, workerId: "scan", scope: "recovery" }, database),
 			]);
 			expect(direct.length + scan.length).toBe(1);
 			const first = [...direct, ...scan][0]!;
@@ -357,7 +361,7 @@ it.each([
 			).toBe(0);
 			// Process death before ACK: only expired lease can be reclaimed by scanning.
 			const [recovered] = await claimOutboxBatch(
-				{ ...claim, now: new Date(now.getTime() + 11002), workerId: "recovery" },
+				{ ...claim, now: new Date(now.getTime() + 11002), workerId: "recovery", scope: "recovery" },
 				database,
 			);
 			expect(recovered!.id).toBe(event.id);
@@ -420,10 +424,10 @@ it("replays an ACKed acceptance from PostgreSQL without invoking the paid handle
 		continuation: { eventIds: [], pollAttemptId: "accepted-attempt" },
 	}));
 	try {
-		const task = await prepareTargetedEvent(
+		const { preparedEvent: task } = await prepareTargetedEvent(
 			{ eventId: event.id, workerId: "inline-response-loss" },
 			{
-				prepare: (input) => prepareWorkflowOutboxEvent(input, database),
+				prepare: (input) => prepareWorkflowOutboxDelivery(input, database),
 				resolve: async () => ({
 					taskId: "media-dispatch-image-kie-nano-banana-2",
 					provider: "kie",
@@ -472,10 +476,10 @@ it("retains the same leased event through PENDING moderation and ACKs only its t
 		},
 	});
 	try {
-		const task = await prepareTargetedEvent(
+		const { preparedEvent: task } = await prepareTargetedEvent(
 			{ eventId: event.id, workerId: "inline-review" },
 			{
-				prepare: (input) => prepareWorkflowOutboxEvent(input, database),
+				prepare: (input) => prepareWorkflowOutboxDelivery(input, database),
 				resolve: async () => null,
 				complete: (input) => completeWorkflowOutboxExecution(input, database),
 			},

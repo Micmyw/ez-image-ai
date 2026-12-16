@@ -483,6 +483,65 @@ describe("guest absolute media retention", () => {
 		);
 	});
 
+	it("keeps staging and final cleanup events with their own asset across concurrent batches", async () => {
+		const now = new Date("1998-12-01T12:00:00Z");
+		const ownerId = await createAnonymousOwner("batch");
+		const assets = Array.from({ length: 6 }, () => {
+			const id = randomUUID();
+			return {
+				id,
+				ownerType: "USER" as const,
+				ownerId,
+				kind: "INPUT" as const,
+				status: "VERIFYING" as const,
+				retentionClass: "GUEST_TRIAL" as const,
+				deleteAfter: now,
+				objectKey: `users/${ownerId}/assets/${id}/original.png`,
+				mimeType: "image/png",
+				byteSize: 128n,
+			};
+		});
+		await client.mediaAsset.createMany({ data: assets });
+		const uploads = assets.map(({ id }) => ({
+			id: randomUUID(),
+			assetId: id,
+			tokenHash: randomUUID(),
+			stagingObjectKey: `users/${ownerId}/staging/${id}.png`,
+			multipartUploadId: randomUUID(),
+			status: "COMPLETED" as const,
+			expectedBytes: 128n,
+			expiresAt: now,
+			completedAt: now,
+		}));
+		await client.mediaUploadSession.createMany({ data: uploads });
+		const sweep = () => expireGuestMediaTransaction({ now, limit: 3 }, client);
+		for (const batch of await Promise.all([sweep(), sweep()]))
+			expect(batch).toMatchObject({ expiredAssets: 3, cleanupEvents: 6 });
+		const events = await client.outboxEvent.findMany({
+			where: { aggregateId: { in: assets.map((a) => a.id) } },
+		});
+		expect(events).toHaveLength(12);
+		for (const upload of uploads) {
+			const asset = assets.find((a) => a.id === upload.assetId)!;
+			expect(events.filter((e) => e.aggregateId === asset.id).map((e) => e.payload)).toEqual(
+				expect.arrayContaining([
+					{
+						assetId: asset.id,
+						objectKey: asset.objectKey,
+						uploadSessionId: upload.id,
+						reservationStatus: "RELEASED",
+					},
+					{
+						assetId: asset.id,
+						objectKey: upload.stagingObjectKey,
+						multipartUploadId: upload.multipartUploadId,
+					},
+				]),
+			);
+		}
+		expect(await sweep()).toMatchObject({ expiredAssets: 0, cleanupEvents: 0 });
+	});
+
 	it("emits one idempotent cleanup event per object across repeated sweeps", async () => {
 		const now = new Date("2026-08-28T12:00:00.000Z");
 		const ownerId = await createAnonymousOwner("idempotent");
@@ -1140,11 +1199,11 @@ async function createWaitingTrialGraph(now: Date): Promise<WaitingTrialGraph> {
 	);
 	const outbox = await client.outboxEvent.create({
 		data: {
-			eventType: "GUEST_GENERATION_ELIGIBLE",
+			eventType: "GENERATION_DISPATCH",
 			aggregateType: "GENERATION_JOB",
 			aggregateId: job.id,
-			dedupeKey: `guest-job:${job.id}:eligible`,
-			payload: { jobId: job.id, trialId },
+			dedupeKey: `generation-dispatch:${job.id}:${job.version}`,
+			payload: { jobId: job.id, version: job.version },
 			availableAt: job.dispatchEligibleAt!,
 		},
 	});

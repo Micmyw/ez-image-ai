@@ -17,9 +17,8 @@ const notification = (id = "a") => ({
 	type: "job-updated",
 	jobId: "job",
 	eventId: `mju_${id.repeat(64)}`,
-	version: "ready",
 });
-function fixture(refresh = vi.fn(async () => {})) {
+function fixture(refresh = vi.fn(async () => {}), hasInitialSnapshot = false) {
 	const sockets: Socket[] = [];
 	const urls: string[] = [];
 	const health = vi.fn();
@@ -27,6 +26,7 @@ function fixture(refresh = vi.fn(async () => {})) {
 		jobId: "job",
 		url: "wss://app.example/api/media/jobs/job/events",
 		refresh,
+		hasInitialSnapshot,
 		onHealthChange: health,
 		createSocket: (url) => {
 			urls.push(url);
@@ -74,7 +74,7 @@ describe("result notifications in the browser", () => {
 			url: "wss://app.example/api/media/jobs/job/events",
 			refresh,
 		});
-		transport.message({ type: "ready", jobId: "job" });
+		transport.message(ready());
 		await vi.advanceTimersByTimeAsync(0);
 		expect(refresh).toHaveBeenCalledTimes(1);
 		close();
@@ -84,7 +84,7 @@ describe("result notifications in the browser", () => {
 	});
 	it("refreshes on connect even when the job completed before subscription", async () => {
 		const f = fixture();
-		f.sockets[0]!.message({ type: "ready", jobId: "job" });
+		f.sockets[0]!.message(ready());
 		await vi.advanceTimersByTimeAsync(0);
 		expect(f.refresh).toHaveBeenCalledTimes(1);
 		f.close();
@@ -109,7 +109,7 @@ describe("result notifications in the browser", () => {
 				}),
 		);
 		const f = fixture(refresh);
-		f.sockets[0]!.message({ type: "ready", jobId: "job" });
+		f.sockets[0]!.message(ready());
 		await Promise.resolve();
 		f.sockets[0]!.message(notification());
 		release();
@@ -132,9 +132,74 @@ describe("result notifications in the browser", () => {
 		f.sockets[0]!.onclose?.({ code: 4001 });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(f.sockets).toHaveLength(2);
-		f.sockets[1]!.message({ type: "ready", jobId: "job" });
+		f.sockets[1]!.message(ready());
 		await vi.advanceTimersByTimeAsync(0);
 		expect(f.refresh).toHaveBeenCalledTimes(1);
+		f.close();
+	});
+	it("does not repeat the authorized read for an empty first handshake, but refreshes a reconnect", async () => {
+		const f = fixture(undefined, true);
+		f.sockets[0]!.message(ready());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(f.refresh).not.toHaveBeenCalled();
+		expect(f.sockets[0]!.send).not.toHaveBeenCalled();
+		f.sockets[0]!.onclose?.({ code: 4001 });
+		await vi.advanceTimersByTimeAsync(0);
+		f.sockets[1]!.message(ready());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(f.refresh).toHaveBeenCalledOnce();
+		f.close();
+	});
+	it("waits one interval for image heartbeat replay and checks the latest cursor", async () => {
+		const f = fixture(undefined, true);
+		const socket = f.sockets[0]!;
+		socket.message(ready());
+		await vi.advanceTimersByTimeAsync(4_999);
+		socket.message(notification());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(socket.send).not.toHaveBeenCalled();
+		expect(f.refresh).toHaveBeenCalledOnce();
+		expect(f.health).not.toHaveBeenCalledWith(true);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(socket.send).toHaveBeenCalledOnce();
+		expect(JSON.parse(socket.send.mock.calls[0]![0]).cursor).toBe(notification().eventId);
+		pong(socket, notification("b"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(f.refresh).toHaveBeenCalledTimes(2);
+		expect(f.health).toHaveBeenLastCalledWith(true);
+		await vi.advanceTimersByTimeAsync(7_000);
+		expect(socket.close).toHaveBeenCalledOnce();
+		expect(f.refresh).toHaveBeenCalledTimes(3);
+		f.close();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+	it.each(["timer", "server"])(
+		"uses just the new handshake for a scheduled image ticket renewal (%s)",
+		async (source) => {
+			const f = fixture(undefined, true);
+			const first = f.sockets[0]!;
+			first.message(ready(notification(), 1_000));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(f.refresh).toHaveBeenCalledOnce();
+			if (source === "server") first.onclose?.({ code: 4001 });
+			else await vi.advanceTimersByTimeAsync(1_000);
+			expect(first.close).toHaveBeenCalledOnce();
+			expect(first.send).not.toHaveBeenCalled();
+			// The expiry callback schedules the upgrade on the next timer tick.
+			await vi.advanceTimersByTimeAsync(1);
+			expect(f.sockets).toHaveLength(2);
+			expect(f.refresh).toHaveBeenCalledOnce();
+			f.sockets[1]!.message(ready(notification("b")));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(f.refresh).toHaveBeenCalledTimes(2);
+			f.close();
+		},
+	);
+	it("reads immediately on a replay even with an initial snapshot", async () => {
+		const f = fixture(undefined, true);
+		f.sockets[0]!.message(ready(notification()));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(f.refresh).toHaveBeenCalledOnce();
 		f.close();
 	});
 	it("opts into v2 and merges a persisted handshake replay with duplicate broadcasts", async () => {
@@ -272,11 +337,12 @@ describe("result notifications in the browser", () => {
 		clearInterval(timer);
 		f.close();
 	});
-	it("does not send heartbeats to a legacy server and clears every task timer on cleanup", async () => {
+	it("rejects an unversioned handshake without requesting a read or sending a heartbeat", async () => {
 		const f = fixture();
 		f.sockets[0]!.message({ type: "ready", jobId: "job" });
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(f.sockets[0]!.send).not.toHaveBeenCalled();
+		expect(f.refresh).not.toHaveBeenCalled();
 		expect(f.health).not.toHaveBeenCalledWith(true);
 		f.close();
 		expect(vi.getTimerCount()).toBe(0);

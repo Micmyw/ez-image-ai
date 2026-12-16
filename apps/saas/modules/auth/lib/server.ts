@@ -4,15 +4,15 @@ import { getInvitationById } from "@repo/database";
 import { headers } from "next/headers";
 import { cache } from "react";
 
-export const getSession = cache(async () => {
-	const session = await auth.api.getSession({
-		headers: await headers(),
-		query: {
-			disableCookieCache: true,
-		},
-	});
+import { isCredentialFreePublicDocument } from "./auth-cookie";
 
-	return session;
+export const getSession = cache(async () => {
+	const requestHeaders = await headers();
+	if (isCredentialFreePublicDocument(requestHeaders)) return null;
+	return auth.api.getSession({
+		headers: requestHeaders,
+		query: { disableCookieCache: true },
+	});
 });
 
 export const getActiveOrganization = cache(async (slug: string) => {

@@ -9,7 +9,7 @@ import {
 	clearCheckoutTrigger,
 	getCurrentCheckoutAttribution,
 } from "@shared/lib/purchase-attribution";
-import { useMutation, useQueries } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowUpRightIcon, Loader2Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
@@ -53,24 +53,21 @@ export function CreditPackPaymentOptions({
 	const t = useTranslations();
 	const payment = usePaymentAction();
 	const [selectedProvider, setSelectedProvider] = useState<CreditPackCheckoutProvider | null>(null);
-	const queries = useQueries({
-		queries: PUBLIC_CREDIT_PACKS.map(({ packKey }) => ({
-			...orpc.payments.getCreditPackProviderAvailability.queryOptions({ input: { packKey } }),
-			enabled: active,
-			staleTime: 30_000,
-			refetchInterval: active ? 30_000 : (false as const),
-		})),
+	const query = useQuery({
+		...orpc.payments.getCreditPackProviderAvailability.queryOptions({ input: {} }),
+		enabled: active,
+		staleTime: 30_000,
+		refetchOnWindowFocus: true,
 	});
-	const loading = queries.some((query) => query.isPending);
+	const loading = query.isPending;
 	const availability = new Map(
-		PUBLIC_CREDIT_PACKS.map(({ packKey }, index) => {
-			const query = queries[index]!;
+		PUBLIC_CREDIT_PACKS.map(({ packKey }) => {
 			return [
 				packKey,
 				{
 					providers: filterCreditPackCheckoutProviders(
 						(query.data?.providers ?? [])
-							.filter(({ capabilities }) => capabilities.checkout)
+							.filter((option) => option.packKey === packKey)
 							.map(({ name }) => name),
 					),
 					ready: !loading && !query.isError,

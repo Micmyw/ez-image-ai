@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
 
-import { EZPIC_PRODUCT_KEYS } from "@repo/config";
+import type { MediaSafetyAdapter } from "@repo/ai";
+import { EZPIC_PRODUCT_KEYS, type EzPicProductKey } from "@repo/config";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // These cases inject the transaction boundary; never initialize a real database client.
 vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/database", async () => {
+vi.mock("@repo/database/media-editor", async () => {
 	const quotes = await vi.importActual<typeof import("@repo/database/media-quotes")>(
 		"@repo/database/media-quotes",
 	);
@@ -41,89 +42,98 @@ function gate() {
 }
 
 describe("guest admission pre-transaction boundary", () => {
-	it.each(["success", "claim", "challenge", "expired", "expiredChallenge"] as const)(
-		"starts the claim and challenge concurrently, then gates admission (%s)",
-		async (outcome) => {
-			const valid = validDependencies();
-			const claimGate = gate();
-			const challengeGate = gate();
-			const claimSource = vi.fn(async () => {
-				await claimGate.promise;
-				if (outcome === "claim") throw new Error("DRAFT_UNAVAILABLE");
-				return {
-					bootstrapId: "bootstrap-1",
-					promotionPeriod: "launch-2026-08",
-					draftId: "draft-1",
-					assetId: "asset-1",
-					ownerId: "guest-1",
-					mimeType: "image/png",
-					byteSize: "1024",
-					checksum: "a".repeat(64),
-					deleteAfter: "2026-08-29T00:00:00Z",
-					claimExpiresAt: "2026-08-28T00:01:00Z",
-					verificationValidUntil: "2026-08-29T00:00:00Z",
-				};
-			});
-			const verifyTurnstile = vi.fn(async () => {
-				await challengeGate.promise;
-				if (outcome === "challenge") throw new Error("TURNSTILE_INVALID");
-				return valid.verifyTurnstile();
-			});
-			let now = valid.now();
-			const submit = submitGuestGenerationForGuest(
-				validBoundary(),
-				{ ...validInput(), claimDraft: {} },
-				{ ...valid, now: () => now, claimSource, verifyTurnstile },
-			);
-			await vi.waitFor(() => {
-				expect(claimSource).toHaveBeenCalledOnce();
-				expect(verifyTurnstile).toHaveBeenCalledOnce();
-			});
-			challengeGate.resolve();
-			await Promise.resolve();
-			expect(valid.createTransaction).not.toHaveBeenCalled();
-			if (outcome === "expired") now = new Date("2026-08-28T00:02:00Z");
-			if (outcome === "expiredChallenge") now = new Date("2026-08-28T00:06:00Z");
-			claimGate.resolve();
-			if (outcome === "success") {
-				await expect(submit).resolves.toMatchObject({ jobId: "job-1" });
-				expect(valid.createTransaction).toHaveBeenCalledOnce();
-			} else {
-				const error = {
-					claim: "DRAFT_UNAVAILABLE",
-					challenge: "TURNSTILE_INVALID",
-					expired: "GUEST_INPUT_UNAVAILABLE",
-					expiredChallenge: "TURNSTILE_EXPIRED",
-				}[outcome];
-				await expect(submit).rejects.toThrow(error);
-				expect(valid.moderatePrompt).not.toHaveBeenCalled();
-				expect(valid.createTransaction).not.toHaveBeenCalled();
-			}
-			expect(valid.loadSourceAsset).not.toHaveBeenCalled();
-			expect(valid.loadSourceBootstrap).not.toHaveBeenCalled();
+	it.each(["TURNSTILE_EXPIRED", "TURNSTILE_REPLAYED"])(
+		"rejects %s without repeating a transaction denial",
+		async (createError) => {
+			const dependencies = validDependencies({ createError });
+			await expect(
+				submitGuestGenerationForGuest(validBoundary(), validInput(), dependencies),
+			).rejects.toMatchObject({ code: "FORBIDDEN", message: createError });
+			expect(dependencies.recordDenial).not.toHaveBeenCalled();
 		},
 	);
+	it.each([
+		{ ownerId: "other-owner" },
+		{ assetId: "other-asset" },
+		{ promotionPeriod: "other-promotion" },
+		{ validUntilMs: Date.parse("2026-08-28T00:00:00Z") },
+		{ bootstrapId: null },
+		{ draftId: null },
+		{ byteSize: 0 },
+		{ byteSize: 0.5 },
+		{ validUntilMs: null },
+	])(
+		"rejects a stale or mismatched claimed input before prompt review %j",
+		async (assetOverride) => {
+			const deps = validDependencies({ assetOverride });
+			await expect(
+				submitGuestGenerationForGuest(validBoundary(), validInput(), deps),
+			).rejects.toThrow("GUEST_INPUT_UNAVAILABLE");
+			expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+			expect(deps.createAdapter).not.toHaveBeenCalled();
+			expect(deps.createTransaction).not.toHaveBeenCalled();
+		},
+	);
+	it("checks expiry again after the generation challenge without another input read", async () => {
+		const deps = validDependencies({
+			assetOverride: { validUntilMs: Date.parse("2026-08-28T00:01:00Z") },
+		});
+		const pending = gate();
+		let now = deps.now();
+		const verifyTurnstile = vi.fn(async () => {
+			await pending.promise;
+			return deps.verifyTurnstile();
+		});
+		const result = submitGuestGenerationForGuest(validBoundary(), validInput(), {
+			...deps,
+			now: () => now,
+			verifyTurnstile,
+		});
+		await vi.waitFor(() => expect(verifyTurnstile).toHaveBeenCalledOnce());
+		now = new Date("2026-08-28T00:02:00Z");
+		pending.resolve();
+		await expect(result).rejects.toThrow("GUEST_INPUT_UNAVAILABLE");
+		expect(deps.loadAdmission).toHaveBeenCalledOnce();
+		expect(deps.createTransaction).not.toHaveBeenCalled();
+	});
 	it.each(["CN", undefined])(
 		"checks the inline guest region after replay and before external review (%s)",
 		async (country) => {
 			const dependencies = validDependencies();
-			const input = { ...validInput(), claimDraft: {} };
-			const claimSource = vi.fn();
-			const run = (findReplay?: (typeof guestAdmissionDependencies)["findReplay"]) =>
+			const input = validInput();
+			const run = (
+				loadAdmission: (typeof guestAdmissionDependencies)["loadAdmission"] = dependencies.loadAdmission,
+			) =>
 				runWithCloudflareFreeEligibility(country, () =>
-					submitActual(validBoundary(), input, { ...dependencies, claimSource, findReplay }),
+					submitActual(validBoundary(), input, { ...dependencies, loadAdmission }),
 				);
 			await expect(run()).rejects.toThrow(
 				country ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
 			);
 			const accepted = await validDependencies().createTransaction({});
 			await expect(run(async () => accepted)).resolves.toBe(accepted);
-			expect(claimSource).not.toHaveBeenCalled();
 			expect(dependencies.verifyTurnstile).not.toHaveBeenCalled();
-			expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+			expect(dependencies.createAdapter).not.toHaveBeenCalled();
 			expect(dependencies.createTransaction).not.toHaveBeenCalled();
 		},
 	);
+	it("rejects a disabled trial model before external work even with a current version and still replays accepted work", async () => {
+		const deps = validDependencies({ disabledProducts: [validInput().productKey] });
+		await expect(
+			submitGuestGenerationForGuest(validBoundary(), validInput(), deps),
+		).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
+		const accepted = await validDependencies().createTransaction({});
+		await expect(
+			submitGuestGenerationForGuest(validBoundary(), validInput(), {
+				...deps,
+				loadAdmission: async () => accepted,
+			}),
+		).resolves.toBe(accepted);
+		expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+		expect(deps.buildQuote).not.toHaveBeenCalled();
+		expect(deps.createAdapter).not.toHaveBeenCalled();
+		expect(deps.createTransaction).not.toHaveBeenCalled();
+	});
 	it("denies new GTA trials while preserving accepted request replay", async () => {
 		const dependencies = validDependencies();
 		const input = {
@@ -134,7 +144,7 @@ describe("guest admission pre-transaction boundary", () => {
 		await expect(
 			submitGuestGenerationForGuest(validBoundary(), input, dependencies),
 		).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
-		expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+		expect(dependencies.createAdapter).not.toHaveBeenCalled();
 		expect(dependencies.createTransaction).not.toHaveBeenCalled();
 		const accepted = await submitGuestGenerationForGuest(
 			validBoundary(),
@@ -145,13 +155,13 @@ describe("guest admission pre-transaction boundary", () => {
 		await expect(
 			submitGuestGenerationForGuest(validBoundary(), input, {
 				...dependencies,
-				findReplay: vi.fn(async () => accepted),
+				loadAdmission: vi.fn(async () => accepted),
 			}),
 		).resolves.toEqual(accepted);
 		expect(dependencies.createTransaction).not.toHaveBeenCalled();
 	});
 	it.each(["IN", "CN", "BR", "MX", "JP", "AU", "TR", undefined])(
-		"passes %s to the single grant boundary without a second API country rejection",
+		"stops a new %s request before the challenge and external review",
 		async (country) => {
 			const dependencies = validDependencies({
 				createError: country ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
@@ -161,9 +171,9 @@ describe("guest admission pre-transaction boundary", () => {
 					submitActual(validBoundary(), validInput(), dependencies),
 				),
 			).rejects.toThrow(country ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED");
-			expect(dependencies.createTransaction).toHaveBeenCalledExactlyOnceWith(
-				expect.objectContaining({ freeEligibility: country ? "excluded" : "unverified" }),
-			);
+			expect(dependencies.verifyTurnstile).not.toHaveBeenCalled();
+			expect(dependencies.createAdapter).not.toHaveBeenCalled();
+			expect(dependencies.createTransaction).not.toHaveBeenCalled();
 		},
 	);
 	it.each(["US", "CA", "GB", "DE", "CH", "NO", "PL"])(
@@ -188,13 +198,13 @@ describe("guest admission pre-transaction boundary", () => {
 				dependencies,
 			);
 			vi.clearAllMocks();
-			const findReplay = vi.fn(async () => accepted);
+			const loadAdmission = vi.fn(async () => accepted);
 			await expect(
 				runWithCloudflareFreeEligibility(country, () =>
-					submitActual(validBoundary(), validInput(), { ...dependencies, findReplay }),
+					submitActual(validBoundary(), validInput(), { ...dependencies, loadAdmission }),
 				),
 			).resolves.toEqual(accepted);
-			expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+			expect(dependencies.createAdapter).not.toHaveBeenCalled();
 			expect(dependencies.createTransaction).not.toHaveBeenCalled();
 		},
 	);
@@ -256,11 +266,42 @@ describe("guest admission pre-transaction boundary", () => {
 		>;
 		expect(calls[0]?.[0].idempotencyFingerprint).not.toBe(calls[1]?.[0].idempotencyFingerprint);
 	});
-	it("identifies the configured Waffo prompt policy on the guest quote", async () => {
-		vi.stubEnv("MEDIA_SAFETY_ADAPTER", "configured");
-		vi.stubEnv("MODERATION_TEXT_WAFFO_ENABLED", "true");
-		vi.stubEnv("MODERATION_IMAGE_SEEAPI_ENABLED", "true");
-		vi.stubEnv("WAFFO_ENVIRONMENT", "prod");
+	it("reuses one scanner when a guest prompt query needs a retry", async () => {
+		const dependencies = validDependencies();
+		const scanner = dependencies.createAdapter();
+		scanner.adapter.moderateText.mockResolvedValueOnce({
+			decision: "ERROR",
+			reasonCode: "MODERATION_TIMEOUT",
+			ruleVersion: "temporary",
+		});
+		dependencies.createAdapter.mockClear().mockReturnValueOnce(scanner);
+		await submitGuestGenerationForGuest(validBoundary(), validInput(), dependencies);
+		expect(dependencies.createAdapter).toHaveBeenCalledOnce();
+		expect(scanner.adapter.moderateText).toHaveBeenCalledTimes(2);
+		expect(dependencies.createTransaction).toHaveBeenCalledOnce();
+	});
+
+	it("binds retries to the same private review key until the submission or input changes", async () => {
+		const deps = validDependencies();
+		const scanner = deps.createAdapter();
+		deps.createAdapter.mockReturnValue(scanner);
+		const input = validInput();
+		for (const patch of [
+			{},
+			{},
+			{ prompt: "A blue sky" },
+			{ idempotencyKey: "guest-submit-2" },
+			{ aspectRatio: "1:1" as const },
+		]) {
+			await submitGuestGenerationForGuest(validBoundary(), { ...input, ...patch }, deps);
+		}
+		const keys = scanner.adapter.moderateText.mock.calls.map(([request]) => request.idempotencyKey);
+		expect(keys[0]).toMatch(/^guest-text:[a-f0-9]{64}$/);
+		expect(keys[0]).toBe(keys[1]);
+		expect(new Set(keys).size).toBe(4);
+	});
+
+	it("binds the guest quote to the provider that reviewed the prompt", async () => {
 		const dependencies = validDependencies();
 		await submitGuestGenerationForGuest(validBoundary(), validInput(), dependencies);
 		expect(dependencies.createTransaction).toHaveBeenCalledWith(
@@ -289,7 +330,13 @@ describe("guest admission pre-transaction boundary", () => {
 				),
 			).rejects.toThrow();
 		}
-		const records = dependencies.recordDenial.mock.calls.map(([record]) => record);
+		const records =
+			"createError" in options
+				? dependencies.createTransaction.mock.calls.map(([record]) => ({
+						subjectHash: (record as { denialSubjectHash: string }).denialSubjectHash,
+					}))
+				: dependencies.recordDenial.mock.calls.map(([record]) => record);
+		expect(records[0]?.subjectHash).toMatch(/^[0-9a-f]{64}$/);
 		expect(records).toHaveLength(12);
 		expect(new Set(records.map((record) => record.subjectHash)).size).toBe(1);
 	});
@@ -297,7 +344,7 @@ describe("guest admission pre-transaction boundary", () => {
 	it.each([
 		["capability", { capabilityEnabled: false }, "GUEST_CAPABILITY_DISABLED", "CAPABILITY"],
 		["Turnstile", { turnstileError: "TURNSTILE_INVALID" }, "TURNSTILE_INVALID", "TURNSTILE"],
-		["input", { assetOverride: { byteSize: 10_485_761n } }, "GUEST_INPUT_UNAVAILABLE", "INPUT"],
+		["input", { assetOverride: { byteSize: 10_485_761 } }, "GUEST_INPUT_UNAVAILABLE", "INPUT"],
 		["quote", { quoteCredits: 4n }, "GUEST_PRICE_CHANGED", "QUOTE"],
 		["content", { moderationDecision: "REJECT" }, "TEXT_MODERATION_REJECT", "CONTENT"],
 	] as const)(
@@ -319,10 +366,10 @@ describe("guest admission pre-transaction boundary", () => {
 	);
 
 	it.each([
-		["oversized source", { byteSize: 10_485_761n }, "GUEST_INPUT_UNAVAILABLE", 5n, "INPUT"],
+		["oversized source", { byteSize: 10_485_761 }, "GUEST_INPUT_UNAVAILABLE", 5n, "INPUT"],
 		[
 			"stale source",
-			{ verificationValidUntil: new Date("2026-08-27T23:59:59.999Z") },
+			{ validUntilMs: Date.parse("2026-08-27T23:59:59.999Z") },
 			"GUEST_INPUT_UNAVAILABLE",
 			5n,
 			"INPUT",
@@ -385,7 +432,7 @@ describe("guest admission pre-transaction boundary", () => {
 		expect(dependencies.createTransaction).not.toHaveBeenCalled();
 	});
 
-	it("records bounded capability and durable transaction denial reasons", async () => {
+	it("records preflight denials and leaves transaction denials to the database", async () => {
 		const disabled = validDependencies({ capabilityEnabled: false });
 		await expect(
 			submitGuestGenerationForGuest(validBoundary(), validInput(), disabled),
@@ -398,9 +445,8 @@ describe("guest admission pre-transaction boundary", () => {
 		await expect(
 			submitGuestGenerationForGuest(validBoundary(), validInput(), queueDenied),
 		).rejects.toThrow("GUEST_QUEUE_CAPACITY");
-		expect(queueDenied.recordDenial).toHaveBeenCalledWith(
-			expect.objectContaining({ reason: "QUEUE_CAPACITY" }),
-		);
+		expect(queueDenied.recordDenial).not.toHaveBeenCalled();
+		expect(queueDenied.createTransaction).toHaveBeenCalledOnce();
 	});
 
 	it("requires an exact origin, attributed client, and bounded random device before Turnstile", async () => {
@@ -438,7 +484,7 @@ describe("guest admission pre-transaction boundary", () => {
 					dependencies,
 				),
 			).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
-			expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+			expect(dependencies.createAdapter).not.toHaveBeenCalled();
 			expect(dependencies.createTransaction).not.toHaveBeenCalled();
 		}
 	});
@@ -452,7 +498,7 @@ describe("guest admission pre-transaction boundary", () => {
 				dependencies,
 			),
 		).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
-		expect(dependencies.moderatePrompt).not.toHaveBeenCalled();
+		expect(dependencies.createAdapter).not.toHaveBeenCalled();
 		expect(dependencies.createTransaction).not.toHaveBeenCalled();
 	});
 
@@ -571,6 +617,7 @@ function validInput() {
 function validDependencies(options?: {
 	assetOverride?: Record<string, unknown>;
 	capabilityEnabled?: boolean;
+	disabledProducts?: readonly EzPicProductKey[];
 	createError?: string;
 	moderationDecision?: "ALLOW" | "REJECT" | "REVIEW" | "ERROR";
 	quoteCredits?: bigint;
@@ -580,34 +627,45 @@ function validDependencies(options?: {
 	return {
 		now: () => now,
 		saasOrigin: "https://app.ezpic.test",
-		loadCapability: vi.fn(async () => ({
-			snapshot: { version: "guest-v7" },
-			config: {
-				enabled: options?.capabilityEnabled ?? true,
+		loadAdmission: vi.fn(async () => ({
+			source: {
+				assetId: "asset-1",
+				ownerId: "guest-1",
+				bootstrapId: "bootstrap-1",
+				draftId: "draft-1",
 				promotionPeriod: "launch-2026-08",
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				sponsorCredits: 5n,
-				maximumBytes: 10 * 1024 * 1024,
-				mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-				retentionMs: 24 * 60 * 60_000,
-				abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
-				limits: {
-					maximumAcceptedTrialsPerSessionPerDay: 1,
-					maximumAcceptedTrialsPerDevicePerDay: 1,
-					maximumRequestsPerIpPerTenMinutes: 1,
-					maximumGlobalRequestsPerMinute: 3,
-					maximumGlobalRequestsPerHour: 30,
-					maximumRequestsPerMinute: 3,
-					maximumRequestsPerIpPerHour: 3,
-				},
-				riskBudgetMicros: 350_000n,
-				abuseHmac: {
-					secretKey: "independent-guest-abuse-secret",
-					keyVersion: "launch-key-v1",
-				},
-				turnstile: { required: false, secretKey: null },
+				validUntilMs: Date.parse("2026-08-29T00:00:00Z"),
+				mimeType: "image/png",
+				byteSize: 1024,
+				checksum: "a".repeat(64),
+				...options?.assetOverride,
 			},
+
+			leaseId: null,
+			capability: () => ({
+				snapshot: { version: "guest-v7", disabledProducts: options?.disabledProducts ?? [] },
+				config: {
+					enabled: options?.capabilityEnabled ?? true,
+					promotionPeriod: "launch-2026-08",
+					productKey: "image-nano-banana-2-lite",
+					skuKey: "nano-banana-2-lite-1k",
+					sponsorCredits: 5n,
+					maximumBytes: 10 * 1024 * 1024,
+					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
+					retentionMs: 24 * 60 * 60_000,
+					abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
+					limits: {
+						maximumGlobalRequestsPerMinute: 3,
+						maximumGlobalRequestsPerHour: 30,
+					},
+					riskBudgetMicros: 350_000n,
+					abuseHmac: {
+						secretKey: "independent-guest-abuse-secret",
+						keyVersion: "launch-key-v1",
+					},
+					turnstile: { required: false, secretKey: null },
+				},
+			}),
 		})),
 		resolveIdentity: vi.fn(() => ({ ip: "203.0.113.42", subnet: "203.0.113.0/24" })),
 		verifyTurnstile: vi.fn(async () => {
@@ -618,25 +676,6 @@ function validDependencies(options?: {
 				expiresAt: new Date(now.getTime() + 5 * 60_000),
 			};
 		}),
-		loadSourceAsset: vi.fn(async () => ({
-			id: "asset-1",
-			ownerType: "USER",
-			ownerId: "guest-1",
-			kind: "INPUT",
-			status: "READY",
-			retentionClass: "GUEST_TRIAL",
-			deleteAfter: new Date("2026-08-29T00:00:00.000Z"),
-			mimeType: "image/png",
-			byteSize: 1024n,
-			checksum: "a".repeat(64),
-			verificationValidUntil: new Date("2026-08-29T00:00:00.000Z"),
-			...options?.assetOverride,
-		})),
-		loadSourceBootstrap: vi.fn(async () => ({
-			id: "bootstrap-1",
-			claimedDraftId: "draft-1",
-			sourceAssetId: "asset-1",
-		})),
 		buildQuote: vi.fn(() => ({
 			productKey: "image-nano-banana-2-lite",
 			catalogVersion: "catalog-v1",
@@ -645,13 +684,16 @@ function validDependencies(options?: {
 			costMicros: 23_000n,
 			pricingSnapshot: {},
 		})),
-		moderatePrompt: vi.fn(async () => ({
-			decision: options?.moderationDecision ?? "ALLOW",
-			provider: "test" as const,
-			ruleVersion: "text-safety-2026-08-14.1",
-			reasonCode: options?.moderationDecision ?? "ALLOW",
+		createAdapter: vi.fn(() => ({
+			provider: "waffo" as const,
+			adapter: {
+				moderateText: vi.fn<MediaSafetyAdapter["moderateText"]>(async ({ ruleVersion }) => ({
+					decision: options?.moderationDecision ?? "ALLOW",
+					ruleVersion,
+					reasonCode: options?.moderationDecision ?? "ALLOW",
+				})),
+			},
 		})),
-		moderationProvider: "waffo" as const,
 		recordModerationDenial: vi
 			.fn<NonNullable<(typeof guestAdmissionDependencies)["recordModerationDenial"]>>()
 			.mockResolvedValue(undefined),
@@ -660,12 +702,13 @@ function validDependencies(options?: {
 			return {
 				jobId: "job-1",
 				trialId: "trial-1",
+				created: true as const,
+				eventId: "event-1",
 				stage: "WAITING" as const,
 				projectedDispatchAt: new Date("2026-08-28T00:00:00.000Z"),
 				estimateExpiresAt: new Date("2026-08-28T00:01:00.000Z"),
 				resultExpiresAt: new Date("2026-08-29T00:00:00.000Z"),
-				resultAssetId: null,
-				watermarked: false,
+				approvedResult: null,
 				trialConsumed: false,
 				linkReady: true,
 			};

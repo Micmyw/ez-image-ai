@@ -1,8 +1,8 @@
-import { db } from "@repo/database/client";
-import { getProviderPriceIdByPlanId, isPaymentProviderCheckoutAvailable } from "@repo/payments";
+import { getProviderPriceIdByPlanId } from "@repo/payments/catalog";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
+import { checkoutOptions } from "../checkout-options";
 import { resolveProviderAvailability } from "../provider-availability";
 
 const capabilitiesSchema = z.object({
@@ -39,18 +39,17 @@ export const getProviderAvailability = protectedProcedure
 			),
 		}),
 	)
-	.handler(async ({ input }) => {
+	.handler(async ({ input, context: { responseHeaders } }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
+		const options = checkoutOptions([input.planId], (provider, planId) =>
+			getProviderPriceIdByPlanId(provider, planId, {
+				type: "subscription",
+				interval: input.interval,
+			}),
+		);
 		const providers = await resolveProviderAvailability(input, {
-			isCheckoutAvailable: (provider) => isPaymentProviderCheckoutAvailable(provider),
-			getProviderPriceId: (provider) =>
-				getProviderPriceIdByPlanId(provider, input.planId, {
-					type: "subscription",
-					interval: input.interval,
-				}),
-			findBillingPlan: (provider, providerPriceId) =>
-				db.billingPlan.findUnique({
-					where: { provider_providerPriceId: { provider, providerPriceId } },
-				}),
+			...options,
+			getProviderPriceId: (provider) => options.priceId(provider, input.planId),
 		});
 		return {
 			providers: providers.flatMap((provider) => {

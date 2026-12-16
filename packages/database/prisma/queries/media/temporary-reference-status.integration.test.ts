@@ -2,6 +2,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { temporaryReferenceObjectKey, type TemporaryReference } from "@repo/config";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
 import { PrismaClient, type Prisma } from "../../generated/client";
 import { localSqlMetricsEnabled } from "../../query-metrics";
 import { getTemporaryReferenceStatus } from "./temporary-reference-status";
@@ -22,7 +23,8 @@ beforeAll(() => {
 	if (
 		!connectionString ||
 		connectionString === process.env.DATABASE_URL ||
-		!localSqlMetricsEnabled(connectionString, "true")
+		(!localSqlMetricsEnabled(connectionString, "true") &&
+			!isExplicitVideoVerificationTarget(new URL(connectionString)))
 	)
 		throw new Error("ISOLATED_LOCAL_TEST_DATABASE_REQUIRED");
 	database = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: 2 }) });
@@ -178,6 +180,19 @@ describe("temporary reference status read", () => {
 		expect(await client.mediaAsset.findUnique({ where: { id: f.reference.assetId } })).toEqual(
 			before,
 		);
+	});
+	it("does not project a verdict while the asset is still verifying", async () => {
+		const f = await fixture();
+		await f.verdict("REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED");
+		const where = { id: f.reference.assetId };
+		await client.mediaAsset.update({ where, data: { status: "VERIFYING" } });
+		expect(await f.read()).toEqual({ status: "PENDING", moderationStatus: null, reasonCode: null });
+		await client.mediaAsset.update({ where, data: { status: "QUARANTINED" } });
+		expect(await f.read()).toEqual({
+			status: "UNAVAILABLE",
+			moderationStatus: "REJECTED",
+			reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+		});
 	});
 	it("projects a confirmed adult-only input refusal without exposing detector details", async () => {
 		const f = await fixture();

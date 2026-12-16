@@ -1,13 +1,19 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MODERATION_MAX_FAILURES } from "@repo/config";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import {
+	createWorkerDatabaseScope,
+	db,
+	runWithDatabaseClientConstructionObserver,
+} from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { localSqlMetricsEnabled } from "../../query-metrics";
 import {
 	recordLockedAssetModerationOutcome,
 	recordModerationOutcome,
 } from "./moderation-operations";
-import type { MediaDatabaseClient } from "./types";
+import { runMediaMutation, type MediaDatabaseClient } from "./types";
 
 let client: PrismaClient;
 beforeAll(() => {
@@ -141,6 +147,53 @@ async function recoveredNotices(incidentId: string) {
 }
 
 describe("locked first asset approval incident concurrency", () => {
+	it.each([1, MODERATION_MAX_FAILURES])(
+		"recovers an unalerted incident with %i failures in the original SQL-only request",
+		async (failureCount) => {
+			const asset = await assetFixture();
+			const at = new Date();
+			const incident = await client.moderationIncident.create({
+				data: {
+					activeKey: `${asset.provider}:IMAGE`,
+					provider: asset.provider,
+					stage: "IMAGE",
+					failureCount,
+					firstFailureAt: at,
+					lastFailureAt: at,
+					lastErrorCode: "MODERATION_TIMEOUT",
+				},
+			});
+			const scope = createWorkerDatabaseScope(process.env.TEST_DATABASE_URL!, { direct: true });
+			const constructed = vi.fn();
+			const commit = vi.fn(async (tx: Parameters<typeof recordLockedAssetModerationOutcome>[2]) => {
+				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${asset.assetId}`}, 0))`;
+				await recordLockedAssetModerationOutcome(outcome(asset, at), null, tx);
+			});
+			try {
+				await runWithDatabaseClientConstructionObserver(constructed, () =>
+					scope.run(() => runMediaMutation(db, commit)),
+				);
+			} finally {
+				await scope.dispose();
+			}
+			expect(commit).toHaveBeenCalledOnce();
+			expect(constructed).not.toHaveBeenCalled();
+			expect(
+				await client.moderationIncident.findUnique({ where: { id: incident.id } }),
+			).toMatchObject({ activeKey: null, status: "RECOVERED" });
+			const alerts = await client.outboxEvent.findMany({
+				where: { aggregateId: incident.id, eventType: "MODERATION_INCIDENT_ALERT" },
+				orderBy: { dedupeKey: "asc" },
+				select: { payload: true },
+			});
+			expect(alerts).toEqual(
+				failureCount < MODERATION_MAX_FAILURES
+					? []
+					: ["OPEN", "RECOVERED"].map((state) => ({ payload: { incidentId: incident.id, state } })),
+			);
+		},
+	);
+
 	it("allows an independent OUTPUT approval while an INPUT owner's successful transaction stays open", async () => {
 		const first = await assetFixture();
 		const second = await assetFixture(first.provider, "OUTPUT");

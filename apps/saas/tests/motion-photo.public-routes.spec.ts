@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { addSessionCookieHint } from "./helpers/session-cookie";
+
 test.beforeEach(async ({ baseURL, context, page }) => {
 	test.setTimeout(90_000);
 	await context.addCookies([{ name: "consent", value: "false", url: new URL("/", baseURL).href }]);
@@ -108,11 +110,7 @@ test("mobile photo loop stays local, respects reduced motion and downloads a cle
 	await expect(preview.locator("canvas")).toHaveCount(0);
 	const writes: string[] = [];
 	page.on("request", (request) => {
-		if (
-			request.method() === "POST" &&
-			/\/api\/(media|rpc\/media)/.test(request.url()) &&
-			!request.url().includes("/media/getPublicCatalog")
-		)
+		if (request.method() === "POST" && /\/api\/(media|rpc\/media)/.test(request.url()))
 			writes.push(request.url());
 	});
 	await open.click();
@@ -408,6 +406,7 @@ for (const [count, charged, released] of [
 		page,
 	}, testInfo) => {
 		test.setTimeout(100000);
+		await addSessionCookieHint(page);
 		await page.setViewportSize({ width: 360, height: 820 });
 		const assetId = "aa3391af-1536-4569-b703-74af4af958b7";
 		const userId = "bb3391af-1536-4569-b703-74af4af958b8";
@@ -415,10 +414,15 @@ for (const [count, charged, released] of [
 		const productKey = "image-nano-banana-3",
 			skuKey = "nano-banana-3-layers-1k";
 		const submitted: unknown[] = [];
+		let catalogReads = 0;
 		let uploads = 0;
 		let layers: string[] = [];
 		let approved = false;
 		let expire = true;
+		let revoked = false;
+		let downloadedLayers = 0;
+		let balanceReads = 0;
+		let statusReads = 0;
 		await page.route("**/*", async (route) => {
 			const req = route.request(),
 				url = new URL(req.url());
@@ -458,7 +462,8 @@ for (const [count, charged, released] of [
 					},
 				});
 			}
-			if (path === "/api/rpc/media/getCreditAccount")
+			if (path === "/api/rpc/media/getCreditAccount") {
+				balanceReads++;
 				return reply({
 					hasPaidImageAccess: true,
 					spendableCredits: "100",
@@ -466,40 +471,18 @@ for (const [count, charged, released] of [
 					reservedCredits: "0",
 					adminTestSkuKeys: [],
 				});
-			if (path === "/api/rpc/media/getPublicCatalog")
-				return reply({
-					products: [
-						{
-							key: productKey,
-							label: "Banana 3",
-							mediaKind: "image",
-							inputKinds: ["image-to-image"],
-							fields: [],
-							credits: 9,
-							motionLayerCredits: 36,
-							skuMatrix: {
-								defaultSkuKey: "nano-banana-3-1k",
-								dimensions: [],
-								cells: [
-									{
-										skuKey: "nano-banana-3-1k",
-										label: "1K",
-										parameterValues: {},
-										aspectRatios: ["auto"],
-										controls: [],
-										credits: 9,
-									},
-								],
-							},
-						},
-					],
-				});
+			}
+			if (path === "/api/rpc/media/getPublicCatalog" || path === "/api/media/catalog") {
+				catalogReads++;
+				return route.abort();
+			}
 			if (path === "/api/rpc/media/submitGeneration") {
 				submitted.push(req.postDataJSON().json);
 				if (submitted.length === 1) return route.abort();
 				return reply({ job: { id: jobId, status: "RESERVED" } });
 			}
 			if (path === "/api/rpc/media/getJob") {
+				statusReads++;
 				const version = approved ? 2 : 1;
 				return reply({
 					id: jobId,
@@ -511,16 +494,20 @@ for (const [count, charged, released] of [
 					creditsReserved: "36",
 					creditsCharged: approved ? charged : "0",
 					creditsReleased: approved ? released : "0",
-					assets: approved
-						? layers.slice(0, count).map((_, i) => ({
-								id: "out-" + i,
-								preview: { url: "/mock-layer/" + i + "?signed=" + (expire ? 1 : 2) },
-							}))
-						: [],
+					assets:
+						approved && !revoked
+							? layers.slice(0, count).map((_, i) => ({
+									id: "out-" + i,
+									contentVersion: "fixture-version-" + i,
+									visibleUntil: new Date(Date.now() + 600_000).toISOString(),
+									preview: { url: "/mock-layer/" + i + "?signed=" + (expire ? 1 : 2) },
+								}))
+							: [],
 				});
 			}
 			if (path.startsWith("/mock-layer/")) {
 				if (url.search === "?signed=1") return route.fulfill({ status: 403 });
+				downloadedLayers++;
 				return route.fulfill({
 					body: Buffer.from(layers[Number(path.slice(-1))]!, "base64"),
 					contentType: "image/png",
@@ -578,9 +565,11 @@ for (const [count, charged, released] of [
 			expectedCredits: "36",
 			productKey,
 			fundingSource: "CREDITS",
+			confirmDuplicate: true,
 			input: { kind: "image-to-image", skuKey, sourceAssetId: assetId },
 		});
 		expect(uploads).toBe(1);
+		expect(catalogReads).toBe(0);
 		await expect(button("Apply layers")).toHaveCount(0);
 		approved = true;
 		await expect(dialog).toContainText(charged + " credits charged", { timeout: 15000 });
@@ -622,10 +611,24 @@ for (const [count, charged, released] of [
 		await download.saveAs(testInfo.outputPath("mock-" + download.suggestedFilename()));
 		await button("See layers · 4").click();
 		await button("Use on-device layers").click();
+		const priorBalance = balanceReads,
+			priorStatus = statusReads;
 		await expect(button("Edit layers · 4")).toBeVisible();
 		await expect(dialog.getByRole("link", { name: "Download again" })).toHaveCount(0);
 		await button("Banana 3 · Fine layers 1K · PNG").click();
 		await expect(button("Apply layers")).toBeVisible();
+		expect(statusReads).toBeGreaterThan(priorStatus);
+		expect(balanceReads).toBe(priorBalance);
+		expect(downloadedLayers).toBe(count);
+
+		await button("Apply layers").click();
+		await button("See layers · 4").click();
+		await button("Use on-device layers").click();
+		revoked = true;
+		await button("Banana 3 · Fine layers 1K · PNG").click();
+		await expect(dialog.getByRole("alert")).toContainText("Couldn’t open");
+		await expect(button("Apply layers")).toHaveCount(0);
+		expect(downloadedLayers).toBe(count);
 		expect(submitted).toHaveLength(2);
 		expect(uploads).toBe(1);
 	});

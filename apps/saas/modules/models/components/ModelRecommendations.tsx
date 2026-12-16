@@ -12,13 +12,14 @@ export function ModelRecommendations({ model }: { model: ModelPageContent }) {
 					<p className="model-eyebrow">Keep exploring</p>
 					<h2 id="model-related-title">Another model, another direction</h2>
 				</div>
-				<Link href="/models">
+				<Link prefetch={false} href="/models">
 					View all models <span aria-hidden="true">↗</span>
 				</Link>
 			</div>
 			<div className="model-related-grid">
 				{related.map(({ model: candidate, artwork }) => (
 					<Link
+						prefetch={false}
 						className="model-related-card"
 						key={candidate.key}
 						href={modelPath(candidate.key)}

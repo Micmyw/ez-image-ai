@@ -17,31 +17,25 @@ vi.mock("@repo/auth", () => ({
 	},
 }));
 
-vi.mock("@repo/database", async () => {
+vi.mock("@repo/database/schema", async () => {
 	const { z } = await import("zod");
 
 	return {
 		PurchaseSchema: z.object({ provider: z.string(), attribution: z.unknown().optional() }),
-		findEffectivePaidSubscription: vi.fn(),
-		getOrganizationMembership: vi.fn(),
-		getPurchasesByOrganizationId: vi.fn(),
-		getPurchasesByUserId: vi.fn(),
 	};
 });
-vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/payments", () => ({
+vi.mock("@repo/database", () => ({ getOrganizationMembership: vi.fn() }));
+vi.mock("@repo/database/purchases", () => ({ readPurchasesForOwner: vi.fn() }));
+vi.mock("@repo/database/client", () => ({ getSnapshotReader: () => "reader" }));
+vi.mock("@repo/payments/catalog", () => ({
 	getPlanIdByProviderPriceId,
 	getPlanPriceByProviderPriceId,
 	resolvePaymentProvider,
 }));
 
 import { auth } from "@repo/auth";
-import {
-	findEffectivePaidSubscription,
-	getOrganizationMembership,
-	getPurchasesByOrganizationId,
-	getPurchasesByUserId,
-} from "@repo/database";
+import { getOrganizationMembership } from "@repo/database";
+import { readPurchasesForOwner } from "@repo/database/purchases";
 
 import { listPurchases } from "./list-purchases";
 
@@ -97,103 +91,55 @@ const organizationMembership = {
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
-	let reject!: (error: Error) => void;
-	const promise = new Promise<T>((done, fail) => {
+	const promise = new Promise<T>((done) => {
 		resolve = done;
-		reject = fail;
 	});
-	return { promise, resolve, reject };
+	return { promise, resolve };
 }
 
 describe("listPurchases", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		vi.mocked(findEffectivePaidSubscription).mockResolvedValue(null);
+
 		vi.mocked(auth.api.getSession).mockResolvedValue(authenticatedSession);
 	});
 
-	it("starts independent personal purchase and subscription reads together", async () => {
-		const purchases = deferred<Awaited<ReturnType<typeof getPurchasesByUserId>>>();
-		const effective = deferred<Awaited<ReturnType<typeof findEffectivePaidSubscription>>>();
-		vi.mocked(getPurchasesByUserId).mockReturnValueOnce(purchases.promise);
-		vi.mocked(findEffectivePaidSubscription).mockReturnValueOnce(effective.promise);
-		const pending = call(listPurchases, {}, { context: { headers: new Headers() } });
-
-		await vi.waitFor(() => {
-			expect(getPurchasesByUserId).toHaveBeenCalledWith("user-1");
-			expect(findEffectivePaidSubscription).toHaveBeenCalledWith(
-				{ ownerType: "USER", ownerId: "user-1" },
-				expect.anything(),
-			);
-		});
-		purchases.resolve([]);
-		effective.resolve(null);
-		await expect(pending).resolves.toEqual([]);
-	});
-
-	it("waits for organization membership before starting either parallel read", async () => {
+	it("checks organization membership before reading its billing snapshot", async () => {
 		const membership = deferred<Awaited<ReturnType<typeof getOrganizationMembership>>>();
-		const purchases = deferred<Awaited<ReturnType<typeof getPurchasesByOrganizationId>>>();
-		const effective = deferred<Awaited<ReturnType<typeof findEffectivePaidSubscription>>>();
 		vi.mocked(getOrganizationMembership).mockReturnValueOnce(membership.promise);
-		vi.mocked(getPurchasesByOrganizationId).mockReturnValueOnce(purchases.promise);
-		vi.mocked(findEffectivePaidSubscription).mockReturnValueOnce(effective.promise);
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([]);
 		const pending = call(
 			listPurchases,
 			{ organizationId: "organization-1" },
 			{ context: { headers: new Headers() } },
 		);
-
 		await vi.waitFor(() => expect(getOrganizationMembership).toHaveBeenCalled());
-		expect(getPurchasesByOrganizationId).not.toHaveBeenCalled();
-		expect(findEffectivePaidSubscription).not.toHaveBeenCalled();
+		expect(readPurchasesForOwner).not.toHaveBeenCalled();
 		membership.resolve(organizationMembership);
-		await vi.waitFor(() => {
-			expect(getPurchasesByOrganizationId).toHaveBeenCalledWith("organization-1");
-			expect(findEffectivePaidSubscription).toHaveBeenCalledWith(
-				{ ownerType: "ORGANIZATION", ownerId: "organization-1" },
-				expect.anything(),
-			);
-		});
-		purchases.resolve([]);
-		effective.resolve(null);
 		await expect(pending).resolves.toEqual([]);
+		expect(readPurchasesForOwner).toHaveBeenCalledExactlyOnceWith(
+			{ ownerType: "ORGANIZATION", ownerId: "organization-1" },
+			"reader",
+		);
 	});
-
-	it.each(["purchases", "effective subscription"])(
-		"does not return partial billing data when the %s read fails",
-		async (failedRead) => {
-			const purchases = deferred<Awaited<ReturnType<typeof getPurchasesByUserId>>>();
-			const effective = deferred<Awaited<ReturnType<typeof findEffectivePaidSubscription>>>();
-			vi.mocked(getPurchasesByUserId).mockReturnValueOnce(purchases.promise);
-			vi.mocked(findEffectivePaidSubscription).mockReturnValueOnce(effective.promise);
-			const pending = call(listPurchases, {}, { context: { headers: new Headers() } });
-			const failure = new Error("billing read unavailable");
-			const assertion = expect(pending).rejects.toThrow("billing read unavailable");
-			await vi.waitFor(() => expect(findEffectivePaidSubscription).toHaveBeenCalled());
-			if (failedRead === "purchases") {
-				purchases.reject(failure);
-				effective.resolve(null);
-			} else {
-				purchases.resolve([]);
-				effective.reject(failure);
-			}
-			await assertion;
-		},
-	);
+	it("rejects a failed snapshot without returning incomplete plan information", async () => {
+		vi.mocked(readPurchasesForOwner).mockRejectedValueOnce(new Error("billing read unavailable"));
+		await expect(call(listPurchases, {}, { context: { headers: new Headers() } })).rejects.toThrow(
+			"billing read unavailable",
+		);
+		expect(readPurchasesForOwner).toHaveBeenCalledOnce();
+	});
 
 	it("rejects unauthenticated requests before reading purchases or subscriptions", async () => {
 		vi.mocked(auth.api.getSession).mockResolvedValueOnce(null);
 		await expect(
 			call(listPurchases, {}, { context: { headers: new Headers() } }),
 		).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-		expect(getPurchasesByUserId).not.toHaveBeenCalled();
-		expect(getPurchasesByOrganizationId).not.toHaveBeenCalled();
-		expect(findEffectivePaidSubscription).not.toHaveBeenCalled();
+		expect(readPurchasesForOwner).not.toHaveBeenCalled();
 	});
 
 	it("returns an image-pass purchase without promoting it to subscription entitlements", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValue([
+		vi.mocked(readPurchasesForOwner).mockResolvedValue([
 			{
 				id: "pass-purchase",
 				provider: "paypal",
@@ -217,7 +163,7 @@ describe("listPurchases", () => {
 	});
 
 	it("does not disclose administrator attribution in customer purchase responses", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValue([
+		vi.mocked(readPurchasesForOwner).mockResolvedValue([
 			{
 				id: "purchase-1",
 				provider: "paypal",
@@ -232,10 +178,7 @@ describe("listPurchases", () => {
 	});
 
 	it("marks the canonical effective subscription without hiding other payment methods", async () => {
-		vi.mocked(findEffectivePaidSubscription).mockResolvedValue({
-			id: "current-subscription",
-		} as never);
-		vi.mocked(getPurchasesByUserId).mockResolvedValue(
+		vi.mocked(readPurchasesForOwner).mockResolvedValue(
 			[
 				{ id: "old-purchase", provider: "waffo", canonicalId: "old-subscription" },
 				{ id: "current-purchase", provider: "paypal", canonicalId: "current-subscription" },
@@ -247,7 +190,7 @@ describe("listPurchases", () => {
 				userId: "user-1",
 				organizationId: null,
 				mediaSubscription: {
-					id: canonicalId,
+					effective: canonicalId === "current-subscription",
 					status: "ACTIVE",
 					ownerType: "USER",
 					ownerId: "user-1",
@@ -256,7 +199,7 @@ describe("listPurchases", () => {
 					currentPeriodEnd: null,
 					plan: {
 						provider,
-						priceMicros: 19_000_000n,
+						priceMicros: "19000000",
 						currency: "USD",
 						metadata: { planId: "creator", interval: "month" },
 					},
@@ -268,15 +211,11 @@ describe("listPurchases", () => {
 			expect.objectContaining({ provider: "waffo", isEffectiveSubscription: false }),
 			expect.objectContaining({ provider: "paypal", isEffectiveSubscription: true }),
 		]);
-		expect(findEffectivePaidSubscription).toHaveBeenCalledWith(
-			{ ownerType: "USER", ownerId: "user-1" },
-			expect.anything(),
-		);
 	});
 	it.each(["PENDING", "RETRYING", "COMPLETED"] as const)(
 		"publishes %s refund termination without internal evidence or errors",
 		async (status) => {
-			vi.mocked(getPurchasesByUserId).mockResolvedValue([
+			vi.mocked(readPurchasesForOwner).mockResolvedValue([
 				{
 					id: "refund-purchase",
 					provider: "paypal",
@@ -285,21 +224,21 @@ describe("listPurchases", () => {
 					userId: "user-1",
 					organizationId: null,
 					mediaSubscription: {
-						id: "refund-subscription",
+						effective: false,
 						status: "CANCELED",
 						provider: "paypal",
 						ownerType: "USER",
 						ownerId: "user-1",
 						cancelAtPeriodEnd: true,
-						currentPeriodEnd: new Date(),
-						refundTerminationRequestedAt: new Date(),
-						refundTerminatedAt: status === "COMPLETED" ? new Date() : null,
-						refundTerminationError: status === "RETRYING" ? "internal-response" : null,
+						currentPeriodEnd: new Date().toISOString(),
+						refundTerminationRequested: true,
+						refundTerminated: status === "COMPLETED",
+						refundTerminationFailed: status === "RETRYING",
 						refundTerminationPaymentId: "internal-payment",
 						refundTerminationEnvironment: "sandbox",
 						plan: {
 							provider: "paypal",
-							priceMicros: 19000000n,
+							priceMicros: "19000000",
 							currency: "USD",
 							metadata: { planId: "creator", interval: "month" },
 						},
@@ -328,13 +267,12 @@ describe("listPurchases", () => {
 			),
 		).rejects.toMatchObject({ code: "FORBIDDEN" });
 
-		expect(getPurchasesByOrganizationId).not.toHaveBeenCalled();
-		expect(findEffectivePaidSubscription).not.toHaveBeenCalled();
+		expect(readPurchasesForOwner).not.toHaveBeenCalled();
 	});
 
 	it("allows organization members to list their organization's purchases", async () => {
 		vi.mocked(getOrganizationMembership).mockResolvedValueOnce(organizationMembership);
-		vi.mocked(getPurchasesByOrganizationId).mockResolvedValueOnce([]);
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([]);
 
 		const result = await call(
 			listPurchases,
@@ -343,21 +281,27 @@ describe("listPurchases", () => {
 		);
 
 		expect(result).toEqual([]);
-		expect(getPurchasesByOrganizationId).toHaveBeenCalledWith("organization-1");
+		expect(readPurchasesForOwner).toHaveBeenCalledExactlyOnceWith(
+			{ ownerType: "ORGANIZATION", ownerId: "organization-1" },
+			"reader",
+		);
 	});
 
 	it("scopes personal purchases to the authenticated user", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([]);
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([]);
 
 		const result = await call(listPurchases, {}, { context: { headers: new Headers() } });
 
 		expect(result).toEqual([]);
-		expect(getPurchasesByUserId).toHaveBeenCalledWith("user-1");
+		expect(readPurchasesForOwner).toHaveBeenCalledExactlyOnceWith(
+			{ ownerType: "USER", ownerId: "user-1" },
+			"reader",
+		);
 		expect(getOrganizationMembership).not.toHaveBeenCalled();
 	});
 
 	it("resolves plan and management capabilities within the purchase provider namespace", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-paypal",
 				provider: "paypal",
@@ -404,7 +348,7 @@ describe("listPurchases", () => {
 	});
 
 	it("does not project a credit-pack purchase as a plan entitlement", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-credit-pack",
 				provider: "paypal",
@@ -435,7 +379,7 @@ describe("listPurchases", () => {
 	});
 
 	it("keeps a historical subscription's persisted plan and scheduled cancellation after price rotation", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-historical",
 				provider: "stripe",
@@ -456,10 +400,10 @@ describe("listPurchases", () => {
 					ownerId: "user-1",
 					provider: "stripe",
 					cancelAtPeriodEnd: true,
-					currentPeriodEnd: new Date("2026-10-12T00:00:00Z"),
+					currentPeriodEnd: "2026-10-12T00:00:00Z",
 					plan: {
 						provider: "stripe",
-						priceMicros: 17_000_000n,
+						priceMicros: "17000000",
 						currency: "USD",
 						metadata: {
 							planId: "creator",
@@ -491,7 +435,7 @@ describe("listPurchases", () => {
 	});
 
 	it("does not recover a persisted plan from a different owner", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-wrong-owner",
 				provider: "stripe",
@@ -513,7 +457,7 @@ describe("listPurchases", () => {
 					provider: "stripe",
 					plan: {
 						provider: "stripe",
-						priceMicros: 17_000_000n,
+						priceMicros: "17000000",
 						currency: "USD",
 						metadata: { planId: "creator", interval: "month" },
 					},
@@ -534,7 +478,7 @@ describe("listPurchases", () => {
 	});
 
 	it("does not recover a persisted plan from a different provider", async () => {
-		vi.mocked(getPurchasesByUserId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-wrong-provider",
 				provider: "stripe",
@@ -556,7 +500,7 @@ describe("listPurchases", () => {
 					provider: "paypal",
 					plan: {
 						provider: "paypal",
-						priceMicros: 17_000_000n,
+						priceMicros: "17000000",
 						currency: "USD",
 						metadata: { planId: "creator", interval: "month" },
 					},
@@ -577,7 +521,7 @@ describe("listPurchases", () => {
 
 	it("keeps an organization's historical plan after its provider price ID rotates", async () => {
 		vi.mocked(getOrganizationMembership).mockResolvedValueOnce(organizationMembership);
-		vi.mocked(getPurchasesByOrganizationId).mockResolvedValueOnce([
+		vi.mocked(readPurchasesForOwner).mockResolvedValueOnce([
 			{
 				id: "purchase-organization-historical",
 				provider: "stripe",
@@ -599,7 +543,7 @@ describe("listPurchases", () => {
 					provider: "stripe",
 					plan: {
 						provider: "stripe",
-						priceMicros: 790_000_000n,
+						priceMicros: "790000000",
 						currency: "USD",
 						metadata: { planId: "studio", interval: "year" },
 					},

@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), status: vi.fn() }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.session } } }));
-vi.mock("@repo/database", () => ({ getAccountInputCopyStatus: mocks.status }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/media-account-input-copy", () => ({
+	getAccountInputCopyStatus: mocks.status,
+}));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({}) }));
 
 import { getAccountInputCopyStatus } from "./get-account-input-copy-status";
 

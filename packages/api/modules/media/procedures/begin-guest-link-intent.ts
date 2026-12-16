@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 
-import { beginGuestLinkIntentTransaction } from "@repo/database";
 import { db } from "@repo/database/client";
+import { beginGuestLinkIntentTransaction } from "@repo/database/media-editor";
 import { z } from "zod";
 
 import { guestMediaProcedure } from "../guest-procedure";

@@ -1,123 +1,38 @@
 import { call } from "@orpc/server";
-import {
-	GUEST_CAPABILITY_CATALOG_PRESENTATION,
-	GUEST_CAPABILITY_PRESENTATION_HEADER,
-	GUEST_TRIAL_ALLOWANCE_HEADER,
-} from "@repo/config/guest-trial";
+import { EZPIC_PRODUCT_KEYS } from "@repo/config";
+import { GUEST_TRIAL_ALLOWANCE_HEADER } from "@repo/config/guest-trial";
 import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const capabilityMocks = vi.hoisted(() => ({
 	loadGuestCapability: vi.fn(),
 	session: vi.fn(),
-	browserUsed: vi.fn(),
-	allowance: vi.fn(),
+	trialUsed: vi.fn(),
 }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: capabilityMocks.session } } }));
-vi.mock("@repo/database", () => ({
-	guestBrowserHasTrialReceipt: capabilityMocks.browserUsed,
-	getGuestLifetimeAllowance: capabilityMocks.allowance,
-}));
 
 vi.mock("../lib/guest-capability", () => capabilityMocks);
 
+import { readGuestBrowserSubject } from "../lib/guest-browser";
 import { getGuestCapability } from "./get-guest-capability";
 
 describe("getGuestCapability", () => {
 	afterEach(() => vi.unstubAllEnvs());
 	beforeEach(() => {
-		vi.clearAllMocks();
+		vi.resetAllMocks();
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
+		vi.stubEnv("GUEST_MEDIA_ENABLED", "true");
 		vi.stubEnv("BETTER_AUTH_SECRET", "capability-handshake-secret-longer-than-32");
-		const snapshot = {
-			version: "guest-v1",
-			enabled: true,
-			reason: null,
-			upload: {
-				mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-				maximumBytes: 10 * 1024 * 1024,
+		capabilityMocks.loadGuestCapability.mockImplementation(async (_environment, lookup) => ({
+			trialUsed: lookup ? await capabilityMocks.trialUsed(lookup) : undefined,
+			snapshot: {
+				version: "guest-v1",
+				enabled: true,
+				reason: null,
+				disabledProducts: ["image-minimax-h3"],
+				providerModelId: "only-on-server",
 			},
-			products: [
-				{
-					key: "image-nano-banana-2-lite",
-					label: "Nano Banana 2 Lite",
-					description: "Everyday private edits",
-					credits: "5",
-					accessHint: "guest-trial",
-					aspectRatios: ["auto", "1:1", "16:9"],
-					skuMatrix: {
-						defaultSkuKey: "nano-banana-2-lite-1k",
-						dimensions: [
-							{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-						],
-						cells: [
-							{
-								skuKey: "nano-banana-2-lite-1k",
-								label: "1K",
-								parameterValues: { resolution: "1k" },
-								credits: 5,
-								aspectRatios: ["auto", "1:1", "16:9"],
-								controls: [],
-							},
-						],
-					},
-				},
-				{
-					key: "image-gpt-image-2",
-					label: "GPT Image 2",
-					description: "Higher fidelity private edits",
-					credits: "7",
-					accessHint: "paid-account",
-					aspectRatios: ["auto", "1:1", "16:9"],
-					skuMatrix: {
-						defaultSkuKey: "gpt-image-2-1k",
-						dimensions: [
-							{
-								key: "resolution",
-								label: "Resolution",
-								options: [
-									{ key: "1k", label: "1K" },
-									{ key: "4k", label: "4K" },
-								],
-							},
-						],
-						cells: [
-							{
-								skuKey: "gpt-image-2-1k",
-								label: "1K",
-								parameterValues: { resolution: "1k" },
-								credits: 7,
-								aspectRatios: ["auto", "1:1", "16:9"],
-								controls: [
-									{
-										key: "background",
-										label: "Background",
-										defaultValue: "opaque",
-										options: [
-											{ key: "auto", label: "Auto" },
-											{ key: "opaque", label: "Opaque" },
-											{ key: "transparent", label: "Transparent" },
-										],
-									},
-								],
-							},
-							{
-								skuKey: "gpt-image-2-4k",
-								label: "4K",
-								parameterValues: { resolution: "4k" },
-								credits: 17,
-								aspectRatios: ["16:9"],
-								controls: [],
-							},
-						],
-					},
-				},
-			],
-			queueEstimate: { kind: "capacity" },
-		};
-		capabilityMocks.loadGuestCapability.mockResolvedValue({
-			snapshot,
-			catalogRevision: "a".repeat(64),
-		});
+		}));
 	});
 
 	it.each([
@@ -139,26 +54,49 @@ describe("getGuestCapability", () => {
 				}),
 			);
 			expect(result).toMatchObject({ enabled: true, reason, version: "guest-v1" });
-			if (!("products" in result)) throw new Error("Expected the existing full capability");
-			expect(result.products).toHaveLength(2);
+			expect(result.disabledProducts).toEqual(["image-minimax-h3"]);
 			expect(responseHeaders.get("Cache-Control")).toBe("no-store");
 		},
 	);
 
-	it("accepts the canonical credit values and public aspect-ratio contract", async () => {
+	it.each([
+		["true", "false", "GUEST_ENVIRONMENT_DISABLED"],
+		["true", undefined, "GUEST_ENVIRONMENT_DISABLED"],
+		["false", "true", "GUEST_PRODUCTS_UNAVAILABLE"],
+		["false", "false", "GUEST_ENVIRONMENT_DISABLED"],
+	])(
+		"skips policy, identity and cookies for generation=%s, guest=%s",
+		async (generation, guest, reason) => {
+			vi.stubEnv("MEDIA_GENERATION_ENABLED", generation);
+			vi.stubEnv("GUEST_MEDIA_ENABLED", guest);
+			const responseHeaders = new Headers();
+			const headers = new Headers({
+				cookie: "better-auth.session_token=example",
+				[GUEST_TRIAL_ALLOWANCE_HEADER]: "1",
+			});
+			const result = await runWithCloudflareFreeEligibility("US", () =>
+				call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
+			);
+			expect(result).toMatchObject({ enabled: false, reason });
+			expect(result.disabledProducts).toEqual(generation === "true" ? [] : EZPIC_PRODUCT_KEYS);
+			expect(responseHeaders.get("cache-control")).toBe("no-store");
+			expect(responseHeaders.has("set-cookie")).toBe(false);
+			expect(capabilityMocks.loadGuestCapability).not.toHaveBeenCalled();
+			expect(capabilityMocks.session).not.toHaveBeenCalled();
+		},
+	);
+
+	it("only sends eligibility, policy identity and disabled keys", async () => {
 		const responseHeaders = new Headers();
 		const result = await call(getGuestCapability, undefined, {
 			context: { headers: new Headers(), responseHeaders },
 		});
 
-		if (!("products" in result)) throw new Error("Expected the existing full capability");
-		expect(result.products.map((product) => product.credits)).toEqual(["5", "7"]);
-		expect(result.products[0]?.aspectRatios).toContain("16:9");
-		expect(result.products[1]?.skuMatrix.cells[0]?.controls).toEqual([
-			expect.objectContaining({
-				key: "background",
-				defaultValue: "opaque",
-			}),
+		expect(Object.keys(result).sort()).toEqual([
+			"disabledProducts",
+			"enabled",
+			"reason",
+			"version",
 		]);
 		expect(JSON.stringify(result)).not.toMatch(/provider|modelId|costMicros/i);
 		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
@@ -177,49 +115,85 @@ describe("getGuestCapability", () => {
 			cookie: responseHeaders.get("set-cookie")!.split(";")[0]!,
 			[GUEST_TRIAL_ALLOWANCE_HEADER]: "1",
 		});
-		capabilityMocks.session.mockResolvedValue(null);
-		capabilityMocks.browserUsed.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		capabilityMocks.trialUsed.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 		expect((await request(headers)).reason).toBe("TRIAL_AVAILABLE");
 		expect((await request(headers)).reason).toBe("TRIAL_USED");
+		expect(capabilityMocks.session).not.toHaveBeenCalled();
+		headers.append("cookie", "__Secure-better-auth.session_token=example");
 		capabilityMocks.session.mockResolvedValue({ user: { id: "guest", isAnonymous: true } });
-		capabilityMocks.allowance
-			.mockResolvedValueOnce({ remaining: 0 })
-			.mockRejectedValueOnce(new Error("unavailable"));
+		capabilityMocks.trialUsed.mockResolvedValueOnce(true).mockResolvedValueOnce(undefined);
 		expect((await request(headers)).reason).toBe("TRIAL_USED");
 		expect((await request(headers)).reason).toBeNull();
 	});
 
-	it("advertises a catalog revision only to opted-in clients, with the same private handshake", async () => {
-		const headers = new Headers({
-			[GUEST_CAPABILITY_PRESENTATION_HEADER]: GUEST_CAPABILITY_CATALOG_PRESENTATION,
+	it.each(["browser", "anonymous", "account", "unavailable"])(
+		"checks the newly issued identity within the first photo handshake (%s)",
+		async (principal) => {
+			const headers = new Headers({
+				[GUEST_TRIAL_ALLOWANCE_HEADER]: "1",
+			});
+			const responseHeaders = new Headers();
+			if (principal === "unavailable") {
+				headers.set("authorization", "Bearer unavailable");
+				capabilityMocks.session.mockRejectedValueOnce(new Error());
+			} else if (principal !== "browser") {
+				headers.set("cookie", "better-auth.session_token=example");
+				capabilityMocks.session.mockResolvedValueOnce({
+					user: { id: "owner", isAnonymous: principal === "anonymous" },
+				});
+			}
+			capabilityMocks.trialUsed.mockResolvedValueOnce(principal === "anonymous");
+			const response = await runWithCloudflareFreeEligibility("US", () =>
+				call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
+			);
+			expect(responseHeaders.getSetCookie()).toHaveLength(1);
+			const subject = readGuestBrowserSubject(
+				new Headers({ cookie: responseHeaders.get("set-cookie")!.split(";")[0]! }),
+			);
+			expect(subject).toMatch(/^[a-f0-9]{64}$/);
+			expect(response.disabledProducts).toEqual(["image-minimax-h3"]);
+			expect(response).not.toHaveProperty("products");
+			expect(capabilityMocks.session).toHaveBeenCalledTimes(principal === "browser" ? 0 : 1);
+			expect(capabilityMocks.loadGuestCapability).toHaveBeenCalledOnce();
+			if (principal === "anonymous" || principal === "browser") {
+				expect(capabilityMocks.trialUsed).toHaveBeenCalledExactlyOnceWith({
+					ownerId: principal === "anonymous" ? "owner" : undefined,
+					browserSubjectHash: subject,
+				});
+				expect(response.reason).toBe(principal === "anonymous" ? "TRIAL_USED" : "TRIAL_AVAILABLE");
+			} else expect(capabilityMocks.trialUsed).not.toHaveBeenCalled();
+			if (principal === "account") expect(response.reason).toBe("ACCOUNT_REQUIRED");
+			if (principal === "unavailable") expect(response.reason).toBeNull();
+		},
+	);
+
+	it("discards a prepared cookie when the live switches disable the trial", async () => {
+		capabilityMocks.loadGuestCapability.mockResolvedValueOnce({
+			snapshot: {
+				version: "v",
+				enabled: false,
+				reason: "GUEST_RUNTIME_DISABLED",
+				disabledProducts: [],
+			},
 		});
 		const responseHeaders = new Headers();
-		const compact = await runWithCloudflareFreeEligibility("IN", () =>
-			call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
-		);
-		const issuedCookie = responseHeaders.get("set-cookie");
-		expect(issuedCookie).toContain("HttpOnly");
-		const fallbackHeaders = new Headers();
-		const full = await runWithCloudflareFreeEligibility("IN", () =>
+		const response = await runWithCloudflareFreeEligibility("US", () =>
 			call(getGuestCapability, undefined, {
-				context: {
-					headers: new Headers({ cookie: issuedCookie!.split(";")[0]! }),
-					responseHeaders: fallbackHeaders,
-				},
+				context: { headers: new Headers({ [GUEST_TRIAL_ALLOWANCE_HEADER]: "1" }), responseHeaders },
 			}),
 		);
-		if (!("products" in full)) throw new Error("Expected the existing full capability");
-		const { products, ...details } = full;
-		expect(products).toHaveLength(2);
-		expect(compact).toEqual({ ...details, catalogRevision: "a".repeat(64) });
-		expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length / 2);
-		expect(compact).toMatchObject({
-			enabled: true,
-			reason: "REGION_EXCLUDED",
-			version: "guest-v1",
+		expect(response.enabled).toBe(false);
+		expect(responseHeaders.has("set-cookie")).toBe(false);
+		expect(capabilityMocks.session).not.toHaveBeenCalled();
+	});
+	it("does not serialize unknown or private identifiers", async () => {
+		capabilityMocks.loadGuestCapability.mockResolvedValueOnce({
+			snapshot: { version: "v1", enabled: true, reason: null, disabledProducts: ["private-route"] },
 		});
-		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
-		expect(fallbackHeaders.get("Cache-Control")).toBe("no-store");
-		expect(fallbackHeaders.has("set-cookie")).toBe(false);
+		await expect(
+			call(getGuestCapability, undefined, {
+				context: { headers: new Headers(), responseHeaders: new Headers() },
+			}),
+		).rejects.toThrow();
 	});
 });

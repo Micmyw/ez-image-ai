@@ -34,7 +34,7 @@ const resultPath = path.join(outputDirectory, "result.json");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const compilerWasm = path.join(
 	root,
-	"packages/database/prisma/generated-worker/internal/query_compiler_fast_bg.wasm",
+	"packages/database/prisma/generated-worker/internal/query_compiler_small_bg.wasm",
 );
 const sourceFiles = [
 	path.join(runtimeDirectory, "query-compiler-reuse.js"),

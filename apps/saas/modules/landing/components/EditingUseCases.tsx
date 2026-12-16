@@ -18,7 +18,7 @@ export async function EditingUseCases() {
 				{cases.map(([key, href]) => (
 					<article key={key} className="border-white/10 bg-white/[0.04] p-6 rounded-2xl border">
 						<h3 className="text-xl font-medium">
-							<Link href={href} className="underline underline-offset-4">
+							<Link prefetch={false} href={href} className="underline underline-offset-4">
 								{t(`${key}.title`)}
 							</Link>
 						</h3>

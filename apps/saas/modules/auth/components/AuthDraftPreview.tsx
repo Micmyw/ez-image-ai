@@ -6,7 +6,8 @@ import {
 	readAuthDraft,
 	type AuthDraft,
 } from "@auth/lib/auth-draft-storage";
-import { isSupportedImageUploadSource, prepareImageUpload } from "@media/lib/prepare-image-upload";
+import { isSupportedImageUploadSource } from "@media/lib/image-upload-formats";
+import { prepareImageUpload } from "@media/lib/prepare-image-upload";
 import { ImageIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";

@@ -19,6 +19,7 @@ export function EditSessionList() {
 			<div className="divide-y rounded-2xl border bg-background">
 				{items.map((session) => (
 					<Link
+						prefetch={false}
 						key={session.id}
 						href={`/edits/${encodeURIComponent(session.id)}`}
 						className="gap-4 p-5 sm:grid-cols-[1fr_auto] sm:items-center grid transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
@@ -33,11 +34,18 @@ export function EditSessionList() {
 						<span aria-hidden>→</span>
 					</Link>
 				))}
-				{!items.length && !sessions.isLoading && (
-					<p className="p-8 text-center text-muted-foreground">{t("empty")}</p>
+				{sessions.isError ? (
+					<p role="alert" className="p-8 text-center text-muted-foreground">
+						{t("loadFailed")}
+					</p>
+				) : (
+					!items.length &&
+					!sessions.isLoading && (
+						<p className="p-8 text-center text-muted-foreground">{t("empty")}</p>
+					)
 				)}
 			</div>
-			{sessions.hasNextPage && (
+			{!sessions.isError && sessions.hasNextPage && (
 				<Button
 					className="mt-5"
 					variant="secondary"

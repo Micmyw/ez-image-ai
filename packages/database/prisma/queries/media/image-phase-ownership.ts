@@ -5,56 +5,42 @@ import {
 	type ImagePhaseIdentity,
 	type ImagePhaseLease,
 	type ImagePhaseOwner,
+	type ImagePhaseWakeResult,
 	type ImageWorkflowPhase,
 } from "../../../shared/image-phase-ownership";
-import type { Prisma } from "../../generated/client";
+import { getSnapshotReader, type SqlExecutor } from "../../client";
 
 export * from "../../../shared/image-phase-ownership";
 
-type Client = Prisma.TransactionClient;
+export type CallbackOwnerRow = { [Key in keyof ImagePhaseOwner]: ImagePhaseOwner[Key] | null };
+
+export function readyImagePhase({
+	phaseKey,
+	workflowId,
+	epoch,
+}: CallbackOwnerRow): ImagePhaseWakeResult {
+	return phaseKey && workflowId && epoch
+		? { status: "ready", phaseOwner: { phaseKey, workflowId, epoch } }
+		: { status: "ready" };
+}
 
 /** Caller must hold the asset verification advisory lock or attempt row lock. */
 export async function claimImagePhaseOwnerInTransaction(
 	input: Parameters<typeof acquireImagePhaseOwnership>[0],
-	tx: Client,
+	tx: SqlExecutor,
 ) {
-	return acquireImagePhaseOwnership(input, {
-		async read(identity) {
-			const [result] = await tx.$queryRaw<Array<Partial<ImagePhaseLease> & { now: Date }>>`
-				SELECT clock_timestamp() AS "now", owner."phaseKey", owner."workflowId", owner."epoch", owner."leasedUntil"
-				FROM (SELECT 1) anchor LEFT JOIN "media_workflow_phase_owner" owner
-				  ON owner."phaseKind" = ${identity.phaseKind} AND owner."subjectId" = ${identity.subjectId}
-				 AND owner."generation" = ${identity.generation}`;
-			if (!result) throw new Error("IMAGE_PHASE_CLOCK_UNAVAILABLE");
-			return { lease: result.phaseKey ? (result as ImagePhaseLease) : null, now: result.now };
-		},
-		async write(identity, lease, previous) {
-			if (!previous) {
-				return (
-					(await tx.$executeRaw`
-					INSERT INTO "media_workflow_phase_owner" ("phaseKey", "phaseKind", "subjectId", "generation", "workflowId", "epoch", "leasedUntil", "createdAt", "updatedAt")
-					VALUES (${lease.phaseKey}, ${identity.phaseKind}, ${identity.subjectId}, ${identity.generation}, ${lease.workflowId}, ${lease.epoch}, ${lease.leasedUntil}, clock_timestamp(), clock_timestamp())
-					ON CONFLICT ("phaseKind", "subjectId", "generation") DO NOTHING`) === 1
-				);
-			}
-			return (
-				(await tx.$executeRaw`
-				UPDATE "media_workflow_phase_owner" SET "workflowId" = ${lease.workflowId}, "epoch" = ${lease.epoch},
-				 "leasedUntil" = ${lease.leasedUntil}, "updatedAt" = clock_timestamp()
-				WHERE "phaseKey" = ${previous.phaseKey} AND "workflowId" = ${previous.workflowId}
-				 AND "epoch" = ${previous.epoch} AND "leasedUntil" = ${previous.leasedUntil}`) === 1
-			);
-		},
-	});
+	return acquireImagePhaseOwnership(input, (strings, ...values) =>
+		tx.$queryRaw(strings, ...values),
+	);
 }
 
 /** Only callers that already validated the immutable subject may signal this identity. */
 export async function getImagePhaseOwner(
 	phase: ImageWorkflowPhase,
-	tx: Client,
+	tx: SqlExecutor,
 ): Promise<ImagePhaseOwner | undefined> {
 	const identity = imagePhaseIdentity(phase);
-	const [owner] = await tx.$queryRaw<ImagePhaseLease[]>`
+	const [owner] = await getSnapshotReader(tx).$queryRaw<ImagePhaseLease[]>`
 		SELECT "phaseKey", "workflowId", "epoch", "leasedUntil" FROM "media_workflow_phase_owner"
 		WHERE "phaseKind" = ${identity.phaseKind} AND "subjectId" = ${identity.subjectId}
 		 AND "generation" = ${identity.generation} AND "leasedUntil" > clock_timestamp()`;
@@ -64,7 +50,7 @@ export async function getImagePhaseOwner(
 /** Pending callback delivery uses DB lease time and does not spend a failure retry. */
 export async function getProviderEventDeliveryWait(
 	input: { eventId: string; attemptId?: string; includeProcessingLease: boolean },
-	tx: Client,
+	tx: SqlExecutor,
 ): Promise<number> {
 	const [row] = await tx.$queryRaw<Array<{ retryAfterMs: number }>>`
 	 SELECT GREATEST(0,
@@ -84,10 +70,10 @@ export async function getProviderEventDeliveryWait(
 export async function isImagePhaseOwnerCurrent(
 	phase: ImageWorkflowPhase,
 	owner: ImagePhaseOwner,
-	tx: Client,
+	tx: SqlExecutor,
 ): Promise<boolean> {
 	const identity: ImagePhaseIdentity = imagePhaseIdentity(phase);
-	const [current] = await tx.$queryRaw<Array<{ current: boolean }>>`
+	const [current] = await getSnapshotReader(tx).$queryRaw<Array<{ current: boolean }>>`
 		SELECT EXISTS (SELECT 1 FROM "media_workflow_phase_owner"
 		 WHERE "phaseKind" = ${identity.phaseKind} AND "subjectId" = ${identity.subjectId}
 		 AND "generation" = ${identity.generation} AND "phaseKey" = ${owner.phaseKey}
@@ -99,7 +85,7 @@ export async function isImagePhaseOwnerCurrent(
 /** Maintenance only. A replacement gets a fresh UUID, so expired receipts cannot revive. */
 export async function deleteExpiredImagePhaseOwners(
 	input: { limit: number },
-	tx: Client,
+	tx: SqlExecutor,
 ): Promise<number> {
 	if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 1000)
 		throw new Error("INVALID_IMAGE_PHASE_CLEANUP_LIMIT");

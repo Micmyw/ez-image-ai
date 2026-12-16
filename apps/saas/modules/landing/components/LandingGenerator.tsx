@@ -17,6 +17,10 @@ import {
 	useRequestedImageOutputFormat,
 } from "@media/hooks/use-model-navigation";
 import { isEditorProductKey } from "@media/lib/editor-recovery";
+import { observeGenerationNsfwRejection } from "@media/lib/generation-nsfw-observation";
+import { imageCatalog } from "@media/lib/image-catalog";
+
+import "@media/components/editor/generation-composer.css";
 import {
 	constrainImageSpecMatrixToOutputFormat,
 	constrainImageSpecMatrixToRaster,
@@ -24,17 +28,11 @@ import {
 	type ImageSpecControlValues,
 	resolveImageSpecControlValues,
 } from "@media/lib/image-sku-selection";
-
-import "@media/components/editor/generation-composer.css";
-import { IMAGE_UPLOAD_ACCEPT } from "@media/lib/image-upload-formats";
+import { IMAGE_FILE_ACCEPT, imageSelectionError } from "@media/lib/image-upload-formats";
 import {
 	isPaidTemplateSelection,
 	paidTemplateSpecMatrix,
 } from "@media/lib/paid-template-selection";
-import {
-	publicCatalogQueryOptions,
-	type PublicMediaCatalog,
-} from "@media/lib/public-catalog-query";
 import { useToolComposer } from "@media/lib/tool-composer-context";
 import { useToolPrompt, useToolPromptBinding } from "@media/lib/tool-prompt-context";
 import { imageToolReturnHref } from "@media/lib/tool-return-path";
@@ -51,7 +49,11 @@ import {
 	parseImageSelection,
 } from "@repo/config/client";
 import type { ImageAspectRatio, ImageSkuKey } from "@repo/config/client";
-import { GUEST_TRIAL_MODELS, isGuestTrialModel } from "@repo/config/guest-trial";
+import {
+	GUEST_TRIAL_MODELS,
+	GUEST_UPLOAD_MAX_BYTES,
+	isGuestTrialModel,
+} from "@repo/config/guest-trial";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
@@ -89,35 +91,24 @@ import {
 } from "react";
 
 import { useEffectEditor, useEffectEditorBinding } from "../../effects/lib/editor-context";
-import { readEffectGuestDraft, saveEffectGuestDraft } from "../../effects/lib/editor-guest-draft";
 import {
 	hasEffectPresetChanges,
 	isEffectSelectionAvailable,
 } from "../../effects/lib/editor-selection";
+import { useResultReveal } from "../../media/hooks/use-result-reveal";
 import {
 	useGenerationMode,
 	useGeneratorSignInDraft,
 	useToolDraftSignIn,
 } from "../../media/lib/generation-mode-context";
-import {
-	fullGuestCapabilityQueryOptions,
-	guestCapabilityQueryOptions,
-	refreshGuestCapability,
-} from "../lib/guest-capability-query";
+import { guestCapabilityQueryOptions, refreshGuestCapability } from "../lib/guest-capability-query";
 import {
 	type GuestCapabilityPresentation,
 	type GuestProductKey,
-	LANDING_IMAGE_CONTENT_TYPES,
 	submitGuestDraftHandoff,
-	uploadGuestDraft,
-	getGuestCapabilityPresentation,
-	validateLandingImageFile,
+	submitPreparedGuestDraft,
 } from "../lib/guest-draft-client";
-import {
-	prepareInlineGuestTrial,
-	rememberInlineGuestTrial,
-	shouldRestoreInlineGuestTrial,
-} from "../lib/inline-guest-trial";
+import { rememberInlineGuestTrial, shouldRestoreInlineGuestTrial } from "../lib/inline-guest-trial";
 import {
 	landingCatalogProducts,
 	localizeLandingProducts,
@@ -139,7 +130,8 @@ import dockStyles from "@media/components/editor/EditorDock.module.css";
 
 const GUEST_TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KEY ?? null;
 const LOCAL_TURNSTILE_EVIDENCE = "local-guest-upload";
-const UPLOAD_CATALOG_FALLBACK_DELAY_MS = 500;
+const textProducts = landingCatalogProducts(imageCatalog.products, "text-to-image");
+const referenceProducts = landingCatalogProducts(imageCatalog.products, "image-to-image");
 
 const loadGuestTrialWorkspace = () => import("@media/components/guest/GuestTrialWorkspace");
 const GuestTrialWorkspace = dynamic(() =>
@@ -185,6 +177,7 @@ function LandingGeneratorWorkspace({
 }) {
 	const effectEditor = useEffectEditor();
 	const workspace = useGenerationMode();
+	const resultReveal = useResultReveal(workspace?.mode !== "video");
 	const [inlineGuestTrial, setInlineGuestTrial] = useState<"start" | "resume" | null>(null);
 	const [inlineDraft, setInlineDraft] = useState<InlineGuestDraft>();
 	useEffect(() => {
@@ -231,11 +224,13 @@ function LandingGeneratorWorkspace({
 	useGeneratorSignInDraft(saveSignInDraft);
 	const isEffectEditor = Boolean(effectEditor);
 	const effectPreset = effectEditor?.selectedPreset;
+	const effect = effectEditor?.effect;
+	const guestDraft = effectEditor?.guestDraft;
 	const toolPrompt = useToolPrompt();
 	const presetOnly = toolPrompt?.presetOnly === true;
 	const paidTemplate =
-		effectEditor?.effect.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
-	const purchaseEffectId = effectEditor?.effect.id ?? toolPrompt?.returnPath;
+		effect?.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
+	const purchaseEffectId = effect?.id ?? toolPrompt?.returnPath;
 	const purchasePresetId = effectPreset?.id ?? "paid-tool-v1";
 	const [paidDialogOpen, setPaidDialogOpen] = useState(false);
 	useEffect(() => {
@@ -270,10 +265,9 @@ function LandingGeneratorWorkspace({
 	const floatingPromptRef = useRef<HTMLTextAreaElement>(null);
 	const floatingExpandRef = useRef<HTMLButtonElement>(null);
 	const floatingDockRef = useRef<HTMLElement>(null);
-	const [capability, setCapability] = useState<GuestCapabilityPresentation | null>(null);
-	const [capabilityRequestKey, setCapabilityRequestKey] = useState(0);
-	const [catalog, setCatalog] = useState<PublicMediaCatalog | null>(null);
-	const [uploadFallbackFailed, setUploadFallbackFailed] = useState(false);
+	const [guestAvailability, setGuestAvailability] = useState<
+		GuestCapabilityPresentation | "checking" | "failed"
+	>("checking");
 	const [textDraftError, setTextDraftError] = useState(false);
 	const requestedModel = useRequestedImageModel();
 	const outputFormatFromUrl = useRequestedImageOutputFormat();
@@ -292,7 +286,9 @@ function LandingGeneratorWorkspace({
 		effectPreset?.parameters.skuKey ?? null,
 	);
 	const [retainedFile, setFile] = useState<File | null>(null);
+	const [preparingFile, setPreparingFile] = useState(false);
 	const file = referenceSuspended ? null : retainedFile;
+	const hasSelection = Boolean(file) || (preparingFile && !referenceSuspended);
 	const [rejectedReference, setRejectedReference] = useState<{
 		file: File;
 		reason: "adult" | "policy" | "invalidUpload";
@@ -314,7 +310,7 @@ function LandingGeneratorWorkspace({
 	const [fileError, setFileError] = useState<string>();
 	const [previewUrl, setPreviewUrl] = useState<string>();
 	useEffect(() => {
-		if (!initialFile || startEmpty) return;
+		if (!initialFile || startEmpty || fileSelectionRevision.current) return;
 		void chooseFileRef.current(initialFile);
 	}, [initialFile, startEmpty]);
 	const [editablePrompt, setPrompt] = useState(
@@ -350,39 +346,23 @@ function LandingGeneratorWorkspace({
 		| "previousUploadPending"
 		| "browserCookie"
 	>();
-	const submitError = mustReplaceReference
-		? rejectedReference.reason === "invalidUpload"
-			? "referenceExpired"
-			: "contentRejected"
-		: submissionIssue;
-	const submitErrorCopy =
-		submitError === "contentRejected" && rejectedReference?.reason === "adult"
-			? t("errors.contentRejectedAdult")
-			: submitError
-				? t(`errors.${submitError}`)
-				: undefined;
-	const [uploadPercentage, setUploadPercentage] = useState<number>();
 	const [operationStage, setStage] = useState<LandingGeneratorStage>("ready");
-	const [guestStatus, setGuestStatus] = useState<"checking" | "ready" | "failed">("checking");
-	const [catalogStatus, setCatalogStatus] = useState<"checking" | "ready" | "failed">("checking");
-	const usesUpload = Boolean(file) || requireReference;
-	const textProducts = useMemo(
-		() => landingCatalogProducts(catalog?.products ?? [], "text-to-image"),
-		[catalog],
+	const usesUpload = hasSelection || requireReference;
+	const capability = typeof guestAvailability === "string" ? null : guestAvailability;
+	const disabledProducts = capability?.disabledProducts;
+	const uploadProducts = useMemo(
+		() =>
+			disabledProducts?.length
+				? referenceProducts.filter((product) => !disabledProducts.includes(product.key))
+				: referenceProducts,
+		[disabledProducts],
 	);
-	const uploadProducts = useMemo(() => {
-		if (!capability) return null;
-		if ("products" in capability) return capability.products;
-		if (!catalog || catalog.revision !== capability.catalogRevision) return null;
-		return landingCatalogProducts(catalog.products, "image-to-image");
-	}, [catalog, capability]);
-	const uploadStatus =
-		guestStatus === "ready" && !uploadProducts
-			? uploadFallbackFailed
-				? "failed"
-				: "checking"
-			: guestStatus;
-	const availabilityStatus = usesUpload ? uploadStatus : catalogStatus;
+	const availabilityStatus =
+		preparingFile && !referenceSuspended
+			? "checking"
+			: file && typeof guestAvailability === "string"
+				? guestAvailability
+				: "ready";
 	const stage =
 		(operationStage === "ready" || operationStage === "failed") && availabilityStatus !== "ready"
 			? availabilityStatus
@@ -390,21 +370,34 @@ function LandingGeneratorWorkspace({
 	const [isDragging, setIsDragging] = useState(false);
 	const [isDockVisible, setIsDockVisible] = useState(false);
 	const [isDockExpanded, setIsDockExpanded] = useState(false);
-	const [turnstileToken, setTurnstileToken] = useState(
+	const [turnstileToken, setTurnstileToken] = useState<string | null>(
 		GUEST_TURNSTILE_SITE_KEY ? "" : LOCAL_TURNSTILE_EVIDENCE,
 	);
 	const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+	const [generationProof, setGenerationProof] = useState<{ file: File; token: string }>();
 	const uploadAttemptKey = useRef<string | null>(null);
 	const submissionInFlight = useRef(false);
 	const fileSelectionRevision = useRef(0);
 	const chooseFileRef = useRef<(file: File) => Promise<boolean>>(async () => false);
+	const attachSourceInput = useCallback((input: HTMLInputElement | null) => {
+		inputRef.current = input;
+		if (!input) return;
+		// Before hydration the native picker covers the upload button. Consume its
+		// selection once, through the same checks as a later change event.
+		input.dataset.ready = "";
+		const picked = input.files?.[0];
+		if (picked) {
+			input.value = "";
+			void chooseFileRef.current(picked);
+		}
+	}, []);
 	const journeyDraftRef = useRef<string | undefined>(undefined);
 	const journeyAction = useRef<{ fingerprint: string; id?: string; startedAt: number } | null>(
 		null,
 	);
 	const uploadStartedAt = useRef<number | null>(null);
 	useEffect(() => {
-		if (startEmpty || authDraftRestored.current) return;
+		if (startEmpty || authDraftRestored.current || draftInteractionRevision.current) return;
 		authDraftRestored.current = true;
 		const destination = new URL(window.location.href);
 		const id = destination.searchParams.get("authDraft");
@@ -466,103 +459,24 @@ function LandingGeneratorWorkspace({
 	}, [startEmpty, paidTemplate]);
 
 	useEffect(() => {
-		let active = true;
-		setGuestStatus("checking");
-		setCatalogStatus("checking");
-		setUploadFallbackFailed(false);
 		if (!isEffectEditor)
 			void trackBrowserGrowthEvent(
 				{ name: "landing_viewed", properties: { status: "viewed" } },
 				{ dedupeKey: "landing" },
 			);
-		// Start the private browser handshake and the public catalog in parallel.
-		// Text editing only needs the public response.
-		void (
-			capabilityRequestKey > 0
-				? refreshGuestCapability(queryClient)
-				: queryClient.fetchQuery(guestCapabilityQueryOptions)
-		).then(
-			(snapshot) => {
-				if (!active) return;
-				setCapability(snapshot);
-				setGuestStatus("ready");
-			},
-			() => {
-				if (!active) return;
-				setCapability(null);
-				setGuestStatus("failed");
-			},
-		);
-		void queryClient
-			.fetchQuery({
-				...publicCatalogQueryOptions,
-				// An explicit retry must recheck availability even when an earlier result was cached.
-				...(capabilityRequestKey > 0 ? { staleTime: 0 } : {}),
-			})
-			.then(
-				(catalog) => {
-					if (!active) return;
-					setCatalog(catalog);
-					setCatalogStatus("ready");
-				},
-				() => {
-					if (!active) return;
-					setCatalog(null);
-					setCatalogStatus("failed");
-				},
-			);
-		return () => {
-			active = false;
-		};
-	}, [capabilityRequestKey, queryClient, isEffectEditor]);
+	}, [isEffectEditor]);
 
 	useEffect(() => {
-		if (!usesUpload || guestStatus !== "ready" || uploadProducts || uploadFallbackFailed) {
-			return;
-		}
-		let active = true;
-		function loadFullCapability() {
-			void queryClient.fetchQuery(fullGuestCapabilityQueryOptions).then(
-				(snapshot) => {
-					if (active) setCapability(snapshot);
-				},
-				() => {
-					if (active) setUploadFallbackFailed(true);
-				},
-			);
-		}
-		// A stale, failed or slow catalog may still be followed by an upload. Allow
-		// fast parallel reads to meet, and bound the wait for the standalone path.
-		const timer =
-			catalogStatus === "checking"
-				? setTimeout(loadFullCapability, UPLOAD_CATALOG_FALLBACK_DELAY_MS)
-				: undefined;
-		if (timer === undefined) loadFullCapability();
-		return () => {
-			active = false;
-			clearTimeout(timer);
-		};
-	}, [catalogStatus, guestStatus, queryClient, uploadFallbackFailed, uploadProducts, usesUpload]);
-
-	useEffect(() => {
-		if (!effectEditor || effectDraftInitialized.current) return;
+		if (!guestDraft || !effect || !effectPreset || effectDraftInitialized.current) return;
 		effectDraftInitialized.current = true;
 		try {
-			const saved = readEffectGuestDraft(
-				window.sessionStorage,
-				effectEditor.effect,
-				effectEditor.selectedPreset,
-			);
+			const saved = guestDraft.readEffectGuestDraft(window.sessionStorage, effect, effectPreset);
 			if (saved) {
 				selectionSource.current = "explicit";
 				setPrompt(saved.values.prompt);
 				const valid = !paidTemplate || isPaidTemplateSelection(saved.values);
-				setSelectedProductKey(
-					valid ? saved.values.productKey : effectEditor.selectedPreset.productKey,
-				);
-				setSelectedSkuKey(
-					valid ? saved.values.skuKey : effectEditor.selectedPreset.parameters.skuKey,
-				);
+				setSelectedProductKey(valid ? saved.values.productKey : effectPreset.productKey);
+				setSelectedSkuKey(valid ? saved.values.skuKey : effectPreset.parameters.skuKey);
 				setAspectRatio(saved.values.aspectRatio);
 				setControlValues({
 					outputFormat: saved.values.outputFormat,
@@ -576,14 +490,22 @@ function LandingGeneratorWorkspace({
 			setTextDraftError(true);
 		}
 		setEffectDraftReady(true);
-	}, [effectEditor, paidTemplate]);
+	}, [guestDraft, effect, effectPreset, paidTemplate]);
 	useEffect(() => {
-		if (!effectEditor || !effectDraftReady || !selectedProductKey || !selectedSkuKey) return;
+		if (
+			!guestDraft ||
+			!effect ||
+			!effectPreset ||
+			!effectDraftReady ||
+			!selectedProductKey ||
+			!selectedSkuKey
+		)
+			return;
 		try {
-			const saved = saveEffectGuestDraft(
+			const saved = guestDraft.saveEffectGuestDraft(
 				window.sessionStorage,
-				effectEditor.effect,
-				effectEditor.selectedPreset,
+				effect,
+				effectPreset,
 				{
 					productKey: selectedProductKey,
 					skuKey: selectedSkuKey,
@@ -598,7 +520,9 @@ function LandingGeneratorWorkspace({
 			setTextDraftError(true);
 		}
 	}, [
-		effectEditor,
+		effect,
+		effectPreset,
+		guestDraft,
 		effectDraftReady,
 		selectedProductKey,
 		selectedSkuKey,
@@ -722,14 +646,17 @@ function LandingGeneratorWorkspace({
 			selectExamplePrompt(
 				new CustomEvent(LANDING_PROMPT_SELECTED_EVENT, { detail: { prompt: initialPrompt } }),
 			);
-			const picked = input.files?.[0];
-			if (picked) {
-				input.value = "";
-				void chooseFileRef.current(picked);
-			}
 		}
 		return stop;
 	}, [paidTemplate, presetOnly, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
+
+	useEffect(() => {
+		const field = promptRef.current;
+		if (field && field.value !== field.defaultValue) {
+			draftInteractionRevision.current += 1;
+			setPrompt(field.value);
+		}
+	}, []);
 
 	useEffect(
 		() => () => {
@@ -740,14 +667,14 @@ function LandingGeneratorWorkspace({
 
 	const selectedContract = getImageProductSelectionContract(selectedProductKey ?? "");
 	const maximumBytes = Math.min(
-		capability?.upload.maximumBytes ?? 10 * 1024 * 1024,
+		GUEST_UPLOAD_MAX_BYTES,
 		selectedContract?.maximumInputBytes ?? Number.MAX_SAFE_INTEGER,
 	);
 	const maximumMegabytes = Math.round(maximumBytes / 1024 / 1024);
-	const supportedMimeTypes = capability?.upload.mimeTypes ?? LANDING_IMAGE_CONTENT_TYPES;
+
 	const availableProducts = useMemo(
 		() =>
-			(usesUpload ? (uploadProducts ?? []) : textProducts)
+			(usesUpload ? uploadProducts : textProducts)
 				.map((product) =>
 					rasterOnly
 						? { ...product, skuMatrix: constrainImageSpecMatrixToRaster(product.skuMatrix) }
@@ -763,17 +690,17 @@ function LandingGeneratorWorkspace({
 						: product,
 				)
 				.filter((product) => !paidTemplate || product.skuMatrix.cells.length > 0),
-		[usesUpload, uploadProducts, textProducts, paidTemplate, rasterOnly],
+		[usesUpload, uploadProducts, paidTemplate, rasterOnly],
 	);
 	useEffect(() => {
 		if (isEffectEditor) return;
 		setSelectedProductKey((current) =>
 			resolveLandingProductSelection(availableProducts, current, current === requestedModel, {
-				hasSource: Boolean(file),
+				hasSource: hasSelection,
 				selectionSource: selectionSource.current,
 			}),
 		);
-	}, [availableProducts, isEffectEditor, requestedModel, file]);
+	}, [availableProducts, isEffectEditor, requestedModel, hasSelection]);
 	const localizedProducts = useMemo(
 		() =>
 			localizeLandingProducts(
@@ -824,29 +751,7 @@ function LandingGeneratorWorkspace({
 		selectedProduct?.skuMatrix.cells.find((cell) => cell.skuKey === selectedSkuKey) ?? null;
 	const regionRequiresAccount =
 		capability?.reason === "REGION_EXCLUDED" || capability?.reason === "REGION_UNVERIFIED";
-	const [trialHint, setTrialHint] = useState<{ file: File; reason: string | null }>();
-	useEffect(() => {
-		if (!file || !capability?.enabled || regionRequiresAccount || paidTemplate || inlineGuestTrial)
-			return;
-		const controller = new AbortController();
-		void getGuestCapabilityPresentation(
-			(url, init) =>
-				fetch(url, {
-					...init,
-					cache: "no-store",
-					signal: init?.signal
-						? AbortSignal.any([controller.signal, init.signal])
-						: controller.signal,
-				}),
-			true,
-		)
-			.then((snapshot) => {
-				if (!controller.signal.aborted) setTrialHint({ file, reason: snapshot.reason });
-			})
-			.catch(() => {});
-		return () => controller.abort();
-	}, [file, capability?.enabled, regionRequiresAccount, paidTemplate, inlineGuestTrial]);
-	const allowanceReason = file && trialHint?.file === file ? trialHint.reason : null;
+	const allowanceReason = hasSelection && !paidTemplate ? capability?.reason : null;
 	const accountRequired =
 		regionRequiresAccount ||
 		allowanceReason === "TRIAL_USED" ||
@@ -868,9 +773,9 @@ function LandingGeneratorWorkspace({
 	const displayedCredits = selectedSku
 		? getImageGenerationCredits({ skuKey: selectedSku.skuKey, ...controlValues })
 		: undefined;
-	const capabilityUsable = usesUpload
-		? uploadStatus === "ready" && Boolean(capability?.enabled && uploadProducts?.length)
-		: textProducts.length > 0;
+	const capabilityUsable = file
+		? Boolean(capability?.enabled && uploadProducts.length)
+		: (usesUpload ? uploadProducts : textProducts).length > 0;
 	const guestPreparation = useGuestUploadPreparation({
 		file: retainedFile,
 		enabled: Boolean(
@@ -883,11 +788,11 @@ function LandingGeneratorWorkspace({
 		capabilityVersion: capability?.version,
 		productKey: selectedProduct?.key,
 		maximumBytes,
-		turnstileToken,
+		turnstileToken: turnstileToken ?? "",
 		journey: { draftRef: journeyDraftRef.current },
 		consumeTurnstileToken: () => {
 			if (!GUEST_TURNSTILE_SITE_KEY) return `${LOCAL_TURNSTILE_EVIDENCE}-${crypto.randomUUID()}`;
-			const token = turnstileToken;
+			const token = turnstileToken ?? "";
 			if (token) resetChallenge();
 			return token;
 		},
@@ -946,21 +851,30 @@ function LandingGeneratorWorkspace({
 				draftRef: journeyDraftRef.current,
 				reason,
 			});
-			if (code === "GUEST_UPLOAD_INVALID_IMAGE" && retainedFile)
-				setRejectedReference({ file: retainedFile, reason: "invalidUpload" });
-			else if (error instanceof Error && error.message.startsWith("SOURCE_IMAGE_"))
-				setFileError(fileErrorMessage(error, t, maximumMegabytes));
-			else if (error instanceof Error && error.message === "GUEST_UPLOAD_RATE_LIMITED")
-				setSubmitError("rateLimit");
-			else if (error instanceof Error && error.message === "GUEST_UPLOAD_SESSION_EXPIRED")
-				setSubmitError("referenceExpired");
-			else if (error instanceof Error && error.message === "GUEST_UPLOAD_PREVIOUS_PENDING")
-				setSubmitError("previousUploadPending");
-			else if (error instanceof Error && error.message === "GUEST_BROWSER_COOKIE_REQUIRED")
-				setSubmitError("browserCookie");
-			else setSubmitError("upload");
+			if (!showUploadFailure(error)) setSubmitError("upload");
 		},
 	});
+	function showUploadFailure(error: unknown) {
+		if (!(error instanceof Error)) return false;
+		if (error.message === "GUEST_UPLOAD_INVALID_IMAGE" && file)
+			setRejectedReference({ file, reason: "invalidUpload" });
+		else if (error.message.startsWith("SOURCE_IMAGE_"))
+			setFileError(fileErrorMessage(error, t, maximumMegabytes));
+		else if (error.message === "GUEST_UPLOAD_RATE_LIMITED")
+			// The timed message disappears when the button is usable again.
+			setSubmitError(guestPreparation.retryAt() > Date.now() ? undefined : "rateLimit");
+		else if (error.message === "GUEST_UPLOAD_PREVIOUS_PENDING")
+			setSubmitError("previousUploadPending");
+		else if (error.message === "GUEST_BROWSER_COOKIE_REQUIRED") setSubmitError("browserCookie");
+		else if (error.message === "GUEST_TURNSTILE_REQUIRED") setSubmitError("turnstile");
+		else if (
+			error.message === "GUEST_UPLOAD_SESSION_EXPIRED" ||
+			error.message === "GUEST_UPLOAD_RETRY_INPUT_CHANGED"
+		)
+			setSubmitError("referenceExpired");
+		else return false;
+		return true;
+	}
 	useEffect(() => {
 		if (isEffectEditor) return;
 		setSelectedSkuKey((current) => resolveLandingSkuSelection(selectedProduct, current));
@@ -992,6 +906,16 @@ function LandingGeneratorWorkspace({
 				availableProducts,
 			)),
 	);
+	const uploadLimited = file && (!accountRequired || paidTemplate) && guestPreparation.rateLimited;
+	const submitError = mustReplaceReference
+		? rejectedReference.reason === "invalidUpload"
+			? "referenceExpired"
+			: rejectedReference.reason === "adult"
+				? "contentRejectedAdult"
+				: "contentRejected"
+		: uploadLimited
+			? "rateLimit"
+			: submissionIssue;
 	const disabledReason = landingDisabledReason({
 		stage,
 		capabilityEnabled: capabilityUsable,
@@ -1003,7 +927,7 @@ function LandingGeneratorWorkspace({
 			(accountRequired && !paidTemplate) ||
 			Boolean(turnstileToken) ||
 			guestPreparation.inFlight ||
-			Boolean(guestPreparation.checkpoint?.intent),
+			Boolean(guestPreparation.checkpoint?.receipt),
 		requiresSource: requireReference,
 	});
 	const isBusy = disabledReason === "busy";
@@ -1012,7 +936,10 @@ function LandingGeneratorWorkspace({
 	const screenRatioUnavailable =
 		lockAspectRatio && Boolean(selectedSku) && !selectedSku?.aspectRatios.includes(aspectRatio);
 	const canSubmit =
-		disabledReason === null && !effectSelectionUnavailable && !screenRatioUnavailable;
+		disabledReason === null &&
+		!uploadLimited &&
+		!effectSelectionUnavailable &&
+		!screenRatioUnavailable;
 	useEffectEditorBinding({
 		prompt,
 		busy: isBusy,
@@ -1080,13 +1007,32 @@ function LandingGeneratorWorkspace({
 		availabilityStatus === "failed" ||
 		submitError === "browserCookie" ||
 		(stage === "ready" && !capabilityUsable);
+	const retryChallenge =
+		!uploadLimited && disabledReason === "verification" && turnstileToken === null;
+	const buttonAction = needsReferenceUpload
+		? () => openReferencePicker()
+		: canRetryCapability
+			? retryCapability
+			: retryChallenge
+				? resetChallenge
+				: undefined;
+
+	async function checkGuestCapability(revision: number, retry = false) {
+		setGuestAvailability("checking");
+		try {
+			const snapshot = retry
+				? await refreshGuestCapability(queryClient, !paidTemplate)
+				: await queryClient.fetchQuery(guestCapabilityQueryOptions(!paidTemplate));
+			if (revision === fileSelectionRevision.current) setGuestAvailability(snapshot);
+		} catch {
+			if (revision === fileSelectionRevision.current) setGuestAvailability("failed");
+		}
+	}
 
 	function retryCapability() {
 		setSubmitError(undefined);
 		setStage("ready");
-		setGuestStatus("checking");
-		setCatalogStatus("checking");
-		setCapabilityRequestKey((current) => current + 1);
+		void checkGuestCapability(++fileSelectionRevision.current, true);
 	}
 
 	async function chooseFile(nextFile: File): Promise<boolean> {
@@ -1094,39 +1040,41 @@ function LandingGeneratorWorkspace({
 		const revision = ++fileSelectionRevision.current;
 		guestPreparation.invalidate();
 		sourceFileRef.current = null;
-		setPreviewUrl((current) => {
-			if (current) URL.revokeObjectURL(current);
-			return undefined;
-		});
+		setPreviewUrl(undefined);
+		setSubmitError(undefined);
 		journeyDraftRef.current = createJourneyReference();
 		journeyAction.current = null;
 		uploadStartedAt.current = null;
 		void trackGenerationJourney({ stage: "source_selected", draftRef: journeyDraftRef.current });
 		setFile(null);
 		try {
-			const { prepareImageUpload } = await import("@media/lib/prepare-image-upload");
-			const preparedFile = await prepareImageUpload(nextFile, maximumBytes);
+			const error = imageSelectionError(nextFile, maximumBytes);
+			if (error) throw new Error(error);
+			// Overlap verification and allowance with file preparation. Until the
+			// prepared File exists this selection cannot submit a text-only job.
+			setPreparingFile(true);
+			if (GUEST_TURNSTILE_SITE_KEY) resetChallenge();
+			void checkGuestCapability(revision);
+			// Fetch the upload code with the image decoder, while eligibility is in flight.
+			const { prepareGuestPhoto } = await import("../lib/guest-upload-client");
+			const preparedFile = await prepareGuestPhoto(nextFile, maximumBytes);
 			if (revision !== fileSelectionRevision.current) return false;
-			validateLandingImageFile(preparedFile, maximumBytes);
-			if (!supportedMimeTypes.includes(preparedFile.type)) {
-				throw new Error("SOURCE_IMAGE_TYPE_UNSUPPORTED");
-			}
+
 			uploadAttemptKey.current = createAttemptKey();
 			sourceFileRef.current = nextFile;
+			setPreparingFile(false);
 			setFile(preparedFile);
 			setRejectedReference(null);
 			setStage((current) => (current === "failed" ? "ready" : current));
 			setReselectReference(false);
 			setFileError(undefined);
-			setSubmitError(undefined);
-			setUploadPercentage(undefined);
-			setPreviewUrl((current) => {
-				if (current) URL.revokeObjectURL(current);
-				return URL.createObjectURL(preparedFile);
-			});
+			setPreviewUrl(URL.createObjectURL(preparedFile));
 			return true;
 		} catch (error) {
 			if (revision !== fileSelectionRevision.current) return false;
+			fileSelectionRevision.current += 1;
+			setPreparingFile(false);
+			setGuestAvailability("checking");
 			setFileError(fileErrorMessage(error, t, maximumMegabytes));
 			return false;
 		}
@@ -1162,8 +1110,10 @@ function LandingGeneratorWorkspace({
 
 	function clearFile() {
 		guestPreparation.invalidate();
+		setPreparingFile(false);
 		draftInteractionRevision.current += 1;
 		fileSelectionRevision.current += 1;
+		setGuestAvailability("checking");
 		sourceFileRef.current = null;
 		journeyDraftRef.current = undefined;
 		journeyAction.current = null;
@@ -1173,11 +1123,7 @@ function LandingGeneratorWorkspace({
 		setStage((current) => (current === "failed" ? "ready" : current));
 		setReselectReference(false);
 		setFileError(undefined);
-		setPreviewUrl((current) => {
-			if (current) URL.revokeObjectURL(current);
-			return undefined;
-		});
-		setUploadPercentage(undefined);
+		setPreviewUrl(undefined);
 		setSubmitError(undefined);
 		uploadAttemptKey.current = null;
 	}
@@ -1260,10 +1206,9 @@ function LandingGeneratorWorkspace({
 		selectionSource.current = "explicit";
 		setSelectedProductKey(next.key);
 		if (!effectEditor) replaceImageModelInUrl(next.key);
-		const resolvedSkuKey = resolveLandingSkuSelection(next, (skuKey as ImageSkuKey) ?? null);
-		setSelectedSkuKey(resolvedSkuKey);
+		setSelectedSkuKey(nextSkuKey);
 		if (effectEditor) {
-			const cell = next.skuMatrix.cells.find((candidate) => candidate.skuKey === resolvedSkuKey);
+			const cell = next.skuMatrix.cells.find((candidate) => candidate.skuKey === nextSkuKey);
 			setAspectRatio(
 				resolveImageSpecControlValues(cell ?? null, controlValues).outputFormat === "gif"
 					? "1:1"
@@ -1279,7 +1224,13 @@ function LandingGeneratorWorkspace({
 		purchase?: PaidTemplatePurchase,
 	) {
 		event.preventDefault();
-		if (effectSelectionUnavailable || submissionInFlight.current) return;
+		if (
+			effectSelectionUnavailable ||
+			submissionInFlight.current ||
+			stage === "checking" ||
+			uploadLimited
+		)
+			return;
 		if (mustReplaceReference) {
 			openReferencePicker();
 			return;
@@ -1298,10 +1249,11 @@ function LandingGeneratorWorkspace({
 				id: createJourneyReference(),
 				startedAt: performance.now(),
 			};
+		const actionRef = journeyAction.current.id;
 		void trackGenerationJourney({
 			stage: "generate_clicked",
 			draftRef: journeyDraftRef.current,
-			actionRef: journeyAction.current.id,
+			actionRef,
 			publicModel: selectedProductKey ?? undefined,
 		});
 		if (screenRatioUnavailable) return;
@@ -1401,37 +1353,32 @@ function LandingGeneratorWorkspace({
 		submissionInFlight.current = true;
 		setStage("preparing");
 		setSubmitError(undefined);
-		setUploadPercentage(undefined);
 		const attemptKey = createAttemptKey();
 		try {
-			if (selectedGuestTrial && !paidTemplate)
+			if (selectedGuestTrial && !paidTemplate) {
+				resultReveal.start();
 				void loadGuestTrialWorkspace().catch(() => undefined);
+			}
 			const checkpoint = await guestPreparation.ensurePrepared();
-			let sourceAssetId = checkpoint?.intent?.assetId;
-			const journey = { draftRef: journeyDraftRef.current, actionRef: journeyAction.current?.id };
+			setStage("verifying");
+			const journey = { draftRef: journeyDraftRef.current, actionRef };
 			if (journey.actionRef)
 				void trackGenerationJourney({ stage: "guest_draft_submit_started", ...journey });
-			const handoff = await uploadGuestDraft({
-				journey,
-				maximumBytes,
+			const { handoff, sourceAssetId } = await submitPreparedGuestDraft({
+				accountOnly: paidTemplate,
+				returnTo:
+					effectEditor?.getReturnPath() ??
+					(toolPrompt?.returnPath ? imageToolReturnHref(toolPrompt) : undefined),
 				checkpoint,
 				onCheckpoint: (checkpoint) => {
-					sourceAssetId = checkpoint.intent?.assetId;
 					guestPreparation.setCheckpoint(checkpoint, file);
 				},
 				capabilityVersion: capability.version,
 				productKey: selectedProduct.key,
 				skuKey: selectedSku.skuKey,
-				file,
 				prompt,
 				aspectRatio,
 				...controlValues,
-				turnstileToken: "",
-				onStage: (nextStage) => {
-					setStage(nextStage);
-					if (nextStage === "uploading") setUploadPercentage(0);
-				},
-				onProgress: ({ percentage }) => setUploadPercentage(percentage),
 			});
 			if (paidTemplate && purchaseEffectId && purchase) {
 				// Every template model uses the authenticated purchase handoff, including basic SKUs.
@@ -1456,28 +1403,23 @@ function LandingGeneratorWorkspace({
 				},
 				{ dedupeKey: `marketing-draft-created:${attemptKey}` },
 			);
-			if (handoff.accessHint === "guest-trial" && !paidTemplate) {
-				setStage("claiming");
+			if (handoff === "SESSION_READY") {
+				if (paidTemplate) throw new Error("PAID_TEMPLATE_HANDOFF_REQUIRED");
 				const model = GUEST_TRIAL_MODELS.find(
-					(model) => model.productKey === handoff.productKey && model.skuKey === handoff.skuKey,
+					(model) =>
+						model.productKey === selectedProduct.key && model.skuKey === selectedSku.skuKey,
 				);
-				const claimOnSubmit = await prepareInlineGuestTrial(
-					handoff,
-					fetch,
-					effectEditor?.getReturnPath() ??
-						(toolPrompt?.returnPath && imageToolReturnHref(toolPrompt)),
-					Boolean(model && sourceAssetId),
-				);
-				if (claimOnSubmit && model && sourceAssetId)
-					setInlineDraft({
-						...model,
-						sourceAssetId,
-						capabilityVersion: capability.version,
-						prompt: prompt.trim(),
-						aspectRatio,
-						...controlValues,
-					});
-				rememberInlineGuestTrial(claimOnSubmit);
+				if (!model || !sourceAssetId) throw new Error("GUEST_UPLOAD_COMPLETION_INVALID");
+				setStage("claiming");
+				setInlineDraft({
+					...model,
+					sourceAssetId,
+					capabilityVersion: capability.version,
+					prompt: prompt.trim(),
+					aspectRatio,
+					...controlValues,
+				});
+				rememberInlineGuestTrial();
 				setInlineGuestTrial("start");
 				return;
 			}
@@ -1490,12 +1432,7 @@ function LandingGeneratorWorkspace({
 				{ dedupeKey: `auth-handoff-started:${attemptKey}` },
 			);
 			await nextAnimationFrame();
-			submitGuestDraftHandoff(
-				paidTemplate ? { ...handoff, accessHint: "paid-account" } : handoff,
-				document,
-				effectEditor?.getReturnPath() ??
-					(toolPrompt?.returnPath && imageToolReturnHref(toolPrompt)),
-			);
+			submitGuestDraftHandoff(handoff);
 		} catch (error) {
 			submissionInFlight.current = false;
 			if (error instanceof Error && error.message === "ACCOUNT_HANDOFF_REQUIRED") {
@@ -1503,17 +1440,10 @@ function LandingGeneratorWorkspace({
 				setStage("ready");
 				return;
 			}
-			if (error instanceof Error && error.message.startsWith("SOURCE_IMAGE_")) {
-				setFileError(fileErrorMessage(error, t, maximumMegabytes));
-			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_RATE_LIMITED") {
-				setSubmitError("rateLimit");
-			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_PREVIOUS_PENDING") {
-				setSubmitError("previousUploadPending");
-			} else if (error instanceof Error && error.message === "GUEST_BROWSER_COOKIE_REQUIRED") {
-				setSubmitError("browserCookie");
-			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_INVALID_IMAGE") {
-				setRejectedReference({ file, reason: "invalidUpload" });
-			} else if (error instanceof Error && error.message === "GUEST_UPLOAD_CONTENT_REJECTED") {
+			setStage("failed");
+			if (showUploadFailure(error)) return;
+			if (error instanceof Error && error.message === "GUEST_UPLOAD_CONTENT_REJECTED") {
+				observeGenerationNsfwRejection(actionRef, selectedProduct.key, error);
 				setRejectedReference({
 					file,
 					reason:
@@ -1531,18 +1461,11 @@ function LandingGeneratorWorkspace({
 				setSubmitError("claimPending");
 			} else if (error instanceof Error && error.message === "PAID_TEMPLATE_HANDOFF_REQUIRED") {
 				setSubmitError("upload");
-			} else if (
-				error instanceof Error &&
-				["GUEST_UPLOAD_SESSION_EXPIRED", "GUEST_UPLOAD_RETRY_INPUT_CHANGED"].includes(error.message)
-			) {
-				setSubmitError("referenceExpired");
-			} else if (guestPreparation.getCheckpoint()?.uploaded) {
+			} else if (guestPreparation.getCheckpoint()?.receipt) {
 				setSubmitError("reviewUnknown");
 			} else {
 				setSubmitError("upload");
 			}
-			setStage("failed");
-			setUploadPercentage(undefined);
 		}
 	}
 
@@ -1568,7 +1491,7 @@ function LandingGeneratorWorkspace({
 				? t("states.checking")
 				: canRetryCapability
 					? t("actions.retryAvailability")
-					: stage === "failed" && selectedProduct
+					: retryChallenge || (stage === "failed" && selectedProduct)
 						? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
 						: ((!file && !requireReference) || accountRequired) && !paidTemplate
 							? file
@@ -1583,12 +1506,7 @@ function LandingGeneratorWorkspace({
 												? "actions.standard"
 												: "actions.continuePhoto",
 										);
-	const stageLabel =
-		stage === "uploading"
-			? t("states.uploading", { percentage: uploadPercentage ?? 0 })
-			: presetOnly && stage === "ready"
-				? null
-				: t(`states.${stage}`);
+	const stageLabel = presetOnly && stage === "ready" ? null : t(`states.${stage}`);
 	const statusLabel = screenRatioUnavailable
 		? screenCopy("unsupportedRatio")
 		: submitError === "rateLimit"
@@ -1657,8 +1575,7 @@ function LandingGeneratorWorkspace({
 		},
 	} satisfies ImageOutputSettingsLabels;
 
-	const isImageEdit = requireReference || Boolean(file);
-	const composerSuggestionKeys = isImageEdit
+	const composerSuggestionKeys = usesUpload
 		? ["background", "object", "lighting", "style"]
 		: ["portrait", "product", "landscape", "illustration"];
 	const recoveryPortrait = mustReplaceReference &&
@@ -1689,7 +1606,7 @@ function LandingGeneratorWorkspace({
 			<label htmlFor="landing-source-image" className="landing-source-label sr-only">
 				{referenceLabel}
 			</label>
-			{file && (
+			{hasSelection && (
 				<button
 					type="button"
 					className="top-2 right-2 size-11 bg-black/65 text-white backdrop-blur hover:bg-black/85 absolute z-20 grid place-items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b79cff]"
@@ -1753,16 +1670,14 @@ function LandingGeneratorWorkspace({
 				)}
 			</button>
 			<input
-				ref={inputRef}
+				ref={attachSourceInput}
 				id="landing-source-image"
 				type="file"
-				accept={Object.entries(IMAGE_UPLOAD_ACCEPT)
-					.flatMap(([mime, extensions]) => [mime, ...extensions])
-					.join(",")}
+				accept={IMAGE_FILE_ACCEPT}
 				aria-label={referenceLabel}
 				aria-invalid={Boolean(fileError)}
 				disabled={isBusy}
-				className="sr-only"
+				className="inset-0 absolute size-full cursor-pointer opacity-0 data-[ready]:sr-only"
 				onChange={handleFileChange}
 			/>
 			{fileError && (
@@ -1774,7 +1689,127 @@ function LandingGeneratorWorkspace({
 		</section>
 	);
 
-	if (inlineGuestTrial) {
+	// Once the upload has its own token, prepare the distinct generation
+	// challenge in parallel with transfer/review. Keep the same widget until
+	// its answer arrives, even if the user has already clicked Generate.
+	const uploading = guestPreparation.inFlight || Boolean(guestPreparation.checkpoint?.receipt);
+	const generateProof =
+		!mustReplaceReference &&
+		((uploading && selectedGuestTrial && !paidTemplate) || inlineGuestTrial === "start");
+	useEffect(() => {
+		if (!generateProof) setGenerationProof(undefined);
+	}, [generateProof]);
+	const proof = generationProof?.file === file ? generationProof : undefined;
+	const challenge = hasSelection &&
+		!mustReplaceReference &&
+		!uploadLimited &&
+		GUEST_TURNSTILE_SITE_KEY &&
+		(generateProof || (!uploading && (!accountRequired || paidTemplate))) && (
+			<Turnstile
+				key={generateProof ? "generation" : "upload"}
+				siteKey={GUEST_TURNSTILE_SITE_KEY}
+				action={generateProof ? "guest_generate" : "guest_upload"}
+				ariaLabel={t("states.challenge")}
+				className={isDockVisible ? "inset-x-0 top-20 fixed z-[75] mx-auto w-fit" : "mt-3"}
+				resetKey={turnstileResetKey}
+				onToken={(token) => {
+					if (generateProof && file) {
+						setGenerationProof({ file, token });
+						return;
+					}
+					setSubmitError((current) => (current === "turnstile" ? undefined : current));
+					setTurnstileToken(token);
+				}}
+				onError={() => {
+					if (generateProof && file) {
+						setGenerationProof({ file, token: "" });
+						return;
+					}
+					if (!guestPreparation.getCheckpoint()?.receipt)
+						setSubmitError((current) => current ?? "turnstile");
+					// A failed verifier can auto-retry once, then only on user action.
+					if (turnstileToken !== null) setTurnstileResetKey((value) => value + 1);
+					setTurnstileToken(null);
+				}}
+				onExpire={() => {
+					if (generateProof) setGenerationProof(undefined);
+					resetChallenge();
+				}}
+			/>
+		);
+	function submitAlert(placement: "landing" | "floating") {
+		if (!submitError) return null;
+		return (
+			<Alert
+				id={`${placement}-submit-error`}
+				className="mt-2 px-1 py-1 text-red-200 border-0 bg-transparent"
+				variant="error"
+				role="alert"
+			>
+				<AlertDescription>
+					<span
+						className="block"
+						ref={
+							placement === "landing" && mustReplaceReference && !isDockVisible
+								? resultReveal.reveal
+								: undefined
+						}
+					>
+						{t(`errors.${submitError}`)}
+					</span>
+					{recoveryPortrait}
+					{submitError === "rateLimit" && (
+						<Button
+							type="button"
+							variant="link"
+							className="mt-1 min-h-11 block"
+							onClick={() => void continueWithAccount()}
+						>
+							{t("actions.signInBonus")}
+						</Button>
+					)}
+				</AlertDescription>
+				<FeedbackButton supportEmail={config.supportEmail} variant="report" kind="bug" />
+			</Alert>
+		);
+	}
+	function generateButton(placement: "landing" | "floating") {
+		const status = `${placement}-stage-status`;
+		const credits =
+			selectedSku && !buttonAction && (!usesUpload || !selectedGuestTrial)
+				? (displayedCredits ?? selectedSku.credits)
+				: null;
+		return (
+			<Button
+				type={buttonAction ? "button" : "submit"}
+				variant="primary"
+				size="lg"
+				data-test={`${placement}-generate`}
+				className="h-11 min-h-11 gap-2 px-4 text-sm text-white focus-visible:outline-violet-200 ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
+				disabled={!buttonAction && !canSubmit}
+				loading={isBusy}
+				aria-describedby={
+					retryingPreparedDraft || mustReplaceReference || retryChallenge
+						? `${status} ${placement}-submit-error`
+						: status
+				}
+				onClick={buttonAction}
+			>
+				{actionLabel}
+				{credits !== null && (
+					<span
+						data-test="generation-credit-amount"
+						className="gap-1 border-white/20 pl-2 text-xs inline-flex items-center border-l tabular-nums"
+						aria-label={t("modes.credits", { credits })}
+					>
+						<CoinsIcon className="size-3.5" aria-hidden="true" />
+						{credits}
+					</span>
+				)}
+			</Button>
+		);
+	}
+	if (inlineGuestTrial && (inlineGuestTrial === "resume" || !challenge || proof)) {
 		return (
 			<div
 				ref={generatorRef}
@@ -1785,8 +1820,11 @@ function LandingGeneratorWorkspace({
 			>
 				{!toolComposer && !presetOnly && <ComposerHeader />}
 				<GuestTrialWorkspace
+					key={inlineDraft?.sourceAssetId}
 					embedded
 					autoSubmit={inlineGuestTrial === "start"}
+					onResultLoad={inlineGuestTrial === "start" ? resultReveal.reveal : undefined}
+					initialGenerationToken={inlineGuestTrial === "start" ? proof?.token : undefined}
 					inlineDraft={inlineDraft}
 					preset={
 						presetOnly
@@ -1816,7 +1854,7 @@ function LandingGeneratorWorkspace({
 				ref={generatorRef}
 				data-test="landing-generator"
 				data-composer-design="compact"
-				data-composer-kind={isImageEdit ? "image-to-image" : "text-to-image"}
+				data-composer-kind={usesUpload ? "image-to-image" : "text-to-image"}
 				className="mt-6 p-3 sm:p-4 relative isolate mx-auto max-w-[76rem] overflow-hidden rounded-[1.75rem] border border-[#b79cff]/20 bg-[#2b2137] shadow-[0_34px_100px_-48px_rgba(0,0,0,0.95),0_28px_70px_-50px_rgba(169,139,255,0.72),inset_0_1px_0_rgba(255,255,255,0.07)]"
 			>
 				<form className="relative" onSubmit={(event) => void submit(event)}>
@@ -1856,12 +1894,12 @@ function LandingGeneratorWorkspace({
 							<>
 								<PromptIdeas
 									disabled={isBusy}
-									label={isImageEdit ? tCreate("suggestions.label") : composer("promptIdeas")}
+									label={usesUpload ? tCreate("suggestions.label") : composer("promptIdeas")}
 									suggestions={composerSuggestionKeys.map((key) =>
-										isImageEdit ? tCreate(`suggestions.${key}`) : composer(`ideas.${key}.prompt`),
+										usesUpload ? tCreate(`suggestions.${key}`) : composer(`ideas.${key}.prompt`),
 									)}
 									labels={composerSuggestionKeys.map((key) =>
-										isImageEdit
+										usesUpload
 											? studio(`promptSuggestions.${key}`)
 											: composer(`ideas.${key}.label`),
 									)}
@@ -1878,7 +1916,7 @@ function LandingGeneratorWorkspace({
 									className="min-w-0 focus-within:bg-white/[0.025] relative overflow-hidden rounded-[1rem] transition-colors focus-within:ring-1 focus-within:ring-[#b79cff]/30 focus-within:ring-inset motion-reduce:transition-none"
 								>
 									<label htmlFor="landing-edit-prompt" className="landing-prompt-label sr-only">
-										{isImageEdit ? tCreate("fields.prompt") : studio("generation.promptLabel")}
+										{usesUpload ? tCreate("fields.prompt") : studio("generation.promptLabel")}
 									</label>
 									<Textarea
 										ref={promptRef}
@@ -1889,7 +1927,7 @@ function LandingGeneratorWorkspace({
 										maxLength={maximumPromptLength}
 										value={prompt}
 										disabled={isBusy}
-										placeholder={isImageEdit ? composer("editHint") : composer("createHint")}
+										placeholder={usesUpload ? composer("editHint") : composer("createHint")}
 										className="min-h-36 p-4 pb-9 sm:p-5 sm:pb-9 md:min-h-[9.5rem] text-base leading-7 resize-none border-0 bg-transparent text-[#f6f2fb] shadow-none placeholder:text-[#a99db2] focus-visible:ring-0"
 										onChange={(event) => {
 											draftInteractionRevision.current += 1;
@@ -1951,98 +1989,12 @@ function LandingGeneratorWorkspace({
 							/>
 						</div>
 
-						<Button
-							type={canRetryCapability || needsReferenceUpload ? "button" : "submit"}
-							variant="primary"
-							size="lg"
-							data-test="landing-generate"
-							className="h-11 min-h-11 gap-2 px-4 text-sm text-white focus-visible:outline-violet-200 ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
-							disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
-							loading={isBusy}
-							aria-describedby={
-								retryingPreparedDraft || mustReplaceReference
-									? "landing-stage-status landing-submit-error"
-									: "landing-stage-status"
-							}
-							onClick={
-								needsReferenceUpload
-									? () => openReferencePicker()
-									: canRetryCapability
-										? retryCapability
-										: undefined
-							}
-						>
-							{actionLabel}
-							{selectedSku &&
-								!needsReferenceUpload &&
-								((!file && !requireReference) || !selectedGuestTrial) &&
-								!canRetryCapability && (
-									<span
-										data-test="generation-credit-amount"
-										className="gap-1 border-white/20 pl-2 text-xs inline-flex items-center border-l tabular-nums"
-										aria-label={t("modes.credits", {
-											credits: displayedCredits ?? selectedSku.credits,
-										})}
-									>
-										<CoinsIcon className="size-3.5" aria-hidden="true" />
-										{displayedCredits ?? selectedSku.credits}
-									</span>
-								)}
-						</Button>
+						{generateButton("landing")}
 					</div>
 
 					{unavailableHelp}
-					{stage === "uploading" && typeof uploadPercentage === "number" && (
-						<div className="mt-3 h-1.5 bg-white/10 overflow-hidden rounded-full" aria-hidden="true">
-							<div
-								className="bg-violet-400 h-full rounded-full transition-[width] motion-reduce:transition-none"
-								style={{ width: `${uploadPercentage}%` }}
-							/>
-						</div>
-					)}
-					{file && GUEST_TURNSTILE_SITE_KEY && !isDockVisible && (
-						<Turnstile
-							siteKey={GUEST_TURNSTILE_SITE_KEY}
-							action="guest_upload"
-							ariaLabel={t("states.challenge")}
-							className="mt-3"
-							resetKey={turnstileResetKey}
-							onToken={(token) => {
-								setSubmitError((current) => (current === "turnstile" ? undefined : current));
-								setTurnstileToken(token);
-							}}
-							onError={() => {
-								if (!guestPreparation.getCheckpoint()?.intent)
-									setSubmitError((current) => current ?? "turnstile");
-								resetChallenge();
-							}}
-							onExpire={resetChallenge}
-						/>
-					)}
-					{submitError && (
-						<Alert
-							id="landing-submit-error"
-							className="mt-2 px-1 py-1 text-red-200 border-0 bg-transparent"
-							variant="error"
-							role="alert"
-						>
-							<AlertDescription>
-								{submitErrorCopy}
-								{recoveryPortrait}
-								{submitError === "rateLimit" && (
-									<Button
-										type="button"
-										variant="link"
-										className="mt-1 min-h-11 block"
-										onClick={() => void continueWithAccount()}
-									>
-										{t("actions.signInBonus")}
-									</Button>
-								)}
-							</AlertDescription>
-							<FeedbackButton supportEmail={config.supportEmail} variant="report" kind="bug" />
-						</Alert>
-					)}
+					{challenge}
+					{submitAlert("landing")}
 				</form>
 			</div>
 
@@ -2209,44 +2161,7 @@ function LandingGeneratorWorkspace({
 										/>
 									</div>
 
-									<Button
-										type={canRetryCapability || needsReferenceUpload ? "button" : "submit"}
-										variant="primary"
-										size="lg"
-										data-test="floating-generate"
-										className="h-11 min-h-11 gap-2 px-4 text-sm text-white ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
-										disabled={canRetryCapability || needsReferenceUpload ? false : !canSubmit}
-										loading={isBusy}
-										aria-describedby={
-											retryingPreparedDraft || mustReplaceReference
-												? "floating-stage-status floating-submit-error"
-												: "floating-stage-status"
-										}
-										onClick={
-											needsReferenceUpload
-												? () => openReferencePicker()
-												: canRetryCapability
-													? retryCapability
-													: undefined
-										}
-									>
-										{actionLabel}
-										{selectedSku &&
-											!needsReferenceUpload &&
-											((!file && !requireReference) || !selectedGuestTrial) &&
-											!canRetryCapability && (
-												<span
-													data-test="generation-credit-amount"
-													className="gap-1 border-white/20 pl-2 text-xs inline-flex items-center border-l tabular-nums"
-													aria-label={t("modes.credits", {
-														credits: displayedCredits ?? selectedSku.credits,
-													})}
-												>
-													<CoinsIcon className="size-3.5" aria-hidden="true" />
-													{displayedCredits ?? selectedSku.credits}
-												</span>
-											)}
-									</Button>
+									{generateButton("floating")}
 								</div>
 
 								<div className="mt-2 gap-x-4 gap-y-1 text-xs sm:flex-row flex flex-col text-[#b7acbf]">
@@ -2262,58 +2177,12 @@ function LandingGeneratorWorkspace({
 									</span>
 								</div>
 								{unavailableHelp}
-								{file && GUEST_TURNSTILE_SITE_KEY && (
-									<Turnstile
-										siteKey={GUEST_TURNSTILE_SITE_KEY}
-										action="guest_upload"
-										ariaLabel={t("states.challenge")}
-										className="mt-3"
-										resetKey={turnstileResetKey}
-										onToken={(token) => {
-											setSubmitError((current) => (current === "turnstile" ? undefined : current));
-											setTurnstileToken(token);
-										}}
-										onError={() => {
-											if (!guestPreparation.getCheckpoint()?.intent)
-												setSubmitError((current) => current ?? "turnstile");
-											resetChallenge();
-										}}
-										onExpire={resetChallenge}
-									/>
-								)}
 								{fileError && (
 									<p className="mt-2 text-sm text-red-300" role="alert">
 										{fileError}
 									</p>
 								)}
-								{submitError && (
-									<Alert
-										id="floating-submit-error"
-										className="mt-2 px-1 py-1 text-red-200 border-0 bg-transparent"
-										variant="error"
-										role="alert"
-									>
-										<AlertDescription>
-											{submitErrorCopy}
-											{recoveryPortrait}
-											{submitError === "rateLimit" && (
-												<Button
-													type="button"
-													variant="link"
-													className="mt-1 min-h-11 block"
-													onClick={() => void continueWithAccount()}
-												>
-													{t("actions.signInBonus")}
-												</Button>
-											)}
-										</AlertDescription>
-										<FeedbackButton
-											supportEmail={config.supportEmail}
-											variant="report"
-											kind="bug"
-										/>
-									</Alert>
-								)}
+								{submitAlert("floating")}
 							</form>
 						) : (
 							<div data-test="floating-editor-collapsed" className="gap-2 p-2 flex items-center">

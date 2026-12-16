@@ -2,8 +2,7 @@ import { STATIC_DISPATCH_ROUTE_MANIFEST } from "@repo/ai/media/catalog/dispatch-
 import { describe, expect, it } from "vitest";
 
 import {
-	maintenanceTasksAt,
-	cleanupTasksAt,
+	scheduledTasksAt,
 	parseEventDeliveryResult,
 	parseTaskRequest,
 	taskDefinition,
@@ -82,8 +81,20 @@ describe("orchestration task admission", () => {
 			).toEqual({ preparedEvent: null, eventRecoveryState });
 		expect(taskDefinition("media-execute-event").maxAttempts).toBe(1);
 	});
+	it("rejects the retired preparation task and ambiguous recovery replies", () => {
+		expect(() =>
+			parseTaskRequest({ taskId: "media-prepare-event", payload: { eventId: "a" } }),
+		).toThrow();
+		for (const wait of [{ eventRetryAfterMs: 10 }, { eventRetryAt: 1000 }])
+			expect(() =>
+				parseEventDeliveryResult(
+					{ taskId: "media-execute-event", payload: { eventId: "a", recoverOnly: true } },
+					{ preparedEvent: null, eventRecoveryState: "completed", ...wait },
+				),
+			).toThrow();
+	});
 	it("admits only a bounded due time for an unclaimed prepared event", () => {
-		const request = { taskId: "media-prepare-event", payload: { eventId: "event" } };
+		const request = { taskId: "media-execute-event", payload: { eventId: "event" } };
 		for (const eventRetryAfterMs of [0, 811])
 			expect(
 				parseEventDeliveryResult(request, {
@@ -147,7 +158,7 @@ describe("orchestration task admission", () => {
 		expect(taskDefinition("media-cleanup-account-input-copy")).toMatchObject({
 			queue: "media-account-input-copy-cleanup",
 		});
-		expect(maintenanceTasksAt(Date.UTC(2026, 9, 19, 12, 1))).toContain(
+		expect(scheduledTasksAt(Date.UTC(2026, 9, 19, 12, 1)).maintenance).toContain(
 			"media-recover-account-input-copies",
 		);
 	});
@@ -296,7 +307,7 @@ describe("orchestration capacity and maintenance", () => {
 	});
 
 	it("preserves the UTC schedules and includes durable account-copy recovery", () => {
-		const at = (minute: number) => maintenanceTasksAt(Date.UTC(2026, 8, 8, 4, minute));
+		const at = (minute: number) => scheduledTasksAt(Date.UTC(2026, 8, 8, 4, minute)).maintenance;
 		const everyMinute = [
 			"media-recover-account-input-copies",
 			"media-deliver-outbox",
@@ -312,12 +323,14 @@ describe("orchestration capacity and maintenance", () => {
 			[...everyMinute, "media-reconcile-generations", "media-reconcile-subscriptions"].sort(),
 		);
 		expect(new Set(Array.from({ length: 60 }, (_, minute) => at(minute)).flat()).size).toBe(8);
-		expect(cleanupTasksAt(Date.UTC(2026, 8, 8, 4, 15))).toEqual([
+		expect(scheduledTasksAt(Date.UTC(2026, 8, 8, 4, 15)).cleanup).toEqual([
 			"media-expire-guest-media",
 			"media-expire-uploads",
 			"media-deliver-cleanup-outbox",
 		]);
-		expect(cleanupTasksAt(Date.UTC(2026, 8, 8, 4, 1))).toEqual(["media-deliver-cleanup-outbox"]);
-		expect(() => maintenanceTasksAt(Number.NaN)).toThrow();
+		expect(scheduledTasksAt(Date.UTC(2026, 8, 8, 4, 1)).cleanup).toEqual([
+			"media-deliver-cleanup-outbox",
+		]);
+		expect(() => scheduledTasksAt(Number.NaN)).toThrow();
 	});
 });

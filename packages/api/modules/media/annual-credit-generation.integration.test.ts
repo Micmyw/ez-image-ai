@@ -9,16 +9,16 @@ import {
 } from "@repo/database";
 import { runWithDatabaseClient as runWithDatabaseClientActual } from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
+import { generationFundingSource } from "@repo/database/media-image-passes";
 import { getVideoTemplateCreditBalance } from "@repo/database/video-template";
 import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureFreePlanCreditsForUser } from "./lib/free-plan-credits";
-import { ensureFreePlanCreditsForGeneration } from "./lib/free-plan-credits";
+import { grantMissingLoginBonus } from "./lib/free-plan-credits";
 import { loadUserPlanEntitlement } from "./lib/plan-entitlement";
-import { createGenerationForUser } from "./procedures/create-generation";
-import { createQuoteForUser } from "./procedures/create-quote";
+import { prepareGenerationQuoteForUser } from "./procedures/create-quote";
 import { getCreditAccount } from "./procedures/get-credit-account";
+import { submitGenerationForUser } from "./procedures/submit-generation";
 
 const authentication = vi.hoisted(() => ({ ownerId: "" }));
 vi.mock("@repo/auth", () => ({
@@ -30,6 +30,10 @@ vi.mock("@repo/auth", () => ({
 			}),
 		},
 	},
+}));
+
+vi.mock("@repo/jobs/orchestration/client", () => ({
+	dispatchJob: vi.fn().mockResolvedValue(undefined),
 }));
 
 const scenarios = [
@@ -62,6 +66,24 @@ const freeInput = {
 	productKey: "image-nano-banana-2-lite",
 	input: { ...sunburstInput.input, skuKey: "nano-banana-2-lite-1k" },
 } as const;
+function prepare(
+	ownerId: string,
+	request: typeof input | typeof freeInput | typeof sunburstInput,
+	expectedCredits: string,
+	key = ownerId,
+) {
+	return prepareGenerationQuoteForUser(ownerId, {
+		...request,
+		preparation: { idempotencyKey: key, expectedCredits },
+	});
+}
+function submit(
+	ownerId: string,
+	request: typeof input | typeof freeInput,
+	expectedCredits: string,
+) {
+	return submitGenerationForUser(ownerId, { ...request, expectedCredits, idempotencyKey: ownerId });
+}
 let client: PrismaClient;
 const owners: string[] = [];
 
@@ -127,7 +149,7 @@ async function nonSubscriberFixture(amount: bigint) {
 		},
 	});
 	// Record real promotional history so preflight cannot replenish the test balance.
-	await runWithDatabaseClient(client, () => ensureFreePlanCreditsForUser(ownerId));
+	await runWithDatabaseClient(client, () => grantMissingLoginBonus(ownerId));
 	const account = await client.creditAccount.findUniqueOrThrow({
 		where: { ownerType_ownerId: { ownerType: "USER", ownerId } },
 	});
@@ -250,21 +272,22 @@ describe("new annual receipts fund ordinary image admission", () => {
 			).toEqual({ totalCredits: tier.monthlyCredits.toString(), eligibleCredits: "0" });
 			await runWithDatabaseClient(client, async () => {
 				expect((await loadUserPlanEntitlement(ownerId)).id).toBe(tier.planId);
-				const quote = await createQuoteForUser(ownerId, input);
+				const prepared = await prepare(ownerId, input, "9");
+				const quote = await client.generationQuote.findUniqueOrThrow({
+					where: { id: prepared.id },
+				});
 				expect(quote.pricingSnapshot).not.toHaveProperty("paidFundingPolicy");
+				expect(generationFundingSource(quote.pricingSnapshot)).toBe("CREDITS");
 				expect(quote).toMatchObject({
 					credits: 9n,
-					fundingSource: "CREDITS",
+					expiresAt: prepared.expiresAt,
 					pricingVersion: DEFAULT_PRODUCT_CONFIG.pricingVersion,
 				});
-				const result = await createGenerationForUser(ownerId, {
-					quoteId: quote.id,
-					idempotencyKey: ownerId,
-					fundingSource: "CREDITS",
-				});
+				const result = await submit(ownerId, input, "9");
+				expect(result.quote.id).toBe(quote.id);
 				expect(result).toMatchObject({
 					replayed: false,
-					job: { creditsReserved: 9n, fundingSource: "CREDITS" },
+					job: { creditsReserved: "9", fundingSource: "CREDITS" },
 				});
 				const allocations = await client.creditReservationAllocation.findMany({
 					where: { reservation: { jobId: result.job.id } },
@@ -313,20 +336,19 @@ describe("shared-credit image admission without a subscription", () => {
 				spendableCredits: "8",
 				reservedCredits: "0",
 			});
-			const quote = await createQuoteForUser(ownerId, freeInput);
-			await expect(
-				createGenerationForUser(ownerId, {
-					quoteId: quote.id,
-					idempotencyKey: `${ownerId}:0`,
-					fundingSource: "CREDITS",
-				}),
-			).resolves.toMatchObject({ replayed: false, job: { creditsReserved: 5n } });
-			await ensureFreePlanCreditsForGeneration(ownerId, new Date("2026-11-01T00:00:00Z"));
+			await prepare(ownerId, freeInput, "5");
+			await expect(submit(ownerId, freeInput, "5")).resolves.toMatchObject({
+				replayed: false,
+				job: { creditsReserved: "5" },
+			});
+			await grantMissingLoginBonus(ownerId);
 			await expect(readBalance()).resolves.toMatchObject({
 				spendableCredits: "3",
 				reservedCredits: "5",
 			});
-			await expect(createQuoteForUser(ownerId, freeInput)).rejects.toThrow("INSUFFICIENT_CREDITS");
+			await expect(prepare(ownerId, freeInput, "5", ownerId + ":next")).rejects.toThrow(
+				"INSUFFICIENT_CREDITS",
+			);
 			const account = await client.creditAccount.findUniqueOrThrow({
 				where: { ownerType_ownerId: { ownerType: "USER", ownerId } },
 			});
@@ -347,9 +369,7 @@ describe("shared-credit image admission without a subscription", () => {
 	it("rejects premium image quotation despite 377 valid compensation credits", async () => {
 		const { ownerId, accountId } = await nonSubscriberFixture(377n);
 		await runWithDatabaseClient(client, async () => {
-			await expect(createQuoteForUser(ownerId, sunburstInput)).rejects.toThrow(
-				"ENTITLEMENT_REQUIRED",
-			);
+			await expect(prepare(ownerId, sunburstInput, "7")).rejects.toThrow("ENTITLEMENT_REQUIRED");
 			expect(await client.generationQuote.count({ where: { ownerId } })).toBe(0);
 			expect(await client.generationJob.count({ where: { ownerId } })).toBe(0);
 			expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
@@ -363,17 +383,14 @@ describe("shared-credit image admission without a subscription", () => {
 		const { ownerId, accountId, referenceKey } = await nonSubscriberFixture(377n);
 		await runWithDatabaseClient(client, async () => {
 			expect((await loadUserPlanEntitlement(ownerId)).id).toBe("free");
-			const quote = await createQuoteForUser(ownerId, freeInput);
-			expect(quote).toMatchObject({
-				credits: 5n,
-				fundingSource: "CREDITS",
-				imagePassUnits: 0,
-				pricingVersion: DEFAULT_PRODUCT_CONFIG.pricingVersion,
-			});
+			const prepared = await prepare(ownerId, freeInput, "5");
+			const quote = await client.generationQuote.findUniqueOrThrow({ where: { id: prepared.id } });
 			expect(quote.pricingSnapshot).not.toHaveProperty("paidFundingPolicy");
-			expect(
-				await client.generationQuote.findUniqueOrThrow({ where: { id: quote.id } }),
-			).toMatchObject({
+			expect(generationFundingSource(quote.pricingSnapshot)).toBe("CREDITS");
+			expect(quote.pricingSnapshot).not.toHaveProperty("imagePassUnits");
+			expect(quote).toMatchObject({
+				expiresAt: prepared.expiresAt,
+				pricingVersion: DEFAULT_PRODUCT_CONFIG.pricingVersion,
 				productKey: freeInput.productKey,
 				credits: 5n,
 				costMicros: 20_000n,
@@ -381,19 +398,15 @@ describe("shared-credit image admission without a subscription", () => {
 				moderationDecision: "ALLOW",
 				moderationProvider: "test",
 			});
-			const request = {
-				quoteId: quote.id,
-				idempotencyKey: ownerId,
-				fundingSource: "CREDITS" as const,
-			};
-			const created = await createGenerationForUser(ownerId, request);
+			const created = await submit(ownerId, freeInput, "5");
+			expect(created.quote.id).toBe(quote.id);
 			expect(created).toMatchObject({
 				replayed: false,
-				job: { creditsReserved: 5n, fundingSource: "CREDITS", imagePassUnits: 0 },
+				job: { creditsReserved: "5", fundingSource: "CREDITS", imagePassUnits: 0 },
 			});
-			await expect(createGenerationForUser(ownerId, request)).resolves.toMatchObject({
+			await expect(submit(ownerId, freeInput, "5")).resolves.toMatchObject({
 				replayed: true,
-				job: { id: created.job.id, creditsReserved: 5n, fundingSource: "CREDITS" },
+				job: { id: created.job.id, creditsReserved: "5", fundingSource: "CREDITS" },
 			});
 			expect(
 				await client.creditReservation.findUniqueOrThrow({ where: { jobId: created.job.id } }),
@@ -433,11 +446,9 @@ describe("shared-credit image admission without a subscription", () => {
 			);
 			await runWithDatabaseClient(client, async () => {
 				if (stage === "quote") {
-					await expect(createQuoteForUser(ownerId, freeInput)).rejects.toThrow(
-						"INSUFFICIENT_CREDITS",
-					);
+					await expect(prepare(ownerId, freeInput, "5")).rejects.toThrow("INSUFFICIENT_CREDITS");
 				} else {
-					const quote = await createQuoteForUser(ownerId, freeInput);
+					await prepare(ownerId, freeInput, "5");
 					await refundCreditGrant(
 						{
 							accountId,
@@ -447,13 +458,7 @@ describe("shared-credit image admission without a subscription", () => {
 						},
 						client,
 					);
-					await expect(
-						createGenerationForUser(ownerId, {
-							quoteId: quote.id,
-							idempotencyKey: ownerId,
-							fundingSource: "CREDITS",
-						}),
-					).rejects.toThrow("INSUFFICIENT_CREDITS");
+					await expect(submit(ownerId, freeInput, "5")).rejects.toThrow("INSUFFICIENT_CREDITS");
 				}
 				expect(await client.generationQuote.count({ where: { ownerId } })).toBe(
 					stage === "quote" ? 0 : 1,

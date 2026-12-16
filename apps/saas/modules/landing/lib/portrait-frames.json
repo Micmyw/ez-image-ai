@@ -1,0 +1,26 @@
+{
+	"source": {
+		"160": "/images/landing/frames/source-160.c6c0cb214f62c7f6.webp",
+		"768": "/images/landing/frames/source-768.1d85ec83b9b858aa.webp",
+		"1280": "/images/landing/frames/source-1280.9ea0504c8306bdb5.webp",
+		"1664": "/images/landing/frames/source-1664.9aceedecd95f431f.webp"
+	},
+	"orbit": {
+		"160": "/images/landing/frames/orbit-160.7cef8d4c0adb6df3.webp",
+		"768": "/images/landing/frames/orbit-768.b95381f7828dbd87.webp",
+		"1280": "/images/landing/frames/orbit-1280.24a4f4a02de3a05e.webp",
+		"1664": "/images/landing/frames/orbit-1664.e2b82ea5adebc284.webp"
+	},
+	"reef": {
+		"160": "/images/landing/frames/reef-160.ce824494c9ed84a6.webp",
+		"768": "/images/landing/frames/reef-768.0581a95d6346c3c1.webp",
+		"1280": "/images/landing/frames/reef-1280.65771ce0ff929d74.webp",
+		"1664": "/images/landing/frames/reef-1664.b4681ce754a81ad9.webp"
+	},
+	"ink": {
+		"160": "/images/landing/frames/ink-160.7bde773c78f6d387.webp",
+		"768": "/images/landing/frames/ink-768.14b9708915392a22.webp",
+		"1280": "/images/landing/frames/ink-1280.70ff22ca5b79b7ee.webp",
+		"1664": "/images/landing/frames/ink-1664.646c2f9c61f75037.webp"
+	}
+}

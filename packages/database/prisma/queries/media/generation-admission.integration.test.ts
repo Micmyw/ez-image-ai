@@ -157,7 +157,6 @@ async function fixture(
 			inputAssetIds: asset ? [asset.id] : [],
 			expectedModerationRuleVersion: "test-rule",
 			expectedModerationProvider: "waffo",
-			maximumConcurrentJobs: 99,
 			maximumDailyCostMicros: catalogQuote ? catalogQuote.costMicros * 3n : 1000n,
 			maximumStorageBytes: 10_000_000_000n,
 			validateCurrentEligibility: true,
@@ -265,6 +264,35 @@ describe("combined generation final atomic qualification", () => {
 		await client.$disconnect();
 	});
 
+	it("returns the exact balance once and requires a fresh access check after spending purchased credits without a subscription", async () => {
+		const f = await fixture({ amount: 5n });
+		const bonus = await createGenerationJobTransaction(f.input, client);
+		expect(bonus.creditUpdate).toMatchObject({ spendableCredits: 0n, reservedCredits: 5n });
+		const replay = await createGenerationJobTransaction(f.input, client);
+		expect(replay.creditUpdate).toBeUndefined();
+		const subscription = await subscribeOwner(f.ownerId);
+		const paidKey = `stripe-invoice:${f.ownerId}:period:0:grant`;
+		await client.billingPeriod.updateMany({
+			where: { subscriptionId: subscription.id },
+			data: {
+				status: "ACTIVE",
+				grantReferenceKey: paidKey,
+				providerInvoicePaymentId: f.ownerId,
+				creditAmount: 5n,
+			},
+		});
+		await createCreditGrant({ accountId: f.account.id, referenceKey: paidKey, amount: 5n }, client);
+		await client.subscription.update({
+			where: { id: subscription.id },
+			data: { refundTerminationRequestedAt: new Date() },
+		});
+		const lastPaid = await createGenerationJobTransaction(await f.makeInput(), client);
+		expect(lastPaid.creditUpdate).toBeUndefined();
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({
+			valid: true,
+			account: { spendable: 0n, reserved: 10n, debt: 0n },
+		});
+	});
 	it("paces only the allocated free credits, sharing one sequence across images, videos and replays", async () => {
 		const f = await fixture({ amount: 8n, grantKey: (owner) => `login-bonus:user:${owner}:v1` });
 		const grant = (referenceKey: string, amount: bigint) =>
@@ -281,8 +309,12 @@ describe("combined generation final atomic qualification", () => {
 			},
 		});
 		await grant(paidKey, 7n);
-		const image = async (input = f.input) =>
-			(await createGenerationJobTransaction(input, client)).job.id;
+		const scheduled = new Map<string, number | undefined>();
+		const image = async (input = f.input) => {
+			const result = await createGenerationJobTransaction(input, client);
+			if (!result.replayed) scheduled.set(result.job.id, result.notBefore);
+			return result.job.id;
+		};
 		const read = (id: string) => getOwnedGenerationJobStatus(id, f.ownerId, client);
 		const first = await image();
 		const mixed = await image(await f.makeInput());
@@ -293,7 +325,10 @@ describe("combined generation final atomic qualification", () => {
 			orderBy: { amount: "asc" },
 		});
 		expect(allocations).toEqual([{ amount: 2n }, { amount: 3n }]);
-		for (const id of [first, mixed, paid]) expect((await read(id))?.dispatchEligibleAt).toBeNull();
+		for (const id of [first, mixed, paid]) {
+			expect((await read(id))?.dispatchEligibleAt).toBeNull();
+			expect(scheduled.get(id)).toBeUndefined();
+		}
 		expect(
 			await client.creditAccount.findUniqueOrThrow({ where: { id: f.account.id } }),
 		).toMatchObject({ freeGenerationCount: 1 });
@@ -376,6 +411,19 @@ describe("combined generation final atomic qualification", () => {
 		] as const) {
 			expect(time).toBeGreaterThanOrEqual(afterVideo + delay - 1);
 			expect(time).toBeLessThanOrEqual(afterImages + delay + 1);
+		}
+		for (const id of [jobA, jobB]) {
+			const event = await client.outboxEvent.findUniqueOrThrow({
+				where: { dedupeKey: `generation-dispatch:${id}:0` },
+			});
+			expect(event).toMatchObject({
+				availableAt: (await read(id))!.dispatchEligibleAt,
+				status: "PENDING",
+				attempts: 0,
+				payload: { jobId: id, version: 0 },
+			});
+			expect(scheduled.get(id)).toBe(event.availableAt.getTime());
+			expect(await client.outboxEvent.count({ where: { aggregateId: id } })).toBe(1);
 		}
 		const due = (await read(jobA))!.dispatchEligibleAt;
 		expect((await read(await image(a)))!.dispatchEligibleAt).toEqual(due);
@@ -535,6 +583,12 @@ describe("combined generation final atomic qualification", () => {
 			job: { status: "RESERVED", creditsReserved: 7n },
 			reservation: { amount: 7n, status: "ACTIVE" },
 		});
+		expect(created.creditUpdate).toEqual(
+			await client.creditAccount.findUniqueOrThrow({
+				where: { id: f.account.id },
+				select: { version: true, spendableCredits: true, reservedCredits: true },
+			}),
+		);
 		await client.subscription.update({
 			where: { id: subscription.id },
 			data: { refundTerminationRequestedAt: new Date() },
@@ -612,10 +666,7 @@ describe("combined generation final atomic qualification", () => {
 	);
 	it("admits multiple funded requests for one account and keeps each replay stable", async () => {
 		const f = await fixture();
-		const inputs = [f.input, await f.makeInput()].map((input) => ({
-			...input,
-			maximumConcurrentJobs: 1,
-		}));
+		const inputs = [f.input, await f.makeInput()];
 		const results = await Promise.all(
 			inputs.map((input) => createGenerationJobTransaction(input, client)),
 		);
@@ -649,9 +700,7 @@ describe("combined generation final atomic qualification", () => {
 		// Seed each ledger independently; the admission race below remains concurrent.
 		for (let index = 0; index < 32; index += 1) fixtures.push(await fixture());
 		const results = await Promise.all(
-			fixtures.map((f) =>
-				createGenerationJobTransaction({ ...f.input, maximumConcurrentJobs: 1 }, client),
-			),
+			fixtures.map((f) => createGenerationJobTransaction(f.input, client)),
 		);
 		expect(results.every((result) => !result.replayed)).toBe(true);
 		const ownerIds = fixtures.map((f) => f.ownerId),

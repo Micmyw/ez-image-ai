@@ -27,7 +27,7 @@ describe("same-origin draft CORS", () => {
 	});
 
 	it("allows only the configured SaaS origin on the draft endpoint", async () => {
-		const allowed = await app.request("/api/media/drafts", {
+		const allowed = await app.request("/api/media/guest-drafts/upload-completions", {
 			method: "OPTIONS",
 			headers: { Origin: "https://app.example.com", "Access-Control-Request-Method": "POST" },
 		});
@@ -40,7 +40,7 @@ describe("same-origin draft CORS", () => {
 		});
 		expect(denied.headers.get("access-control-allow-origin")).toBeNull();
 
-		const retiredOriginDenied = await app.request("/api/media/drafts", {
+		const retiredOriginDenied = await app.request("/api/media/guest-drafts/upload-completions", {
 			method: "OPTIONS",
 			headers: { Origin: "https://www.example.com", "Access-Control-Request-Method": "POST" },
 		});
@@ -61,7 +61,7 @@ describe("same-origin draft CORS", () => {
 		if (configured === undefined) delete process.env.NEXT_PUBLIC_SAAS_URL;
 		else process.env.NEXT_PUBLIC_SAAS_URL = configured;
 
-		const response = await app.request("/api/media/drafts", {
+		const response = await app.request("/api/media/guest-drafts/upload-completions", {
 			method: "OPTIONS",
 			headers: { Origin: origin, "Access-Control-Request-Method": "POST" },
 		});

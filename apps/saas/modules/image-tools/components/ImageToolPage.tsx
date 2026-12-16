@@ -1,7 +1,7 @@
 import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { ToolPromptProvider } from "@media/lib/tool-prompt-context";
 import { GlowSurface } from "@repo/ui/components/glow-surface";
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import Link from "next/link";
 import { Suspense, type ComponentProps } from "react";
@@ -65,7 +65,7 @@ export function ImageToolPage({
 		</nav>
 	);
 	return (
-		<StudioShell>
+		<ImageStudioShell>
 			<ToolPromptProvider
 				initialPrompt={starter?.prompt ?? ""}
 				initialAspectRatio={starter?.aspectRatio}
@@ -260,12 +260,14 @@ export function ImageToolPage({
 						</section>
 						{hasShowcase && relatedTools}
 						<footer className="ai-tool-footer">
-							<Link href="/">EzImageAI</Link>
+							<Link href="/" prefetch={false}>
+								EzImageAI
+							</Link>
 							<PublicFooterLinks />
 						</footer>
 					</div>
 				</main>
 			</ToolPromptProvider>
-		</StudioShell>
+		</ImageStudioShell>
 	);
 }

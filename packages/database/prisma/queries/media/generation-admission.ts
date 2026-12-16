@@ -6,16 +6,18 @@ import {
 	planIncludesImageSelection,
 } from "@repo/config";
 
-import { findEffectivePaidSubscription } from "./billing";
+import type { SnapshotReader } from "../../client";
+import { readCurrentGenerationPolicy } from "./generation-preflight";
 import { loadImageAdminTestSkuKeys } from "./image-admin-test-access";
 import { hasSpendablePurchasedImageCredits } from "./image-credit-access";
 import { assertImagePassAvailable, type GenerationFundingSource } from "./image-passes";
-import type { MediaDatabaseClient } from "./types";
 
 /** Transaction-current policy facts. Never accepts a cached plan from before a paid audit. */
 export async function loadCurrentGenerationAdmission(
 	input: {
 		ownerId: string;
+		ownerType?: "USER" | "ORGANIZATION";
+		checkDailyCost?: boolean;
 		productKey: string;
 		costMicros: bigint;
 		now: Date;
@@ -25,27 +27,26 @@ export async function loadCurrentGenerationAdmission(
 		outputFormat?: unknown;
 		requiresPaidImageAccess?: boolean;
 	},
-	tx: MediaDatabaseClient,
+	tx: SnapshotReader,
 ) {
 	const productKey = EZPIC_PRODUCT_KEYS.find((key) => key === input.productKey);
 	if (!productKey) throw new Error("MODEL_DISABLED");
-	const disabled = await tx.runtimeConfigOverride.findMany({
-		where: {
-			active: true,
-			value: { equals: false },
-			configKey: { in: ["media.generation.enabled", `media.model.${productKey}.enabled`] },
+	const policy = await readCurrentGenerationPolicy(
+		{
+			ownerId: input.ownerId,
+			ownerType: input.ownerType ?? "USER",
+			checkProduct: productKey,
+			now: input.now,
+			checkDailyCost: input.checkDailyCost ?? false,
 		},
-		select: { configKey: true },
-	});
-	if (disabled.length) throw new Error("MODEL_DISABLED");
-	const subscription = await findEffectivePaidSubscription(
-		{ ownerType: "USER", ownerId: input.ownerId, now: input.now },
 		tx,
 	);
-	const entitlement = resolvePlanEntitlement(subscription?.plan.metadata, subscription?.plan.name);
+	if (policy.disabled) throw new Error("MODEL_DISABLED");
+	const plan = policy.paidPlan;
+	const entitlement = resolvePlanEntitlement(plan?.metadata, plan?.name);
 	const planIncludesProduct = planIncludesImageSelection(entitlement, productKey, input.skuKey);
 	const needsPurchasedCreditAccess =
-		!subscription &&
+		!plan &&
 		input.fundingSource !== "IMAGE_PASS" &&
 		(!planIncludesProduct || input.requiresPaidImageAccess);
 	if (needsPurchasedCreditAccess) {
@@ -53,7 +54,7 @@ export async function loadCurrentGenerationAdmission(
 		await tx.$queryRaw`SELECT "id" FROM "credit_account" WHERE "ownerType" = 'USER' AND "ownerId" = ${input.ownerId} FOR UPDATE`;
 	}
 	const hasPaidImageAccess =
-		Boolean(subscription) ||
+		Boolean(plan) ||
 		(needsPurchasedCreditAccess && (await hasSpendablePurchasedImageCredits(input.ownerId, tx)));
 	if (input.requiresPaidImageAccess && !hasPaidImageAccess && input.fundingSource !== "IMAGE_PASS")
 		throw new Error("ENTITLEMENT_REQUIRED");
@@ -77,7 +78,7 @@ export async function loadCurrentGenerationAdmission(
 	if (input.costMicros > BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumJobCostMicros))
 		throw new Error("BUDGET_EXCEEDED");
 	return {
-		hasEffectivePaidSubscription: Boolean(subscription),
+		...policy,
 		maximumInputBytes: Math.min(
 			entitlement.maximumInputBytes,
 			getImageProductSelectionContract(productKey)?.maximumInputBytes ??

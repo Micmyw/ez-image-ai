@@ -2,12 +2,14 @@
 
 import { SessionProvider } from "@auth/components/SessionProvider";
 import { useSession } from "@auth/hooks/use-session";
+import { SessionContext } from "@auth/lib/session-context";
 import { creditAccountOwnerId, creditAccountQueryOptions } from "@media/lib/credit-account-query";
 import { DEFAULT_EDITOR_PRODUCT_KEY } from "@media/lib/editor-recovery";
+import { isImageEditorPath } from "@media/lib/image-editor-routes";
 import { config as authConfig } from "@repo/auth/config";
 import { Button } from "@repo/ui/components/button";
 import { Logo } from "@repo/ui/components/logo";
-import { useIsMobile } from "@shared/hooks/use-media-query";
+import { useIsMobile, useMediaQuery } from "@shared/hooks/use-media-query";
 import { useQuery } from "@tanstack/react-query";
 import {
 	BookOpenIcon,
@@ -27,6 +29,7 @@ import {
 	type ReactNode,
 	type SyntheticEvent,
 	useCallback,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -34,6 +37,7 @@ import {
 
 import { DeferredHeaderNavigationMenu as HeaderNavigationMenu } from "./DeferredHeaderNavigationMenu";
 import { HeaderPurchaseActions } from "./HeaderPurchaseActions";
+import { LocalizedStudioPanels } from "./LocalizedStudioPanels";
 import {
 	resetStudioWorkspace,
 	StudioContext,
@@ -46,10 +50,6 @@ import { StudioSignInLink } from "./StudioSignInLink";
 import { StudioToolNavigation } from "./StudioToolNavigation";
 
 import "./studio.css";
-
-const LocalizedStudioPanels = dynamic(() =>
-	import("./LocalizedStudioPanels").then((module) => module.LocalizedStudioPanels),
-);
 
 const OrganzationSelect = dynamic(() =>
 	import("@organizations/components/OrganizationSelect").then((module) => module.OrganzationSelect),
@@ -74,11 +74,9 @@ export function StudioShell({
 	children: ReactNode;
 	brandName?: string;
 }) {
-	return (
-		<SessionProvider>
-			<StudioShellContent brandName={brandName}>{children}</StudioShellContent>
-		</SessionProvider>
-	);
+	const session = useContext(SessionContext);
+	const content = <StudioShellContent brandName={brandName}>{children}</StudioShellContent>;
+	return session ? content : <SessionProvider>{content}</SessionProvider>;
 }
 
 function StudioShellContent({ children, brandName }: { children: ReactNode; brandName: string }) {
@@ -90,27 +88,11 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 	const registered = Boolean(user && user.isAnonymous !== true);
 	const pathname = usePathname();
 	const showSidebar = pathname === "/create" || (registered && pathname !== "/");
+	// The drawer owns these controls at 1200px and below. CSS alone would
+	// leave hidden account, notifications and video queries running.
+	const desktop = useMediaQuery("(width > 1200px)");
 	const mobile = useIsMobile();
-	const editing =
-		pathname === "/" ||
-		pathname === "/create" ||
-		pathname === "/image-to-image" ||
-		pathname === "/blog/1980s-ai-photo" ||
-		pathname.startsWith("/effects-preview/") ||
-		pathname === "/photo-to-coloring-page" ||
-		pathname === "/photo-to-figurine" ||
-		pathname === "/christmas-wallpaper" ||
-		pathname === "/gpt-image-2-6" ||
-		pathname === "/gpt-image-2-6-flare" ||
-		pathname === "/gpt-image-2-6-sunburst" ||
-		pathname === "/minimax-h3-image" ||
-		pathname === "/seedream-5-5" ||
-		pathname === "/magi-2" ||
-		pathname === "/happywan" ||
-		pathname === "/nano-banana-3" ||
-		pathname === "/ai-svg-generator" ||
-		pathname === "/ai-gif-generator" ||
-		pathname.startsWith("/models/");
+	const editing = isImageEditorPath(pathname) || pathname === "/magi-2" || pathname === "/happywan";
 	const [panel, setPanel] = useState<StudioPanel | null>(null);
 	const [navigationOpen, setNavigationOpen] = useState(false);
 	const opener = useRef<HTMLElement | null>(null);
@@ -256,7 +238,7 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 				{registered && (
 					<>
 						<p className="studio-nav-label">{t("workspace")}</p>
-						<VideoNavigationLink onNavigate={() => setNavigationOpen(false)} />
+						{desktop && <VideoNavigationLink onNavigate={() => setNavigationOpen(false)} />}
 						<RumpelstiltskinNavigationLink onNavigate={() => setNavigationOpen(false)} />
 						<Link className="studio-nav-link" href="/history" prefetch={false}>
 							<HistoryIcon />
@@ -291,9 +273,11 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 			<div className="studio-account">
 				{registered ? (
 					<>
-						{authConfig.organizations.enable && !authConfig.organizations.hideOrganization && (
-							<OrganzationSelect className="mb-3 w-full" />
-						)}
+						{desktop &&
+							authConfig.organizations.enable &&
+							!authConfig.organizations.hideOrganization && (
+								<OrganzationSelect className="mb-3 w-full" />
+							)}
 						<StudioCredits
 							onClick={() => openPanel({ kind: "billing" })}
 							onIntent={() => preloadStudioPanel({ kind: "billing" }, locale)}
@@ -357,14 +341,14 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 							<div className="studio-header-account">
 								<HeaderPurchaseActions registered={registered} />
 								{registered ? (
-									<div className="studio-header-user-controls gap-2 flex items-center">
-										<div className="studio-header-notifications">
-											<NotificationCenter />
+									desktop && (
+										<div className="studio-header-user-controls gap-2 flex items-center">
+											<div className="studio-header-notifications">
+												<NotificationCenter />
+											</div>
+											{!showSidebar && <UserMenu studio />}
 										</div>
-										<div className={showSidebar ? "studio-mobile-only" : undefined}>
-											<UserMenu studio />
-										</div>
-									</div>
+									)
 								) : (
 									<StudioSignInLink className="text-sm text-violet-200">
 										{/* Reload the root locale provider when entering account routes. */}
@@ -379,7 +363,7 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 									onOpenChange={setNavigationOpen}
 									triggerRef={navigationTrigger}
 									restoreFocus={!panel}
-									prefetchWorkspaceLinks={!editing}
+
 									account={
 										<>
 											<UserMenu showUserName studio />

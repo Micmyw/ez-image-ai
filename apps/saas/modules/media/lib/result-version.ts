@@ -1,11 +1,11 @@
 import { parseImageSelection } from "@repo/config/client";
 
+import type { PublicMediaCatalog } from "./image-catalog";
 import { resolveImageSpecControlValues } from "./image-sku-selection";
-import type { PublicMediaCatalog } from "./public-catalog-query";
 
 export type ResultVersion = "variation" | "print";
 
-/** Only offer a new raster version if the live catalog supports its model, size and framing. */
+/** Only offer a new raster draft for a supported model, size and framing. */
 export function resultVersionSelection(
 	products: PublicMediaCatalog["products"],
 	productKey: string,

@@ -1,5 +1,3 @@
-import { getCatalogEntry } from "@repo/ai";
-import type { ProductModelKey } from "@repo/config";
 import {
 	getFinalizationContinuation,
 	getAttemptGenerationContinuation,
@@ -7,7 +5,6 @@ import {
 	type ImagePhaseContext,
 } from "@repo/database";
 import type { PrismaClient } from "@repo/database/generated-client";
-import { getImageProcessor } from "@repo/storage/image-processing/context";
 
 import { GenerationTransferRequiresHeavyError } from "../contracts";
 import type { TaskContinuation } from "../orchestration/contracts";
@@ -23,33 +20,15 @@ export async function deliverCompletedProviderOriginal(
 ): Promise<TaskContinuation | null> {
 	if (environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED !== "true" || !phaseContext.workflowId)
 		return null;
-	const attempt = await database.generationAttempt.findUnique({
-		where: { id: attemptId },
-		select: { jobId: true, status: true, uncertainSubmission: true },
-	});
-	if (!attempt || attempt.status !== "SUCCEEDED" || attempt.uncertainSubmission) return null;
-	const projection = await readStreamingImageFinalization(attempt.jobId, database);
-	if (
-		!projection ||
-		projection.attemptId !== attemptId ||
-		projection.ownerType !== "USER" ||
-		projection.outputs?.length !== 1
-	)
-		return null;
-	if (getCatalogEntry(projection.productKey as ProductModelKey)?.mediaKind !== "image") return null;
-	if (
-		(projection.serviceClass === "GUEST_SLOW" || projection.guestTrialId) &&
-		getImageProcessor().key !== "cloudflare-images"
-	)
-		return null;
+	const projection = await readStreamingImageFinalization({ attemptId }, database);
+	if (!projection) return null;
 	let result;
 	try {
 		result = await finalizeMedia(
-			{ jobId: attempt.jobId, version: 0 },
+			{ jobId: projection.jobId, version: 0 },
 			createFinalizationDependencies(environment, {
 				database,
-				providerOriginalOnly: true,
-				directOriginalReview: true,
+				directOriginal: projection,
 				phaseContext: { workflowId: phaseContext.workflowId },
 			}),
 		);
@@ -61,24 +40,17 @@ export async function deliverCompletedProviderOriginal(
 	}
 	if (result.retryEvent)
 		return { eventIds: [result.retryEvent.id], notBefore: result.retryEvent.availableAt };
-	const original = await getAttemptGenerationContinuation(attemptId, database);
-	if (result.outcome === "WAITING_MODERATION")
+	if (result.outcome === "WAITING_MODERATION") {
+		const original = await getAttemptGenerationContinuation(attemptId, database);
 		return {
 			eventIds: [...new Set([...original.eventIds, ...(result.outputReviewEventIds ?? [])])],
 		};
-	const finalization = await getFinalizationContinuation(attempt.jobId, database, {
+	}
+	// The direct commit retires its completed intents. Only outstanding receipts
+	// and the actual settlement are eligible for another executor.
+	return getFinalizationContinuation(projection.jobId, database, {
+		attemptId,
+		reviewEventIds: result.completedOutputReviewEventIds,
 		recoverRetry: result.outcome === "RETRY_SCHEDULED",
 	});
-	// Visibility is already committed. Drain the original finalizer/review receipts
-	// in this Workflow too; normal completion must not depend on the global scanner.
-	return {
-		...finalization,
-		eventIds: [
-			...new Set([
-				...original.eventIds,
-				...(result.completedOutputReviewEventIds ?? []),
-				...finalization.eventIds,
-			]),
-		],
-	};
 }

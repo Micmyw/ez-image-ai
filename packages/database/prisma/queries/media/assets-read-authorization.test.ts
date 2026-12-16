@@ -5,9 +5,9 @@ import {
 	hasCurrentApprovedMediaAssetEvidence,
 	hasCurrentImageInputEvidence,
 	listReadableMediaAssets,
-	type MediaAssetReadRecord,
 } from "./assets";
 
+type MediaAssetReadRecord = Parameters<typeof hasCurrentApprovedMediaAssetEvidence>[0];
 const now = new Date("2026-08-24T00:00:00.000Z");
 const validUntil = new Date("2026-08-24T01:00:00.000Z");
 const verification = {
@@ -17,59 +17,25 @@ const verification = {
 	now,
 };
 
-function readableAsset(id = "asset-readable"): MediaAssetReadRecord {
+function readableAsset(): MediaAssetReadRecord {
 	return {
-		id,
 		ownerType: "USER",
-		ownerId: "user-1",
 		kind: "INPUT",
 		status: "READY",
 		retentionClass: "ACCOUNT",
-		deleteAfter: null,
-		watermarkVersion: null,
-		watermarkedAt: null,
-		cleanStagingDeletedAt: null,
-		objectKey: `users/user-1/assets/${id}/original.png`,
 		mimeType: "image/png",
-		byteSize: 1024n,
-		width: 100,
-		height: 100,
-		durationMillis: null,
 		checksum: "a".repeat(64),
-		storageEtag: "etag-1",
-		storageVersionId: "version-1",
-		finalizedAt: new Date("2026-08-23T23:00:00.000Z"),
-		outputTransferToken: null,
-		outputTransferLeaseExpiresAt: null,
-		outputStagingObjectKey: null,
-		outputPromotionMultipartUploadId: null,
-		sourceUrl: null,
 		verificationEngine: "legacy",
-		videoCleanupCompletedAt: null,
 		verificationGeneration: 2,
 		verificationAttemptCount: 3,
 		verificationProvider: verification.provider,
 		verificationRuleVersion: verification.ruleVersion,
 		verificationPolicyVersion: verification.policyVersion,
 		verificationProviderTaskId: "provider-task-3",
-		verificationLeaseToken: null,
-		verificationLeasedUntil: null,
-		verificationNextAttemptAt: null,
-		verificationDeadlineAt: null,
-		verificationExhaustedAt: null,
 		verificationValidUntil: validUntil,
-		verificationSubmissionToken: null,
-		verificationCallbackReceivedAt: null,
-		verificationSubmissionUncertain: false,
-		verificationSubmittedAt: new Date("2026-08-23T23:59:00.000Z"),
-		verificationLastErrorCode: null,
-		createdAt: new Date("2026-08-23T23:00:00.000Z"),
-		updatedAt: new Date("2026-08-23T23:59:00.000Z"),
 		deletedAt: null,
 		moderationResults: [
 			{
-				id: "evidence-3",
-				assetId: id,
 				assetChecksum: "a".repeat(64),
 				verificationGeneration: 2,
 				attemptNumber: 3,
@@ -80,13 +46,9 @@ function readableAsset(id = "asset-readable"): MediaAssetReadRecord {
 				policyVersion: verification.policyVersion,
 				status: "APPROVED",
 				reasonCode: "ALLOW",
-				categories: {},
-				rawEnvelope: {},
 				validUntil,
-				createdAt: new Date("2026-08-23T23:59:00.000Z"),
 			},
 		],
-		jobBindings: [{ jobId: "job-1" }],
 	};
 }
 
@@ -164,28 +126,34 @@ describe("media asset read authorization", () => {
 				hasCurrentApprovedMediaAssetEvidence(value, { ...verification, provider: "seeapi" }),
 			).toBe(false);
 	});
-	it("includes historical approvals in candidate listing and validates their evidence before returning", async () => {
-		const asset = readableAsset();
-		const findMany = vi.fn().mockResolvedValueOnce([asset]);
-		const result = await listReadableMediaAssets(
+	it("applies approval, owner, visibility and history before the page limit", async () => {
+		const query = vi.fn().mockResolvedValue([{ id: "visible" }, { id: "lookahead" }]);
+		const page = await listReadableMediaAssets(
 			{
 				ownerType: "USER",
-				ownerId: "user-1",
-				take: 5,
+				ownerId: "owner",
+				take: 1,
+				mimeTypePrefix: "image/",
 				verification: { ...verification, provider: "seeapi" },
 			},
-			{ mediaAsset: { findMany } } as never,
+			{ $queryRaw: query },
 		);
-		expect(result.items).toEqual([asset]);
-		expect(findMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					verificationProvider: {
-						in: ["seeapi", "sightengine", "seeapi+sightengine", "sightengine+seeapi"],
-					},
-				}),
-			}),
+		expect(page).toEqual({ items: [{ id: "visible" }], hasMore: true });
+		expect(query).toHaveBeenCalledOnce();
+		const [parts, ...args] = query.mock.calls[0]!;
+		const { Prisma } = await import("../../generated/client");
+		const sql = Prisma.sql(parts, ...args);
+		expect(sql.values).toEqual(
+			expect.arrayContaining([
+				"owner",
+				"image/%",
+				"seeapi",
+				["sightengine", "seeapi+sightengine", "sightengine+seeapi"],
+				2,
+			]),
 		);
+		expect(sql.text).toContain("evidence.status='APPROVED'");
+		expect(sql.text).not.toMatch(/rawEnvelope|categories|sourceUrl|objectKey/);
 	});
 	it("requires an unexpired READY claim and the latest exact APPROVED evidence", () => {
 		const valid = readableAsset();
@@ -245,39 +213,5 @@ describe("media asset read authorization", () => {
 		for (const asset of invalid) {
 			expect(hasCurrentApprovedMediaAssetEvidence(asset, verification)).toBe(false);
 		}
-	});
-
-	it("filters invalid READY rows and continues scanning for readable assets", async () => {
-		const invalid = {
-			...readableAsset("asset-invalid"),
-			moderationResults: [],
-		};
-		const valid = readableAsset();
-		const findMany = vi.fn().mockResolvedValueOnce([invalid, valid]).mockResolvedValueOnce([]);
-		const client = { mediaAsset: { findMany } };
-
-		const result = await listReadableMediaAssets(
-			{
-				ownerType: "USER",
-				ownerId: "user-1",
-				take: 1,
-				mimeTypePrefix: "image/",
-				verification,
-			},
-			client as never,
-		);
-
-		expect(result).toEqual({ items: [valid], hasMore: false });
-		expect(findMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					status: "READY",
-					verificationProvider: verification.provider,
-					verificationRuleVersion: verification.ruleVersion,
-					verificationPolicyVersion: verification.policyVersion,
-					verificationValidUntil: { gt: now },
-				}),
-			}),
-		);
 	});
 });

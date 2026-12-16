@@ -1,7 +1,7 @@
 "use client";
 
 import { useSessionQuery } from "@auth/lib/api";
-import { imagePassBalanceQueryKey } from "@media/lib/image-pass-query";
+import { refreshGenerationBalances } from "@media/lib/credit-account-query";
 import { orpc } from "@shared/lib/orpc-query-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon } from "lucide-react";
@@ -118,11 +118,7 @@ export function ImagePassCheckoutReturnContent({
 		)
 			clearImagePassCheckoutContext(ownerId, intentId);
 		else if (state.isSuccess) saveImagePassCheckoutContext(ownerId, intentId);
-		if (completed)
-			void queryClient.invalidateQueries({
-				queryKey: imagePassBalanceQueryKey(ownerId),
-				exact: true,
-			});
+		if (completed) void refreshGenerationBalances(queryClient, ownerId, "IMAGE_PASS");
 	}, [completed, ownerId, intentId, status, state.isSuccess, queryClient]);
 	const recover =
 		captureFailed ||

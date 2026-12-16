@@ -22,7 +22,7 @@ describe("closed execution failure evidence", () => {
 			phase: "TRANSACTION_ROLLED_BACK",
 		};
 		const conflict = new SettlementTransactionConflictError({ code: "55P03" });
-		expect(databaseConflictRetryFor(conflict, settlement, true)).toEqual(retry);
+		expect(databaseConflictRetryFor(conflict, settlement)).toEqual(retry);
 		expect(parseDatabaseConflictRetry(settlement, retry)).toEqual(retry);
 		expect(executionFailureEvidence(conflict)).toEqual({
 			errorCode: retry.reason,
@@ -39,15 +39,15 @@ describe("closed execution failure evidence", () => {
 			new Error("COMMIT response lost", { cause: { code: "ECONNRESET" } }),
 			new OutputTransferClaimConflictError({ code: "40001" }),
 		])
-			expect(databaseConflictRetryFor(error, settlement, true)).toBeUndefined();
+			expect(databaseConflictRetryFor(error, settlement)).toBeUndefined();
 		for (const unsafeRequest of [
 			request,
 			{ ...settlement, taskId: "media-process-payment-event" },
 			{ ...settlement, outboxReceipt: undefined },
 			{ ...settlement, outboxReceipt: { ...settlement.outboxReceipt, leaseToken: "" } },
 		])
-			expect(databaseConflictRetryFor(conflict, unsafeRequest, true)).toBeUndefined();
-		expect(databaseConflictRetryFor(conflict, settlement, false)).toBeUndefined();
+			expect(databaseConflictRetryFor(conflict, unsafeRequest)).toBeUndefined();
+
 		for (const response of [
 			{ ...retry, phase: "BEFORE_TRANSFER_LEASE" },
 			{ ...retry, reason: "OUTPUT_TRANSFER_CLAIM_CONFLICT" },
@@ -62,14 +62,14 @@ describe("closed execution failure evidence", () => {
 			code: "OUTPUT_TRANSFER_CLAIM_CONFLICT",
 			phase: "BEFORE_TRANSFER_LEASE",
 		});
-		expect(databaseConflictRetryFor(forged, request, true)).toBeUndefined();
-		expect(
-			databaseConflictRetryFor(new OutputTransferClaimConflictError(forged), request, true),
-		).toEqual({
-			status: "retry",
-			reason: "OUTPUT_TRANSFER_CLAIM_CONFLICT",
-			phase: "BEFORE_TRANSFER_LEASE",
-		});
+		expect(databaseConflictRetryFor(forged, request)).toBeUndefined();
+		expect(databaseConflictRetryFor(new OutputTransferClaimConflictError(forged), request)).toEqual(
+			{
+				status: "retry",
+				reason: "OUTPUT_TRANSFER_CLAIM_CONFLICT",
+				phase: "BEFORE_TRANSFER_LEASE",
+			},
+		);
 	});
 	it("projects only whitelisted codes without messages, URLs, payloads, causes or stacks", () => {
 		const cause = { code: "40001", message: "secret", stack: "private URL", payload: "prompt" };
@@ -99,7 +99,7 @@ describe("closed execution failure evidence", () => {
 			"media-settle-generation",
 			"media-dispatch-image-kie-nano-banana-2",
 		])
-			expect(databaseConflictRetryFor(error, { ...request, taskId }, true)).toBeUndefined();
+			expect(databaseConflictRetryFor(error, { ...request, taskId })).toBeUndefined();
 	});
 	it("projects only known PostgreSQL original codes and never reads diagnostic text", () => {
 		for (const originalCode of ["40001", "40P01", "53300", "55P03", "57014"]) {

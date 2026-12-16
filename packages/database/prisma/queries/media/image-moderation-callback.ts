@@ -1,120 +1,80 @@
-import type { Prisma } from "../../generated/client";
+import type { SqlDatabase, SqlExecutor } from "../../request-sql";
 import {
 	createCallbackDatabaseTiming,
 	type CallbackDatabaseTimingOptions,
 } from "./callback-timing";
-import { getImagePhaseOwner, type ImagePhaseWakeResult } from "./image-phase-ownership";
-import type { MediaTransactionClient } from "./types";
+import {
+	readyImagePhase,
+	type CallbackOwnerRow,
+	type ImagePhaseWakeResult,
+} from "./image-phase-ownership";
 
 /** Persist one completion signal per submission identity. It never supplies a verdict. */
-export async function wakeImageModeration(
+export function wakeImageModeration(
 	input: { assetId: string; generation: number; submissionToken: string },
-	client: MediaTransactionClient,
+	client: SqlDatabase,
 	options: CallbackDatabaseTimingOptions = {},
-): Promise<"ready" | "recorded" | "terminal" | "invalid"> {
-	return (await persistImageModerationWake(input, client, false, options)).status;
-}
-
-export function wakeImageModerationWithOwner(
-	input: { assetId: string; generation: number; submissionToken: string },
-	client: MediaTransactionClient,
-	options: CallbackDatabaseTimingOptions = {},
-): Promise<ImagePhaseWakeResult> {
-	return persistImageModerationWake(input, client, true, options);
-}
-
-async function persistImageModerationWake(
-	input: { assetId: string; generation: number; submissionToken: string },
-	client: MediaTransactionClient,
-	includeOwner: boolean,
-	options: CallbackDatabaseTimingOptions,
 ): Promise<ImagePhaseWakeResult> {
 	const timing = createCallbackDatabaseTiming(options);
-	return timing.transaction<ImagePhaseWakeResult, Prisma.TransactionClient>(
+	return timing.transaction<ImagePhaseWakeResult, SqlExecutor>(
 		(body) => client.$transaction(body),
 		async (tx) => {
-			const result = async (
-				status: ImagePhaseWakeResult["status"],
-			): Promise<ImagePhaseWakeResult> => {
-				const phaseOwner =
-					includeOwner && status === "ready"
-						? await timing.measure("owner", () =>
-								getImagePhaseOwner(
-									{ kind: "verification", assetId: input.assetId, generation: input.generation },
-									tx,
-								),
-							)
-						: undefined;
-				return { status, ...(phaseOwner ? { phaseOwner } : {}) };
-			};
+			// Take the advisory lock in its own statement so the next snapshot sees
+			// a submission, query or phase change that committed while we waited.
 			await timing.measure(
 				"lock",
 				() =>
 					tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${input.assetId}`}, 0))`,
 			);
-			const asset = await timing.measure("read", () =>
-				tx.mediaAsset.findUnique({
-					where: { id: input.assetId },
-					select: {
-						id: true,
-						verificationEngine: true,
-						verificationProvider: true,
-						mimeType: true,
-						verificationGeneration: true,
-						verificationSubmissionToken: true,
-						status: true,
-						deletedAt: true,
-						deleteAfter: true,
-						verificationProviderTaskId: true,
-						verificationSubmissionUncertain: true,
-						verificationLeasedUntil: true,
-						verificationNextAttemptAt: true,
-						verificationCallbackReceivedAt: true,
-					},
-				}),
+			const [wake] = await timing.measure(
+				"persist",
+				() => tx.$queryRaw<
+					Array<
+						CallbackOwnerRow & {
+							live: boolean;
+							ready: boolean;
+							persisted: boolean;
+						}
+					>
+				>`
+				WITH locked AS MATERIALIZED (
+					SELECT id, status, "deletedAt", "deleteAfter", "verificationGeneration",
+						"verificationProviderTaskId", "verificationSubmissionUncertain",
+						"verificationLeasedUntil", "verificationNextAttemptAt", "verificationCallbackReceivedAt"
+					FROM media_asset
+					WHERE id = ${input.assetId} AND "verificationEngine" = 'legacy'
+						AND "verificationProvider" = 'seeapi' AND "mimeType" LIKE 'image/%'
+						AND "verificationGeneration" = ${input.generation}
+						AND "verificationSubmissionToken" = ${input.submissionToken}
+					FOR UPDATE
+				), observed AS MATERIALIZED (
+					SELECT *, clock_timestamp()::timestamptz(3) AS now FROM locked
+				), state AS MATERIALIZED (
+					SELECT id, now, "verificationGeneration",
+						status = 'VERIFYING' AND "deletedAt" IS NULL
+							AND ("deleteAfter" IS NULL OR "deleteAfter" > now) AS live,
+						"verificationCallbackReceivedAt" IS NULL AS fresh,
+						"verificationNextAttemptAt" IS NULL OR "verificationNextAttemptAt" <= now AS due,
+						NULLIF("verificationProviderTaskId", '') IS NOT NULL
+							AND NOT "verificationSubmissionUncertain"
+							AND ("verificationLeasedUntil" IS NULL OR "verificationLeasedUntil" <= now) AS queryable
+					FROM observed
+				), marked AS (
+					UPDATE media_asset a SET "verificationCallbackReceivedAt" = s.now, "updatedAt" = s.now,
+						"verificationNextAttemptAt" = CASE WHEN s.queryable THEN s.now ELSE a."verificationNextAttemptAt" END
+					FROM state s WHERE a.id = s.id AND s.live AND s.fresh RETURNING a.id
+				)
+				SELECT s.live, NOT s.fresh OR EXISTS (SELECT 1 FROM marked) AS persisted,
+					s.queryable AND (s.fresh OR s.due) AS ready, owner."phaseKey", owner."workflowId", owner.epoch
+				FROM state s LEFT JOIN media_workflow_phase_owner owner
+					ON owner."phaseKind" = 'verification' AND owner."subjectId" = s.id
+					AND owner.generation = s."verificationGeneration" AND owner."leasedUntil" > s.now`,
 			);
-			if (
-				!asset ||
-				asset.verificationEngine !== "legacy" ||
-				asset.verificationProvider !== "seeapi" ||
-				!asset.mimeType.startsWith("image/") ||
-				asset.verificationGeneration !== input.generation ||
-				asset.verificationSubmissionToken !== input.submissionToken
-			)
-				return result("invalid");
-			const now = new Date();
-			if (
-				asset.status !== "VERIFYING" ||
-				asset.deletedAt ||
-				(asset.deleteAfter && asset.deleteAfter <= now)
-			)
-				return result("terminal");
-			const canQuery = Boolean(
-				asset.verificationProviderTaskId &&
-				!asset.verificationSubmissionUncertain &&
-				(!asset.verificationLeasedUntil || asset.verificationLeasedUntil <= now),
-			);
-			if (!asset.verificationCallbackReceivedAt) {
-				// The active owner observes this signal while committing PENDING. An early
-				// callback is durable without stealing its lease or resolving uncertainty.
-				await timing.measure("persist", () =>
-					tx.mediaAsset.update({
-						where: { id: asset.id },
-						data: {
-							verificationCallbackReceivedAt: now,
-							...(canQuery ? { verificationNextAttemptAt: now } : {}),
-						},
-					}),
-				);
-				return result(canQuery ? "ready" : "recorded");
-			}
-			// Retry a lost fast wake while it remains due. Once a query has consumed
-			// this signal, duplicate deliveries cannot move its next query forward.
-			return result(
-				canQuery && (!asset.verificationNextAttemptAt || asset.verificationNextAttemptAt <= now)
-					? "ready"
-					: "recorded",
-			);
+			if (!wake) return { status: "invalid" };
+			if (!wake.live) return { status: "terminal" };
+			if (!wake.persisted) throw new Error("IMAGE_CALLBACK_PERSISTENCE_FAILED");
+			// A duplicate may retry a lost wake, never accelerate consumed backoff.
+			return wake.ready ? readyImagePhase(wake) : { status: "recorded" };
 		},
 	);
 }

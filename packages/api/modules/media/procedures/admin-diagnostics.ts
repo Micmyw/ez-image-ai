@@ -1,5 +1,6 @@
 import { getCatalogEntry, getCatalogImageSpecCell } from "@repo/ai";
 import { EZPIC_PRODUCT_KEYS, IMAGE_ASPECT_RATIOS, imageSkuKeySchema } from "@repo/config";
+import { GUEST_TRIAL_PRODUCT_KEYS } from "@repo/config/guest-trial";
 import { getGuestRiskBudgetMicros } from "@repo/config/server";
 import {
 	type AdminSafeImageProductDefinition,
@@ -401,9 +402,8 @@ async function withEffectiveGuestAvailability(
 	const { config, snapshot } = await loadGuestCapability();
 	const available =
 		snapshot.enabled &&
-		snapshot.products.some(
-			(product) => product.key === config.productKey && product.accessHint === "guest-trial",
-		);
+		GUEST_TRIAL_PRODUCT_KEYS.includes(config.productKey) &&
+		!snapshot.disabledProducts.includes(config.productKey);
 	return {
 		...guest,
 		controls: {

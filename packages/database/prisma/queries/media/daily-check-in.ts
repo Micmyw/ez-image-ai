@@ -1,8 +1,9 @@
 import { z } from "zod";
 
+import type { SnapshotReader } from "../../client";
 import { ensureCreditAccountInTransaction } from "./credit-accounts";
 import { createCreditGrant } from "./credits";
-import { runReadCommitted, type MediaDatabaseClient, type MediaTransactionClient } from "./types";
+import { runReadCommitted, type MediaTransactionClient } from "./types";
 
 const program = "daily-check-in-v1";
 const receiptSchema = z.object({
@@ -17,25 +18,28 @@ function referenceKey(ownerId: string, day: string) {
 	return `daily-check-in:user:${ownerId}:${day}`;
 }
 
-export async function getDailyCheckIn(ownerId: string, client: MediaDatabaseClient) {
-	const [clock] = await client.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-	if (!clock) throw new Error("Missing database clock for daily check-in");
-	const day = clock.now.toISOString().slice(0, 10);
-	const yesterday = new Date(clock.now.getTime() - 86_400_000).toISOString().slice(0, 10);
-	const todayKey = referenceKey(ownerId, day);
-	// Yesterday's immutable receipt carries the whole streak, even after its credits are spent.
-	const latest = await client.creditLedgerEntry.findFirst({
-		where: {
-			account: { ownerType: "USER", ownerId },
-			type: "GRANT",
-			referenceKey: { in: [todayKey, referenceKey(ownerId, yesterday)] },
-		},
-		orderBy: { referenceKey: "desc" },
-		select: { referenceKey: true, metadata: true },
-	});
-	const grant = latest ? receiptSchema.parse(latest.metadata).command : null;
+export async function getDailyCheckIn(ownerId: string, client: SnapshotReader) {
+	// Sample UTC once, after the owner lock when claiming. Yesterday's receipt
+	// carries the whole streak, even after the credits have been spent.
+	const prefix = referenceKey(ownerId, "");
+	const [latest] = await client.$queryRaw<
+		{ day: string; referenceKey: string | null; metadata: unknown }[]
+	>`
+		WITH utc AS (SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date AS today)
+		SELECT to_char(today, 'YYYY-MM-DD') AS day, receipt."referenceKey", receipt.metadata
+		FROM utc LEFT JOIN LATERAL (
+			SELECT l."referenceKey", l.metadata
+			FROM credit_ledger_entry l JOIN credit_account a ON a.id = l."accountId"
+			WHERE a."ownerType" = 'USER' AND a."ownerId" = ${ownerId} AND l.type = 'GRANT'
+				AND l."referenceKey" IN (${prefix} || to_char(today, 'YYYY-MM-DD'),
+					${prefix} || to_char(today - 1, 'YYYY-MM-DD'))
+			ORDER BY l."referenceKey" DESC LIMIT 1
+		) receipt ON true`;
+	if (!latest) throw new Error("Missing database clock for daily check-in");
+	const { day } = latest;
+	const grant = latest.referenceKey ? receiptSchema.parse(latest.metadata).command : null;
 	const streakDays = grant?.metadata.streakDays ?? 0;
-	const checkedIn = latest?.referenceKey === todayKey;
+	const checkedIn = latest.referenceKey === referenceKey(ownerId, day);
 	// The original grant amount includes any credits applied to existing debt.
 	const nextReward = (streakDays + 1) % 3 === 0 ? 4 : 2;
 	return {

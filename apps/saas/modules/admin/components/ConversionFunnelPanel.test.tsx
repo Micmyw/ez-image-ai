@@ -48,6 +48,11 @@ describe("conversion panel evidence labels", () => {
 	] as const)(
 		"separates missing observations from authoritative zero payments in %s",
 		(locale, messages) => {
+			const nsfw = {
+				browsers: { triggered: 1, clear: 2, unknown: 4 },
+				attempts: { triggered: 2, clear: 3, unknown: 6 },
+			};
+			const unknown = { triggered: 0, clear: 0, unknown: 1 };
 			state.data = {
 				homepageIdeas: [
 					{
@@ -71,7 +76,23 @@ describe("conversion panel evidence labels", () => {
 					{ placement: "editor", cta: "invitation", exposed: 4, clicked: 1 },
 					{ placement: "public-page", cta: "draw", exposed: 0, clicked: 0 },
 				],
-				experiments: [],
+				experiments: [
+					{
+						experimentId: "homepage-headline-v1",
+						variants: ["control", "prompt"].map((variant) => ({ variant, exposed: 1 })),
+					},
+					{
+						experimentId: "homepage-headline-v2",
+						variants: [
+							{ variant: "control", exposed: 8, nsfw },
+							{ variant: "prompt", exposed: 2, nsfw: { browsers: unknown, attempts: unknown } },
+						],
+					},
+					{
+						experimentId: "editor-outfit-v1",
+						variants: [{ variant: "edit", exposed: 10, nsfw }],
+					},
+				],
 				activity: [],
 				totals: {
 					signups: 2,
@@ -144,6 +165,29 @@ describe("conversion panel evidence labels", () => {
 			);
 			const labels = messages.admin.conversion;
 			expect(errors).toEqual([]);
+			const report = labels.experimentReport;
+			expect(markup).toContain(report["homepage-headline-v1"]);
+			expect(markup).toContain(report["homepage-headline-v2"]);
+			expect(markup.split(report.headlineControl)).toHaveLength(5);
+			expect(markup.split(report.newCohortPaid)).toHaveLength(3);
+			expect(markup).toContain(report.prompt);
+			expect(markup).toContain(report.promptV2);
+			// Old snapshots have no breakdown. Only the current headline has one here.
+			expect(markup.split(report.nsfw.title)).toHaveLength(2);
+			expect(markup).toContain(report.nsfw.basis);
+			const tables = [...markup.matchAll(/<table\b[^>]*><caption\b[\s\S]*?<\/table>/g)]
+				.map(([table]) => table.replace(/<[^>]*>/g, " ").replace(/\s+/g, " "))
+				.filter((table) => table.includes(report.promptV2));
+			expect(tables).toHaveLength(2);
+			expect(tables[0]).toContain(report.nsfw.browsers);
+			expect(tables[0]).toContain(`${report.nsfw.total} 7 1`);
+			expect(tables[0]).toContain(`${report.nsfw.triggered} 1 (33.3%) 0 (—)`);
+			expect(tables[0]).toContain(`${report.nsfw.clear} 2 (66.7%) 0 (—)`);
+			expect(tables[0]).toContain(`${report.nsfw.unknown} 4 1`);
+			expect(tables[1]).toContain(report.nsfw.attempts);
+			expect(tables[1]).toContain(`${report.nsfw.total} 11 1`);
+			expect(tables[1]).toContain(`${report.nsfw.triggered} 2 (40.0%) 0 (—)`);
+			expect(tables[1]).toContain(`${report.nsfw.clear} 3 (60.0%) 0 (—)`);
 			expect(markup).toContain(labels.noObservations);
 			expect(markup).toContain("50.0%");
 			expect(markup).toContain(labels.sourceBasis);

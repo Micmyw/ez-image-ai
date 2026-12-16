@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-import { EZPIC_PRODUCT_KEYS } from "./client";
+import { JOURNEY_FEEDBACK_TOPICS } from "./journey-events";
+import { EZPIC_PRODUCT_KEYS } from "./product";
+
+export {
+	GENERATION_JOURNEY_OBSERVED,
+	GENERATION_JOURNEY_CONFIRMED,
+	JOURNEY_FEEDBACK_TOPICS,
+} from "./journey-events";
 
 /** Versioned diagnostic references. They are never authentication or admission identities. */
 export const generationJourneyRefsSchema = z
@@ -14,8 +21,6 @@ export const optionalGenerationJourneyRefsSchema = generationJourneyRefsSchema
 	.optional()
 	.catch(undefined);
 
-export const GENERATION_JOURNEY_OBSERVED = "generation_journey_observed_v1";
-export const GENERATION_JOURNEY_CONFIRMED = "generation_journey_confirmed_v1";
 export const JOURNEY_OBSERVATION_STAGES = [
 	"source_selected",
 	"upload_started",
@@ -47,14 +52,6 @@ export const JOURNEY_CONFIRMATION_STAGES = [
 	"auth_session_established",
 	"feedback_received",
 ] as const;
-export const JOURNEY_FEEDBACK_TOPICS = [
-	"result",
-	"waiting",
-	"upload",
-	"login",
-	"price_credits",
-	"other",
-] as const;
 export const generationJourneyHashSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 export const generationJourneyDetailsSchema = generationJourneyRefsSchema
 	.extend({
@@ -67,6 +64,7 @@ export const generationJourneyDetailsSchema = generationJourneyRefsSchema
 			.enum([
 				"input_required",
 				"policy_rejected",
+				"nsfw_rejected",
 				"insufficient_credits",
 				"capacity",
 				"unavailable",
@@ -86,13 +84,24 @@ export const generationJourneyObservationSchema = generationJourneyDetailsSchema
 		stage: z.enum(JOURNEY_OBSERVATION_STAGES),
 	})
 	.strict()
-	.refine((value) => value.entityHash === undefined);
+	.refine((value) => value.entityHash === undefined)
+	.refine(
+		(value) =>
+			value.reason !== "nsfw_rejected" ||
+			(value.stage === "generation_failed_observed" &&
+				!!value.actionRef &&
+				!!value.publicModel &&
+				Object.keys(value).every((key) =>
+					["version", "stage", "reason", "actionRef", "publicModel"].includes(key),
+				)),
+	);
 export const generationJourneyConfirmationSchema = generationJourneyDetailsSchema
 	.extend({
 		stage: z.enum(JOURNEY_CONFIRMATION_STAGES),
 		entityHash: generationJourneyHashSchema,
 	})
-	.strict();
+	.strict()
+	.refine((value) => value.reason !== "nsfw_rejected");
 export type GenerationJourneyObservation = z.infer<typeof generationJourneyObservationSchema>;
 export type GenerationJourneyConfirmation = z.infer<typeof generationJourneyConfirmationSchema>;
 export type GenerationJourneyRefs = z.infer<typeof generationJourneyRefsSchema>;

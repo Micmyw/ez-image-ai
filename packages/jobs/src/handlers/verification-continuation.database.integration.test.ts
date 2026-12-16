@@ -5,16 +5,22 @@ import {
 	TestMediaSafetyAdapter,
 } from "@repo/ai";
 import {
+	appendVerificationEvidence,
 	beginWorkflowOutboxExecution,
 	completeWorkflowOutboxExecution,
+	getAssetGenerationContinuation,
+	getFinalizationContinuation,
+	getInitialGenerationEventIds,
 	getObservedAssetGenerationContinuation,
-	prepareWorkflowOutboxEvent,
+	getProviderEventContinuation,
+	getSubmittedGenerationContinuation,
+	prepareWorkflowOutboxDelivery,
 	readTerminalMediaVerificationObservation,
 } from "@repo/database";
 import { PrismaClient, type Prisma } from "@repo/database/generated-client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { appendVerificationEvidence, createDatabaseVerifyUploadDependencies } from "../runtime";
+import { createDatabaseVerifyUploadDependencies } from "../runtime";
 
 const boundary = {
 	provider: "seeapi",
@@ -25,6 +31,13 @@ const pngHeader = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 
 describe("committed and observed verification continuations with real PostgreSQL", () => {
 	let client: PrismaClient;
+	let queryCount = 0;
+	async function singleRead<T>(read: () => Promise<T>) {
+		const before = queryCount;
+		const result = await read();
+		expect(queryCount - before).toBe(1);
+		return result;
+	}
 	const aggregateIds: string[] = [];
 	beforeAll(() => {
 		const connectionString = process.env.TEST_DATABASE_URL;
@@ -40,7 +53,14 @@ describe("committed and observed verification continuations with real PostgreSQL
 			url.hash !== ""
 		)
 			throw new Error("UNSAFE_TEST_DATABASE");
-		client = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: 6 }) });
+		const observed = new PrismaClient({
+			adapter: new PrismaPg({ connectionString, max: 6 }),
+			log: [{ emit: "event", level: "query" }],
+		});
+		observed.$on("query", () => {
+			queryCount++;
+		});
+		client = observed;
 	});
 	afterEach(() => vi.restoreAllMocks());
 	afterAll(async () => {
@@ -127,6 +147,181 @@ describe("committed and observed verification continuations with real PostgreSQL
 		};
 		return { assetId, asset, jobs, read, observation, terminal };
 	}
+
+	function createEvent(
+		aggregateId: string,
+		eventType: string,
+		dedupeKey: string,
+		extra: Partial<Prisma.OutboxEventCreateInput> = {},
+	) {
+		return client.outboxEvent.create({
+			data: {
+				aggregateType: "GENERATION_JOB",
+				aggregateId,
+				eventType,
+				dedupeKey,
+				payload: {},
+				...extra,
+			},
+		});
+	}
+
+	it("resolves pending input before dispatch in one snapshot, even when its event is missing", async () => {
+		const f = await fixture("INPUT");
+		const jobId = f.jobs[0]!.id;
+		const initial = () => singleRead(() => getInitialGenerationEventIds(jobId, client));
+		const dispatch = await createEvent(
+			jobId,
+			"GENERATION_DISPATCH",
+			`generation-dispatch:${jobId}`,
+		);
+		expect(await initial()).toEqual([]);
+		const review = await createEvent(f.assetId, "MEDIA_ASSET_VERIFY", `verify:${f.assetId}`, {
+			aggregateType: "MEDIA_ASSET",
+		});
+		expect(await initial()).toEqual([review.id]);
+		await client.outboxEvent.update({ where: { id: review.id }, data: { status: "PROCESSED" } });
+		expect(await initial()).toEqual([]);
+		await f.terminal();
+		expect(await initial()).toEqual([dispatch.id]);
+	});
+
+	it("matches both provider and task, returns only the live phase owner and stops polling on completion", async () => {
+		const f = await fixture();
+		const jobId = f.jobs[0]!.id;
+		const providerTaskId = crypto.randomUUID();
+		const submitted = () => singleRead(() => getSubmittedGenerationContinuation(jobId, client));
+		expect(await submitted()).toEqual({ eventIds: [] });
+		const attempt = await client.generationAttempt.create({
+			data: {
+				jobId,
+				attemptNumber: 1,
+				provider: "kie",
+				providerModelId: "test",
+				providerTaskId,
+				status: "SUBMITTED",
+				requestSnapshot: {},
+			},
+		});
+		await client.generationJob.update({
+			where: { id: jobId },
+			data: { status: "PROVIDER_PENDING" },
+		});
+		const owner = await client.mediaWorkflowPhaseOwner.create({
+			data: {
+				phaseKind: "generation",
+				subjectId: attempt.id,
+				generation: 0,
+				workflowId: crypto.randomUUID(),
+				leasedUntil: new Date(Date.now() + 120000),
+			},
+		});
+		const poll = { eventIds: [], pollAttemptId: attempt.id };
+		expect(await submitted()).toEqual({
+			...poll,
+			phaseOwner: { phaseKey: owner.phaseKey, workflowId: owner.workflowId, epoch: owner.epoch },
+		});
+		await client.mediaWorkflowPhaseOwner.update({
+			where: { phaseKey: owner.phaseKey },
+			data: { leasedUntil: new Date(0) },
+		});
+		expect(await submitted()).toEqual(poll);
+		await client.generationAttempt.update({
+			where: { id: attempt.id },
+			data: { status: "SUCCEEDED" },
+		});
+		await client.generationJob.update({ where: { id: jobId }, data: { status: "FINALIZING" } });
+		const finalize = await createEvent(
+			jobId,
+			"GENERATION_FINALIZE",
+			`generation-finalize:${jobId}:${attempt.id}`,
+		);
+		const dispatch = await createEvent(
+			jobId,
+			"GENERATION_DISPATCH",
+			`generation-dispatch:${jobId}`,
+			{ payload: { jobId, version: 2 } },
+		);
+		expect(await submitted()).toEqual({ eventIds: [finalize.id] });
+		await client.generationJob.update({
+			where: { id: jobId },
+			data: { status: "DISPATCH_QUEUED", version: 2 },
+		});
+		expect(await submitted()).toEqual({ eventIds: [finalize.id, dispatch.id] });
+		await client.generationJob.update({ where: { id: jobId }, data: { version: 3 } });
+		expect(await submitted()).toEqual({ eventIds: [finalize.id] });
+		for (const [provider, task, events] of [
+			["other", providerTaskId, []],
+			["kie", null, []],
+			["kie", providerTaskId, [finalize.id]],
+		] as const) {
+			const event = await client.providerWebhookEvent.create({
+				data: {
+					provider,
+					providerTaskId: task,
+					providerEventId: crypto.randomUUID(),
+					verifiedAt: new Date(),
+					envelope: {},
+				},
+			});
+			expect(await singleRead(() => getProviderEventContinuation(event.id, client))).toEqual({
+				eventIds: events,
+			});
+		}
+	});
+
+	it("requires a single matching retry deadline, version and job and avoids duplicate settlement", async () => {
+		const f = await fixture("OUTPUT", 2);
+		const [job, other] = f.jobs;
+		const jobId = job!.id;
+		const attempt = await client.generationAttempt.create({
+			data: {
+				jobId,
+				attemptNumber: 1,
+				provider: "kie",
+				providerModelId: "test",
+				status: "SUCCEEDED",
+				requestSnapshot: {},
+			},
+		});
+		const deadline = new Date(Date.now() + 10000);
+		await client.generationJob.update({
+			where: { id: jobId },
+			data: {
+				finalizationStage: "TRANSFER",
+				finalizationErrorCode: "OUTPUT_TRANSFER_IN_PROGRESS",
+				nextFinalizeAt: deadline,
+			},
+		});
+		const settlement = await createEvent(jobId, "GENERATION_SETTLE", `generation-settle:${jobId}`);
+		const continuation = (excludeEventId?: string) =>
+			singleRead(() =>
+				getFinalizationContinuation(jobId, client, {
+					recoverRetry: true,
+					attemptId: attempt.id,
+					excludeEventId,
+				}),
+			);
+		const retry = (key: string, id = jobId, version = job!.version, availableAt = deadline) =>
+			createEvent(
+				id,
+				"GENERATION_FINALIZE_RETRY",
+				`generation-finalize-transfer-wait:${id}:${key}`,
+				{ availableAt, payload: { version } },
+			);
+		await retry("other", other!.id);
+		await retry("stale", jobId, job!.version + 1);
+		await retry("early", jobId, job!.version, new Date(deadline.getTime() - 1));
+		const one = { eventIds: [settlement.id] };
+		expect(await continuation()).toEqual(one);
+		const valid = await retry("current");
+		const expected = { eventIds: [settlement.id, valid.id], notBefore: deadline.getTime() };
+		expect(await continuation()).toEqual(expected);
+		expect(await continuation(valid.id)).toEqual(one);
+		const second = await retry("duplicate");
+		expect(await continuation()).toEqual(one);
+		expect(await continuation(second.id)).toEqual(expected);
+	});
 
 	function dependencies(
 		database = client,
@@ -338,27 +533,33 @@ describe("committed and observed verification continuations with real PostgreSQL
 	it("falls back to authority when re-verification starts between its two observation reads", async () => {
 		const f = await fixture("OUTPUT", 0);
 		await f.terminal();
-		const original = client.mediaAsset.findUnique.bind(client.mediaAsset);
 		let observedOnce = false;
-		vi.spyOn(client.mediaAsset, "findUnique").mockImplementation((async (
-			args: Parameters<typeof original>[0],
-		) => {
-			const value = await original(args);
-			if (!observedOnce && args.where.id === f.assetId) {
-				observedOnce = true;
-				await client.mediaAsset.update({
-					where: { id: f.assetId },
-					data: {
-						status: "VERIFYING",
-						verificationGeneration: 2,
-						verificationProviderTaskId: null,
-					},
-				});
-			}
-			return value;
-		}) as unknown as typeof client.mediaAsset.findUnique);
-		const deps = dependencies();
+		const observed = client.$extends({
+			query: {
+				async $queryRaw({ args, query }) {
+					const value = await query(args);
+					if (
+						!observedOnce &&
+						args.sql.includes("FROM media_asset WHERE id=") &&
+						args.values.includes(f.assetId)
+					) {
+						observedOnce = true;
+						await client.mediaAsset.update({
+							where: { id: f.assetId },
+							data: {
+								status: "VERIFYING",
+								verificationGeneration: 2,
+								verificationProviderTaskId: null,
+							},
+						});
+					}
+					return value;
+				},
+			},
+		}) as unknown as PrismaClient;
+		const deps = dependencies(observed);
 		expect(await deps.verify(f.assetId, { queryOnly: true })).toEqual({ outboxCommitted: false });
+		expect(observedOnce).toBe(true);
 		expect(deps.moderate).not.toHaveBeenCalled();
 		expect(await f.read()).toMatchObject({ status: "VERIFYING", verificationGeneration: 2 });
 	});
@@ -406,9 +607,12 @@ describe("committed and observed verification continuations with real PostgreSQL
 			take: 100,
 			select: { id: true },
 		});
-		const continuation = await getObservedAssetGenerationContinuation(
-			(await f.observation())!,
-			client,
+		const observation = (await f.observation())!;
+		const continuation = await singleRead(() =>
+			getObservedAssetGenerationContinuation(observation, client),
+		);
+		expect(await singleRead(() => getAssetGenerationContinuation(f.assetId, client))).toEqual(
+			continuation,
 		);
 		expect(continuation).toEqual({ eventIds: expected.map(({ id }) => id) });
 		expect(continuation!.eventIds).toHaveLength(100);
@@ -426,7 +630,7 @@ describe("committed and observed verification continuations with real PostgreSQL
 				payload: { assetId: f.assetId },
 			},
 		});
-		const prepared = await prepareWorkflowOutboxEvent(
+		const { event: prepared } = await prepareWorkflowOutboxDelivery(
 			{ eventId: old.id, workerId: "old-workflow" },
 			client,
 		);

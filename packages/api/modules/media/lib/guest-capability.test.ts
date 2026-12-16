@@ -1,71 +1,52 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 
-import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call } from "@orpc/server";
-import * as guestConfig from "@repo/config/server";
+import { EZPIC_PRODUCT_KEYS } from "@repo/config";
+import * as guestConfig from "@repo/config/guest-media";
+import { SqlConnectionTimeout } from "@repo/database/transaction-errors";
+import { runWithMediaJobEvents, type MediaJobHub } from "@repo/jobs/realtime/context";
+import { jobEventsFixture } from "@repo/jobs/realtime/job-events.fixture";
 import { logger } from "@repo/logs";
+import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const databaseMocks = vi.hoisted(() => ({
-	createUpload: vi.fn(),
-	getUploadReplay: vi.fn(),
+	snapshots: { $queryRaw: vi.fn() },
+	getSession: vi.fn(),
+	authHandler: vi.fn(),
+	consume: vi.fn(),
+	claim: vi.fn(),
 	finalizeDraft: vi.fn(),
 	recoverDraft: vi.fn(),
-	findRuntimeOverrides: vi.fn(),
-	loadCompletion: vi.fn(),
-	recordGrowthEvent: vi.fn(),
+	review: vi.fn(),
 	resolveOverride: vi.fn(),
 }));
-const storageMocks = vi.hoisted(() => ({
-	createSignedUpload: vi.fn(),
-	headObject: vi.fn(),
+vi.mock("@repo/auth", () => ({
+	auth: { handler: databaseMocks.authHandler, api: { getSession: databaseMocks.getSession } },
 }));
-const uploadMocks = vi.hoisted(() => ({ completeOwnedUploadSession: vi.fn() }));
-const browserMock = vi.hoisted(() => ({ readGuestBrowserSubject: vi.fn(() => "b".repeat(64)) }));
-vi.mock("./guest-browser", async (importOriginal) => ({
-	...(await importOriginal<typeof import("./guest-browser")>()),
-	...browserMock,
+vi.mock("@repo/database/media-guest-runtime", () => ({
+	readGuestRuntimeSwitches: databaseMocks.resolveOverride,
+	readGuestUploadReview: databaseMocks.review,
 }));
-const turnstileMocks = vi.hoisted(() => ({ verifyGuestTurnstileToken: vi.fn() }));
-
-vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({
-	createGuestMediaUploadIntentTransaction: databaseMocks.createUpload,
-	getGuestUploadIntentReplay: databaseMocks.getUploadReplay,
-	recordGrowthEvent: databaseMocks.recordGrowthEvent,
+vi.mock("@repo/database/analytics", () => ({ recordGrowthEvent: vi.fn() }));
+vi.mock("@repo/database/media-editor", () => ({
+	consumeGuestBootstrap: databaseMocks.consume,
+	claimGuestGenerationDraftTransaction: databaseMocks.claim,
 	finalizeGuestDraftFromReadyUploadTransaction: databaseMocks.finalizeDraft,
 	canRecoverGuestDraftClaim: databaseMocks.recoverDraft,
-	loadGuestUploadCompletion: databaseMocks.loadCompletion,
-	resolveGuestRuntimeConfigOverride: databaseMocks.resolveOverride,
 }));
 vi.mock("@repo/database/client", () => ({
-	db: { runtimeConfigOverride: { findMany: databaseMocks.findRuntimeOverrides } },
-}));
-vi.mock("@repo/storage", () => ({
-	createFinalAssetObjectKey: vi.fn(
-		() => "users/guest_owner/assets/asset_1/versions/version_1/original.png",
-	),
-	createSignedUpload: storageMocks.createSignedUpload,
-	createStagingObjectKey: vi.fn(() => "users/guest_owner/staging/session_1/nonce.png"),
-	headObject: storageMocks.headObject,
-}));
-vi.mock("../procedures/complete-upload-session", () => ({
-	completeOwnedUploadSession: uploadMocks.completeOwnedUploadSession,
-}));
-vi.mock("./turnstile", () => ({
-	cloudflareTurnstileVerifier: vi.fn(),
-	databaseTurnstileTokenConsumer: vi.fn(),
-	verifyGuestTurnstileToken: turnstileMocks.verifyGuestTurnstileToken,
+	db: {},
+	getSnapshotReader: () => databaseMocks.snapshots,
+	getRequestSqlDatabase: () => databaseMocks.snapshots,
 }));
 
 import { completeGuestDraftUpload } from "../procedures/complete-guest-upload";
-import { createGuestDraftUploadIntent } from "../procedures/create-guest-upload-intent";
-import { prepareGuestDraftUpload } from "../procedures/prepare-guest-upload";
-import { guestUploadIdentity } from "./guest-browser";
+import { ensureGuestBrowserSubject, guestUploadIdentity } from "./guest-browser";
 import {
 	assertGuestCapabilityVersion,
 	loadGuestCapability,
-	loadGuestCapabilitySnapshot,
+	assertGuestProductAvailable,
 } from "./guest-capability";
 
 const enabledEnvironment = {
@@ -91,105 +72,9 @@ const capabilityOverride = {
 		.digest("hex"),
 };
 
-const expectedPublicProductSummaries = [
-	{
-		key: "image-nano-banana-2-lite",
-		label: "Nano Banana 2 Lite",
-		credits: "5",
-		accessHint: "guest-trial",
-		defaultSkuKey: "nano-banana-2-lite-1k",
-		skus: [["nano-banana-2-lite-1k", 5]],
-	},
-	{
-		key: "image-nano-banana",
-		label: "Nano Banana",
-		credits: "5",
-		accessHint: "paid-account",
-		defaultSkuKey: "nano-banana-default",
-		skus: [["nano-banana-default", 5]],
-	},
-	{
-		key: "image-nano-banana-2",
-		label: "Nano Banana 2",
-		credits: "9",
-		accessHint: "paid-account",
-		defaultSkuKey: "nano-banana-2-1k",
-		skus: [
-			["nano-banana-2-1k", 9],
-			["nano-banana-2-2k", 13],
-			["nano-banana-2-4k", 19],
-		],
-	},
-	{
-		key: "image-nano-banana-pro",
-		label: "Nano Banana Pro",
-		credits: "19",
-		accessHint: "paid-account",
-		defaultSkuKey: "nano-banana-pro-1k",
-		skus: [
-			["nano-banana-pro-1k", 19],
-			["nano-banana-pro-2k", 22],
-			["nano-banana-pro-4k", 25],
-		],
-	},
-	{
-		key: "image-gpt-image-1-5",
-		label: "GPT Image 1.5",
-		credits: "5",
-		accessHint: "paid-account",
-		defaultSkuKey: "gpt-image-1-5-medium",
-		skus: [
-			["gpt-image-1-5-medium", 5],
-			["gpt-image-1-5-high", 23],
-		],
-	},
-	{
-		key: "image-gpt-image-2",
-		label: "GPT Image 2",
-		credits: "5",
-		accessHint: "guest-trial",
-		defaultSkuKey: "gpt-image-2-1k",
-		skus: [
-			["gpt-image-2-1k", 5],
-			["gpt-image-2-2k", 11],
-			["gpt-image-2-4k", 17],
-		],
-	},
-	{
-		key: "image-seedream-4-5",
-		label: "Seedream 4.5",
-		credits: "8",
-		accessHint: "paid-account",
-		defaultSkuKey: "seedream-4-5-basic-2k",
-		skus: [
-			["seedream-4-5-basic-2k", 8],
-			["seedream-4-5-high-4k", 12],
-		],
-	},
-	{
-		key: "image-seedream-5-lite",
-		label: "Seedream 5 Lite",
-		credits: "7",
-		accessHint: "paid-account",
-		defaultSkuKey: "seedream-5-lite-basic-2k",
-		skus: [
-			["seedream-5-lite-basic-2k", 7],
-			["seedream-5-lite-high-3k", 10],
-			["seedream-5-lite-ultra-4k", 14],
-		],
-	},
-	{
-		key: "image-seedream-5-pro",
-		label: "Seedream 5 Pro",
-		credits: "8",
-		accessHint: "paid-account",
-		defaultSkuKey: "seedream-5-pro-basic-1k",
-		skus: [
-			["seedream-5-pro-basic-1k", 8],
-			["seedream-5-pro-high-2k", 15],
-		],
-	},
-] as const;
+async function loadGuestCapabilitySnapshot(environment: Record<string, unknown>) {
+	return (await loadGuestCapability(environment)).snapshot;
+}
 
 const prohibitedCapabilityFields = [
 	"abuseHmac",
@@ -242,10 +127,11 @@ function expectNoPrivateCapabilityData(
 describe("guest capability snapshot", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		browserMock.readGuestBrowserSubject.mockReturnValue("b".repeat(64));
-		databaseMocks.getUploadReplay.mockResolvedValue(null);
-		databaseMocks.resolveOverride.mockResolvedValue(capabilityOverride);
-		databaseMocks.findRuntimeOverrides.mockResolvedValue([]);
+
+		databaseMocks.resolveOverride.mockResolvedValue({
+			override: capabilityOverride,
+			disabledKeys: [],
+		});
 	});
 
 	it("requires both the environment gate and active literal-true database override", async () => {
@@ -253,93 +139,110 @@ describe("guest capability snapshot", () => {
 		expect(enabled).toMatchObject({
 			enabled: true,
 			reason: null,
-			upload: { maximumBytes: 10 * 1024 * 1024 },
 		});
-		expect(enabled.products.map((product) => product.key)).toEqual(
-			expectedPublicProductSummaries.map((product) => product.key),
-		);
+		expect(enabled.disabledProducts).not.toContain("image-gpt-image-2");
+		expect(enabled.disabledProducts).toContain("image-minimax-h3");
 
-		databaseMocks.resolveOverride.mockResolvedValue(null);
+		databaseMocks.resolveOverride.mockResolvedValue({ override: null, disabledKeys: [] });
 		await expect(loadGuestCapabilitySnapshot(enabledEnvironment)).resolves.toMatchObject({
 			enabled: false,
 			reason: "GUEST_RUNTIME_DISABLED",
 		});
 	});
 
-	it("advertises only executable stable image tiers with truthful access hints", async () => {
-		const snapshot = await loadGuestCapabilitySnapshot(enabledEnvironment);
-
-		expect(
-			snapshot.products.map((product) => ({
-				key: product.key,
-				label: product.label,
-				credits: product.credits,
-				accessHint: product.accessHint,
-				defaultSkuKey: product.skuMatrix.defaultSkuKey,
-				skus: product.skuMatrix.cells.map((cell) => [cell.skuKey, cell.credits]),
-			})),
-		).toEqual(expectedPublicProductSummaries);
-		expect(snapshot.products.flatMap((product) => product.skuMatrix.cells)).toHaveLength(20);
-		expect(
-			await loadGuestCapabilitySnapshot({
+	it.each(["", "fal", "kie,unknown"])(
+		"closes upload when there is no usable image provider (%s)",
+		async (providers) => {
+			const before = await loadGuestCapabilitySnapshot(enabledEnvironment);
+			const snapshot = await loadGuestCapabilitySnapshot({
 				...enabledEnvironment,
-				MEDIA_KIE_IMAGE_CERTIFIED_CATALOG_VERSIONS: "",
-			}),
-		).toEqual(snapshot);
-		const unavailable = await loadGuestCapabilitySnapshot({
-			...enabledEnvironment,
-			MEDIA_ENABLED_PROVIDERS: "",
-		});
-		expect(unavailable).toMatchObject({
-			enabled: false,
-			reason: "GUEST_PRODUCTS_UNAVAILABLE",
-			products: [],
-		});
-		expect(unavailable.version).not.toBe(snapshot.version);
-		expectNoPrivateCapabilityData(snapshot, [enabledEnvironment.KIE_API_KEY]);
-	});
+				MEDIA_ENABLED_PROVIDERS: providers,
+			});
+			expect(snapshot).toMatchObject({
+				enabled: false,
+				reason: "GUEST_PRODUCTS_UNAVAILABLE",
+				disabledProducts: EZPIC_PRODUCT_KEYS,
+			});
+			expect(snapshot.version).not.toBe(before.version);
+			expectNoPrivateCapabilityData(snapshot, [enabledEnvironment.KIE_API_KEY]);
+		},
+	);
 
-	it("exposes enabled new models as paid account choices without changing the guest trial", async () => {
+	it("enables paid upload choices without exposing a second model or price list", async () => {
+		const before = await loadGuestCapabilitySnapshot(enabledEnvironment);
 		const snapshot = await loadGuestCapabilitySnapshot({
 			...enabledEnvironment,
 			MEDIA_GPT_IMAGE_2_5_FLARE_ENABLED: "true",
 			MEDIA_GPT_IMAGE_2_5_SUNBURST_ENABLED: "true",
 			MEDIA_SEEDREAM_4_ENABLED: "true",
 		});
-		expect(snapshot.products).toHaveLength(12);
-		expect(snapshot.products.flatMap((product) => product.skuMatrix.cells)).toHaveLength(29);
 		for (const key of [
 			"image-gpt-image-2-5-flare",
 			"image-gpt-image-2-5-sunburst",
 			"image-seedream-4",
 		]) {
-			expect(snapshot.products.find((product) => product.key === key)).toMatchObject({
-				accessHint: "paid-account",
-			});
+			expect(() => assertGuestProductAvailable(before, key)).toThrow("GUEST_PRODUCT_UNAVAILABLE");
+			expect(assertGuestProductAvailable(snapshot, key)).toBe(key);
 		}
-		expect(
-			snapshot.products.find((product) => product.key === "image-nano-banana-2-lite"),
-		).toMatchObject({ accessHint: "guest-trial", credits: "5" });
+		expect(() => assertGuestProductAvailable(snapshot, "toString")).toThrow(
+			"GUEST_PRODUCT_UNAVAILABLE",
+		);
+		expect(snapshot.version).not.toBe(before.version);
+		expect(snapshot).not.toHaveProperty("products");
 		expectNoPrivateCapabilityData(snapshot, [enabledEnvironment.KIE_API_KEY]);
 	});
 
-	it("removes a runtime-disabled tier from the same executable catalog used by quotes", async () => {
-		databaseMocks.findRuntimeOverrides.mockResolvedValue([
-			{ configKey: "media.model.image-gpt-image-2.enabled" },
-		]);
+	it("rechecks both live sources and never caches eligibility across requests", async () => {
+		const first = await loadGuestCapability(enabledEnvironment);
 
+		const second = await loadGuestCapability(enabledEnvironment);
+		expect(second.snapshot).not.toBe(first.snapshot);
+		expect(second.config).not.toBe(first.config);
+		expect(second.snapshot.disabledProducts).toEqual(first.snapshot.disabledProducts);
+		expect(Object.isFrozen(second.snapshot.disabledProducts)).toBe(true);
+		expect(second.snapshot.version).toBe(first.snapshot.version);
+
+		databaseMocks.resolveOverride.mockRejectedValueOnce(new Error("database unavailable"));
+		const failed = await loadGuestCapability(enabledEnvironment);
+		expect(failed.snapshot).toMatchObject({ enabled: false, disabledProducts: EZPIC_PRODUCT_KEYS });
+		expect(failed.snapshot.version).not.toBe(first.snapshot.version);
+		expect(databaseMocks.resolveOverride).toHaveBeenCalledTimes(3);
+		expect(databaseMocks.resolveOverride).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.arrayContaining(["media.generation.enabled", "media.model.image-gpt-image-2.enabled"]),
+			undefined,
+		);
+	});
+	it("rechecks sponsorship and restores the same version when the policy returns", async () => {
+		const first = await loadGuestCapabilitySnapshot(enabledEnvironment);
+		const original = guestConfig.getGuestMediaConfig;
+		const read = vi.spyOn(guestConfig, "getGuestMediaConfig");
+		try {
+			read.mockImplementationOnce((...args) => ({
+				...original(...args),
+				sponsorCredits: 1n,
+			}));
+			const invalid = await loadGuestCapabilitySnapshot(enabledEnvironment);
+			expect(invalid).toMatchObject({ enabled: false, disabledProducts: EZPIC_PRODUCT_KEYS });
+			expect(invalid.version).not.toBe(first.version);
+			expect((await loadGuestCapabilitySnapshot(enabledEnvironment)).version).toBe(first.version);
+		} finally {
+			read.mockRestore();
+		}
+	});
+	it("removes a runtime-disabled tier from the same executable catalog used by quotes", async () => {
+		const before = await loadGuestCapabilitySnapshot(enabledEnvironment);
+		databaseMocks.resolveOverride.mockResolvedValue({
+			override: capabilityOverride,
+			disabledKeys: ["media.model.image-gpt-image-2.enabled"],
+		});
 		const snapshot = await loadGuestCapabilitySnapshot(enabledEnvironment);
 
-		expect(snapshot.products.map((product) => product.key)).toEqual([
-			"image-nano-banana-2-lite",
-			"image-nano-banana",
-			"image-nano-banana-2",
-			"image-nano-banana-pro",
-			"image-gpt-image-1-5",
-			"image-seedream-4-5",
-			"image-seedream-5-lite",
-			"image-seedream-5-pro",
-		]);
+		expect(snapshot.version).not.toBe(before.version);
+		expect(snapshot.disabledProducts).toContain("image-gpt-image-2");
+		expect(snapshot.disabledProducts.filter((key) => key !== "image-gpt-image-2")).toEqual(
+			before.disabledProducts,
+		);
 	});
 
 	it("fails closed when the runtime source throws and exposes only the public contract", async () => {
@@ -360,11 +263,9 @@ describe("guest capability snapshot", () => {
 			"1000000",
 		]);
 		expect(Object.keys(snapshot).sort()).toEqual([
+			"disabledProducts",
 			"enabled",
-			"products",
-			"queueEstimate",
 			"reason",
-			"upload",
 			"version",
 		]);
 	});
@@ -457,882 +358,570 @@ describe("guest capability snapshot", () => {
 		expect(serialized).not.toContain(capabilityOverride.abuseHmacKeyIdentity);
 		expect(serialized).not.toContain("private-turnstile-secret");
 		expect(Object.keys(snapshot).sort()).toEqual([
+			"disabledProducts",
 			"enabled",
-			"products",
-			"queueEstimate",
 			"reason",
-			"upload",
 			"version",
 		]);
 	});
 });
 
-describe("guest private upload handoff", () => {
+describe("guest draft claims", () => {
+	const requestId = crypto.randomUUID();
+	const origin = "https://saas.test";
+	let headers: Headers;
+	let responseHeaders: Headers;
 	let capabilityVersion: string;
+	let binding: ReturnType<typeof guestUploadIdentity>;
+	const input = () => ({
+		requestId,
+		capabilityVersion,
+		productKey: "image-gpt-image-2",
+		skuKey: "gpt-image-2-1k" as const,
+		sha256: "a".repeat(64),
+		prompt: "Replace the background",
+		aspectRatio: "5:4" as const,
+		background: "transparent" as const,
+	});
+	const invoke = (patch: object = {}, signal?: AbortSignal) =>
+		call(
+			completeGuestDraftUpload,
+			{ ...input(), ...patch },
+			{
+				context: { headers, responseHeaders, requestId: "req-test" },
+				signal,
+			},
+		);
 
 	beforeEach(async () => {
-		vi.clearAllMocks();
-		browserMock.readGuestBrowserSubject.mockReturnValue("b".repeat(64));
-		databaseMocks.getUploadReplay.mockResolvedValue(null);
-		vi.stubEnv("NODE_ENV", "development");
-		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://saas.test");
-		vi.stubEnv("GUEST_MEDIA_ENABLED", "true");
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
-		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
-		vi.stubEnv("MEDIA_KIE_IMAGE_CERTIFIED_CATALOG_VERSIONS", "2026-09-14.1");
-		vi.stubEnv("KIE_API_KEY", "test-kie-key");
-		vi.stubEnv("BETTER_AUTH_SECRET", "test-browser-signing-secret-at-least-32-chars");
-		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", enabledEnvironment.GUEST_ABUSE_HMAC_SECRET);
-		vi.stubEnv("GUEST_ABUSE_HMAC_VERSION", enabledEnvironment.GUEST_ABUSE_HMAC_VERSION);
-		vi.stubEnv("MEDIA_TRUSTED_PROXY_PROVIDER", "cloudflare");
-		databaseMocks.resolveOverride.mockResolvedValue(capabilityOverride);
-		databaseMocks.findRuntimeOverrides.mockResolvedValue([]);
+		vi.resetAllMocks();
+		for (const [name, value] of Object.entries(enabledEnvironment)) vi.stubEnv(name, value);
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", origin);
+		const cookies = new Headers();
+		responseHeaders = new Headers();
+		binding = guestUploadIdentity(ensureGuestBrowserSubject(new Headers(), cookies), requestId);
+		headers = new Headers({
+			origin,
+			"cf-connecting-ip": "203.0.113.10",
+			cookie: cookies.get("set-cookie")!.split(";")[0]!,
+		});
+		databaseMocks.resolveOverride.mockResolvedValue({
+			override: capabilityOverride,
+			disabledKeys: [],
+		});
 		capabilityVersion = (await loadGuestCapabilitySnapshot(process.env)).version;
-		turnstileMocks.verifyGuestTurnstileToken.mockResolvedValue({ tokenHash: "f".repeat(64) });
-		storageMocks.createSignedUpload.mockResolvedValue("https://storage.test/private-signed-put");
-		databaseMocks.createUpload.mockResolvedValue(undefined);
-		databaseMocks.loadCompletion.mockReset().mockResolvedValue({
-			ownerId: "guest_owner",
-			assetId: "asset_1",
-			status: "PENDING",
-			stagingObjectKey: "users/guest_owner/staging/session_1/nonce.png",
-			contentType: "image/png",
-			expectedBytes: 8,
-			expectedSha256: "a".repeat(64),
-			capabilityVersion,
+		databaseMocks.resolveOverride.mockClear();
+		databaseMocks.consume.mockImplementation(async (input, createPrincipal) => {
+			const created = await createPrincipal({ email: input.principalEmail });
+			return created;
 		});
-		storageMocks.headObject.mockResolvedValue({
-			contentLength: 8,
-			contentType: "image/png",
-			etag: "etag",
-			metadata: {},
+		databaseMocks.authHandler.mockImplementation(async () =>
+			Response.json(
+				{ token: "secret-token", user: { id: "guest-id", isAnonymous: true } },
+				{ headers: { "set-cookie": "better-auth.session_token=fake; Path=/; HttpOnly" } },
+			),
+		);
+		databaseMocks.review.mockResolvedValue({
+			state: "DECIDED",
+			switches: { override: capabilityOverride, disabledKeys: [] },
 		});
-		uploadMocks.completeOwnedUploadSession.mockResolvedValue({
-			id: "asset_1",
-			status: "VERIFYING",
-			mimeType: "image/png",
-			byteSize: 8n,
-		});
-		databaseMocks.finalizeDraft.mockReset().mockResolvedValue({ claimToken: "c".repeat(43) });
+		databaseMocks.finalizeDraft.mockResolvedValue({ id: "draft" });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
 	});
 
-	afterEach(() => vi.unstubAllEnvs());
-
-	function uploadPreparationInput() {
-		return {
-			sessionId: "session_1",
-			completionToken: "b".repeat(43),
-			capabilityVersion,
-			sha256: "a".repeat(64),
-		};
-	}
-
-	function uploadCompletionInput() {
-		return {
-			...uploadPreparationInput(),
-			productKey: "image-nano-banana-2-lite" as const,
-			skuKey: "nano-banana-2-lite-1k" as const,
-			prompt: "Replace the background",
-		};
-	}
-
-	function prismaTransactionStartTimeout() {
-		return Object.assign(
-			new Error("Transaction API error: Unable to start a transaction in the given time."),
-			{ code: "P2028" },
-		);
-	}
-
-	function consentedUploadHeaders() {
-		return new Headers({
-			origin: "https://saas.test",
-			cookie: `consent=true; consent_version=2; ezpic_analytics_session=sha256:${"c".repeat(64)}`,
-		});
-	}
-
-	it("allocates only a private staging PUT and binds the separate completion credential", async () => {
-		const result = await call(
-			createGuestDraftUploadIntent,
-			{
-				capabilityVersion,
-				productKey: "image-nano-banana-2-lite",
-				contentType: "image/png",
-				bytes: 8,
-				sha256: "a".repeat(64),
-				turnstileToken: "turnstile-proof",
-			},
-			{
-				context: {
-					headers: new Headers({
-						origin: "https://saas.test",
-						"cf-connecting-ip": "203.0.113.9",
-					}),
-					responseHeaders: new Headers(),
-				},
-			},
-		);
-
-		expect(result).toMatchObject({
-			uploadUrl: "https://storage.test/private-signed-put",
-			completionToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-		});
-		expect(result.completionToken).not.toBe("turnstile-proof");
-		expect(storageMocks.createSignedUpload).toHaveBeenCalledWith(
+	it("binds one immutable session to the signed browser, stores the controls and never logs the prompt or secrets", async () => {
+		using log = vi.spyOn(logger, "info").mockImplementation(() => {});
+		const result = await runWithCloudflareFreeEligibility("US", () => invoke());
+		expect(result).toEqual({ status: "READY", handoff: "SESSION_READY" });
+		expect(databaseMocks.consume).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
-				bucket: "media",
-				key: expect.stringContaining("/staging/"),
-				contentLength: 8,
-				contentType: "image/png",
+				claimHash: databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash,
+				promotionPeriod: enabledEnvironment.GUEST_PROMOTION_PERIOD,
+				origin,
+				expectedOrigin: origin,
+				principalEmail: expect.stringMatching(/^guest-[a-f0-9]+@anonymous\.invalid$/),
 			}),
+			expect.any(Function),
+			expect.anything(),
 		);
-		expect(databaseMocks.createUpload).toHaveBeenCalledWith(
+		expect(databaseMocks.authHandler).toHaveBeenCalledOnce();
+		const signIn = databaseMocks.authHandler.mock.calls[0]![0] as Request;
+		expect(signIn.url).toBe(origin + "/api/auth/sign-in/anonymous");
+		expect(signIn.headers.get("origin")).toBe(origin);
+		expect(signIn.headers.get("cf-connecting-ip")).toBe("203.0.113.10");
+		expect(signIn.headers.has("content-length")).toBe(false);
+		expect(await signIn.text()).toBe("{}");
+		expect(databaseMocks.getSession).not.toHaveBeenCalled();
+		const cookies = responseHeaders.getSetCookie();
+		expect(cookies).toEqual(["better-auth.session_token=fake; Path=/; HttpOnly"]);
+		const token = databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash;
+		expect(databaseMocks.claim).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
+				claimTokenHash: token,
+				userId: "guest-id",
+				expectedAssetId: binding.assetId,
+				allowedProductKeys: [input().productKey],
+				selection: expect.objectContaining({
+					productKey: input().productKey,
+					input: expect.objectContaining({ skuKey: input().skuKey, prompt: input().prompt }),
+				}),
+			}),
+			expect.anything(),
+			expect.any(Function),
+		);
+		expect(databaseMocks.review).toHaveBeenCalledWith(
+			expect.objectContaining({
+				ownerId: binding.ownerId,
+				assetId: binding.assetId,
+				sessionId: binding.sessionId,
+				completionTokenHash: binding.completionTokenHash,
+				expectedSha256: input().sha256,
 				capabilityVersion,
-				originHash: testGuestAbuseBinding(
-					enabledEnvironment.GUEST_ABUSE_HMAC_SECRET,
-					enabledEnvironment.GUEST_ABUSE_HMAC_VERSION,
-					"guest-origin",
-					"https://saas.test",
-				),
-				ipHash: testGuestAbuseBinding(
-					enabledEnvironment.GUEST_ABUSE_HMAC_SECRET,
-					enabledEnvironment.GUEST_ABUSE_HMAC_VERSION,
-					"guest-ip",
-					"203.0.113.9",
-				),
-				subnetHash: testGuestAbuseBinding(
-					enabledEnvironment.GUEST_ABUSE_HMAC_SECRET,
-					enabledEnvironment.GUEST_ABUSE_HMAC_VERSION,
-					"guest-subnet",
-					"203.0.113.0/24",
-				),
-				promotionPeriod: "2026-launch",
-				expectedSha256: "a".repeat(64),
-				completionTokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-				deleteAfter: expect.any(Date),
+			}),
+			databaseMocks.snapshots,
+			expect.arrayContaining(["media.generation.enabled"]),
+		);
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sessionId: binding.sessionId,
+				completionTokenHash: binding.completionTokenHash,
+				prompt: input().prompt,
+				aspectRatio: "5:4",
+				background: "transparent",
+				skuKey: input().skuKey,
+				productKey: input().productKey,
 			}),
 			expect.anything(),
 		);
+		expect(log).toHaveBeenCalledWith(
+			"media.flow.timing",
+			expect.objectContaining({
+				requestId: "req-test",
+				assetId: binding.assetId,
+				stage: "guest.upload.draft-created",
+			}),
+		);
+		for (const value of [
+			binding.completionTokenHash,
+			input().prompt,
+			token,
+			"secret-token",
+			"better-auth.session_token",
+		])
+			expect(JSON.stringify(log.mock.calls)).not.toContain(value);
 	});
 
-	it("does not sign an upload when the database admission boundary rejects", async () => {
-		databaseMocks.createUpload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_RATE_LIMITED"));
-
-		await expect(
-			call(
-				createGuestDraftUploadIntent,
-				{
-					capabilityVersion,
-					productKey: "image-nano-banana-2-lite",
-					contentType: "image/png",
-					bytes: 8,
-					sha256: "a".repeat(64),
-					turnstileToken: "turnstile-proof",
-				},
-				{
-					context: {
-						headers: new Headers({
-							origin: "https://saas.test",
-							"cf-connecting-ip": "203.0.113.9",
-						}),
-						responseHeaders: new Headers(),
-					},
-				},
-			),
-		).rejects.toMatchObject({
-			code: "TOO_MANY_REQUESTS",
-			status: 429,
-			message: "GUEST_UPLOAD_RATE_LIMITED",
-		});
-		expect(storageMocks.createSignedUpload).not.toHaveBeenCalled();
-	});
-
-	it("returns HTTP 429 with a public rate-limit code without signing an upload", async () => {
-		databaseMocks.createUpload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_RATE_LIMITED"));
-
-		const response = await requestUploadIntent();
-
-		expect(response.status).toBe(429);
-		await expect(response.json()).resolves.toMatchObject({
-			code: "TOO_MANY_REQUESTS",
-			message: "GUEST_UPLOAD_RATE_LIMITED",
-		});
-		expect(storageMocks.createSignedUpload).not.toHaveBeenCalled();
-	});
-
-	it("preserves the successful HTTP upload intent response", async () => {
-		const response = await requestUploadIntent();
-
-		expect(response.status).toBe(200);
-		await expect(response.json()).resolves.toMatchObject({
-			sessionId: expect.any(String),
-			assetId: expect.any(String),
-			uploadUrl: "https://storage.test/private-signed-put",
-			completionToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-			expiresAt: expect.any(String),
-		});
-		expect(storageMocks.createSignedUpload).toHaveBeenCalledOnce();
-	});
-
-	it.each(["database", "signing"] as const)(
-		"preserves HTTP 500 for an unexpected %s failure",
-		async (stage) => {
-			const failure = new Error(`${stage.toUpperCase()}_UNAVAILABLE`);
-			if (stage === "database") databaseMocks.createUpload.mockRejectedValueOnce(failure);
-			else storageMocks.createSignedUpload.mockRejectedValueOnce(failure);
-
-			const response = await requestUploadIntent();
-
-			expect(response.status).toBe(500);
-			await expect(response.json()).resolves.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
-			if (stage === "database") expect(storageMocks.createSignedUpload).not.toHaveBeenCalled();
+	it.each(["IN", null, "BR"])(
+		"uses login without creating a trial principal for region %s",
+		async (region) => {
+			expect(await runWithCloudflareFreeEligibility(region, () => invoke())).toEqual({
+				status: "READY",
+				handoff: "LOGIN_REQUIRED",
+			});
+			expect(databaseMocks.consume).not.toHaveBeenCalled();
+			expect(responseHeaders.getSetCookie()).toHaveLength(1);
 		},
 	);
-
-	it("rethrows the original unexpected database failure", async () => {
-		const failure = new Error("DATABASE_UNAVAILABLE");
-		databaseMocks.createUpload.mockRejectedValueOnce(failure);
-
-		await expect(
-			call(createGuestDraftUploadIntent, uploadIntentInput(), {
-				context: {
-					responseHeaders: new Headers(),
-					headers: new Headers({
-						origin: "https://saas.test",
-						"cf-connecting-ip": "203.0.113.9",
-					}),
-				},
-			}),
-		).rejects.toBe(failure);
-		expect(storageMocks.createSignedUpload).not.toHaveBeenCalled();
+	it.each([
+		["GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED", "GUEST_CAPACITY_UNAVAILABLE"],
+		["GUEST_BOOTSTRAP_LEASE_LOST", "GUEST_BOOTSTRAP_UNAVAILABLE"],
+		["GUEST_BOOTSTRAP_IN_PROGRESS", "GUEST_BOOTSTRAP_UNAVAILABLE"],
+		["GUEST_BOOTSTRAP_UNAVAILABLE", "GUEST_BOOTSTRAP_UNAVAILABLE"],
+		["database private error", "GUEST_BOOTSTRAP_FAILED"],
+	] as const)("does not expose a session or claim on %s", async (cause, code) => {
+		databaseMocks.consume.mockRejectedValueOnce(new Error(cause));
+		await expect(runWithCloudflareFreeEligibility("CA", () => invoke())).rejects.toThrow(code);
+		expect(databaseMocks.authHandler).not.toHaveBeenCalled();
+		expect(responseHeaders.getSetCookie()).toEqual([]);
 	});
-
-	it("requires the already received browser handshake before any upload mutation", async () => {
-		browserMock.readGuestBrowserSubject.mockReturnValueOnce(null as never);
-		await expect(
-			call(createGuestDraftUploadIntent, uploadIntentInput(), {
-				context: {
-					headers: new Headers({ origin: "https://saas.test", "cf-connecting-ip": "203.0.113.9" }),
-					responseHeaders: new Headers(),
-				},
-			}),
-		).rejects.toMatchObject({ message: "GUEST_BROWSER_COOKIE_REQUIRED" });
-		expect(databaseMocks.getUploadReplay).not.toHaveBeenCalled();
-		expect(databaseMocks.createUpload).not.toHaveBeenCalled();
-		expect(turnstileMocks.verifyGuestTurnstileToken).not.toHaveBeenCalled();
+	it("waits for cleanup without forwarding Better Auth error details or cookies", async () => {
+		let finished = false;
+		databaseMocks.authHandler.mockResolvedValueOnce(
+			new Response("private", { status: 403, headers: { "set-cookie": "bad=value" } }),
+		);
+		databaseMocks.consume.mockImplementationOnce(async (input, createPrincipal) => {
+			try {
+				return await createPrincipal({ email: input.principalEmail });
+			} finally {
+				await Promise.resolve();
+				finished = true;
+			}
+		});
+		await expect(runWithCloudflareFreeEligibility("DE", () => invoke())).rejects.toThrow(
+			"GUEST_BOOTSTRAP_FAILED",
+		);
+		expect(finished).toBe(true);
+		expect(responseHeaders.getSetCookie()).toEqual([]);
 	});
+	it("holds even valid auth cookies until the lease commits", async () => {
+		databaseMocks.consume.mockImplementationOnce(async (input, createPrincipal) => {
+			await createPrincipal({ email: input.principalEmail });
+			throw new Error("GUEST_BOOTSTRAP_LEASE_LOST");
+		});
+		await expect(runWithCloudflareFreeEligibility("DE", () => invoke())).rejects.toThrow(
+			"GUEST_BOOTSTRAP_UNAVAILABLE",
+		);
+		expect(responseHeaders.getSetCookie()).toEqual([]);
+	});
+	describe("private input review hints", () => {
+		const pending = { state: "VERIFYING", retryAfterMs: 500 };
+		function connection() {
+			const socket = Object.assign(new EventTarget(), { accept: vi.fn(), close: vi.fn() });
+			const fetch = vi.fn(async () => ({ status: 101, webSocket: socket }) as unknown as Response);
+			return { socket, fetch };
+		}
+		const complete = (fetch: MediaJobHub["fetch"], signal?: AbortSignal) =>
+			runWithMediaJobEvents(jobEventsFixture({ fetch }), () => invoke({}, signal));
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", "true");
+		});
 
-	it("recovers an unknown intent response with the same identity before consuming another challenge", async () => {
-		const input = { ...uploadIntentInput(), requestId: "8817a6e7-c2b9-4b57-92c1-8af04684a419" };
-		const context = {
-			headers: new Headers({ origin: "https://saas.test", "cf-connecting-ip": "203.0.113.9" }),
-			responseHeaders: new Headers(),
-		};
-		databaseMocks.createUpload.mockImplementationOnce(async (value) => {
-			databaseMocks.getUploadReplay.mockResolvedValue({
-				sessionId: value.sessionId,
-				assetId: value.assetId,
-				stagingObjectKey: value.stagingObjectKey,
-				expiresAt: value.expiresAt,
+		it("wakes once, rechecks the same identity and never accepts a hint as approval", async () => {
+			const { socket, fetch } = connection();
+			databaseMocks.review.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending);
+			const result = complete(fetch);
+			await vi.advanceTimersByTimeAsync(790);
+			expect(databaseMocks.review).toHaveBeenCalledOnce();
+			expect(socket.accept).toHaveBeenCalledOnce();
+			socket.dispatchEvent(new Event("close"));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+			expect(databaseMocks.review.mock.calls[1]).toEqual(databaseMocks.review.mock.calls[0]);
+			expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(500);
+			await expect(result).resolves.toMatchObject({ status: "READY" });
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(fetch).toHaveBeenCalledWith(
+				expect.objectContaining({
+					method: "GET",
+					url: `https://hub/guest-review?assetId=${binding.assetId}`,
+				}),
+			);
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("covers a racing commit but still rejects a revoked upload", async () => {
+			databaseMocks.review
+				.mockResolvedValueOnce(pending)
+				.mockRejectedValueOnce(new Error("REVOKED"));
+			const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+			await expect(complete(fetch)).rejects.toThrow("REVOKED");
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+			expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("never opens a socket on failed identity, terminal state or when disabled", async () => {
+			const { fetch } = connection();
+			databaseMocks.review.mockRejectedValueOnce(new Error("GUEST_UPLOAD_UNAVAILABLE"));
+			await expect(complete(fetch)).rejects.toThrow();
+			await expect(complete(fetch)).resolves.toMatchObject({ status: "READY" });
+			vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", "false");
+			databaseMocks.review.mockResolvedValueOnce(pending);
+			const result = complete(fetch);
+			await vi.advanceTimersByTimeAsync(500);
+			await expect(result).resolves.toMatchObject({ status: "READY" });
+			expect(fetch).not.toHaveBeenCalled();
+		});
+
+		it("bounds a lost hint and closes the one socket even when still verifying", async () => {
+			const { socket, fetch } = connection();
+			databaseMocks.review.mockResolvedValue(pending);
+			const result = complete(fetch);
+			await vi.advanceTimersByTimeAsync(10_000);
+			await expect(result).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
+			expect(databaseMocks.review).toHaveBeenCalledTimes(6);
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("uses the safety read if the notification is lost and releases the listener", async () => {
+			const { socket, fetch } = connection();
+			databaseMocks.review.mockResolvedValueOnce(pending);
+			const result = complete(fetch);
+			await vi.advanceTimersByTimeAsync(1999);
+			expect(databaseMocks.review).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(result).resolves.toMatchObject({ status: "READY" });
+			expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("rechecks a close during an in-flight read without waiting for the next interval", async () => {
+			const { socket, fetch } = connection();
+			databaseMocks.review.mockResolvedValueOnce(pending).mockImplementationOnce(async () => {
+				socket.dispatchEvent(new Event("close"));
+				return pending;
 			});
-			throw new Error("RESPONSE_LOST_AFTER_COMMIT");
+			const result = complete(fetch);
+			await vi.advanceTimersByTimeAsync(2000);
+			await expect(result).resolves.toMatchObject({ status: "READY" });
+			expect(databaseMocks.review).toHaveBeenCalledTimes(3);
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
 		});
-		await expect(call(createGuestDraftUploadIntent, input, { context })).rejects.toThrow(
-			"RESPONSE_LOST_AFTER_COMMIT",
+
+		it("cancels the timer and listener on disconnect before further reads", async () => {
+			const { socket, fetch } = connection();
+			const owner = new AbortController();
+			databaseMocks.review.mockResolvedValueOnce(pending);
+			const result = expect(complete(fetch, owner.signal)).rejects.toThrow();
+			await vi.advanceTimersByTimeAsync(10);
+			owner.abort();
+			await result;
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(databaseMocks.review).toHaveBeenCalledOnce();
+			expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it.each(["unavailable", "capacity", "timeout", "unresponsive"])(
+			"respects the original poll when the upgrade fails (%s)",
+			async (mode) => {
+				const fetch = vi.fn(async (request: Request) => {
+					if (mode === "capacity") return new Response(null, { status: 429 });
+					if (mode === "unresponsive") return new Promise<Response>(() => {});
+					if (mode === "timeout")
+						await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+					throw new Error("unavailable");
+				});
+				databaseMocks.review.mockResolvedValueOnce(pending);
+				const result = complete(fetch);
+				await vi.advanceTimersByTimeAsync(499);
+				expect(databaseMocks.review).toHaveBeenCalledOnce();
+				await vi.advanceTimersByTimeAsync(1);
+				await expect(result).resolves.toMatchObject({ status: "READY" });
+				expect(fetch).toHaveBeenCalledOnce();
+				expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+				expect(vi.getTimerCount()).toBe(0);
+			},
 		);
-		const recovered = await call(createGuestDraftUploadIntent, input, { context });
-		expect(recovered.sessionId).toBe(databaseMocks.createUpload.mock.calls[0]![0].sessionId);
-		expect(recovered.assetId).toBe(databaseMocks.createUpload.mock.calls[0]![0].assetId);
-		expect(databaseMocks.createUpload).toHaveBeenCalledOnce();
-		expect(turnstileMocks.verifyGuestTurnstileToken).toHaveBeenCalledOnce();
 	});
 
-	function uploadIntentInput() {
-		return {
-			capabilityVersion,
-			productKey: "image-nano-banana-2-lite" as const,
-			contentType: "image/png" as const,
-			bytes: 8,
-			sha256: "a".repeat(64),
-			turnstileToken: "turnstile-proof",
-		};
-	}
-
-	async function requestUploadIntent(): Promise<Response> {
-		const handler = new OpenAPIHandler({ createGuestDraftUploadIntent });
-		const request = new Request("https://saas.test/api/media/guest-drafts/upload-intents", {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				origin: "https://saas.test",
-				"cf-connecting-ip": "203.0.113.9",
-			},
-			body: JSON.stringify(uploadIntentInput()),
-		});
-		const result = await handler.handle(request, {
-			prefix: "/api",
-			context: { headers: request.headers, responseHeaders: new Headers() },
-		});
-		expect(result.matched).toBe(true);
-		if (!result.matched) throw new Error("Upload intent route did not match");
-		return result.response;
-	}
-
-	it("rejects forged or currently unavailable product keys before allocating storage", async () => {
-		await expect(
-			call(
-				createGuestDraftUploadIntent,
-				{
-					capabilityVersion,
-					productKey: "video-fast" as never,
-					contentType: "image/png",
-					bytes: 8,
-					sha256: "a".repeat(64),
-					turnstileToken: "turnstile-proof",
-				},
-				{
-					context: {
-						headers: new Headers({
-							origin: "https://saas.test",
-							"cf-connecting-ip": "203.0.113.9",
-						}),
-						responseHeaders: new Headers(),
-					},
-				},
-			),
-		).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
-		expect(storageMocks.createSignedUpload).not.toHaveBeenCalled();
-		expect(databaseMocks.createUpload).not.toHaveBeenCalled();
+	it("uses the committed next review time while keeping an early callback within one second", async () => {
+		vi.useFakeTimers();
+		databaseMocks.review.mockResolvedValue({ state: "VERIFYING", retryAfterMs: 1000 });
+		const result = invoke();
+		await vi.advanceTimersByTimeAsync(3000);
+		await expect(result).resolves.toEqual({ status: "PENDING", retryAfterMs: 1000 });
+		expect(databaseMocks.review).toHaveBeenCalledTimes(4);
+		expect(databaseMocks.resolveOverride).not.toHaveBeenCalled();
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
 	});
 
-	it("persists a selected GPT Image SKU plus its non-billing cell control", async () => {
-		const result = await call(
-			completeGuestDraftUpload,
-			{
-				sessionId: "session_1",
-				completionToken: "b".repeat(43),
-				capabilityVersion,
-				productKey: "image-gpt-image-2",
-				skuKey: "gpt-image-2-1k",
-				sha256: "a".repeat(64),
-				prompt: "Preserve every product detail",
-				aspectRatio: "5:4",
-				background: "transparent",
-			},
-			{
-				context: {
-					headers: new Headers({ origin: "https://saas.test" }),
-					responseHeaders: new Headers(),
-				},
-			},
-		);
+	it("receives fresh switches with the terminal decision without a second lookup", async () => {
+		vi.useFakeTimers();
+		const pending = { state: "VERIFYING", retryAfterMs: 500 };
+		databaseMocks.review.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending);
+		const result = invoke();
+		await vi.advanceTimersByTimeAsync(999);
+		expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+		expect(databaseMocks.resolveOverride).not.toHaveBeenCalled();
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(result).resolves.toMatchObject({ status: "READY" });
+		expect(databaseMocks.review).toHaveBeenCalledTimes(3);
+		expect(databaseMocks.resolveOverride).not.toHaveBeenCalled();
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+	});
 
-		expect(databaseMocks.finalizeDraft).toHaveBeenCalledWith(
-			expect.objectContaining({
-				productKey: "image-gpt-image-2",
-				skuKey: "gpt-image-2-1k",
-				aspectRatio: "5:4",
-				background: "transparent",
-			}),
-			expect.anything(),
-		);
-		expect(result).toMatchObject({
-			status: "READY",
-			productKey: "image-gpt-image-2",
-			skuKey: "gpt-image-2-1k",
-			accessHint: "guest-trial",
-		});
+	it("rechecks an early signal without authorizing it or increasing the sustained read budget", async () => {
+		vi.useFakeTimers();
+		const early = { state: "VERIFYING", retryAfterMs: 150 };
+		databaseMocks.review.mockResolvedValueOnce(early);
+		const fast = invoke();
+		await vi.advanceTimersByTimeAsync(149);
+		expect(databaseMocks.review).toHaveBeenCalledOnce();
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(fast).resolves.toMatchObject({ status: "READY" });
+		expect(databaseMocks.review).toHaveBeenCalledTimes(2);
+		databaseMocks.review
+			.mockClear()
+			.mockResolvedValueOnce(early)
+			.mockResolvedValue({ state: "VERIFYING", retryAfterMs: 500 });
+		const slow = invoke();
+		await vi.advanceTimersByTimeAsync(2150);
+		await expect(slow).resolves.toEqual({ status: "PENDING", retryAfterMs: 850 });
+		expect(databaseMocks.review).toHaveBeenCalledTimes(6);
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+	});
+
+	it("bounds the wait and stops reads if the client disconnects", async () => {
+		vi.useFakeTimers();
+		databaseMocks.review.mockResolvedValue({ state: "VERIFYING", retryAfterMs: 500 });
+		const result = invoke();
+		await vi.advanceTimersByTimeAsync(3000);
+		await expect(result).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
+		expect(databaseMocks.review).toHaveBeenCalledTimes(6);
+		const controller = new AbortController();
+		const interrupted = expect(invoke({}, controller.signal)).rejects.toThrow();
+		await vi.advanceTimersByTimeAsync(5);
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(1000);
+		await interrupted;
+		expect(databaseMocks.review).toHaveBeenCalledTimes(7);
+		expect(databaseMocks.resolveOverride).not.toHaveBeenCalled();
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
 	});
 
 	it.each([
-		{
-			productKey: "image-nano-banana-2-lite",
-			skuKey: "nano-banana-2-lite-1k",
-			hint: "guest-trial",
-		},
-		{ productKey: "image-gpt-image-2", skuKey: "gpt-image-2-1k", hint: "paid-account" },
+		[true, false, "SESSION_READY"],
+		[false, false, "ACCOUNT_READY"],
+		[true, true, "LOGIN_REQUIRED"],
+		[false, true, "ACCOUNT_READY"],
+		[null, true, "LOGIN_REQUIRED"],
 	] as const)(
-		"honors only the original token-bound upload and hint for $productKey",
-		async ({ productKey, skuKey, hint }) => {
-			const loaded = await loadGuestCapability();
-			const previous = loaded.previousUploadVersion!;
-			expect(previous).toBeDefined();
-			expect(previous).not.toBe(loaded.snapshot.version);
-			expect(() => assertGuestCapabilityVersion(previous, loaded.snapshot.version)).toThrow(
-				"GUEST_CAPABILITY_CHANGED",
+		"resolves session anonymous=%s accountOnly=%s at completion without exposing a claim",
+		async (isAnonymous, accountOnly, handoff) => {
+			headers.set("cookie", headers.get("cookie") + "; better-auth.session_token=credential");
+			databaseMocks.getSession.mockResolvedValue(
+				isAnonymous === null ? null : { user: { id: "existing-owner", isAnonymous } },
 			);
-			databaseMocks.loadCompletion.mockResolvedValueOnce({
-				...(await databaseMocks.loadCompletion.mock.results.at(-1)?.value),
-				status: "COMPLETED",
-				assetId: "asset_1",
-				capabilityVersion: previous,
-			});
-			const request = {
-				sessionId: "session_1",
-				completionToken: "b".repeat(43),
-				capabilityVersion: previous,
-				productKey,
-				skuKey,
-				sha256: "a".repeat(64),
-				prompt: "A handmade ceramic cup",
-				aspectRatio: "auto" as const,
-			};
-			const context = {
-				headers: new Headers({ origin: "https://saas.test" }),
-				responseHeaders: new Headers(),
-			};
-			await expect(call(completeGuestDraftUpload, request, { context })).resolves.toMatchObject({
-				status: "READY",
-				productKey: request.productKey,
-				skuKey: request.skuKey,
-				accessHint: hint,
-			});
-			expect(databaseMocks.loadCompletion).toHaveBeenLastCalledWith(
-				expect.objectContaining({ sessionId: request.sessionId, capabilityVersion: previous }),
-				expect.anything(),
-			);
-			expect(databaseMocks.finalizeDraft).toHaveBeenLastCalledWith(
-				expect.objectContaining({ capabilityVersion: previous, productKey: request.productKey }),
-				expect.anything(),
-			);
-			await expect(
-				call(
-					completeGuestDraftUpload,
-					{
-						...request,
-						capabilityVersion: previous + "x",
-					},
-					{ context },
+			const returnTo = "/blog/1980s-ai-photo?preset=portrait";
+			expect(
+				await runWithCloudflareFreeEligibility("US", () =>
+					invoke({ returnTo, ...(accountOnly && { accountOnly }) }),
 				),
-			).rejects.toThrow("GUEST_CAPABILITY_CHANGED");
+			).toEqual({
+				status: "READY",
+				handoff,
+			});
+			expect(databaseMocks.getSession).toHaveBeenCalledOnce();
+			expect(databaseMocks.consume).not.toHaveBeenCalled();
+			expect(databaseMocks.claim).toHaveBeenCalledTimes(handoff === "SESSION_READY" ? 1 : 0);
+			expect(responseHeaders.getSetCookie()).toHaveLength(handoff === "SESSION_READY" ? 1 : 2);
+			expect(responseHeaders.getSetCookie().at(-1)).toContain(
+				"media_effect_return=" + encodeURIComponent(returnTo) + "; Path=/; HttpOnly;",
+			);
 		},
 	);
+	it("does not let stale return hints, external paths or failed reviews set credentials", async () => {
+		for (const returnTo of [
+			"//foreign.test",
+			"https://foreign.test",
+			"/blog/../login",
+			"/tool?x=%0D%0A",
+			"/tool\\path",
+		]) {
+			await expect(invoke({ returnTo })).rejects.toThrow();
+		}
+		expect(responseHeaders.getSetCookie()).toEqual([]);
+		headers.set("cookie", headers.get("cookie") + "; media_effect_return=stale");
+		databaseMocks.finalizeDraft.mockRejectedValueOnce(new Error("GUEST_UPLOAD_CONTENT_REJECTED"));
+		await expect(invoke()).resolves.toMatchObject({ status: "FAILED" });
+		expect(responseHeaders.getSetCookie()).toEqual([]);
+		await invoke();
+		expect(responseHeaders.getSetCookie()[1]).toContain("Max-Age=0");
+	});
+	it("checks origin and browser before reading private evidence", async () => {
+		headers.set("origin", "https://foreign.test");
+		await expect(invoke()).rejects.toThrow("FORBIDDEN_ORIGIN");
+		headers.set("origin", origin);
+		headers.delete("cookie");
+		await expect(invoke()).rejects.toMatchObject({
+			status: 410,
+			message: "GUEST_UPLOAD_UNAVAILABLE",
+		});
+		expect(databaseMocks.review).not.toHaveBeenCalled();
+	});
 
-	it("rejects a non-billing control that the selected cell does not expose", async () => {
-		await expect(
-			call(
-				completeGuestDraftUpload,
-				{
-					sessionId: "session_1",
-					completionToken: "b".repeat(43),
-					capabilityVersion,
-					productKey: "image-gpt-image-2",
-					skuKey: "gpt-image-2-2k",
-					sha256: "a".repeat(64),
-					prompt: "Preserve every product detail",
-					aspectRatio: "1:1",
-					background: "transparent",
-				},
-				{
-					context: {
-						headers: new Headers({ origin: "https://saas.test" }),
-						responseHeaders: new Headers(),
-					},
-				},
-			),
-		).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
-		expect(databaseMocks.loadCompletion).not.toHaveBeenCalled();
+	it("rechecks current policy and allowed SKU before creating a claim", async () => {
+		databaseMocks.review.mockResolvedValueOnce({
+			state: "DECIDED",
+			switches: { override: null, disabledKeys: [] },
+		});
+		await expect(invoke()).rejects.toThrow("GUEST_CAPABILITY_DISABLED");
+		await expect(invoke({ capabilityVersion: "stale" })).rejects.toThrow(
+			"GUEST_CAPABILITY_CHANGED",
+		);
+		await expect(invoke({ skuKey: "gpt-image-2-2k" })).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
 		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
 	});
 
-	it("allocates a generation-compatible opaque asset ID for the guest source", async () => {
-		const result = await call(
-			createGuestDraftUploadIntent,
-			{
-				capabilityVersion,
-				productKey: "image-nano-banana-2-lite",
-				contentType: "image/png",
-				bytes: 8,
-				sha256: "a".repeat(64),
-				turnstileToken: "turnstile-proof",
-			},
-			{
-				context: {
-					headers: new Headers({
-						origin: "https://saas.test",
-						"cf-connecting-ip": "203.0.113.9",
-					}),
-					responseHeaders: new Headers(),
-				},
-			},
-		);
-
-		expect(result.assetId).toMatch(/^asset_[A-Za-z0-9_-]{16,64}$/);
-		expect(databaseMocks.createUpload).toHaveBeenCalledWith(
-			expect.objectContaining({ assetId: result.assetId }),
-			expect.anything(),
-		);
-	});
-
-	it("checks HEAD and readiness before returning a distinct one-use draft claim", async () => {
-		const result = await call(
-			completeGuestDraftUpload,
-			{
-				sessionId: "session_1",
-				completionToken: "b".repeat(43),
-				capabilityVersion,
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				sha256: "a".repeat(64),
-				prompt: "Replace the background",
-			},
-			{
-				context: {
-					headers: new Headers({ origin: "https://saas.test" }),
-					responseHeaders: new Headers(),
-				},
-			},
-		);
-
-		expect(storageMocks.headObject).toHaveBeenCalledWith({
-			bucket: "media",
-			key: "users/guest_owner/staging/session_1/nonce.png",
-		});
-		expect(uploadMocks.completeOwnedUploadSession).toHaveBeenCalledWith(
-			expect.objectContaining({ expectedSha256: "a".repeat(64), sessionId: "session_1" }),
-			"guest_owner",
-		);
-		expect(databaseMocks.loadCompletion).toHaveBeenCalledWith(
-			expect.objectContaining({
-				originHash: testGuestAbuseBinding(
-					enabledEnvironment.GUEST_ABUSE_HMAC_SECRET,
-					enabledEnvironment.GUEST_ABUSE_HMAC_VERSION,
-					"guest-origin",
-					"https://saas.test",
-				),
-			}),
-			expect.anything(),
-		);
-		expect(databaseMocks.finalizeDraft).toHaveBeenCalledWith(
-			expect.objectContaining({ maximumOutstandingBootstraps: 25 }),
-			expect.anything(),
-		);
-		expect(result).toEqual({
-			status: "READY",
-			claimToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-			continueUrl: "/draft/continue",
-			productKey: "image-nano-banana-2-lite",
-			skuKey: "nano-banana-2-lite-1k",
-			accessHint: "guest-trial",
-		});
-		if (result.status !== "READY") throw new Error("expected ready completion");
-		expect(result.claimToken).not.toBe("b".repeat(43));
-	});
-
-	it("polls a sealed upload awaiting review without starting the draft transaction", async () => {
-		const sealed = {
-			ownerId: "guest_owner",
-			assetId: "asset_1",
-			status: "COMPLETED",
-			expectedSha256: "a".repeat(64),
-			capabilityVersion,
-		};
-		databaseMocks.loadCompletion
-			.mockResolvedValueOnce({ ...sealed, reviewPending: true })
-			.mockResolvedValueOnce({ ...sealed, reviewPending: false });
-		const context = { context: { headers: new Headers({ origin: "https://saas.test" }) } };
-		await expect(call(completeGuestDraftUpload, uploadCompletionInput(), context)).resolves.toEqual(
-			{ status: "PENDING", retryAfterMs: 500 },
-		);
-		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
-		await expect(
-			call(completeGuestDraftUpload, uploadCompletionInput(), context),
-		).resolves.toMatchObject({ status: "READY" });
-		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
-		expect(databaseMocks.recoverDraft).not.toHaveBeenCalled();
-	});
-
-	it("recovers the committed claim only for the original browser, upload and settings", async () => {
-		const uploadRequestId = crypto.randomUUID();
-		const original = guestUploadIdentity("b".repeat(64), uploadRequestId);
-		const request = {
-			...uploadCompletionInput(),
-			sessionId: original.sessionId,
-			completionToken: original.completionToken,
-		};
-		const headers = new Headers({ origin: "https://saas.test" });
-		const invoke = (value = request) =>
-			call(completeGuestDraftUpload, value, { context: { headers } });
-		const first = await invoke();
-		if (first.status !== "READY") throw new Error("Expected a draft");
-		expect(databaseMocks.recoverDraft).not.toHaveBeenCalled();
-		expect(databaseMocks.loadCompletion).toHaveBeenCalledOnce();
-		const storedHash = databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash;
+	it("only recovers the same unclaimed receipt after an interrupted response or a concurrent claim", async () => {
+		const result = await invoke();
+		const hash = databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash;
 		databaseMocks.recoverDraft.mockImplementation(
-			async ({ claimTokenHash, prompt }) =>
-				claimTokenHash === storedHash && prompt === request.prompt,
+			async (value) => value.claimTokenHash === hash && value.prompt === input().prompt,
 		);
-		databaseMocks.loadCompletion.mockRejectedValue(new Error("GUEST_UPLOAD_UNAVAILABLE"));
-		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		headers.set("x-ezpic-upload-request", uploadRequestId);
-		await expect(invoke()).resolves.toEqual(first);
+		databaseMocks.review.mockResolvedValue({
+			state: "CONSUMED",
+			switches: { override: capabilityOverride, disabledKeys: [] },
+		});
+		await expect(invoke()).resolves.toEqual(result);
+		await expect(invoke({ prompt: "New instructions" })).rejects.toThrow();
+		await expect(invoke({ requestId: crypto.randomUUID() })).rejects.toThrow();
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
+		databaseMocks.review.mockResolvedValue({
+			state: "DECIDED",
+			switches: { override: capabilityOverride, disabledKeys: [] },
+		});
+		databaseMocks.finalizeDraft.mockRejectedValueOnce(new Error("GUEST_COMPLETION_REPLAYED"));
+		await expect(invoke()).resolves.toEqual(result);
 		expect(databaseMocks.recoverDraft).toHaveBeenCalledWith(
 			expect.objectContaining({
-				sessionId: original.sessionId,
-				ownerId: original.ownerId,
-				assetId: original.assetId,
-				expectedSha256: request.sha256,
-				skuKey: request.skuKey,
-				productKey: request.productKey,
+				sessionId: binding.sessionId,
+				assetId: binding.assetId,
+				ownerId: binding.ownerId,
+				expectedSha256: input().sha256,
+				skuKey: input().skuKey,
 			}),
 			expect.anything(),
 		);
-		await expect(invoke({ ...request, prompt: "Changed" })).rejects.toThrow(
-			"GUEST_UPLOAD_UNAVAILABLE",
-		);
-		browserMock.readGuestBrowserSubject.mockReturnValue("a".repeat(64));
-		await expect(invoke()).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
-		expect(databaseMocks.recoverDraft).toHaveBeenCalledTimes(2);
-		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
 	});
 
-	it("ties the selected completion phase to the asset and request without logging the claim or prompt", async () => {
-		using log = vi.spyOn(logger, "info").mockImplementation(() => {});
-		const request = uploadCompletionInput();
-		const handoff = await call(completeGuestDraftUpload, request, {
-			context: { headers: new Headers({ origin: "https://saas.test" }), requestId: "request-123" },
-		});
-		if (handoff.status !== "READY") throw new Error("Expected a completed draft");
-		for (const stage of ["guest.upload.sealed", "guest.upload.draft-created"]) {
-			expect(log).toHaveBeenCalledWith(
-				"media.flow.timing",
-				expect.objectContaining({ assetId: "asset_1", requestId: "request-123", stage }),
-			);
-		}
-		for (const privateValue of [request.completionToken, request.prompt, handoff.claimToken])
-			expect(JSON.stringify(log.mock.calls)).not.toContain(privateValue);
-	});
-
-	it.each([new Error("GUEST_UPLOAD_NOT_READY"), prismaTransactionStartTimeout()])(
+	const startTimeout = Object.assign(
+		new Error("Transaction API error: Unable to start a transaction in the given time."),
+		{ code: "P2028" },
+	);
+	it.each([new Error("GUEST_UPLOAD_NOT_READY"), startTimeout, new SqlConnectionTimeout()])(
 		"keeps the same upload retryable after %s",
-		async (failure) => {
-			databaseMocks.finalizeDraft
-				.mockRejectedValueOnce(failure)
-				.mockResolvedValueOnce({ id: "draft_1", expiresAt: new Date() });
-			databaseMocks.loadCompletion
-				.mockResolvedValueOnce({
-					ownerId: "guest_owner",
-					assetId: "asset_1",
-					status: "PENDING",
-					stagingObjectKey: "users/guest_owner/staging/session_1/nonce.png",
-					contentType: "image/png",
-					expectedBytes: 8,
-					expectedSha256: "a".repeat(64),
-					capabilityVersion,
-				})
-				.mockResolvedValueOnce({
-					ownerId: "guest_owner",
-					assetId: "asset_1",
-					status: "COMPLETED",
-					stagingObjectKey: "users/guest_owner/staging/session_1/nonce.png",
-					contentType: "image/png",
-					expectedBytes: 8,
-					expectedSha256: "a".repeat(64),
-					capabilityVersion,
-				});
-			const request = uploadCompletionInput();
-			const context = {
-				context: {
-					headers: new Headers({ origin: "https://saas.test" }),
-					responseHeaders: new Headers(),
-				},
-			};
-
-			await expect(call(completeGuestDraftUpload, request, context)).resolves.toEqual({
-				status: "PENDING",
-				retryAfterMs: expect.any(Number),
-			});
-			await expect(call(completeGuestDraftUpload, request, context)).resolves.toEqual({
-				status: "READY",
-				claimToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
-				continueUrl: "/draft/continue",
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				accessHint: "guest-trial",
-			});
-			expect(uploadMocks.completeOwnedUploadSession).toHaveBeenCalledOnce();
-			expect(storageMocks.headObject).toHaveBeenCalledOnce();
-			expect(databaseMocks.finalizeDraft).toHaveBeenCalledTimes(2);
-			expect(databaseMocks.finalizeDraft.mock.calls[1]![0].completionTokenHash).toBe(
-				databaseMocks.finalizeDraft.mock.calls[0]![0].completionTokenHash,
+		async (error) => {
+			databaseMocks.finalizeDraft.mockRejectedValueOnce(error);
+			await expect(invoke()).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
+			await expect(invoke()).resolves.toMatchObject({ status: "READY" });
+			expect(databaseMocks.finalizeDraft.mock.calls[0]![0].completionTokenHash).toBe(
+				databaseMocks.finalizeDraft.mock.calls[1]![0].completionTokenHash,
 			);
 		},
 	);
-
 	it.each([
-		Object.assign(
-			new Error("Transaction API error: A query cannot be executed on an expired transaction."),
-			{
-				code: "P2028",
-			},
-		),
-		Object.assign(
-			new Error(
-				"Transaction API error: Transaction already closed: A commit cannot be executed on a committed transaction.",
-			),
-			{
-				code: "P2028",
-			},
-		),
-		Object.assign(new Error(prismaTransactionStartTimeout().message), { code: "P2010" }),
-		new Error("Unknown commit outcome", { cause: prismaTransactionStartTimeout() }),
-	])("does not retry another transaction error as a start timeout", async (failure) => {
-		databaseMocks.finalizeDraft.mockRejectedValueOnce(failure);
-
-		await expect(
-			call(completeGuestDraftUpload, uploadCompletionInput(), {
-				context: { headers: new Headers({ origin: "https://saas.test" }) },
-			}),
-		).rejects.toBe(failure);
+		Object.assign(new Error("Unknown commit"), { code: "P2028" }),
+		new Error("SQL_CONNECTION_TIMEOUT"),
+		new Error("Unknown commit outcome", { cause: new SqlConnectionTimeout() }),
+		Object.assign(new Error(startTimeout.message), { code: "P2010" }),
+		new Error("Unknown commit outcome", { cause: startTimeout }),
+	])("never retries a different transaction error", async (error) => {
+		databaseMocks.finalizeDraft.mockRejectedValueOnce(error);
+		await expect(invoke()).rejects.toBe(error);
 		expect(databaseMocks.finalizeDraft).toHaveBeenCalledOnce();
 	});
-
-	it("returns PENDING without issuing a claim when the sealing transaction cannot start", async () => {
-		uploadMocks.completeOwnedUploadSession.mockRejectedValueOnce(prismaTransactionStartTimeout());
-
-		await expect(
-			call(prepareGuestDraftUpload, uploadPreparationInput(), {
-				context: { headers: new Headers({ origin: "https://saas.test" }) },
-			}),
-		).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
-		expect(uploadMocks.completeOwnedUploadSession).toHaveBeenCalledOnce();
-		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
-	});
-
-	it("records a sealed upload with its journey refs and returns the existing public response", async () => {
-		const actionRef = "6d4d1ea9-00c7-41e9-891b-be44e97016e1";
-		await expect(
-			call(
-				prepareGuestDraftUpload,
-				{ ...uploadPreparationInput(), journey: { actionRef } },
-				{
-					context: { headers: consentedUploadHeaders() },
-				},
-			),
-		).resolves.toEqual({ status: "SEALED" });
-		expect(databaseMocks.recordGrowthEvent).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({
-				diagnostics: expect.objectContaining({ stage: "upload_sealed", actionRef }),
-			}),
-		);
-		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
-	});
-
-	it("queues the existing upload confirmation after the claim transaction settles", async () => {
-		const defer = vi.fn<(task: Promise<unknown>) => void>();
-		databaseMocks.finalizeDraft.mockImplementationOnce(async () => {
-			expect(defer).not.toHaveBeenCalled();
-			expect(databaseMocks.recordGrowthEvent).not.toHaveBeenCalled();
-			await Promise.resolve();
-			expect(defer).not.toHaveBeenCalled();
-			throw new Error("GUEST_UPLOAD_NOT_READY");
-		});
-
-		await expect(
-			call(completeGuestDraftUpload, uploadCompletionInput(), {
-				context: { headers: consentedUploadHeaders(), defer },
-			}),
-		).resolves.toEqual({ status: "PENDING", retryAfterMs: 500 });
-
-		expect(defer).toHaveBeenCalledOnce();
-		await defer.mock.calls[0]![0];
-		expect(databaseMocks.recordGrowthEvent).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({
-				name: "generation_journey_confirmed_v1",
-				diagnostics: expect.objectContaining({ stage: "upload_sealed" }),
-			}),
-		);
-	});
-
-	it("drains upload confirmation before issuing a claim when defer is unavailable", async () => {
-		databaseMocks.finalizeDraft.mockImplementationOnce(async () => {
-			expect(databaseMocks.recordGrowthEvent).toHaveBeenCalledOnce();
-			return { id: "draft_1", expiresAt: new Date() };
-		});
-
-		await expect(
-			call(completeGuestDraftUpload, uploadCompletionInput(), {
-				context: { headers: consentedUploadHeaders() },
-			}),
-		).resolves.toMatchObject({ status: "READY" });
-	});
-
 	it.each([
 		"GUEST_UPLOAD_CONTENT_REJECTED",
 		"GUEST_UPLOAD_REVIEW_REQUIRED",
 		"GUEST_UPLOAD_SAFETY_UNAVAILABLE",
-	])("projects %s as a terminal safe response instead of PENDING", async (code) => {
-		databaseMocks.loadCompletion.mockResolvedValue({
-			ownerId: "guest_owner",
-			assetId: "asset_1",
-			status: "COMPLETED",
-			stagingObjectKey: "users/guest_owner/staging/session_1/nonce.png",
-			contentType: "image/png",
-			expectedBytes: 8,
-			expectedSha256: "a".repeat(64),
-			capabilityVersion,
-		});
+	])("never claims a blocked %s", async (code) => {
 		databaseMocks.finalizeDraft.mockRejectedValueOnce(new Error(code));
-		const result = await call(
-			completeGuestDraftUpload,
-			{
-				sessionId: "session_1",
-				completionToken: "b".repeat(43),
-				capabilityVersion,
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				sha256: "a".repeat(64),
-				prompt: "Replace the background",
-			},
-			{
-				context: {
-					headers: new Headers({ origin: "https://saas.test" }),
-					responseHeaders: new Headers(),
-				},
-			},
-		);
-		expect(result).toEqual({ status: "FAILED", code });
-		expect(result).not.toHaveProperty("claimToken");
-		expect(storageMocks.headObject).not.toHaveBeenCalled();
-		expect(uploadMocks.completeOwnedUploadSession).not.toHaveBeenCalled();
+		await expect(invoke()).resolves.toEqual({ status: "FAILED", code });
 	});
-
-	it("maps the internal bootstrap ceiling to one stable public capacity error", async () => {
+	it("maps a capacity failure without issuing a claim", async () => {
 		databaseMocks.finalizeDraft.mockRejectedValueOnce(
 			new Error("GUEST_OUTSTANDING_BOOTSTRAP_CAP_EXCEEDED"),
 		);
-
-		await expect(
-			call(
-				completeGuestDraftUpload,
-				{
-					sessionId: "session_1",
-					completionToken: "b".repeat(43),
-					capabilityVersion,
-					productKey: "image-nano-banana-2-lite",
-					skuKey: "nano-banana-2-lite-1k",
-					sha256: "a".repeat(64),
-					prompt: "Replace the background",
-				},
-				{
-					context: {
-						headers: new Headers({ origin: "https://saas.test" }),
-						responseHeaders: new Headers(),
-					},
-				},
-			),
-		).rejects.toThrow("GUEST_CAPACITY_UNAVAILABLE");
+		await expect(invoke()).rejects.toMatchObject({
+			status: 429,
+			message: "GUEST_CAPACITY_UNAVAILABLE",
+		});
 	});
 });
-
-function testGuestAbuseBinding(
-	secret: string,
-	keyVersion: string,
-	purpose: string,
-	value: string,
-): string {
-	return createHmac("sha256", secret)
-		.update(`${keyVersion}:${purpose}:${value}`, "utf8")
-		.digest("hex");
-}

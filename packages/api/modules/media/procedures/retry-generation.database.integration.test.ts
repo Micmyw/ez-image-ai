@@ -4,6 +4,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
 import { DEFAULT_PRODUCT_CONFIG } from "@repo/config";
 import { createCreditGrant } from "@repo/database";
+import { runWithDatabaseClient } from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,10 +44,12 @@ describe("retry generation database boundary", () => {
 		const before = await retrySideEffectCounts(fixture.ownerId);
 
 		await expect(
-			retryGenerationForUser(fixture.ownerId, {
-				jobId: fixture.jobId,
-				idempotencyKey: `retry-guest-${fixture.suffix}`,
-			}),
+			runWithDatabaseClient(client, () =>
+				retryGenerationForUser(fixture.ownerId, {
+					jobId: fixture.jobId,
+					idempotencyKey: `retry-guest-${fixture.suffix}`,
+				}),
+			),
 		).rejects.toThrow("NOT_FOUND");
 
 		await expect(retrySideEffectCounts(fixture.ownerId)).resolves.toEqual(before);

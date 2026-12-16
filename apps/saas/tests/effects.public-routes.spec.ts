@@ -16,6 +16,14 @@ const promptGuidePath = "/blog/ai-image-editing-prompts";
 const privacyGuidePath = "/blog/private-image-editing-workflow";
 const authoredEffect = readEightiesEffect();
 const isPublished = authoredEffect.status === "published";
+const publishedPhotoIdeas = ["/blog/sheru-bhai-ai-photo", ...(isPublished ? [effectPath] : [])];
+
+async function expectPhotoIdeas(page: Page, selector: string) {
+	const cards = page.locator(`${selector} .blog-card`);
+	await expect(cards).toHaveCount(publishedPhotoIdeas.length);
+	for (const path of publishedPhotoIdeas)
+		await expect(cards.locator(`.blog-card-body a[href="${path}"]`)).toHaveCount(1);
+}
 const studioPrompt = authoredEffect.presets.find(
 	(preset) => preset.id === "studio-portrait",
 )!.prompt;
@@ -27,8 +35,7 @@ const sourceImage = Buffer.from(
 type MediaUiState = {
 	uploads: number;
 	catalogRequests: number;
-	catalogFulfilledRequests: number;
-	lastFulfilledCatalogRequest: number;
+	passBalanceRequests: number;
 	mutations: string[];
 };
 const mediaFixtures = new WeakMap<Page, MediaUiState>();
@@ -59,7 +66,7 @@ test.describe("Photo Ideas publication and legacy boundaries", () => {
 			expect(target.searchParams.get("lang")).toBe("de");
 		}
 		await page.goto("/blog?category=photo-ideas");
-		await expect(page.locator(".blog-directory .blog-card")).toHaveCount(isPublished ? 1 : 0);
+		await expectPhotoIdeas(page, ".blog-directory");
 		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
 			"href",
 			new URL("/blog", baseURL).href,
@@ -100,9 +107,8 @@ test.describe("Photo Ideas publication and legacy boundaries", () => {
 		await page.keyboard.press("Escape");
 		const footer = page.getByRole("contentinfo");
 		await expect(footer.locator(`a[href="${effectPath}"]`)).toBeVisible();
-		await expect(page.locator("[data-photo-ideas-recommendations] .blog-card")).toHaveCount(
-			isPublished ? 1 : 0,
-		);
+		await expectPhotoIdeas(page, "[data-photo-ideas-recommendations]");
+		expect(noGeneration.catalogRequests).toBe(0);
 		expect(noGeneration.mutations).toEqual([]);
 	});
 });
@@ -315,7 +321,6 @@ test.describe("protected editorial preview with a temporary local administrator"
 		const media = await mockMediaUi(page);
 		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 		await loginEffectsAdmin(page, admin!);
-		await makeHydratedCatalogStale(page);
 		await gotoReadyPreview(page, `${previewPath}?preset=studio-portrait`, media);
 		const preset = page.getByLabel("Choose a preset", { exact: true });
 		const prompt = page.locator("#generation-prompt");
@@ -323,14 +328,19 @@ test.describe("protected editorial preview with a temporary local administrator"
 		await expect(prompt).toHaveValue(studioPrompt);
 		await expect(page.getByText(/Private editorial preview/)).toBeVisible();
 		await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
-		await expect(page.locator('[data-test="generation-submit"]')).toBeDisabled();
-		await page
-			.locator('#registered-generator input[type="file"]')
-			.setInputFiles({ name: "local-reference.png", mimeType: "image/png", buffer: sourceImage });
+		const upload = page.locator('[data-test="generation-submit"]');
+		await expect(upload).toHaveAttribute("type", "button");
+		const chooser = page.waitForEvent("filechooser");
+		await upload.click();
+		expect(media.mutations).toEqual([]);
+		await (
+			await chooser
+		).setFiles({ name: "local-reference.png", mimeType: "image/png", buffer: sourceImage });
 		const source = page.getByRole("img", { name: "Selected source image", exact: true });
 		await expect(source).toBeVisible();
 		const originalPreview = await source.getAttribute("src");
-		await expect(page.locator('[data-test="generation-submit"]')).toBeEnabled();
+		await expect(upload).toHaveAttribute("type", "submit");
+		await expect(upload).toBeEnabled();
 		await prompt.fill("Keep my customized portrait lighting and natural expression.");
 		await preset.selectOption("family-snapshot");
 		const confirmation = page.getByRole("alertdialog");
@@ -382,12 +392,11 @@ test.describe("protected editorial preview with a temporary local administrator"
 		expect(media.mutations).toEqual([]);
 	});
 
-	test("invalid preset uses the safe default and unavailable catalog keeps prompts usable", async ({
+	test("invalid preset uses the safe local default and keeps the prompt usable", async ({
 		page,
 	}) => {
-		const media = await mockMediaUi(page, { available: false });
+		const media = await mockMediaUi(page);
 		await loginEffectsAdmin(page, admin!);
-		await makeHydratedCatalogStale(page);
 		await gotoReadyPreview(
 			page,
 			`${previewPath}?preset=not-registered&model=untrusted-route`,
@@ -399,8 +408,10 @@ test.describe("protected editorial preview with a temporary local administrator"
 		await expect(page.locator("#generation-prompt")).toHaveValue(studioPrompt);
 		await expect(
 			page.getByText(/This preset’s model or output settings are currently unavailable/),
-		).toBeVisible();
-		await expect(page.locator('[data-test="generation-submit"]')).toBeDisabled();
+		).toHaveCount(0);
+		const upload = page.locator('[data-test="generation-submit"]');
+		await expect(upload).toHaveAttribute("type", "button");
+		await expect(upload).toBeEnabled();
 		await expect(
 			page.getByRole("button", { name: "Copy prompt", exact: true }).first(),
 		).toBeEnabled();
@@ -411,7 +422,6 @@ test.describe("protected editorial preview with a temporary local administrator"
 		test.setTimeout(180_000);
 		const media = await mockMediaUi(page);
 		await loginEffectsAdmin(page, admin!);
-		await makeHydratedCatalogStale(page);
 		await gotoReadyPreview(page, previewPath, media);
 		await expect(page.locator("#generation-prompt")).toBeVisible();
 		for (const width of widths) {
@@ -454,31 +464,16 @@ async function assertNoHorizontalOverflow(page: Page, label: string) {
 	expect(widths.body, `${label}: body width`).toBeLessThanOrEqual(widths.viewport);
 }
 
-/** Expire the server-hydrated five-minute catalog so the browser requests the explicit fixture. */
-async function makeHydratedCatalogStale(page: Page) {
-	await page.addInitScript(() => {
-		// Leave timers, animation frames, performance.now, and the Date constructor native.
-		// Only the query cache's Date.now freshness calculation needs to advance.
-		const realDateNow = Date.now.bind(Date);
-		Date.now = () => realDateNow() + 360_001;
-	});
-}
-
 async function gotoReadyPreview(page: Page, path: string, media: MediaUiState) {
-	// A fulfilled request that began during login cannot satisfy this page's readiness.
-	const previousRequests = media.catalogRequests;
 	await page.goto(path);
-	await expect
-		.poll(() => media.lastFulfilledCatalogRequest, {
-			message: "This preview's catalog has returned",
-		})
-		.toBeGreaterThan(previousRequests);
 	await expect(page.locator('#registered-generator[data-editor-ready="true"]')).toHaveCount(1);
 	await expect(page.locator("#registered-generator")).toHaveCount(1);
 	await expect(page.locator("#registered-generator")).toBeVisible();
 	await expect(page.locator("#generation-prompt")).toHaveCount(1);
 	await expect(page.locator("#generation-prompt")).toBeVisible();
 	await expect(page.locator('[data-test="generation-submit"]')).toHaveCount(1);
+	expect(media.catalogRequests).toBe(0);
+	expect(media.passBalanceRequests).toBe(0);
 }
 
 /** Bounded local-preview diagnostics; never attach credentials, receipt tokens, or image bytes. */
@@ -635,56 +630,16 @@ function collectPreviewDiagnostics(page: Page, testInfo: TestInfo): () => Promis
 }
 
 /** These UI fixtures provide no provider integration, payment, or real generated-image evidence. */
-async function mockMediaUi(page: Page, { available = true }: { available?: boolean } = {}) {
+async function mockMediaUi(page: Page) {
 	const state: MediaUiState = {
 		uploads: 0,
 		catalogRequests: 0,
-		catalogFulfilledRequests: 0,
-		lastFulfilledCatalogRequest: 0,
+		passBalanceRequests: 0,
 		mutations: [],
 	};
 	mediaFixtures.set(page, state);
-	const product = {
-		key: "image-nano-banana-2-lite",
-		label: "Nano Banana 2 Lite",
-		description: "Local browser fixture",
-		credits: "5",
-		accessHint: "guest-trial",
-		inputKinds: ["text-to-image", "image-to-image"],
-		aspectRatios: ["auto", "1:1", "4:3", "4:5"],
-		skuMatrix: {
-			defaultSkuKey: "nano-banana-2-lite-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "nano-banana-2-lite-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 5,
-					aspectRatios: ["auto", "1:1", "4:3", "4:5"],
-					controls: [],
-				},
-			],
-		},
-	};
 	await page.route("**/api/media/**", async (route) => {
 		const path = new URL(route.request().url()).pathname;
-		if (path === "/api/media/guest-capability")
-			return route.fulfill({
-				json: {
-					version: "effects-browser-fixture",
-					enabled: available,
-					reason: available ? null : "UNAVAILABLE",
-					upload: {
-						mimeTypes: ["image/png", "image/jpeg", "image/webp"],
-						maximumBytes: 10 * 1024 * 1024,
-					},
-					products: available ? [product] : [],
-					queueEstimate: { kind: "capacity" },
-				},
-			});
 		if (path === "/api/media/temporary-references" && route.request().method() === "POST") {
 			state.uploads += 1;
 			return route.fulfill({
@@ -701,26 +656,47 @@ async function mockMediaUi(page: Page, { available = true }: { available?: boole
 	await page.route("**/api/rpc/media/**", async (route) => {
 		const name = new URL(route.request().url()).pathname.split("/").at(-1);
 		if (name === "getPublicCatalog") {
-			const requestNumber = ++state.catalogRequests;
-			await route.fulfill({
+			state.catalogRequests++;
+			return route.abort("blockedbyclient");
+		}
+		if (name === "getTemporaryReferenceStatus")
+			return route.fulfill({ json: { json: { status: "APPROVED", moderationReason: null } } });
+		if (name === "createQuote") {
+			const { preparation, productKey, fundingSource } = route.request().postDataJSON().json;
+			expect(state.uploads).toBe(1);
+			expect(preparation.idempotencyKey).toBeTruthy();
+			return route.fulfill({
 				json: {
 					json: {
-						catalogVersion: "effects-browser-fixture",
-						pricingVersion: "effects-browser-fixture",
-						products: available ? [product] : [],
+						id: "test-preparation",
+						productKey,
+						fundingSource,
+						credits: preparation.expectedCredits,
+						expiresAt: new Date(Date.now() + 600_000).toISOString(),
 					},
 				},
 			});
-			state.catalogFulfilledRequests += 1;
-			state.lastFulfilledCatalogRequest = Math.max(
-				state.lastFulfilledCatalogRequest,
-				requestNumber,
-			);
-			return;
+		}
+		if (name === "getImagePassBalance") {
+			state.passBalanceRequests++;
+			return route.abort("blockedbyclient");
 		}
 		if (name === "getCreditAccount")
 			return route.fulfill({
-				json: { json: { spendableCredits: "100", maximumInputBytes: 10 * 1024 * 1024 } },
+				json: {
+					json: {
+						spendableCredits: "100",
+						maximumInputBytes: 10 * 1024 * 1024,
+						imagePass: {
+							available: 0,
+							reserved: 0,
+							consumed: 0,
+							revoked: 0,
+							availableSkuKeys: [],
+							subscriptionFreeSkuKeys: [],
+						},
+					},
+				},
 			});
 		if (name === "listJobs")
 			return route.fulfill({ json: { json: { items: [], nextCursor: null } } });

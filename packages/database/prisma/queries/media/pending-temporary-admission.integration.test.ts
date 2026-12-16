@@ -164,6 +164,19 @@ describe("pending temporary image admission with PostgreSQL", () => {
 		await client?.$disconnect();
 	});
 
+	it("starts input review immediately even when free funding defers the dispatch", async () => {
+		const f = await pendingFixture("unstarted");
+		await client.creditAccount.update({
+			where: { id: f.account.id },
+			data: { freeGenerationCount: 1 },
+		});
+		const result = await createGenerationJobTransaction(f.input(), client);
+		const job = await client.generationJob.findUniqueOrThrow({ where: { id: result.job.id } });
+		expect(job.dispatchEligibleAt!.getTime()).toBeGreaterThan(job.createdAt.getTime());
+		expect(result.continuationEventIds).toEqual([f.reviewEvent!.id]);
+		expect(result.notBefore).toBeUndefined();
+	});
+
 	it.each(states)(
 		"binds a waiting job in the %s review phase without changing its attempt, owner or evidence",
 		async (state) => {
@@ -589,7 +602,7 @@ describe("pending temporary image admission with PostgreSQL", () => {
 							? "ASSET_MODERATION_EVIDENCE_STALE"
 							: deadline === "reference deadline"
 								? "TEMPORARY_REFERENCE_EXPIRED"
-								: "Quote expired",
+								: "QUOTE_EXPIRED",
 				},
 			});
 			await expectNoAdmission(f);

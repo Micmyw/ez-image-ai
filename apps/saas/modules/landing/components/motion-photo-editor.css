@@ -1,4 +1,5 @@
 .motion-dialog {
+	--feature-accent: #d6c6ff;
 	width: min(486px, calc(100% - 24px));
 	max-height: calc(100dvh - 28px);
 	padding: clamp(15px, 4vw, 23px);
@@ -105,7 +106,7 @@
 	border-bottom: 2px solid transparent;
 }
 .motion-formats button[aria-pressed="true"] {
-	color: #ffdda2;
+	color: var(--feature-accent);
 	border-bottom-color: currentColor;
 }
 .motion-stage {
@@ -159,7 +160,7 @@
 	color: #e3dcea;
 }
 .motion-depth input {
-	accent-color: #ffda9c;
+	accent-color: var(--feature-accent);
 	width: clamp(80px, 25vw, 132px);
 	height: 40px;
 }

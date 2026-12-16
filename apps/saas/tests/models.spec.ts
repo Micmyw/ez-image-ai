@@ -94,7 +94,7 @@ for (const width of [1440, 390]) {
 test("text prompt and settings survive signing in without an upload", async ({ page }) => {
 	const uploads: string[] = [];
 	page.on("request", (request) => {
-		if (/createUploadSession|guest-drafts/.test(request.url())) uploads.push(request.url());
+		if (/temporary-references|guest-drafts/.test(request.url())) uploads.push(request.url());
 	});
 	await page.goto("/models/gpt-image-2");
 	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText("GPT Image 2", {
@@ -123,7 +123,9 @@ test("text prompt and settings survive signing in without an upload", async ({ p
 	await expect(page.locator('button[type="submit"]')).toBeEnabled({ timeout: 30_000 });
 	await page.locator('button[type="submit"]').click();
 	await expect(page).toHaveURL(/\/create\?model=image-gpt-image-2$/, { timeout: 60_000 });
-	await expect(page.getByLabel(/edit instruction|image prompt/i)).toHaveValue(prompt);
+	await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toHaveValue(
+		prompt,
+	);
 	await expect(page.locator('[data-test="editor-model-trigger"]')).toContainText("GPT Image 2");
 	await expect(page.locator('[data-test="generation-submit"]')).toBeEnabled({
 		timeout: 30_000,

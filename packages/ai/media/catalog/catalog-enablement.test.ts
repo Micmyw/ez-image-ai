@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { getPublicProductCatalog } from "./catalog";
 import { configuredRouteGraphOptionsFromEnvironment } from "./routing";
@@ -22,6 +22,30 @@ const catalog = (environment: Record<string, string | undefined>) =>
 	getPublicProductCatalog(configuredRouteGraphOptionsFromEnvironment(environment));
 
 describe("image catalog enablement", () => {
+	it("parses a packed binding once per graph and reads the next configuration afresh", () => {
+		const initial = JSON.stringify({ MEDIA_GPT_IMAGE_2_ENABLED: "true" });
+		const changed = JSON.stringify({ MEDIA_MINIMAX_H3_IMAGE_ENABLED: "true" });
+		const environment = {
+			NODE_ENV: "production",
+			MEDIA_GENERATION_ENABLED: "true",
+			MEDIA_ENABLED_PROVIDERS: "kie",
+			MEDIA_IMAGE_MODEL_FLAGS: initial,
+		};
+		const parse = vi.spyOn(JSON, "parse");
+		try {
+			expect(catalog(environment).products.map((product) => product.key)).toEqual([
+				"image-gpt-image-2",
+			]);
+			environment.MEDIA_IMAGE_MODEL_FLAGS = changed;
+			expect(catalog(environment).products.map((product) => product.key)).toEqual([
+				"image-minimax-h3",
+			]);
+			expect(parse.mock.calls.filter(([value]) => value === initial)).toHaveLength(1);
+			expect(parse.mock.calls.filter(([value]) => value === changed)).toHaveLength(1);
+		} finally {
+			parse.mockRestore();
+		}
+	});
 	it.each([undefined, "", "2026-09-07.2", "2026-09-13.1"])(
 		"advertises enabled models without depending on legacy certificate versions: %s",
 		(versions) => {

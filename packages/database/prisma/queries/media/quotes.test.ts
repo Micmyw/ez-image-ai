@@ -1,3 +1,4 @@
+import { sqltag } from "@prisma/client/runtime/client";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -27,10 +28,7 @@ describe("moderated generation quotes", () => {
 			operations: 2,
 			scores: { sexual: 0.01, "self-harm": 0.01 },
 		};
-		const tx = {
-			generationQuote: { create: vi.fn(async ({ data }) => ({ id: "quote_1", ...data })) },
-			auditLog: { create: vi.fn(async ({ data }) => data) },
-		};
+		const tx = { $queryRaw: vi.fn(async (..._args: unknown[]) => [{ id: "quote_1" }]) };
 		const client = { $transaction: vi.fn((operation) => operation(tx)) };
 		await createModeratedGenerationQuoteTransaction(
 			{
@@ -46,20 +44,19 @@ describe("moderated generation quotes", () => {
 			},
 			client as never,
 		);
-		expect(tx.generationQuote.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				moderationDecision: "ALLOW",
-				moderationProvider: "sightengine",
-				moderationRuleVersion: "text-safety-v1",
-				moderationReasonCode: "NO_POLICY_MATCH",
-				inputFingerprint: fingerprintGenerationQuoteSecurityPayload(BASE_QUOTE),
-			}),
-		});
-		expect(JSON.stringify(tx.auditLog.create.mock.calls)).not.toContain("never audit this");
-		expect(tx.auditLog.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				after: expect.objectContaining({ evidence }),
-			}),
+		expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+		const [sql, ...args] = tx.$queryRaw.mock.calls[0]!;
+		const { text: statement, values } = sqltag(sql as TemplateStringsArray, ...args);
+		expect(statement).toContain("INSERT INTO generation_quote");
+		expect(statement).toContain("INSERT INTO audit_log");
+		expect(statement).toMatch(/SELECT id, "expiresAt", "inputFingerprint" FROM reviewed_quote\s*$/);
+		expect(JSON.parse(values.at(-1) as string)).toEqual({
+			decision: "ALLOW",
+			provider: "sightengine",
+			ruleVersion: "text-safety-v1",
+			reasonCode: "NO_POLICY_MATCH",
+			inputFingerprint: fingerprintGenerationQuoteSecurityPayload(BASE_QUOTE),
+			evidence,
 		});
 	});
 
@@ -77,7 +74,7 @@ describe("moderated generation quotes", () => {
 						inputFingerprint: fingerprintGenerationQuoteSecurityPayload(BASE_QUOTE),
 					},
 				},
-				{ $transaction: vi.fn() } as never,
+				{ $transaction: vi.fn((write) => write({})) } as never,
 			),
 		).rejects.toThrow("TEXT_MODERATION_EVIDENCE_INVALID");
 	});
@@ -116,7 +113,7 @@ describe("moderated generation quotes", () => {
 						inputFingerprint: "a".repeat(64),
 					},
 				},
-				{ $transaction: vi.fn() } as never,
+				{ $transaction: vi.fn((write) => write({})) } as never,
 			),
 		).rejects.toThrow("TEXT_MODERATION_REJECT");
 	});
