@@ -878,6 +878,7 @@ model MediaUploadSession {
   guestExpectedSha256        String?
   guestCompletionConsumedAt  DateTime?           @db.Timestamptz(3)
 
+  @@index([assetId])
   @@index([status, expiresAt])
   @@index([status, finalizationLeaseExpiresAt])
   @@index([promotionMultipartUploadId])
@@ -1150,6 +1151,7 @@ model OutboxEvent {
   // PostgreSQL partial outbox_copy_pending_idx covers unfinished copy intents (migration 20261213034835).
   // Partial outbox_image_continuation_idx targets only unfinished image events (migration 20261213061506).
   // Partial outbox_job_recovery_idx covers pending finalization, settlement and archive history (migration 20261213113439).
+  // Partial outbox_unparked_due_idx excludes confirmed image retention waits (migration 20261216135202).
   @@index([status, availableAt, createdAt])
   @@index([leasedUntil])
   @@map("outbox_event")

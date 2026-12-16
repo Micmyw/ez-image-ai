@@ -131,11 +131,15 @@ export function videoWorkflowServices(env: VideoRuntimeEnvironment): VideoWorkfl
 }
 
 /** Two independent bounded pages; cleanup cannot occupy legacy maintenance slots. */
-export async function runVideoMaintenance(env: VideoRuntimeEnvironment) {
-	const results = await Promise.allSettled([
-		withVideoRuntime(env, () => recoverVideoExecutions(25, env.VIDEO_WORKFLOW)),
-		withVideoRuntime(env, () => recoverVideoResources(20)),
-	]);
+export async function runVideoMaintenance(
+	env: VideoRuntimeEnvironment,
+	work: { recovery: boolean; cleanup: boolean },
+) {
+	const tasks = [];
+	if (work.recovery)
+		tasks.push(withVideoRuntime(env, () => recoverVideoExecutions(25, env.VIDEO_WORKFLOW)));
+	if (work.cleanup) tasks.push(withVideoRuntime(env, () => recoverVideoResources(20)));
+	const results = await Promise.allSettled(tasks);
 	if (results.some((result) => result.status === "rejected"))
 		throw new Error("VIDEO_RECOVERY_FAILED");
 	return results;

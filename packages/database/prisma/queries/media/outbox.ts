@@ -23,6 +23,7 @@ import {
 } from "./recovery-sql";
 import type { MediaTransactionClient, OutboxClaimInput } from "./types";
 import { runSerializable } from "./types";
+import { pendingVideoCleanup } from "./video-v1-cleanup";
 
 export interface ClaimedOutboxRow {
 	/** One frozen route for executor selection only. Never authorizes a send. */
@@ -75,7 +76,9 @@ const cleanupTypes = Prisma.join([
 	"ACCOUNT_INPUT_COPY_ORPHAN_CHECK",
 ]);
 
-const recoveryScope = Prisma.sql`AND "eventType" NOT IN (${cleanupTypes})`;
+// Recovery never owns cleanup events. State the exact partial-index predicate
+// as well so prepared queries skip parked rows even with bound event types.
+const recoveryScope = Prisma.sql`AND "eventType" NOT IN (${cleanupTypes}) ${cleanupRetention(false)}`;
 const cleanupScope = Prisma.sql`AND "eventType" IN (${cleanupTypes})`;
 // Claim, lease replay and response-loss recovery must bind the exact same identity.
 const imageTarget = Prisma.sql`(
@@ -85,7 +88,7 @@ const imageTarget = Prisma.sql`(
 		AND "payload"->>'jobId' = "aggregateId")
 )`;
 
-// Only a consumer-confirmed retention wait can be parked. Unmarked intents
+// Matches outbox_unparked_due_idx. Only a confirmed wait can be parked. Unmarked intents
 // still run their first check and ancillary cleanup; owner/admin deletion and
 // new staging cleanup have separate intents and retain their consumer fences.
 function cleanupRetention(autoDelete: boolean) {
@@ -106,6 +109,8 @@ export type ScheduledWork = {
 	guest: boolean;
 	uploads: boolean;
 	cleanup: boolean;
+	videoRecovery: boolean;
+	videoCleanup: boolean;
 };
 
 /** One snapshot per tick. A positive check starts the normal lease-guarded
@@ -141,6 +146,11 @@ export async function readScheduledWork(
 			${processingPayments} AS "payments",
 			(${uploads}) AS "uploads",
 			(${guest}) AS "guest", ${safety} AS safety,
+			-- Include late callback evidence even after the last active video finishes.
+			(EXISTS (SELECT 1 FROM video_execution WHERE stage NOT IN ('READY','FAILED','REJECTED','NEEDS_REVIEW'))
+				OR EXISTS (SELECT 1 FROM provider_webhook_event
+					WHERE provider IN ('kie-video-v1','kie-video-template-scene') AND status='RECEIVED')) AS "videoRecovery",
+			(${pendingVideoCleanup()}) AS "videoCleanup",
 			(${!!fiveMinute} AND EXISTS (SELECT 1 FROM "generation_attempt"
 				WHERE "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING'))) AS "reconcile",
 			(EXISTS (${archive.expired}) OR EXISTS (${archive.guards}) OR EXISTS (${archive.stranded})

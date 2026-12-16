@@ -225,12 +225,20 @@ describe("video Worker runtime environment", () => {
 		};
 		mocks.recoverExecutions.mockImplementation(recovery);
 		mocks.recoverResources.mockImplementation(recovery);
-		await expect(runVideoMaintenance(env)).resolves.toEqual([
+		await expect(runVideoMaintenance(env, { recovery: true, cleanup: true })).resolves.toEqual([
 			{ status: "fulfilled", value: { recovered: 0 } },
 			{ status: "fulfilled", value: { recovered: 0 } },
 		]);
 		expect(mocks.recoverExecutions).toHaveBeenCalledWith(25, env.VIDEO_WORKFLOW);
 		expect(mocks.recoverResources).toHaveBeenCalledWith(20);
 		expect(mocks.disconnect).toHaveBeenCalledTimes(2);
+	});
+	it.each([true, false])("opens only the due video client (cleanup=%s)", async (cleanup) => {
+		mocks.recoverExecutions.mockResolvedValue({ recovered: 0 });
+		mocks.recoverResources.mockResolvedValue({ recovered: 0 });
+		await runVideoMaintenance(environment({}), { cleanup, recovery: !cleanup });
+		expect(mocks.recoverExecutions).toHaveBeenCalledTimes(cleanup ? 0 : 1);
+		expect(mocks.recoverResources).toHaveBeenCalledTimes(cleanup ? 1 : 0);
+		expect(mocks.disconnect).toHaveBeenCalledOnce();
 	});
 });

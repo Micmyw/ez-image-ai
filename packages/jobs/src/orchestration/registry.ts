@@ -447,6 +447,8 @@ const scheduledChecks = strictObject({
 	guest: boolean,
 	uploads: boolean,
 	cleanup: boolean,
+	videoRecovery: boolean,
+	videoCleanup: boolean,
 });
 
 /** On a failed or incomplete probe, run the full schedule for this minute.
@@ -475,5 +477,6 @@ export function scheduledTasksAt(value: number, checks?: ScheduledWork) {
 	if (minute % 15 === 0 && work?.uploads !== false) cleanup.push("media-expire-uploads");
 	// The Workflow also drains new work reported by the expiry steps.
 	if (work?.cleanup !== false) cleanup.push("media-deliver-cleanup-outbox");
-	return { maintenance, cleanup };
+	const video = { recovery: work?.videoRecovery !== false, cleanup: work?.videoCleanup !== false };
+	return { maintenance, cleanup, video };
 }

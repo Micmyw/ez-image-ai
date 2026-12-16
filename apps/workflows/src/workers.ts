@@ -71,7 +71,11 @@ function workerInvoker(env: WorkersEnvironment) {
 export default {
 	fetch: jobsFetch(workerInvoker),
 	scheduled(controller, env, ctx) {
-		// Start direct video recovery independently of legacy maintenance.
-		return runScheduledMaintenance(controller.scheduledTime, env, runVideoMaintenance(env), ctx);
+		return runScheduledMaintenance(
+			controller.scheduledTime,
+			env,
+			(work) => runVideoMaintenance(env, work),
+			ctx,
+		);
 	},
 } satisfies ExportedHandler<WorkersEnvironment>;

@@ -83,11 +83,10 @@ function containerInvoker(env: Cloudflare.Env) {
 export default {
 	fetch: jobsFetch(containerInvoker),
 	scheduled(controller, env, ctx) {
-		// Start direct video recovery independently of legacy maintenance.
 		return runScheduledMaintenance(
 			controller.scheduledTime,
 			env,
-			runVideoMaintenance(env as Cloudflare.Env & VideoRuntimeEnvironment),
+			(work) => runVideoMaintenance(env as Cloudflare.Env & VideoRuntimeEnvironment, work),
 			ctx,
 			() => runtimeEnvironment(env),
 		);

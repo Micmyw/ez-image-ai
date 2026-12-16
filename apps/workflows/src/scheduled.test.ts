@@ -20,18 +20,21 @@ const idle = {
 	guest: false,
 	uploads: false,
 	cleanup: false,
+	videoRecovery: false,
+	videoCleanup: false,
 };
 
 const minute = Date.UTC(2026, 11, 12, 1, 2);
 function fixture() {
 	const createBatch = vi.fn().mockResolvedValue([]);
+	const video = vi.fn().mockResolvedValue(undefined);
 	const ctx = { waitUntil: vi.fn() };
 	const env = { HYPERDRIVE: { connectionString: "local-test" }, JOBS: { createBatch } };
 	return {
 		createBatch,
+		video,
 		ctx,
-		run: (time = minute, video = Promise.resolve()) =>
-			runScheduledMaintenance(time + 789, env, video, ctx),
+		run: (time = minute) => runScheduledMaintenance(time + 789, env, video, ctx),
 	};
 }
 
@@ -42,14 +45,25 @@ afterEach(() => {
 });
 
 describe("scheduled recovery", () => {
-	it("avoids empty workflows and always waits for independent video recovery", async () => {
-		check.mockResolvedValueOnce(idle);
-		const { run, createBatch } = fixture();
-		await expect(run(minute, Promise.reject(new Error("video")))).rejects.toThrow(
-			"SCHEDULED_RECOVERY_FAILED",
-		);
+	it("waits for due video work without creating a legacy workflow", async () => {
+		check.mockResolvedValueOnce({ ...idle, videoRecovery: true });
+		const { run, createBatch, video } = fixture();
+		video.mockRejectedValueOnce(new Error("video"));
+		await expect(run()).rejects.toThrow("SCHEDULED_RECOVERY_FAILED");
+		expect(video).toHaveBeenCalledExactlyOnceWith({ recovery: true, cleanup: false });
 		expect(createBatch).not.toHaveBeenCalled();
 		expect(create).toHaveBeenCalledExactlyOnceWith("local-test");
+	});
+	it("does not block video cleanup on a failed legacy start or vice versa", async () => {
+		const { run, video, createBatch } = fixture();
+		check.mockResolvedValue({ ...idle, videoCleanup: true, outbox: true });
+		createBatch.mockRejectedValueOnce(new Error("legacy"));
+		await expect(run()).rejects.toThrow("SCHEDULED_RECOVERY_FAILED");
+		video.mockRejectedValueOnce(new Error("video"));
+		await expect(run()).rejects.toThrow("SCHEDULED_RECOVERY_FAILED");
+		expect(video).toHaveBeenCalledTimes(2);
+		expect(video).toHaveBeenCalledWith({ recovery: false, cleanup: true });
+		expect(createBatch).toHaveBeenCalledTimes(2);
 	});
 	it.each(["maintenance", "cleanup"] as const)(
 		"retains the exact %s batch and identity",
@@ -77,7 +91,7 @@ describe("scheduled recovery", () => {
 	);
 	it("checks guest safety on every fifth tick without starting empty expiry workflows", async () => {
 		check.mockResolvedValue(idle);
-		const { run, createBatch } = fixture();
+		const { run, createBatch, video } = fixture();
 		const step: DurableSteps = {
 			do: (_name, _config, fn) => fn(),
 			waitForEvent: vi.fn(),
@@ -99,6 +113,7 @@ describe("scheduled recovery", () => {
 			});
 		}
 		expect(check).toHaveBeenCalledTimes(1440);
+		expect(video).not.toHaveBeenCalled();
 		expect(check.mock.calls.filter((args) => args[2] instanceof Date)).toHaveLength(288);
 		expect(check.mock.calls.filter((args) => args[3] instanceof Date)).toHaveLength(96);
 		expect(create).toHaveBeenCalledTimes(1440);
@@ -166,13 +181,14 @@ describe("scheduled recovery", () => {
 	});
 
 	it("runs both groups on read, configuration or result errors", async () => {
-		const { run, createBatch } = fixture();
+		const { run, createBatch, video } = fixture();
 		for (const answer of [
 			undefined,
 			null,
 			{ cleanup: false },
 			{ ...idle, cleanup: 0 },
 			{ ...idle, newTask: false },
+			{ ...idle, videoCleanup: undefined },
 		]) {
 			check.mockResolvedValueOnce(answer);
 			await run();
@@ -183,12 +199,13 @@ describe("scheduled recovery", () => {
 			throw new Error("invalid binding");
 		});
 		await run();
-		expect(create).toHaveBeenCalledTimes(7);
-		expect(createBatch).toHaveBeenCalledTimes(14);
+		expect(create).toHaveBeenCalledTimes(8);
+		expect(createBatch).toHaveBeenCalledTimes(16);
+		expect(video.mock.calls).toEqual(Array(8).fill([{ recovery: true, cleanup: true }]));
 	});
 	it("owns a timed out read through disposal and ignores its late answer", async () => {
 		vi.useFakeTimers();
-		const { run, ctx, createBatch } = fixture();
+		const { run, ctx, createBatch, video } = fixture();
 		let resolve!: (value: unknown) => void;
 		check.mockReturnValueOnce(
 			new Promise((done) => {
@@ -199,6 +216,7 @@ describe("scheduled recovery", () => {
 		await vi.advanceTimersByTimeAsync(1000);
 		await recovery;
 		expect(ctx.waitUntil).toHaveBeenCalledOnce();
+		expect(video).toHaveBeenCalledExactlyOnceWith({ recovery: true, cleanup: true });
 		expect(createBatch).toHaveBeenCalledTimes(2);
 
 		expect(disconnect).not.toHaveBeenCalled();

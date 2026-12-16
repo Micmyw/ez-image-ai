@@ -214,6 +214,10 @@ describe("database finalizing-generation recovery", () => {
 	it("skips only proven empty maintenance scopes, including non-Outbox recovery", async () => {
 		await client.$transaction(async (tx) => {
 			for (const table of [
+				"video_execution",
+				"video_template_execution",
+				"provider_webhook_event",
+				"storage_usage_reservation",
 				"generation_job",
 				"generation_attempt",
 				"credit_reservation",
@@ -264,11 +268,64 @@ describe("database finalizing-generation recovery", () => {
 					guest: false,
 					uploads: false,
 					cleanup: false,
+					videoRecovery: false,
+					videoCleanup: false,
 					...expected,
 				});
 			};
 			const quarter = { uploadsAt: new Date("2026-12-01T00:15:00.000Z") };
 			await expectWork({}, quarter);
+			await tx.$executeRaw`INSERT INTO pg_temp.video_execution (stage) VALUES ('QUEUED')`;
+			await expectWork({ videoRecovery: true });
+			await tx.$executeRaw`UPDATE pg_temp.video_execution SET stage='READY'`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.provider_webhook_event (provider,status)
+				VALUES ('kie-video-v1','RECEIVED')`;
+			await expectWork({ videoRecovery: true });
+			await tx.$executeRaw`UPDATE pg_temp.provider_webhook_event SET status='PROCESSED'`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				(id,kind,"verificationEngine","objectKey","createdAt",status,"byteSize") VALUES
+				('material','INPUT','video-workflow-v1','users/admin/source-templates/key',now()-interval '2 days','READY',11),
+				('photo','INPUT','video-workflow-v1','users/test/input',now(),'UPLOADING',12)`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_upload_session (id,"assetId",status,"expiresAt")
+				VALUES ('upload','photo','PENDING',now()-interval '3 minutes')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_upload_session SET "expiresAt"=now()-interval '11 minutes'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_job_asset ("assetId") VALUES ('photo')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_upload_session SET status='COMPLETED',
+				"completedAt"=now()-interval '11 minutes',"stagingObjectKey"='users/test/stage'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_upload_session SET "stagingObjectKey"=NULL`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "objectKey"='users/test/input.video-input.png' WHERE id='photo'`;
+			await tx.$executeRaw`INSERT INTO pg_temp.storage_usage_reservation ("referenceKey",status,bytes)
+				VALUES ('media-upload:upload','COMMITTED',20)`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.storage_usage_reservation SET bytes=12`;
+			await expectWork();
+			await tx.$executeRaw`DELETE FROM pg_temp.generation_job_asset`;
+			await tx.$executeRaw`DELETE FROM pg_temp.media_upload_session`;
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "createdAt"=now()-interval '2 days' WHERE id='photo'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`INSERT INTO pg_temp.video_template_execution ("sceneAssetId") VALUES ('photo')`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=now()-interval '1 day' WHERE id='photo'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "videoCleanupCompletedAt"=now() WHERE id='photo'`;
+			await expectWork();
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset (id,kind,"verificationEngine","createdAt",status)
+				VALUES ('orphan','OUTPUT','video-workflow-v1',now()-interval '31 days','VERIFYING')`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET status='READY' WHERE id='orphan'`;
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=now() WHERE id='orphan'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "deleteAfter"=NULL,"deletedAt"=now() WHERE id='orphan'`;
+			await expectWork({ videoCleanup: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.media_asset`;
 			await tx.$executeRaw`INSERT INTO pg_temp.generation_draft (status,"expiresAt") VALUES
 				('SUBMITTED',now()-interval '2 years'), ('ACTIVE',${quarter.uploadsAt}::timestamptz+interval '1 second')`;
 			await expectWork({}, quarter);
@@ -314,6 +371,13 @@ describe("database finalizing-generation recovery", () => {
 				VALUES ('MEDIA_OBJECT_DELETE','MEDIA_ASSET','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
 			await expectWork();
 			await expectWork({ cleanup: true }, { autoDelete: true });
+			// A matching diagnostic alone cannot park any other scope or event.
+			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","aggregateType","status","availableAt","lastError")
+				VALUES ('PAYMENT_EVENT_RECEIVED','PAYMENT_EVENT','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED'),
+					('ACCOUNT_INPUT_COPY_ORPHAN_CHECK','MEDIA_ASSET','PENDING',now(),'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
+			await expectWork({ outbox: true, cleanup: true });
+			await tx.$executeRaw`DELETE FROM pg_temp.outbox_event WHERE "eventType" IN ('PAYMENT_EVENT_RECEIVED','ACCOUNT_INPUT_COPY_ORPHAN_CHECK')`;
+			await expectWork();
 			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "lastError"=NULL`;
 			await expectWork({ cleanup: true });
 			await tx.$executeRaw`INSERT INTO pg_temp.outbox_event ("eventType","status","leasedUntil","availableAt")
