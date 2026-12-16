@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import { SHOTS, shotPath } from "../modules/happywan/studio";
-import { happyWanSampleSizes, serveHappyWanSample } from "./happywan-samples";
+import { CLIPS, clipPath } from "../modules/seedance-2-6/studio";
+import { publicVideoSampleSizes, servePublicVideoSample } from "./public-video-samples";
 
-const paths = SHOTS.map((shot) => shotPath(shot, ".mp4"));
+const paths = [
+	...SHOTS.map((shot) => shotPath(shot, ".mp4")),
+	...CLIPS.map((clip) => clipPath(clip, ".mp4")),
+];
 const first = paths[0]!;
-const size = happyWanSampleSizes.get(first)!;
+const size = publicVideoSampleSizes.get(first)!;
 const src = readFileSync("public" + first);
 function fixture() {
 	const pending: Promise<unknown>[] = [];
@@ -28,7 +32,7 @@ function fixture() {
 			}),
 	);
 	const request = (headers: Record<string, string> = {}, method = "GET", path = first) =>
-		serveHappyWanSample(
+		servePublicVideoSample(
 			new Request("https://example.test" + path, { headers, method }),
 			{ fetch },
 			context,
@@ -36,14 +40,16 @@ function fixture() {
 	return { fetch, request, pending };
 }
 
-describe("HappyWan public video seeking", () => {
+describe("Public video sample seeking", () => {
 	it("serves exactly the public sample videos and checks their shipped lengths", () => {
-		expect([...happyWanSampleSizes.keys()].sort()).toEqual([...paths].sort());
+		expect([...publicVideoSampleSizes.keys()].sort()).toEqual([...paths].sort());
 		for (const path of paths)
-			expect(happyWanSampleSizes.get(path)).toBe(readFileSync("public" + path).byteLength);
+			expect(publicVideoSampleSizes.get(path)).toBe(readFileSync("public" + path).byteLength);
 		const { fetch, request } = fixture();
 		for (const path of [
 			"/videos/happywan/private.mp4",
+			"/videos/seedance-2-6/private.mp4",
+			"/videos/seedance-2-6/eye.webp",
 			"/videos/happywan/fireline.vtt",
 			"/api/video-v1/jobs/example/playback",
 			"/magi-2/clips/art.mp4",

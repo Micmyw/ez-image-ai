@@ -24,6 +24,18 @@ function inspect(path: string, query = "") {
 }
 
 describe("public HTML and HTTP indexing agree", () => {
+	it("keeps private Seedance states out of search in every language", () => {
+		const path = "/seedance-2-6";
+		expect(proxyConfig.matcher).toContain(path);
+		for (const locale of ["en", "de", "es", "fr"]) {
+			const { metadata, header } = inspect(path, "lang=" + locale + "&videoJob=private");
+			expect(metadata.alternates?.canonical).toBe(
+				"https://example.com" + publicPagePath(path, locale),
+			);
+			expect(metadata.robots).toEqual({ index: false, follow: false });
+			expect(header).toBe("noindex, nofollow");
+		}
+	});
 	it("only indexes the English public HappyWan tool and keeps private returns out of search", () => {
 		const path = "/happywan";
 		expect(proxyConfig.matcher).toContain(path);

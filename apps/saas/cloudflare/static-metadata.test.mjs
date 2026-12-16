@@ -66,7 +66,7 @@ async function withBuild(verify) {
 	}
 }
 
-await test("routes only metadata and the four HappyWan samples through the website Worker before static assets", async () => {
+await test("routes only metadata and the listed video samples through the website Worker before static assets", async () => {
 	assert.deepEqual(Object.keys(prerenderedMetadata), [
 		"/sitemap.xml",
 		"/sitemap-images.xml",
@@ -74,14 +74,18 @@ await test("routes only metadata and the four HappyWan samples through the websi
 		"/icon.png",
 	]);
 	const wrangler = JSON.parse(await readFile(new URL("wrangler.jsonc", app), "utf8"));
-	const files = (await readdir(new URL("public/videos/happywan/", app)))
-		.filter((name) => name.endsWith(".mp4"))
-		.sort();
-	assert.equal(files.length, 4);
-	assert.deepEqual(wrangler.assets.run_worker_first, [
-		...workerFirstMetadataPaths,
-		...files.map((name) => "/videos/happywan/" + name),
-	]);
+	const clips = [];
+	for (const [folder, count] of [
+		["happywan", 4],
+		["seedance-2-6", 3],
+	]) {
+		const files = (await readdir(new URL("public/videos/" + folder + "/", app)))
+			.filter((name) => name.endsWith(".mp4"))
+			.sort();
+		assert.equal(files.length, count);
+		clips.push(...files.map((name) => "/videos/" + folder + "/" + name));
+	}
+	assert.deepEqual(wrangler.assets.run_worker_first, [...workerFirstMetadataPaths, ...clips]);
 });
 
 await test("stages byte-identical metadata from the current build and keeps identical assets", async () => {

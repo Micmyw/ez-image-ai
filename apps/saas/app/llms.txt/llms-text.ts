@@ -32,6 +32,10 @@ const PUBLIC_PAGES = [
 		"Watch four MAGI-2 examples, compare camera movements, adapt a prompt and estimate credits for a 4–30 second 1080p video. Check generation availability in the editor.",
 	],
 	[
+		"/seedance-2-6",
+		"Watch three Seedance 2.6 examples, edit and export timed prompts, and compare 2.6 with Flash. Seedance 2.6 generation is unavailable on EzImageAI. Open a separate Seedance 2.5 draft to try the prompt.",
+	],
+	[
 		"/happywan",
 		"HappyWan and HappyWan Prime turn text or one opening image into a 2–30 second MP4 at 480p, 720p or 1080p, with optional sound. Compare shot examples and credit costs. Generation requires sign-in and credits.",
 	],
@@ -173,6 +177,8 @@ function pageLabel(path: string): string {
 			return "Photo to figurine";
 		case "/magi-2":
 			return "MAGI-2 video examples and prompts";
+		case "/seedance-2-6":
+			return "Seedance 2.6 video examples and prompts";
 		case "/happywan":
 			return "HappyWan AI video generator";
 		case "/examples":

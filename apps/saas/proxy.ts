@@ -64,6 +64,7 @@ export const config = {
 		"/seedream-5-5",
 		"/nano-banana-3",
 		"/magi-2",
+		"/seedance-2-6",
 		"/happywan",
 		"/ai-svg-generator",
 		"/ai-gif-generator",

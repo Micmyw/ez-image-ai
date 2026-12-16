@@ -27,11 +27,11 @@ import {
 } from "./cloudflare/analytics-policy";
 import { installServerApi } from "./cloudflare/api-bridge";
 import { databasePoolSizeForRequest } from "./cloudflare/database-pool";
-import { serveHappyWanSample } from "./cloudflare/happywan-samples";
 import { createImageCallbackIngress } from "./cloudflare/image-callback";
 import { setPublicDataSecurityHeaders } from "./cloudflare/public-data-headers";
 import { publicHealthResponse, serveAnonymousDocument } from "./cloudflare/public-edge";
 import { servePublicMetadata, type PublicMetadataAssets } from "./cloudflare/public-metadata";
+import { servePublicVideoSample } from "./cloudflare/public-video-samples";
 import { runScopedWorkerRequest, type WorkerExecutionContext } from "./cloudflare/request-scope";
 import { isImageEditorPath } from "./modules/media/lib/image-editor-routes";
 
@@ -101,8 +101,8 @@ export default {
 						environment.CANONICAL_ORIGIN,
 					);
 					if (policy) return policy;
-					if (path.startsWith("/videos/happywan/")) {
-						const sample = serveHappyWanSample(
+					if (path.startsWith("/videos/")) {
+						const sample = servePublicVideoSample(
 							forwardedRequest,
 							environment.ASSETS,
 							executionContext,

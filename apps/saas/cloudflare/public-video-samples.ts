@@ -4,23 +4,26 @@ import { setPublicDataSecurityHeaders } from "./public-data-headers";
 import type { PublicMetadataAssets } from "./public-metadata";
 import type { WorkerExecutionContext } from "./request-scope";
 
-// Only these four public files bypass the default static asset response, which
+// Only these public files bypass the default static asset response, which
 // ignores Range. HEAD and some ASSETS responses omit the length. Check these
 // sizes against the shipped MP4s in the artifact test.
-export const happyWanSampleSizes = new Map([
+export const publicVideoSampleSizes = new Map([
 	["/videos/happywan/fireline.mp4", 3851807],
 	["/videos/happywan/first-light.mp4", 5021164],
 	["/videos/happywan/orbit.mp4", 3249350],
 	["/videos/happywan/red-canyon.mp4", 2634589],
+	["/videos/seedance-2-6/eye.mp4", 3632085],
+	["/videos/seedance-2-6/orbit.mp4", 5279597],
+	["/videos/seedance-2-6/runway.mp4", 3757431],
 ]);
 
-export function serveHappyWanSample(
+export function servePublicVideoSample(
 	request: Request,
 	assets: PublicMetadataAssets | undefined,
 	context: WorkerExecutionContext,
 ) {
 	const url = new URL(request.url);
-	const size = happyWanSampleSizes.get(url.pathname);
+	const size = publicVideoSampleSizes.get(url.pathname);
 	if (!size) return null;
 	if (request.method !== "GET" && request.method !== "HEAD")
 		return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
@@ -120,7 +123,7 @@ async function sendRange(
 	try {
 		while (offset <= end) {
 			const { done, value } = await reader.read();
-			if (done) throw new Error("Truncated HappyWan sample");
+			if (done) throw new Error("Truncated public video sample");
 			const next = offset + value.byteLength;
 			if (next > start)
 				await writer.write(

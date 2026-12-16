@@ -16,10 +16,10 @@ function studioSignInHref(
 	search: Pick<URLSearchParams, "getAll"> = new URLSearchParams(),
 ) {
 	if (pathname === "/happywan") return "/login?redirectTo=%2Fhappywan";
-	if (pathname === "/magi-2") {
+	if (pathname === "/magi-2" || pathname === "/seedance-2-6") {
 		const [language] = search.getAll("lang");
 		const href =
-			language && ["de", "es", "fr"].includes(language) ? `/magi-2?lang=${language}` : "/magi-2";
+			language && ["de", "es", "fr"].includes(language) ? `${pathname}?lang=${language}` : pathname;
 		return `/login?redirectTo=${encodeURIComponent(href)}`;
 	}
 	if (pathname !== FIGURINE_PATH) return videoEffectSignInHref(pathname, search);
@@ -43,7 +43,7 @@ export function StudioSignInLink({ children, className }: Props) {
 			{children}
 		</a>
 	);
-	if (!draftTool && !isVideoEffectPath(pathname)) return fallback;
+	if (!draftTool && !isVideoEffectPath(pathname) && pathname !== "/seedance-2-6") return fallback;
 	return (
 		<Suspense fallback={fallback}>
 			<ReturnSignInLink className={className} pathname={pathname} onClick={onClick}>

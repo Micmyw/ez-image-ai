@@ -92,7 +92,11 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 	// leave hidden account, notifications and video queries running.
 	const desktop = useMediaQuery("(width > 1200px)");
 	const mobile = useIsMobile();
-	const editing = isImageEditorPath(pathname) || pathname === "/magi-2" || pathname === "/happywan";
+	const editing =
+		isImageEditorPath(pathname) ||
+		pathname === "/magi-2" ||
+		pathname === "/happywan" ||
+		pathname === "/seedance-2-6";
 	const [panel, setPanel] = useState<StudioPanel | null>(null);
 	const [navigationOpen, setNavigationOpen] = useState(false);
 	const opener = useRef<HTMLElement | null>(null);
@@ -315,7 +319,9 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 							<div className="studio-header-identity">
 								{showSidebar && (
 									<span className="studio-workspace-title">
-										{pathname.startsWith("/video") || pathname === "/happywan"
+										{pathname.startsWith("/video") ||
+										pathname === "/happywan" ||
+										pathname === "/seedance-2-6"
 											? accountMenu("video")
 											: t("create")}
 									</span>

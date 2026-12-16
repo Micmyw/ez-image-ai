@@ -1,0 +1,99 @@
+{
+	"metaTitle": "Seedance 2.6 – Ejemplos de vídeo y prompts editables",
+	"description": "Explora tres vídeos de Seedance 2.6, salta a cada escena y guarda un prompt con tiempos. Compara 2.6 y Flash o abre un borrador en Seedance 2.5.",
+	"lead": "Mira las transiciones, repite una escena y adapta el prompt.",
+	"status": "La generación con Seedance 2.6 aún no está disponible aquí.",
+	"studio": {
+		"sample": "Ejemplo",
+		"examples": "Ejemplos de vídeo",
+		"prompts": "Prompts por escena",
+		"hint": "Pulsa un tiempo para ver la escena. Edita el texto de cada plano.",
+		"jump": "Reproducir desde",
+		"scene": "Escena",
+		"retry": "Volver a cargar el vídeo",
+		"language": "Español",
+		"reset": "Restablecer",
+		"undo": "Deshacer",
+		"copy": "Copiar prompt",
+		"copied": "Copiado",
+		"download": "Guardar .txt",
+		"fallback": "Selecciona el prompt de abajo para copiarlo manualmente.",
+		"open": "Abrir en Seedance 2.5",
+		"note": "Solo un borrador. Consulta los créditos en el editor.",
+		"replace": "¿Quieres sustituir el borrador de vídeo de esta pestaña por tu prompt de Seedance 2.5? También se quitará la imagen inicial del borrador si la hay.",
+		"pending": "Hay una solicitud de vídeo pendiente o el borrador ha cambiado. Copia el prompt y revisa primero el editor de vídeo.",
+		"storage": "No se pudo abrir el borrador. Copia el prompt y pégalo en el editor de vídeo.",
+		"editor": "Editor de vídeo",
+		"runway": {
+			"title": "Cambios de pasarela",
+			"description": "Una modelo cubre el objetivo con seda violeta. La escena pasa del estudio a la playa y luego a la pasarela.",
+			"moves": ["Cortinilla de seda", "Seguimiento", "Salida a la pasarela"],
+			"shots": [
+				"Retrocede mientras una modelo cubre el objetivo con seda violeta. Cuando la tela se retire, deja que aparezca una playa.",
+				"Sigue a una modelo de azul por la orilla. Mantén su ritmo cuando cruce una puerta roja.",
+				"Haz coincidir el paso con el de una modelo de negro y dorado en la pasarela. Abre el plano al oír los aplausos."
+			]
+		},
+		"orbit": {
+			"title": "De gota a galaxia",
+			"description": "Un solo movimiento de cámara nos lleva desde una gota en una hoja hasta el espacio, pasando por un arroyo en el bosque.",
+			"moves": ["Plano macro", "Alejamiento", "Cambio de escala"],
+			"shots": [
+				"Empieza dentro de una gota de agua. Retrocede hasta mostrar la hoja y una mariquita en el borde.",
+				"Pasa junto a un cervatillo y asciende por encima de las copas de los árboles. Deja que un río sinuoso guíe la mirada hacia el horizonte.",
+				"Sigue retrocediendo entre las nubes hasta encuadrar toda la Tierra. Funde la imagen con una espiral de estrellas al subir la música de cuerda."
+			]
+		},
+		"eye": {
+			"title": "El ojo en la ventana",
+			"description": "Una mujer corre por un restaurante. Una masa translúcida avanza entre los edificios y un enorme ojo de color ámbar aparece en el cielo.",
+			"moves": ["Inicio de la escena", "Crear tensión", "Descubrir el ojo"],
+			"shots": [
+				"En un restaurante tranquilo, los platos se estrellan contra el suelo. Sigue a una mujer que corre hacia la puerta.",
+				"Una masa translúcida irrumpe entre almacenes de ladrillo. Mantén la cámara baja mientras el agua salpica el cristal.",
+				"Mantén el plano de la mujer al levantar la vista. Inclina la cámara hacia el cielo y revela un inmenso ojo de color ámbar. Se apaga un retumbo grave."
+			]
+		}
+	},
+	"guide": "Cómo escribir un prompt para Seedance 2.6",
+	"intro": "Define el sujeto, un movimiento de cámara y un final claro para cada plano. Para unir dos planos, describe un detalle que siga visible después del corte.",
+	"tips": [
+		{
+			"title": "Cambia el escenario",
+			"body": "Conserva la transición de seda del primer ejemplo. Sustituye la playa por un andén y usa la tela para ocultar el corte.",
+			"example": "La seda violeta llena el encuadre. Al caer, la misma modelo pisa un andén justo cuando llega un tren plateado."
+		},
+		{
+			"title": "Continúa la escena final",
+			"body": "Parte del último detalle visible. Elige una dirección y un sonido para los próximos segundos.",
+			"example": "Mantén el plano del ojo de color ámbar. Cuando se cierre, retrocede hasta enfocar la lluvia en la ventana. El retumbo da paso al sonido de una sola gota."
+		}
+	],
+	"compare": "Seedance 2.6, Flash y 2.5",
+	"about": "Seedance 2.6 es el modelo de vídeo de ByteDance para escenas de movimiento rápido, encuadres precisos y acciones sincronizadas. Las dos versiones 2.6 admiten de 4 a 30 segundos a 24 fps y referencias de texto, imagen, vídeo y audio.",
+	"columns": ["Modelo", "Resolución", "Cuándo usarlo"],
+	"versions": [
+		"Para planos detallados o un acabado en 4K. Permite editar, ampliar y definir el fotograma inicial y el final.",
+		"Para probar variaciones más rápido cuando basta con 1080p.",
+		"En el editor de EzImageAI, empieza con texto o una imagen inicial. Elige entre 4 y 30 segundos, con sonido opcional."
+	],
+	"faq": "Preguntas frecuentes",
+	"questions": [
+		{
+			"q": "¿Puedo generar un vídeo con Seedance 2.6 aquí?",
+			"a": "La generación con 2.6 y 2.6 Flash aún no está disponible en EzImageAI. Ver ejemplos, editar prompts y guardar el texto es gratis. Aún no hay un precio ni una fecha de apertura confirmados."
+		},
+		{
+			"q": "¿Puedo usar estos prompts con Seedance 2.5?",
+			"a": "Sí. Abre un borrador para pasar el texto, la duración y la relación de aspecto al editor de 2.5, a 720p con sonido. Puedes cambiar los ajustes y consultar el coste antes de generar. Necesitas iniciar sesión y tener suficientes créditos."
+		},
+		{
+			"q": "¿Cambia el vídeo al editar el prompt?",
+			"a": "El vídeo de ejemplo se mantiene. Cada prompt propone una forma de describir la acción. Puedes editar cada ejemplo por separado. Copia o descarga los cambios antes de salir de la página."
+		},
+		{
+			"q": "¿Cómo mantengo la continuidad de un personaje entre planos?",
+			"a": "Repite un detalle distintivo, como un abrigo azul, y mantén la dirección del movimiento. Si empiezas con una imagen, elige una donde se vean bien la cara y el vestuario."
+		}
+	]
+}

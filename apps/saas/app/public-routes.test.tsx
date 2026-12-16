@@ -284,6 +284,7 @@ type PublicContentModule = {
 const publicRoutes = [
 	{ modulePath: "./page", path: "/", robots: "index" },
 	{ modulePath: "./(public)/examples/page", path: "/examples", robots: "index" },
+	{ modulePath: "./(public)/seedance-2-6/page", path: "/seedance-2-6", robots: "index" },
 	{ modulePath: "./(public)/image-to-image/page", path: "/image-to-image", robots: "index" },
 	{ modulePath: "./(public)/compress-image/page", path: "/compress-image", robots: "index" },
 	{ modulePath: "./(public)/blur-image/page", path: "/blur-image", robots: "index" },
@@ -750,6 +751,7 @@ describe("consolidated public route contract", () => {
 			"/changelog",
 			"/contact",
 			"/docs",
+			"/seedance-2-6",
 			"/image-to-image",
 		]) {
 			expect(footerMarkup, `landing footer must link ${path}`).toContain(`href="${path}"`);
