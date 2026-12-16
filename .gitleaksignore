@@ -54,3 +54,12 @@ db5ad9d42df21c023adf289a2d5083309b91401f:docs/operations/evidence/blog-ads/sandb
 db5ad9d42df21c023adf289a2d5083309b91401f:docs/operations/evidence/blog-ads/sandbox-390.json:generic-api-key:87
 db5ad9d42df21c023adf289a2d5083309b91401f:docs/operations/evidence/blog-ads/sandbox-390.json:generic-api-key:105
 db5ad9d42df21c023adf289a2d5083309b91401f:scripts/blog-ad-observation.mjs:generic-api-key:18
+
+# Exact historical fixture lines only. The guest and quote keys identify simulated
+# requests. The two launch-key-v1 entries name a test HMAC version.
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:144
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:193
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:279
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/lib/guest-admission.test.ts:generic-api-key:664
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:412
+986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:474
