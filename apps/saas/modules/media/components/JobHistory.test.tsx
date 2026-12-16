@@ -8,23 +8,21 @@ vi.mock("@repo/ui/components/badge", () => ({
 vi.mock("@repo/ui/components/button", () => ({
 	Button: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
 }));
-vi.mock("@repo/ui/components/select", () => {
-	const Container = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
-	return {
-		Select: Container,
-		SelectContent: Container,
-		SelectItem: Container,
-		SelectTrigger: Container,
-		SelectValue: () => null,
-	};
-});
 vi.mock("next/link", () => ({
-	default: ({ children, href }: { children: React.ReactNode; href: string }) => (
-		<a href={href}>{children}</a>
-	),
+	default: ({
+		children,
+		href,
+		prefetch,
+	}: {
+		children: React.ReactNode;
+		href: string;
+		prefetch?: boolean;
+	}) => {
+		expect(prefetch).toBe(false);
+		return <a href={href}>{children}</a>;
+	},
 }));
 vi.mock("next/navigation", () => ({
-	useRouter: () => ({ replace: vi.fn() }),
 	useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("next-intl", () => ({
@@ -73,7 +71,10 @@ import { JobHistory } from "./JobHistory";
 
 describe("JobHistory", () => {
 	it("shows a representative public-model subset and safe SKU specs while keeping legacy edits read-only", () => {
-		const visibleText = renderToStaticMarkup(<JobHistory />).replaceAll(/<[^>]+>/g, " ");
+		const html = renderToStaticMarkup(<JobHistory />);
+		expect(html).toContain('aria-label="filter"');
+		expect(html.match(/<option /g)).toHaveLength(5);
+		const visibleText = html.replaceAll(/<[^>]+>/g, " ");
 
 		for (const copy of [
 			"Nano Banana 2 Lite",

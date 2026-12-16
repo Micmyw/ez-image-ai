@@ -252,7 +252,7 @@ describe("trusted image pass payment return", () => {
 			providerOrderId: "paypal-token",
 		});
 	});
-	it("refreshes only the owner's pass balance after the server confirms completion", () => {
+	it("refreshes the owner's editor and pass balances after confirmed completion", () => {
 		state.status = "COMPLETED";
 		const element = render({ canceled: true, providerOrderId: "paypal-token" });
 		expect(texts(element)).toContain("returnCompleted");
@@ -261,6 +261,11 @@ describe("trusted image pass payment return", () => {
 			queryKey: ["media-image-pass-balance", "owner-a"],
 			exact: true,
 		});
+		expect(state.invalidate).toHaveBeenCalledWith({
+			queryKey: ["media-credit-account", "owner-a"],
+			exact: true,
+		});
+		expect(state.invalidate).toHaveBeenCalledTimes(2);
 	});
 	it.each(["REVIEW", "EXPIRED", "CANCELED"])("keeps %s out of the fulfilled state", (status) => {
 		state.status = status;

@@ -7,22 +7,17 @@ import {
 } from "@repo/config/client";
 import { Badge } from "@repo/ui/components/badge";
 import { Button } from "@repo/ui/components/button";
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@repo/ui/components/select";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 
 import { useJobHistory } from "../hooks/use-job-history";
 import { isEditorProductKey, type EditorProductKey } from "../lib/editor-recovery";
 import { isPublicImageSkuKey } from "../lib/image-sku-selection";
 import { getJobPresentation } from "../lib/job-status";
+
+const historyStatuses = ["active", "succeeded", "failed", "canceled"] as const;
 
 export function JobHistory({
 	embedded = false,
@@ -35,13 +30,11 @@ export function JobHistory({
 	const products = useTranslations("media.create.products");
 	const skus = useTranslations("media.create.skus");
 	const outputSettings = useTranslations("media.create.outputSettings");
-	const router = useRouter();
 	const searchParams = useSearchParams();
 	const [panelStatus, setPanelStatus] = useState("all");
-	const status = (
-		embedded ? (panelStatus === "all" ? null : panelStatus) : searchParams.get("status")
-	) as "active" | "succeeded" | "failed" | "canceled" | null;
-	const history = useJobHistory({ status: status ?? undefined });
+	const selected = embedded ? panelStatus : searchParams.get("status");
+	const status = historyStatuses.find((value) => value === selected);
+	const history = useJobHistory({ status });
 	const jobs = history.data?.pages.flatMap((page) => page.items).filter(hasImageHistoryKey) ?? [];
 
 	function setStatus(value: string) {
@@ -49,10 +42,11 @@ export function JobHistory({
 			setPanelStatus(value);
 			return;
 		}
-		const next = new URLSearchParams(searchParams);
-		if (value === "all") next.delete("status");
-		else next.set("status", value);
-		router.replace(next.size ? `/history?${next}` : "/history");
+		// Only the client list uses this filter. Preserve the page and its account state.
+		const url = new URL(window.location.href);
+		if (value === "all") url.searchParams.delete("status");
+		else url.searchParams.set("status", value);
+		window.history.replaceState(null, "", url);
 	}
 
 	return (
@@ -75,23 +69,18 @@ export function JobHistory({
 					</h1>
 					<p className="mt-1 text-muted-foreground">{t("subtitle")}</p>
 				</div>
-				<Select
+				<select
+					className="h-9 px-3 text-base sm:w-48 shadow-xs w-full rounded-md border border-input bg-card focus-visible:ring-2 focus-visible:ring-ring"
+					aria-label={t("filter")}
 					value={status ?? "all"}
-					onValueChange={(value) => {
-						if (value) setStatus(value);
-					}}
+					onChange={(event) => setStatus(event.currentTarget.value)}
 				>
-					<SelectTrigger className="sm:w-48 w-full" aria-label={t("filter")}>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						{["all", "active", "succeeded", "failed", "canceled"].map((value) => (
-							<SelectItem key={value} value={value}>
-								{t(`filters.${value}`)}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
+					{["all", ...historyStatuses].map((value) => (
+						<option key={value} value={value}>
+							{t(`filters.${value}`)}
+						</option>
+					))}
+				</select>
 			</div>
 			<div className="divide-y rounded-2xl border bg-background">
 				{jobs.map((job) => {
@@ -104,6 +93,7 @@ export function JobHistory({
 					return (
 						<Link
 							key={job.id}
+							prefetch={false}
 							href={`/history/${job.id}`}
 							onClick={
 								onSelect

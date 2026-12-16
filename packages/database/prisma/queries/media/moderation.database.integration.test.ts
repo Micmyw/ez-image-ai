@@ -2,10 +2,18 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
+import { isDatabaseUniqueConflict } from "../../../shared/transaction-errors";
+import {
+	createLazyDatabaseClient,
+	createSnapshotReader,
+	createRuntimeDatabaseClient,
+	runWithDatabaseClient,
+} from "../../client";
 import { PrismaClient } from "../../generated/client";
-import { findRecentImagePromptRejection, recordBlockedPromptAttempt } from "./blocked-prompt";
+import { recordBlockedPromptAttempt } from "./blocked-prompt";
 import {
 	createModeratedGenerationQuoteTransaction,
+	findGenerationSubmissionQuote,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
 
@@ -21,6 +29,103 @@ describe("generation quote moderation migration", () => {
 	});
 
 	afterAll(async () => client?.$disconnect());
+
+	async function readRejection(input: {
+		userId: string;
+		prompt: string;
+		provider: string;
+		ruleVersion: string;
+	}) {
+		const result = await findGenerationSubmissionQuote(
+			input.userId,
+			crypto.randomUUID(),
+			client,
+			"image-minimax-h3",
+			{
+				action: "media:quote",
+				leaseId: crypto.randomUUID(),
+				fingerprint: "test-fingerprint",
+				checkDuplicate: false,
+				...input,
+			},
+		);
+		expect(result.quote).toBeNull();
+		return result.recentRejection;
+	}
+
+	it.each(["clean", "incident", "history", "retry"] as const)(
+		"records a denied prompt once through request SQL (%s)",
+		async (state) => {
+			const url = safeTestDatabaseUrl(TEST_DATABASE_URL);
+			const reader = createSnapshotReader(url);
+			let initialized = 0;
+			const request = createLazyDatabaseClient(() => {
+				if (state === "clean" || state === "incident") throw new Error("UNEXPECTED_PRISMA_START");
+				initialized++;
+				return createRuntimeDatabaseClient(url, undefined, { pool: reader.getPool() });
+			});
+			const userId = crypto.randomUUID();
+			const inputFingerprint = crypto.randomUUID();
+			const provider = "test-" + userId;
+			const now = new Date();
+			const verdict = {
+				decision: "REJECT" as const,
+				reasonCode: "SEEAPI_TEXT_CONTENT_NOT_ALLOWED",
+				provider,
+				ruleVersion: "test",
+				inputFingerprint,
+				retry: {
+					failures: state === "retry" ? 1 : 0,
+					lastErrorCode: "MODERATION_NETWORK_ERROR",
+					startedAt: now.toISOString(),
+					lastFailureAt: now.toISOString(),
+				},
+			};
+			const stage = {
+				provider,
+				stage: "TEXT",
+				lastErrorCode: "MODERATION_NETWORK_ERROR",
+				firstFailureAt: now,
+				lastFailureAt: now,
+			};
+			const target = { targetType: "TEXT_ATTEMPT", targetId: inputFingerprint };
+			if (state === "incident")
+				await client.moderationIncident.create({
+					data: { ...stage, activeKey: provider + ":TEXT", failureCount: 1 },
+				});
+			if (state === "history")
+				await client.moderationReview.create({
+					data: { ...stage, ...target, attemptEpoch: "previous", status: "RETRYING" },
+				});
+			try {
+				await runWithDatabaseClient(
+					request,
+					() =>
+						recordBlockedPromptAttempt(
+							verdict,
+							{ userId, prompt: "test", productKey: "image-minimax-h3", sourceAssetId: null },
+							request,
+						),
+					reader,
+				);
+				expect(initialized).toBe(state === "clean" || state === "incident" ? 0 : 1);
+				expect(await client.auditLog.findMany({ where: { actorUserId: userId } })).toMatchObject([
+					{ action: "MEDIA_TEXT_MODERATION_BLOCKED", after: verdict, metadata: { prompt: "test" } },
+				]);
+				expect(await client.generationQuote.count({ where: { ownerId: userId } })).toBe(0);
+				const reviews = await client.moderationReview.findMany({ where: target });
+				expect(reviews).toMatchObject(
+					state === "history" ? [{ status: "REJECTED", version: 1 }] : [],
+				);
+				const incidents = await client.moderationIncident.findMany({ where: { provider } });
+				expect(incidents).toMatchObject(
+					["incident", "retry"].includes(state) ? [{ status: "RECOVERED", failureCount: 1 }] : [],
+				);
+			} finally {
+				await request.$disconnect().finally(() => reader.$disconnect());
+			}
+		},
+	);
 
 	it("matches a recent text refusal by exact prompt, owner, provider and rule", async () => {
 		const input = {
@@ -41,7 +146,7 @@ describe("generation quote moderation migration", () => {
 			{ ...input, productKey: "image-minimax-h3", sourceAssetId: "first-image" },
 			client,
 		);
-		expect(await findRecentImagePromptRejection(input, client)).toEqual(verdict);
+		expect(await readRejection(input)).toEqual(verdict);
 		for (const change of [
 			{ userId: crypto.randomUUID() },
 			{ provider: "test" },
@@ -50,7 +155,7 @@ describe("generation quote moderation migration", () => {
 			{ prompt: "edit  the café" },
 			{ prompt: input.prompt.normalize("NFD") },
 		]) {
-			expect(await findRecentImagePromptRejection({ ...input, ...change }, client)).toBeNull();
+			expect(await readRejection({ ...input, ...change })).toBeNull();
 		}
 	});
 
@@ -88,7 +193,74 @@ describe("generation quote moderation migration", () => {
 				})),
 			],
 		});
-		expect(await findRecentImagePromptRejection(input, client)).toBeNull();
+		expect(await readRejection(input)).toBeNull();
+	});
+
+	it("commits one immutable quote and one prompt-free audit under competing inserts", async () => {
+		const user = crypto.randomUUID();
+		const quote = {
+			quoteId: crypto.randomUUID(),
+			ownerType: "USER" as const,
+			ownerId: user,
+			submittedByUserId: user,
+			productKey: "image-fast",
+			catalogVersion: "c",
+			pricingVersion: "p",
+			credits: 8n,
+			costMicros: 101n,
+			inputSnapshot: { prompt: "sensitive draft" },
+			pricingSnapshot: { sku: "one" },
+			expiresAt: new Date(Date.now() + 60_000),
+		};
+		const moderation = {
+			decision: "ALLOW" as const,
+			provider: "test",
+			ruleVersion: "test",
+			reasonCode: "OK",
+			inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote),
+			evidence: { requestId: crypto.randomUUID() },
+		};
+		const write = () => createModeratedGenerationQuoteTransaction({ ...quote, moderation }, client);
+		const results = await Promise.allSettled([write(), write()]);
+		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		for (const result of results) {
+			if (result.status === "rejected") expect(isDatabaseUniqueConflict(result.reason)).toBe(true);
+			else
+				expect(result.value).toEqual({
+					id: quote.quoteId,
+					inputFingerprint: moderation.inputFingerprint,
+					expiresAt: quote.expiresAt,
+				});
+		}
+		const stored = await client.generationQuote.findUniqueOrThrow({ where: { id: quote.quoteId } });
+		expect(fingerprintGenerationQuoteSecurityPayload(stored)).toBe(moderation.inputFingerprint);
+		expect(
+			await client.auditLog.findMany({
+				where: {
+					targetId: quote.quoteId,
+					targetType: "GENERATION_QUOTE",
+					action: "MEDIA_TEXT_MODERATION_ALLOWED",
+				},
+				select: { actorUserId: true, after: true, metadata: true },
+			}),
+		).toEqual([{ actorUserId: user, after: moderation, metadata: {} }]);
+		const receipt = await findGenerationSubmissionQuote(
+			user,
+			quote.quoteId,
+			client,
+			quote.productKey,
+			{
+				action: "media:quote",
+				leaseId: crypto.randomUUID(),
+				fingerprint: "test-fingerprint",
+				provider: moderation.provider,
+				ruleVersion: moderation.ruleVersion,
+				prompt: quote.inputSnapshot.prompt,
+				checkDuplicate: false,
+			},
+		);
+		expect(receipt.quote?.id).toBe(quote.quoteId);
+		expect(receipt.recentRejection).toBeNull();
 	});
 
 	it("prevents approved quote security fields from being updated", async () => {

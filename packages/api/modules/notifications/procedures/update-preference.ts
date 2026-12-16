@@ -1,4 +1,4 @@
-import { NotificationTargetSchema, NotificationTypeSchema } from "@repo/database";
+import { NotificationTargetSchema, NotificationTypeSchema } from "@repo/database/schema";
 import { setNotificationDisabled } from "@repo/notifications";
 import { z } from "zod";
 

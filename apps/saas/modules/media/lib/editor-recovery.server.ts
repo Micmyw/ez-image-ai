@@ -1,18 +1,4 @@
-import {
-	getCatalogEntry,
-	getCatalogImageSpecCell,
-	imageAspectRatioSchema,
-	imageBackgroundSchema,
-	imageOutputFormatSchema,
-} from "@repo/ai";
-import {
-	parseImageSelection,
-	imageGifFrameCountSchema,
-	imageGifFrameDurationMsSchema,
-	imageSkuKeySchema,
-	type ImageAspectRatio,
-	type ImageSkuKey,
-} from "@repo/config";
+import { getImageSkuSelectionContract, parseImageSelection, type ImageSkuKey } from "@repo/config";
 
 import {
 	type EditorDraftInput,
@@ -32,22 +18,6 @@ interface RecoverySourceAsset {
 	mimeType: string;
 	deletedAt: Date | null;
 }
-
-const LEGACY_RECOVERY_TARGETS = {
-	"image-fast": {
-		productKey: "image-nano-banana-2-lite",
-		skuKey: "nano-banana-2-lite-1k",
-		aspectRatio: "auto",
-	},
-	"image-quality": {
-		productKey: "image-gpt-image-2",
-		skuKey: "gpt-image-2-2k",
-		aspectRatio: "1:1",
-	},
-} as const satisfies Record<
-	string,
-	{ productKey: EditorProductKey; skuKey: ImageSkuKey; aspectRatio: ImageAspectRatio }
->;
 
 export function buildEditAgainRecoveryCandidate(
 	parent: { productKey: string; inputSnapshot: unknown },
@@ -81,35 +51,26 @@ export function resolveEditorRecovery(input: {
 }): EditorRecoveryResult {
 	if (!input.requested) return { initialDraft: null, restoreState: "idle", notice: null };
 	if (!input.candidate) return unavailableRecovery();
-	if (input.candidate.input.kind === "text-to-image") {
-		const draft = normalizedDraft(input.candidate);
-		return draft
-			? {
-					initialDraft: draft,
-					restoreState: "ready",
-					notice:
-						input.allowedProductKeys.includes(draft.productKey) &&
-						(!input.allowedImageSkuKeys || input.allowedImageSkuKeys.includes(draft.input.skuKey))
-							? null
-							: "quality-upgrade-required",
-				}
-			: unavailableRecovery();
-	}
-	if (!input.sourceAsset) return unavailableRecovery();
-	if (
-		input.sourceAsset.deletedAt ||
-		!["image/jpeg", "image/png", "image/webp"].includes(input.sourceAsset.mimeType) ||
-		!(["READY", "VERIFYING"] as const).includes(input.sourceAsset.status as "READY" | "VERIFYING")
-	) {
-		return unavailableRecovery();
-	}
-
 	const draft = normalizedDraft(input.candidate);
-	if (!draft || draft.input.sourceAssetId !== input.sourceAsset.id) return unavailableRecovery();
+	if (!draft) return unavailableRecovery();
+	if (draft.input.kind === "image-to-image") {
+		const asset = input.sourceAsset;
+		if (
+			!asset ||
+			draft.input.sourceAssetId !== asset.id ||
+			asset.deletedAt ||
+			!["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) ||
+			!["READY", "VERIFYING"].includes(asset.status)
+		)
+			return unavailableRecovery();
+	}
 
 	return {
 		initialDraft: draft,
-		restoreState: input.sourceAsset.status === "READY" ? "ready" : "verifying",
+		restoreState:
+			draft.input.kind === "image-to-image" && input.sourceAsset?.status === "VERIFYING"
+				? "verifying"
+				: "ready",
 		notice:
 			input.allowedProductKeys.includes(draft.productKey) &&
 			(!input.allowedImageSkuKeys || input.allowedImageSkuKeys.includes(draft.input.skuKey))
@@ -131,75 +92,31 @@ function normalizedDraft(candidate: RecoveryCandidate): EditorDraftInput | null 
 	const prompt = candidate.input.prompt;
 	if (typeof prompt !== "string" || prompt.length > 10_000) return null;
 
-	const legacyKey = candidate.productKey as keyof typeof LEGACY_RECOVERY_TARGETS;
-	const legacy = Object.prototype.hasOwnProperty.call(LEGACY_RECOVERY_TARGETS, legacyKey)
-		? LEGACY_RECOVERY_TARGETS[legacyKey]
-		: undefined;
-	const productKey = legacy?.productKey ?? candidate.productKey;
+	const { productKey } = candidate;
 	if (!isEditorProductKey(productKey)) return null;
-	const sku = imageSkuKeySchema.safeParse(legacy?.skuKey ?? candidate.input.skuKey);
-	if (!sku.success) return null;
-	const cell = getCatalogImageSpecCell(getCatalogEntry(productKey), sku.data);
+	// Editor drafts retain only controls offered by this SKU. Provider fields
+	// and any unsupported background/format never become new user input.
+	const { skuKey, aspectRatio, outputFormat, background, frameCount, frameDurationMs } =
+		candidate.input;
+	const cell = typeof skuKey === "string" && getImageSkuSelectionContract(productKey, skuKey);
 	if (!cell) return null;
-
-	const requestedAspectRatio = imageAspectRatioSchema.safeParse(candidate.input.aspectRatio);
-	const fallbackAspectRatio = legacy?.aspectRatio;
-	const aspectRatio =
-		requestedAspectRatio.success && cell.aspectRatios.includes(requestedAspectRatio.data)
-			? requestedAspectRatio.data
-			: fallbackAspectRatio && cell.aspectRatios.includes(fallbackAspectRatio)
-				? fallbackAspectRatio
-				: null;
-	if (!aspectRatio) return null;
-	if (
-		productKey.startsWith("image-gpt-image-2-6-") &&
-		!parseImageSelection(productKey, candidate.input)
-	)
-		return null;
-
+	const selection = parseImageSelection(productKey, {
+		skuKey,
+		aspectRatio,
+		frameCount,
+		frameDurationMs,
+		...(cell.controls.some((c) => c.key === "outputFormat") && { outputFormat }),
+		...(cell.controls.some((c) => c.key === "background") && { background }),
+	});
+	if (!selection) return null;
 	return {
 		productKey,
 		input: {
 			kind: candidate.input.kind,
 			prompt: prompt.trim(),
 			...(typeof sourceAssetId === "string" ? { sourceAssetId } : {}),
-			skuKey: cell.skuKey,
-			aspectRatio,
-			...normalizedCellControls(candidate.input, cell.controls),
+			...selection,
 		},
-	};
-}
-
-function normalizedCellControls(
-	input: Record<string, unknown>,
-	controls: NonNullable<ReturnType<typeof getCatalogImageSpecCell>>["controls"],
-): Pick<
-	EditorDraftInput["input"],
-	"outputFormat" | "background" | "frameCount" | "frameDurationMs"
-> {
-	const outputFormat = imageOutputFormatSchema.safeParse(input.outputFormat);
-	const outputFormatControl = controls?.find((control) => control.key === "outputFormat");
-	const background = imageBackgroundSchema.safeParse(input.background);
-	const backgroundControl = controls?.find((control) => control.key === "background");
-	const frameCount = imageGifFrameCountSchema.safeParse(input.frameCount ?? 9);
-	const frameDuration = imageGifFrameDurationMsSchema.safeParse(input.frameDurationMs ?? 200);
-	const isGif =
-		outputFormat.success &&
-		outputFormat.data === "gif" &&
-		outputFormatControl?.options.some((option) => option.key === "gif");
-
-	return {
-		...(isGif && frameCount.success && frameDuration.success
-			? { frameCount: frameCount.data, frameDurationMs: frameDuration.data }
-			: {}),
-		...(outputFormat.success &&
-		outputFormatControl?.options.some((option) => option.key === outputFormat.data)
-			? { outputFormat: outputFormat.data }
-			: {}),
-		...(background.success &&
-		backgroundControl?.options.some((option) => option.key === background.data)
-			? { background: background.data }
-			: {}),
 	};
 }
 

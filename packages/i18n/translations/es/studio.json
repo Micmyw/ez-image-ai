@@ -127,6 +127,8 @@
 			"outputUnavailable": "Resultado no disponible",
 			"thumbnailAlt": "Miniatura privada del resultado",
 			"legacyProduct": "Edición anterior",
+			"loadFailed": "No se pudieron cargar tus ediciones. Vuelve a intentarlo.",
+			"renameFailed": "No se pudo guardar el título. Vuelve a intentarlo.",
 			"renameLabel": "Título de la sesión",
 			"renamePlaceholder": "Pon nombre a esta edición",
 			"rename": "Cambiar nombre",

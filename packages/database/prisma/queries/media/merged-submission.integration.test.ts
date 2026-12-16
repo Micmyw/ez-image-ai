@@ -4,10 +4,22 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { TEMPORARY_REFERENCE_RESERVATION_PREFIX, type TemporaryReference } from "@repo/config";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createPreReviewedAdmissionFixture } from "../../../test-support/pre-reviewed-admission-fixture";
+import {
+	createLazyDatabaseClient,
+	createSnapshotReader,
+	runWithDatabaseClient,
+} from "../../client";
 import { PrismaClient, type Prisma } from "../../generated/client";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
 import { markMediaAssetDeletedTransaction } from "./assets";
-import { createCreditGrant, getCreditInvariantReport } from "./credits";
+import {
+	createCreditGrant,
+	getCreditInvariantReport,
+	refundCreditGrant,
+	settleCredits,
+} from "./credits";
+import { readGenerationPreflight } from "./generation-preflight";
 import { createGenerationJobTransaction } from "./jobs";
 import {
 	createModeratedGenerationQuoteTransaction,
@@ -173,6 +185,9 @@ async function imageFixture(amount = 100n) {
 		return {
 			...base.input(prepared),
 			inputAssetIds: [reference.assetId],
+			expectedAssetModerationProvider: "seeapi",
+			expectedAssetModerationRuleVersion: "test-asset-rule",
+			expectedAssetModerationPolicyVersion: "test-asset-policy",
 			edit: { kind: "ROOT", rootAssetId: reference.assetId },
 		};
 	}
@@ -187,6 +202,151 @@ describe("merged quote and generation admission transaction", () => {
 	});
 	afterAll(async () => {
 		await client?.$disconnect();
+	});
+
+	it.each([
+		["text", false, false],
+		["text", true, false],
+		["pending", false, false],
+		["pending", true, true],
+		["approved", false, false],
+		["approved", true, false],
+		["approved", false, true],
+		["approved", true, true],
+	] as const)(
+		"admits %s images via request SQL only (preparation=%s, fresh=%s)",
+		async (kind, prepared, fresh) => {
+			vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", String(fresh));
+			const f =
+				kind === "text"
+					? await fixture()
+					: kind === "pending"
+						? await imageFixture()
+						: await createPreReviewedAdmissionFixture(client);
+			const input = f.input();
+			const reader = createSnapshotReader(isolatedUrl());
+			const request = createLazyDatabaseClient(() => {
+				throw new Error("UNEXPECTED_PRISMA_START");
+			});
+			try {
+				const result = await runWithDatabaseClient(
+					request,
+					async () => {
+						if (prepared) {
+							await createModeratedGenerationQuoteTransaction(input.preparedQuote!, request);
+							delete input.preparedQuote;
+							if (kind !== "text") input.storedTemporaryRoot = true;
+						}
+						return createGenerationJobTransaction(input, request);
+					},
+					reader,
+				);
+				expect(result.replayed).toBe(false);
+				expect(result.job.creditsReserved).toBe(5n);
+				const { id: jobId } = result.job;
+				expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(1);
+				expect(await client.auditLog.count({ where: { targetId: input.quoteId } })).toBe(1);
+				expect(await client.creditReservation.count({ where: { jobId } })).toBe(1);
+				expect(
+					await client.creditLedgerEntry.count({
+						where: { referenceKey: "job:" + jobId + ":reserve" },
+					}),
+				).toBe(1);
+				expect(
+					await client.outboxEvent.count({
+						where: { aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
+					}),
+				).toBe(1);
+				expect(await client.generationJobAsset.count({ where: { jobId, role: "INPUT" } })).toBe(
+					kind === "text" ? 0 : 1,
+				);
+				expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+			} finally {
+				await reader.$disconnect();
+			}
+		},
+	);
+
+	it("projects fresh preflight totals, owner scope, storage retention, debt and private asset visibility in one read", async () => {
+		const f = await imageFixture();
+		const other = await createPreReviewedAdmissionFixture(client, { amount: 7n });
+		const admitted = await createGenerationJobTransaction(f.input(), client);
+		await createCreditGrant(
+			{ accountId: f.account.id, amount: 9n, referenceKey: f.ownerId + ":grant-2" },
+			client,
+		);
+		const sourceAssetId = f.reference.assetId;
+		const query = {
+			ownerId: f.ownerId,
+			now: new Date(),
+			imagePass: false,
+			sourceAssetId,
+			checkProduct: "image-nano-banana-2-lite",
+			checkDailyCost: true,
+		};
+		const account = await readGenerationPreflight(query, client);
+		expect(account).toMatchObject({
+			creditDebt: 0n,
+			spendableCredits: 104n,
+			hasPaidCredits: false,
+			paidPlan: null,
+			storageUsageBytes: 1000n,
+			dailyCostMicros: 100n,
+			mimeType: null,
+			byteSize: null,
+			disabled: false,
+		});
+		const ready = { ...query, sourceAssetId: other.reference.assetId };
+		expect(
+			await readGenerationPreflight(
+				{ ...ready, ownerId: other.ownerId, checkDailyCost: false },
+				client,
+			),
+		).toMatchObject({
+			dailyCostMicros: 0n,
+			mimeType: "image/png",
+			byteSize: 1000n,
+		});
+		expect(
+			await readGenerationPreflight({ ...query, ownerId: other.ownerId }, client),
+		).toMatchObject({
+			spendableCredits: 7n,
+			dailyCostMicros: 0n,
+			storageUsageBytes: 1000n,
+			mimeType: null,
+			byteSize: null,
+		});
+		expect((await readGenerationPreflight(ready, client)).mimeType).toBeNull();
+		await settleCredits(
+			{ reservationId: admitted.reservation.id, amount: 5n, referenceKey: f.ownerId + ":settle" },
+			client,
+		);
+		await refundCreditGrant(
+			{
+				accountId: f.account.id,
+				grantReferenceKey: f.ownerId + ":grant",
+				amount: 98n,
+				referenceKey: f.ownerId + ":refund",
+			},
+			client,
+		);
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+		expect(await readGenerationPreflight({ ...query, imagePass: true }, client)).toMatchObject({
+			spendableCredits: 0n,
+			creditDebt: 3n,
+			hasPaidCredits: false,
+		});
+		const later = new Date(Date.parse(f.reference.expiresAt) + 1);
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		expect(await readGenerationPreflight({ ...query, now: later }, client)).toMatchObject({
+			storageUsageBytes: 1000n,
+			mimeType: null,
+		});
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
+		expect(await readGenerationPreflight({ ...query, now: later }, client)).toMatchObject({
+			storageUsageBytes: 0n,
+			mimeType: null,
+		});
 	});
 
 	it("commits the reviewed quote, reservation and initial durable event together", async () => {
@@ -204,7 +364,7 @@ describe("merged quote and generation admission transaction", () => {
 		expect(result.continuationEventIds).toHaveLength(1);
 		expect(
 			await client.outboxEvent.findUnique({ where: { id: result.continuationEventIds![0] } }),
-		).toMatchObject({ eventType: "JOB_CREATED", aggregateId: result.job.id });
+		).toMatchObject({ eventType: "GENERATION_DISPATCH", aggregateId: result.job.id });
 		expect(await client.auditLog.count({ where: { targetId: f.quoteId } })).toBe(1);
 		expect(
 			await client.moderationReview.findUnique({
@@ -212,6 +372,59 @@ describe("merged quote and generation admission transaction", () => {
 			}),
 		).toMatchObject({ status: "APPROVED", observedFailures: 1 });
 		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+	});
+
+	it("reserves a new image job across lots without probing for a second reservation or ledger", async () => {
+		const f = await fixture(3n);
+		await createCreditGrant(
+			{
+				accountId: f.account.id,
+				amount: 4n,
+				referenceKey: f.ownerId + ":soon",
+				expiresAt: new Date(Date.now() + 60_000),
+			},
+			client,
+		);
+		const redundantRead = () => {
+			throw new Error("unexpected separate credit read");
+		};
+		const observed = client.$extends({
+			query: {
+				creditAccount: { findUnique: redundantRead },
+				creditReservation: { findUnique: redundantRead },
+				creditLedgerEntry: { findUnique: redundantRead },
+			},
+		});
+		const input = f.input();
+		const { job, reservation } = await createGenerationJobTransaction(input, observed as never);
+		const replay = await createGenerationJobTransaction(input, client);
+		expect(replay).toMatchObject({ job, reservation, replayed: true });
+		expect(
+			await client.creditReservationAllocation.findMany({
+				where: { reservationId: reservation.id },
+				select: { amount: true, lot: { select: { remainingAmount: true, reservedAmount: true } } },
+				orderBy: { amount: "asc" },
+			}),
+		).toEqual([
+			{ amount: 1n, lot: { remainingAmount: 2n, reservedAmount: 1n } },
+			{ amount: 4n, lot: { remainingAmount: 0n, reservedAmount: 4n } },
+		]);
+		expect(
+			await client.creditLedgerEntry.findUniqueOrThrow({
+				where: { referenceKey: `job:${job.id}:reserve` },
+			}),
+		).toMatchObject({
+			accountId: f.account.id,
+			reservationId: reservation.id,
+			amount: 5n,
+			type: "RESERVE",
+			metadata: {
+				command: { kind: "RESERVE", accountId: f.account.id, amount: "5", jobId: job.id },
+				freeGenerationNumber: 1,
+				deltas: { spendable: "-5", reserved: "5", debt: "0" },
+			},
+		});
 		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
 	});
 
@@ -256,7 +469,7 @@ describe("merged quote and generation admission transaction", () => {
 			eventType: "MEDIA_ASSET_VERIFY",
 			aggregateType: "MEDIA_ASSET",
 			aggregateId: f.reference.assetId,
-			dedupeKey: `temporary-reference-verify:${f.reference.assetId}:g1`,
+			dedupeKey: `media-asset-verify:${f.reference.assetId}:g1:poll`,
 		});
 		expect(await client.outboxEvent.count({ where: { aggregateId: result.job.id } })).toBe(1);
 		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
@@ -299,6 +512,20 @@ describe("merged quote and generation admission transaction", () => {
 		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
 	});
 
+	it.each([
+		"expectedAssetModerationProvider",
+		"expectedAssetModerationRuleVersion",
+		"expectedAssetModerationPolicyVersion",
+	] as const)("cannot prepare a reference without %s", async (missing) => {
+		const f = await imageFixture();
+		const input = f.input();
+		delete input[missing];
+		await expect(createGenerationJobTransaction(input, client)).rejects.toThrow(
+			"ASSET_MODERATION_EVIDENCE_STALE",
+		);
+		expect(await client.mediaAsset.count({ where: { id: f.reference.assetId } })).toBe(0);
+		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(0);
+	});
 	it("keeps the pending-event lookup for a previously adopted verifying reference", async () => {
 		const f = await imageFixture();
 		const first = await createGenerationJobTransaction(f.input(), client);
@@ -308,10 +535,10 @@ describe("merged quote and generation admission transaction", () => {
 		});
 		const pending = await client.outboxEvent.create({
 			data: {
-				eventType: "MEDIA_ASSET_MODERATION_REQUESTED",
+				eventType: "MEDIA_ASSET_VERIFY",
 				aggregateType: "MEDIA_ASSET",
 				aggregateId: f.reference.assetId,
-				dedupeKey: `${f.reference.assetId}:historical-review`,
+				dedupeKey: `${f.reference.assetId}:pending-review`,
 				payload: { assetId: f.reference.assetId },
 			},
 		});
@@ -326,7 +553,7 @@ describe("merged quote and generation admission transaction", () => {
 			},
 			observedTransactions(isolation),
 		);
-		expect(isolation).toEqual(["ReadCommitted", "Serializable"]);
+		expect(isolation).toEqual(["ReadCommitted"]);
 		expect(result.continuationEventIds).toEqual([pending.id]);
 		expect(await client.outboxEvent.count({ where: { aggregateId: f.reference.assetId } })).toBe(2);
 		expect(await client.generationQuote.count({ where: { id: prepared.quoteId } })).toBe(1);
@@ -349,7 +576,7 @@ describe("merged quote and generation admission transaction", () => {
 		expect(new Set(results.map((result) => result.job.id)).size).toBe(2);
 		expect(results[0]!.continuationEventIds).toEqual(results[1]!.continuationEventIds);
 		expect(isolation.filter((value) => value === "ReadCommitted")).toHaveLength(2);
-		expect(isolation).toContain("Serializable");
+		expect(isolation).toHaveLength(2);
 		expect(await client.mediaAsset.count({ where: { id: f.reference.assetId } })).toBe(1);
 		expect(await client.outboxEvent.count({ where: { aggregateId: f.reference.assetId } })).toBe(1);
 		expect(
@@ -409,15 +636,19 @@ describe("merged quote and generation admission transaction", () => {
 			});
 			const held = client.$extends({
 				query: {
+					async $queryRaw({ args, query }) {
+						const rows = await query(args);
+						if (
+							first === "admission" &&
+							Array.isArray(rows) &&
+							rows.some((row) => row.status === "RESERVED" && row.creditsReserved === 5n)
+						) {
+							entered.resolve();
+							await release.promise;
+						}
+						return rows;
+					},
 					mediaAsset: {
-						async create({ args, query }) {
-							const result = await query(args);
-							if (first === "admission") {
-								entered.resolve();
-								await release.promise;
-							}
-							return result;
-						},
 						async findFirst({ args, query }) {
 							if (first === "deletion") {
 								entered.resolve();
@@ -450,18 +681,19 @@ describe("merged quote and generation admission transaction", () => {
 				await waitForDatabaseLock(applicationName);
 			} finally {
 				release.resolve();
-				const [winnerResults, loserResults] = await Promise.all([winnerSettled, loserSettled]);
+				await Promise.all([winnerSettled, loserSettled]);
 				await contender.$disconnect();
-				const admission = (first === "admission" ? winnerResults : loserResults)?.[0];
-				const deletion = (first === "admission" ? loserResults : winnerResults)?.[0];
-				expect(admission?.status).toBe("fulfilled");
-				expect(deletion?.status).toBe("rejected");
-				if (deletion?.status === "rejected")
-					expect([
-						"Media asset not found for owner",
-						"MEDIA_ASSET_BOUND_TO_ACTIVE_GENERATION_JOB",
-					]).toContain(deletion.reason.message);
 			}
+			const [winnerResults, loserResults] = await Promise.all([winnerSettled, loserSettled]);
+			const admission = (first === "admission" ? winnerResults : loserResults)?.[0];
+			const deletion = (first === "admission" ? loserResults : winnerResults)?.[0];
+			expect(admission?.status).toBe("fulfilled");
+			expect(deletion?.status).toBe("rejected");
+			if (deletion?.status === "rejected")
+				expect([
+					"Media asset not found for owner",
+					"MEDIA_ASSET_BOUND_TO_ACTIVE_GENERATION_JOB",
+				]).toContain(deletion.reason.message);
 			expect(
 				await client.mediaAsset.findUnique({ where: { id: f.reference.assetId } }),
 			).toMatchObject({ status: "VERIFYING", deletedAt: null });
@@ -479,100 +711,114 @@ describe("merged quote and generation admission transaction", () => {
 		},
 	);
 
-	it.each([
-		["temporary reference", "binding"],
-		["quote", "binding"],
-		["temporary reference", "credit account"],
-		["quote", "credit account"],
-		["temporary reference", "moderation incident"],
-		["quote", "moderation incident"],
-	] as const)(
-		"rechecks the %s deadline after a real %s lock wait",
-		async (deadlineKind, waitingOn) => {
-			const f = await imageFixture();
-			const deadline = new Date(Date.now() + 1000);
-			if (deadlineKind === "temporary reference") {
-				f.reference.expiresAt = deadline.toISOString();
-				f.reference.createdAt = new Date(deadline.getTime() - 86_400_000).toISOString();
-				await client.storageUsageReservation.update({
-					where: {
-						referenceKey: `${TEMPORARY_REFERENCE_RESERVATION_PREFIX}${f.reference.assetId}`,
-					},
-					data: { expiresAt: deadline },
-				});
-			}
-			const prepared = f.prepare();
-			if (deadlineKind === "quote") {
-				prepared.expiresAt = deadline;
-				prepared.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(prepared);
-			}
-			const entered = deferred();
-			const release = deferred();
-			const applicationName = `admission-expiry-${crypto.randomUUID()}`;
-			const contender = new PrismaClient({
-				adapter: new PrismaPg({
-					connectionString: isolatedUrl(),
-					application_name: applicationName,
-				}),
-			});
-			const holding = client.$transaction(async (tx) => {
-				if (waitingOn === "binding")
-					await lockMediaAssetGenerationBindings([f.reference.assetId], tx);
-				else if (waitingOn === "credit account")
-					await tx.$queryRaw`SELECT "id" FROM "credit_account" WHERE "id" = ${f.account.id} FOR UPDATE`;
-				else
-					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"moderation-incident:waffo:TEXT"}, 0))`;
-				entered.resolve();
-				await release.promise;
-			});
-			await entered.promise;
-			const admission = Promise.allSettled([
-				createGenerationJobTransaction(f.input(prepared), contender),
-			]);
-			try {
-				await waitForDatabaseLock(
-					applicationName,
-					waitingOn === "credit account" ? "transactionid" : "advisory",
-				);
-				await new Promise((resolve) =>
-					setTimeout(resolve, Math.max(0, deadline.getTime() - Date.now()) + 30),
-				);
-				const [clock] = await client.$queryRaw<
+	describe.each(["false", "true"])("admission deadlines (fresh=%s)", (fresh) => {
+		it.each([
+			["temporary reference", "binding"],
+			["quote", "binding"],
+			["temporary reference", "credit account"],
+			["quote", "credit account"],
+			["temporary reference", "moderation incident"],
+			["quote", "moderation incident"],
+		] as const)(
+			"rechecks the %s deadline after a real %s lock wait",
+			async (deadlineKind, waitingOn) => {
+				vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", fresh);
+				const f = await imageFixture();
+				const [start] = await client.$queryRaw<
 					Array<{ now: Date }>
-				>`SELECT clock_timestamp() AS "now"`;
-				expect(clock!.now.getTime()).toBeGreaterThan(deadline.getTime());
-			} finally {
-				release.resolve();
-				await holding;
+				>`SELECT clock_timestamp() AS now`;
+				const deadline = new Date(start!.now.getTime() + 1000);
+				if (deadlineKind === "temporary reference") {
+					f.reference.expiresAt = deadline.toISOString();
+					f.reference.createdAt = new Date(deadline.getTime() - 86_400_000).toISOString();
+					await client.storageUsageReservation.update({
+						where: {
+							referenceKey: `${TEMPORARY_REFERENCE_RESERVATION_PREFIX}${f.reference.assetId}`,
+						},
+						data: { expiresAt: deadline },
+					});
+				}
+				const prepared = f.prepare();
+				if (deadlineKind === "quote") {
+					prepared.expiresAt = deadline;
+					prepared.moderation.inputFingerprint =
+						fingerprintGenerationQuoteSecurityPayload(prepared);
+				}
+				const entered = deferred();
+				const release = deferred();
+				const applicationName = `admission-expiry-${crypto.randomUUID()}`;
+				const contender = new PrismaClient({
+					adapter: new PrismaPg({
+						connectionString: isolatedUrl(),
+						application_name: applicationName,
+					}),
+				});
+				const holding = client.$transaction(async (tx) => {
+					if (waitingOn === "binding")
+						await lockMediaAssetGenerationBindings([f.reference.assetId], tx);
+					else if (waitingOn === "credit account")
+						await tx.$queryRaw`SELECT "id" FROM "credit_account" WHERE "id" = ${f.account.id} FOR UPDATE`;
+					else
+						await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"moderation-incident:waffo:TEXT"}, 0))`;
+					entered.resolve();
+					await release.promise;
+				});
+				await entered.promise;
+				const admission = Promise.allSettled([
+					createGenerationJobTransaction(f.input(prepared), contender),
+				]);
+				try {
+					await waitForDatabaseLock(
+						applicationName,
+						waitingOn === "credit account" ? "transactionid" : "advisory",
+					);
+					for (;;) {
+						const [clock] = await client.$queryRaw<
+							Array<{ now: Date }>
+						>`SELECT clock_timestamp() AS now`;
+						const remaining = deadline.getTime() - clock!.now.getTime();
+						if (remaining < 0) break;
+						await new Promise((resolve) => setTimeout(resolve, remaining + 10));
+					}
+				} finally {
+					release.resolve();
+					try {
+						await Promise.all([holding, admission]);
+					} finally {
+						await contender.$disconnect();
+					}
+				}
 				const [result] = await admission;
-				await contender.$disconnect();
 				expect(result!.status).toBe("rejected");
 				if (result!.status === "rejected")
 					expect(result.reason.message).toBe(
-						deadlineKind === "quote" ? "Quote expired" : "TEMPORARY_REFERENCE_EXPIRED",
+						deadlineKind === "quote" ? "QUOTE_EXPIRED" : "TEMPORARY_REFERENCE_EXPIRED",
 					);
-			}
-			expect(await client.generationQuote.count({ where: { id: f.quoteId } })).toBe(0);
-			expect(await client.auditLog.count({ where: { targetId: f.quoteId } })).toBe(0);
-			expect(await client.mediaAsset.count({ where: { id: f.reference.assetId } })).toBe(0);
-			expect(await client.outboxEvent.count({ where: { aggregateId: f.reference.assetId } })).toBe(
-				0,
-			);
-			expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(0);
-			expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(0);
-			expect(await client.creditAccount.findUnique({ where: { id: f.account.id } })).toMatchObject({
-				spendableCredits: 100n,
-				reservedCredits: 0n,
-			});
-			expect(
-				await client.creditLedgerEntry.count({
-					where: { accountId: f.account.id, type: "RESERVE" },
-				}),
-			).toBe(0);
-			expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
-		},
-	);
-
+				expect(await client.generationQuote.count({ where: { id: f.quoteId } })).toBe(0);
+				expect(await client.auditLog.count({ where: { targetId: f.quoteId } })).toBe(0);
+				expect(await client.mediaAsset.count({ where: { id: f.reference.assetId } })).toBe(0);
+				expect(
+					await client.outboxEvent.count({ where: { aggregateId: f.reference.assetId } }),
+				).toBe(0);
+				expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(0);
+				expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(
+					0,
+				);
+				expect(
+					await client.creditAccount.findUnique({ where: { id: f.account.id } }),
+				).toMatchObject({
+					spendableCredits: 100n,
+					reservedCredits: 0n,
+				});
+				expect(
+					await client.creditLedgerEntry.count({
+						where: { accountId: f.account.id, type: "RESERVE" },
+					}),
+				).toBe(0);
+				expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+			},
+		);
+	});
 	it("admits 50 independent image owners concurrently with their own verification receipts", async () => {
 		const fixtures: Awaited<ReturnType<typeof imageFixture>>[] = [];
 		// Seed sequentially outside the admission interval; do not manufacture competing grants.
@@ -639,9 +885,10 @@ describe("merged quote and generation admission transaction", () => {
 		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
 	});
 
-	it("continues a matching quote persisted by the previous receiver without replacing its evidence", async () => {
+	it("continues a matching concurrent preparation without replacing its evidence", async () => {
 		const f = await fixture();
 		const accepted = await createModeratedGenerationQuoteTransaction(f.prepare(), client);
+		expect(Object.keys(accepted).sort()).toEqual(["expiresAt", "id", "inputFingerprint"]);
 		const nextPreparation = f.prepare();
 		nextPreparation.expiresAt = new Date(accepted.expiresAt.getTime() + 1000);
 		nextPreparation.moderation.inputFingerprint =
@@ -660,7 +907,7 @@ describe("merged quote and generation admission transaction", () => {
 		expect(await client.auditLog.count({ where: { targetId: f.quoteId } })).toBe(1);
 	});
 
-	it("does not admit an unconsumed legacy quote against a newly changed pricing contract", async () => {
+	it("does not admit an unconsumed preparation against a newly changed pricing contract", async () => {
 		const f = await fixture();
 		const oldQuote = f.prepare();
 		oldQuote.pricingVersion = "outdated-pricing";

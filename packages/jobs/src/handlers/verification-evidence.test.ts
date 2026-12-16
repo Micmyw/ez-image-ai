@@ -1,8 +1,5 @@
+import { appendVerificationEvidence } from "@repo/database";
 import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@repo/database/client", () => ({ db: {} }));
-
-import { appendVerificationEvidence } from "../runtime";
 
 const proof = {
 	assetId: "asset",
@@ -20,36 +17,19 @@ const proof = {
 };
 
 function fixture() {
-	const rows = new Map<string, Record<string, unknown>>();
-	const key = (row: Record<string, unknown>) =>
-		`${String(row.assetId)}:${String(row.verificationGeneration)}:${String(row.attemptNumber)}`;
-	const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-		if (rows.has(key(data))) throw new Error("P2002: duplicate proof");
-		rows.set(key(data), structuredClone(data));
-		return data;
+	const rows = new Map<string, { rawEnvelope: unknown }>();
+	const insert = vi.fn(async ({ text, values }: { text: string; values: unknown[] }) => {
+		expect(text).toContain(
+			'ON CONFLICT ("assetId","verificationGeneration","attemptNumber") DO NOTHING',
+		);
+		expect(text).not.toMatch(/SELECT|DO UPDATE/);
+		const [assetId, , generation, attempt] = values;
+		const key = [assetId, generation, attempt].join(":");
+		if (rows.has(key)) return 0;
+		rows.set(key, { rawEnvelope: JSON.parse(String(values.at(-2))) });
+		return 1;
 	});
-	const createMany = vi.fn(
-		async ({
-			data,
-			skipDuplicates,
-		}: {
-			data: Record<string, unknown>;
-			skipDuplicates: boolean;
-		}) => {
-			if (rows.has(key(data)) && skipDuplicates) return { count: 0 };
-			await create({ data });
-			return { count: 1 };
-		},
-	);
-	const findFirst = vi.fn(
-		async ({ where }: { where: Record<string, unknown> }) => rows.get(key(where)) ?? null,
-	);
-	return {
-		rows,
-		createMany,
-		findFirst,
-		tx: { assetModerationResult: { create, createMany, findFirst } },
-	};
+	return { rows, insert, tx: { $executeRaw: insert } };
 }
 
 describe("append-only verification evidence", () => {
@@ -64,8 +44,7 @@ describe("append-only verification evidence", () => {
 			status: "REJECTED",
 			rawEnvelope: { decision: "REJECT", source: "conflicting" },
 		});
-		expect(f.findFirst).not.toHaveBeenCalled();
-		expect(f.createMany).toHaveBeenCalledTimes(2);
+		expect(f.insert).toHaveBeenCalledTimes(2);
 		expect([...f.rows.values()]).toEqual([original]);
 	});
 

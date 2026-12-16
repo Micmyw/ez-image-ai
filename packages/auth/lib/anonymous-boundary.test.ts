@@ -7,6 +7,7 @@ import {
 	isAnonymousUser,
 	runAnonymousBootstrapIdentity,
 	runRegisteredUserCreatedLifecycle,
+	isAnonymousBootstrap,
 } from "./anonymous-boundary";
 
 const registeredSession = {
@@ -19,6 +20,15 @@ const anonymousSession = {
 };
 
 describe("anonymous authentication boundary", () => {
+	it("limits the fresh guest session shortcuts to its own async context", async () => {
+		const active = runAnonymousBootstrapIdentity("new@anonymous.invalid", async () => {
+			await Promise.resolve();
+			return isAnonymousBootstrap();
+		});
+		expect(isAnonymousBootstrap()).toBe(false);
+		expect(await active).toBe(true);
+		expect(isAnonymousBootstrap()).toBe(false);
+	});
 	it.each([
 		[{ isAnonymous: true }, true],
 		[{ isAnonymous: false }, false],

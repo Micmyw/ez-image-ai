@@ -1,4 +1,4 @@
-import type { Prisma } from "../../generated/client";
+import type { SqlExecutor } from "../../request-sql";
 import type { MediaTransactionClient } from "./types";
 
 export const GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY =
@@ -10,15 +10,25 @@ export function assertGuestPrincipalCapacity(value: unknown): asserts value is n
 	}
 }
 
+// Acquire in the same order for draft creation and principal issuance. The
+// policy and usage belong to a fresh statement after any lock wait.
+export async function lockGuestBootstrapCapacity(
+	claimHash: string,
+	tx: Pick<SqlExecutor, "$executeRaw">,
+) {
+	await tx.$executeRaw`
+		WITH claim AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended(${claimHash},0)))
+		SELECT pg_advisory_xact_lock(hashtextextended('guest-bootstrap-cap:global',0)) FROM claim`;
+}
+
 export async function resolveGuestPrincipalCapacity(
 	defaultMaximum: number | null,
-	client: Pick<Prisma.TransactionClient, "runtimeConfigOverride">,
+	client: Pick<SqlExecutor, "$queryRaw">,
 ) {
-	const override = await client.runtimeConfigOverride.findFirst({
-		where: { configKey: GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY, active: true, revertedAt: null },
-		orderBy: { version: "desc" },
-		select: { value: true, version: true },
-	});
+	const [override] = await client.$queryRaw<Array<{ value: unknown; version: number }>>`
+        SELECT value,version FROM runtime_config_override
+        WHERE "configKey"=${GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY} AND active AND "revertedAt" IS NULL
+        ORDER BY version DESC LIMIT 1`;
 	const maximumTemporaryPrincipals = override ? override.value : defaultMaximum;
 	if (override || maximumTemporaryPrincipals !== null)
 		assertGuestPrincipalCapacity(maximumTemporaryPrincipals);

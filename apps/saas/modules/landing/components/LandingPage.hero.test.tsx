@@ -90,6 +90,9 @@ vi.mock("next-intl/server", () => ({
 }));
 
 vi.mock("@auth/lib/server", () => ({ getSession: async () => null }));
+vi.mock("next/headers", () => ({
+	headers: async () => new Headers({ "x-next-intl-locale": navigation.locale }),
+}));
 vi.mock("@shared/components/RegisteredWorkspaceBoundary", () => ({
 	RegisteredWorkspaceBoundary: ({ children }: { children: ReactNode }) => children,
 }));
@@ -220,23 +223,76 @@ describe("LandingPage hero hierarchy", () => {
 			expect(markup).not.toMatch(/unrestricted|uncensored/i);
 		},
 	);
-	it("restores model discovery and original artwork before the editing guides", async () => {
+	it.each(["en", "de", "es", "fr"] as const)(
+		"renders the portrait controls and product comparison in %s",
+		async (locale) => {
+			navigation.locale = locale;
+			const html = await renderLandingPage();
+			const { portraitReel, productScene } = marketingMessages[locale].home;
+			expect(html).toContain('data-look="orbit"');
+			for (const label of [
+				portraitReel.orbit.label,
+				portraitReel.reef.label,
+				portraitReel.ink.label,
+				productScene.title,
+				productScene.prompt,
+			]) {
+				expect(html).toContain(renderToStaticMarkup(<>{label}</>));
+			}
+			expect(html).toContain("/images/landing/frames/orbit-1280.");
+			expect(html).not.toMatch(/frames\/(source|reef|ink)-(768|1280|1664)\./);
+			expect(html.match(/id="before-after"/g)).toHaveLength(1);
+			expect(html.includes('id="image-tools"')).toBe(locale === "en");
+			expect(html.includes('id="editing-ideas"')).toBe(locale === "en");
+			expect(html.includes('id="explore-models"')).toBe(locale !== "en");
+			expect(html).toContain("/images/landing/frames/catalog-");
+			expect(html).toContain("/images/landing/frames/ad-");
+		},
+	);
+	it("puts English tools, models and editing ideas in separate sections after the editor", async () => {
 		const markup = await renderLandingPage();
 		const heroEnd = markup.indexOf("</section>");
-		const models = markup.indexOf('id="explore-models"');
+		const shelf = markup.indexOf('id="image-tools"');
+		const models = markup.indexOf('id="models"');
+		const ideas = markup.indexOf('id="editing-ideas"');
 		const examples = markup.indexOf('id="examples"');
 		const comparison = markup.indexOf('id="before-after"');
 		const uses = markup.indexOf('id="editing-use-cases"');
 		const photoIdeas = markup.indexOf('id="photo-idea-recommendations"');
-		expect(models).toBeGreaterThan(heroEnd);
+		expect(shelf).toBeGreaterThan(heroEnd);
+		expect(models).toBeGreaterThan(shelf);
+		expect(markup.match(/id="models"/g)).toHaveLength(1);
+		expect(
+			markup
+				.slice(shelf, models)
+				.match(/href="[^"]+"/g)
+				?.slice(0, 3),
+		).toEqual(['href="/compress-image"', 'href="/blur-image"', 'href="/heic-to-jpg"']);
+		expect(markup.slice(models, ideas)).toContain('href="/models/gpt-image-2"');
+		expect(markup.slice(models, ideas)).toContain('href="/nano-banana-3"');
+		expect(markup).not.toContain("citrus-pool");
+		expect(ideas).toBeGreaterThan(markup.indexOf("</section>", models));
+		const row = markup.slice(ideas, markup.indexOf("</section>", ideas));
+		expect(row).toContain("Image editing ideas");
+		expect(row).toContain('href="#examples"');
+		expect(row.replace(/<[^>]*>/g, "")).toContain("View all 13");
+		expect(Array.from(row.matchAll(/data-editing-idea="(\w+)"/g), (match) => match[1])).toEqual([
+			"birthdayPortrait",
+			"tangerineCamera",
+			"lunarGreenhouse",
+			"mediterranean",
+		]);
+		expect(row.match(/<button /g)).toHaveLength(4);
+		expect(row.match(/srcSet="[^"]*case-/gi)).toHaveLength(4);
+		expect(row.match(/loading="lazy"/g)).toHaveLength(4);
 		const figurineAction = markup.indexOf('href="/photo-to-figurine?look=camera');
 		expect(figurineAction).toBeGreaterThan(heroEnd);
 		expect(figurineAction).toBeLessThan(markup.indexOf('id="quick-start"'));
 		expect(markup.indexOf('id="quick-start"')).toBeGreaterThan(heroEnd);
-		expect(markup.indexOf('id="quick-start"')).toBeLessThan(models);
-		expect(examples).toBeGreaterThan(models);
-		expect(comparison).toBeGreaterThan(examples);
-		expect(uses).toBeGreaterThan(comparison);
+		expect(markup.indexOf('id="quick-start"')).toBeLessThan(examples);
+		expect(comparison).toBeGreaterThan(ideas);
+		expect(comparison).toBeLessThan(figurineAction);
+		expect(uses).toBeGreaterThan(examples);
 		expect(photoIdeas).toBeGreaterThan(uses);
 		expect(markup.indexOf('id="video-template-heading"')).toBeGreaterThan(photoIdeas);
 		for (const key of ["bulin-47", "spin-me-round", "58th-floor", "kung-fu-cat"]) {
@@ -348,9 +404,48 @@ describe("LandingPage hero hierarchy", () => {
 			);
 		},
 	);
+	it.each(["en", "de", "es", "fr"] as const)(
+		"gives /create its own text-to-image examples, guide and FAQ in %s",
+		async (locale) => {
+			navigation.locale = locale;
+			const { home, faq } = marketingMessages[locale];
+			const { create } = home;
+			const html = await renderLandingPage({ workspace: true });
+			for (const text of [
+				create.subtitle,
+				create.examples.title,
+				create.examples.portrait.prompt,
+				create.examples.city.prompt,
+				create.examples.product.prompt,
+				create.howItWorks.title,
+				create.howItWorks.steps.generate.description,
+				create.pricingTitle,
+				create.faq.title,
+				faq.items.formats.answer,
+				create.finalCta.button,
+				home.contentPolicyNotice.label,
+			]) {
+				expect(html).toContain(renderToStaticMarkup(<>{text}</>));
+			}
+			expect(html.match(/<h1(?:\s|>)/g)).toHaveLength(1);
+			expect(html.match(/id="examples"/g)).toHaveLength(1);
+			expect(html.indexOf('id="examples"')).toBeLessThan(html.indexOf('id="explore-models"'));
+			expect(html).not.toContain(renderToStaticMarkup(<>{home.howItWorks.title}</>));
+			const suffix = locale === "en" ? "" : `?lang=${locale}`;
+			expect(html).toContain(`href="/examples${suffix}"`);
+			expect(html).toContain(`href="/image-to-image${suffix}"`);
+			const homepage = await renderLandingPage();
+			expect(homepage).not.toContain(renderToStaticMarkup(<>{create.examples.title}</>));
+		},
+	);
 	it("keeps the create workspace focused on the editor", async () => {
 		const html = await renderLandingPage({ workspace: true });
 		expect(html).not.toContain('id="quick-start"');
+		expect(html).not.toContain('id="image-tools"');
+		expect(html).not.toContain('id="editing-ideas"');
+		expect(html).not.toContain("data-home-studio");
+		expect(html).not.toContain("data-portrait");
+		expect(html).not.toContain('id="product-scene-title"');
 		expect(html).not.toContain('href="/photo-to-figurine?look=');
 	});
 });

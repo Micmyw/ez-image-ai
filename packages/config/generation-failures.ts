@@ -1,3 +1,6 @@
+/** Public display code while an authenticated provider rejection awaits settlement. */
+export const PROVIDER_POLICY_REJECTED_BILLING_PENDING = "PROVIDER_POLICY_REJECTED_BILLING_PENDING";
+
 export type TechnicalGenerationFailureCode =
 	| "GENERATION_TIMEOUT"
 	| "GENERATION_SERVICE_UNAVAILABLE";

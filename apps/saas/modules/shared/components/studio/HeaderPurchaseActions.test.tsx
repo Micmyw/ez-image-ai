@@ -54,6 +54,7 @@ describe("header credit balance identity", () => {
 		expect(state.query).toHaveBeenLastCalledWith(
 			expect.objectContaining({ queryKey: ["media-credit-account", "A"], enabled: true }),
 		);
+		expect(state.query.mock.lastCall?.[0]).not.toHaveProperty("refetchInterval");
 		state.user = { id: "B" };
 		state.balance = "20";
 		const markup = await renderHeader();

@@ -8,7 +8,8 @@ const webhookOrigin = "https://ezimageai-site-production.account.workers.dev";
 describe("website ingress", () => {
 	it("forwards only the configured alternate payment endpoint with untouched signed bytes", async () => {
 		const body = '{\n  "id": "event-id", "amount": "79.00"\n}';
-		const fetchWebsite = vi.fn(async (request: Request) => {
+		const fetchWebsite = vi.fn(async (request: Request, url: URL) => {
+			expect(url.href).toBe(request.url);
 			expect(request.url).toBe(`${origin}/api/webhooks/payments`);
 			expect(request.method).toBe("POST");
 			expect(await request.text()).toBe(body);
@@ -93,7 +94,8 @@ describe("website ingress", () => {
 		expect(fetchWebsite).not.toHaveBeenCalled();
 	});
 	it("keeps webhook bytes, method, query and cookies while replacing spoofed forwarding headers", async () => {
-		const fetchWebsite = vi.fn(async (request: Request) => {
+		const fetchWebsite = vi.fn(async (request: Request, url: URL) => {
+			expect(url.href).toBe(request.url);
 			expect(request.url).toBe(`${origin}/api/webhooks/payments?provider=paypal`);
 			expect(request.method).toBe("POST");
 			expect(await request.text()).toBe('{ "signed": true }');

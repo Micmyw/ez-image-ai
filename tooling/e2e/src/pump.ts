@@ -12,7 +12,6 @@ import {
 	cleanupUploadPromotion,
 	createDatabaseDispatchStore,
 	createDatabaseFinalizationStore,
-	createDatabaseGuestAdmissionDependencies,
 	createDatabaseProviderCancellationStore,
 	createDatabaseSettlementStore,
 	createDatabaseStorageCleanupDependencies,
@@ -40,14 +39,15 @@ export async function runPump(): Promise<never> {
 	const workerId = `local-media-e2e-${runId}`;
 	while (true) {
 		await emitDelayedProviderEvents(runId);
-		const result = await dispatchOutbox(
-			{ workerId, limit: 50, leaseSeconds: 30 },
-			{
-				store: databaseOutboxStore,
-				deliver: deliverLocally,
-			},
-		);
-		await wait(result.claimed > 0 ? 20 : 100);
+		let claimed = 0;
+		for (const scope of ["recovery", "cleanup"] as const) {
+			const result = await dispatchOutbox(
+				{ workerId, scope, limit: 50, leaseSeconds: 30 },
+				{ store: databaseOutboxStore, deliver: deliverLocally },
+			);
+			claimed += result.claimed;
+		}
+		await wait(claimed > 0 ? 20 : 100);
 	}
 }
 
@@ -59,19 +59,6 @@ async function deliverLocally(event: {
 	const payload = objectValue(event.payload);
 	const jobId = stringValue(payload.jobId, event.aggregateId);
 	switch (event.eventType) {
-		case "GUEST_GENERATION_ELIGIBLE": {
-			const result = await createDatabaseGuestAdmissionDependencies(db, {
-				retryDelayMs: 250,
-				serviceTimeMs: 250,
-			}).admit({
-				jobId,
-				trialId: stringValue(payload.trialId),
-				now: new Date(),
-			});
-			if (result.outcome === "BUSY") throw new Error("LOCAL_MEDIA_E2E_GUEST_ADMISSION_BUSY");
-			return;
-		}
-		case "JOB_CREATED":
 		case "GENERATION_DISPATCH": {
 			const job = await db.generationJob.findUniqueOrThrow({ where: { id: jobId } });
 			await dispatchGeneration(
@@ -94,12 +81,11 @@ async function deliverLocally(event: {
 			return;
 		case "GENERATION_FINALIZE":
 		case "GENERATION_FINALIZE_RETRY": {
-			const job = await db.generationJob.findUniqueOrThrow({ where: { id: jobId } });
-			const scenario = scenarioFromPrompt(promptFrom(job.inputSnapshot));
+			const job = await db.generationJob.findUniqueOrThrow({
+				where: { id: jobId },
+				select: { version: true },
+			});
 			const dependencies = createFinalizationDependencies(process.env, {
-				safety: new TestMediaSafetyAdapter(
-					scenario === "moderation-rejection" ? "REJECT" : "ALLOW",
-				),
 				store: createDatabaseFinalizationStore(db),
 			});
 			await finalizeMedia({ jobId, version: job.version }, dependencies);
@@ -128,21 +114,23 @@ async function deliverLocally(event: {
 			);
 			return;
 		}
-		case "MEDIA_ASSET_LEGACY_REVERIFY":
-		case "MEDIA_ASSET_VERIFY":
-		case "MEDIA_ASSET_MODERATION_REQUESTED": {
+		case "MEDIA_ASSET_VERIFY": {
+			// Finalization enqueues review. Select the fixture at the actual review
+			// step and only for the output of the matching generation.
+			const assetId = stringValue(payload.assetId, event.aggregateId);
+			const output = await db.generationJobAsset.findFirst({
+				where: { assetId, role: "OUTPUT" },
+				select: { job: { select: { inputSnapshot: true } } },
+			});
+			const reject =
+				output &&
+				scenarioFromPrompt(promptFrom(output.job.inputSnapshot)) === "moderation-rejection";
 			const verifyDependencies = createDatabaseVerifyUploadDependencies(db, {
-				safety: new TestMediaSafetyAdapter("ALLOW"),
+				safety: new TestMediaSafetyAdapter(reject ? "REJECT" : "ALLOW"),
 				moderationProvider: LOCAL_MEDIA_SAFETY_PROVIDER,
 			});
 			await verifyUpload(
-				{
-					assetId: stringValue(payload.assetId, event.aggregateId),
-					...(event.eventType === "MEDIA_ASSET_LEGACY_REVERIFY" ||
-					payload.allowQuarantinedReverification === true
-						? { allowQuarantinedReverification: true }
-						: {}),
-				},
+				{ assetId },
 				{
 					verify: (input, options) => verifyDependencies.verify(input, options),
 				},

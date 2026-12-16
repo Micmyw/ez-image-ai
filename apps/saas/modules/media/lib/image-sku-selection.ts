@@ -3,8 +3,8 @@ import {
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
 	IMAGE_SKU_KEYS,
-	imageGifFrameCountSchema,
-	imageGifFrameDurationMsSchema,
+	isImageGifFrameCount,
+	isImageGifFrameDurationMs,
 	type ImageAspectRatio,
 	type ImageBackground,
 	type ImageOutputFormat,
@@ -198,12 +198,10 @@ export function resolveImageSpecControlValues(
 		}
 	}
 	if (next.outputFormat === "gif") {
-		const frameCount = imageGifFrameCountSchema.safeParse(Number(current.frameCount ?? 9));
-		const frameDuration = imageGifFrameDurationMsSchema.safeParse(
-			Number(current.frameDurationMs ?? 200),
-		);
-		next.frameCount = frameCount.success ? frameCount.data : 9;
-		next.frameDurationMs = frameDuration.success ? frameDuration.data : 200;
+		const frameCount = Number(current.frameCount);
+		const frameDuration = Number(current.frameDurationMs);
+		next.frameCount = isImageGifFrameCount(frameCount) ? frameCount : 9;
+		next.frameDurationMs = isImageGifFrameDurationMs(frameDuration) ? frameDuration : 200;
 	}
 	if (
 		cell?.skuKey.startsWith("gpt-image-2-6-") &&

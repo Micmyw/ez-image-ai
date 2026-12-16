@@ -2,7 +2,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient, type Prisma } from "../../generated/client";
-import { wakeImageModerationWithOwner } from "./image-moderation-callback";
+import { wakeImageModeration } from "./image-moderation-callback";
 import {
 	claimImagePhaseOwnerInTransaction,
 	deleteExpiredImagePhaseOwners,
@@ -11,10 +11,7 @@ import {
 	type ImagePhaseOwner,
 	type ImageWorkflowPhase,
 } from "./image-phase-ownership";
-import {
-	KIE_IMAGE_COMPLETION_NOTICE_PROVIDER,
-	wakeKieGenerationAttemptWithOwner,
-} from "./kie-callback";
+import { KIE_IMAGE_COMPLETION_NOTICE_PROVIDER, wakeKieGenerationAttempt } from "./kie-callback";
 
 describe("image phase ownership with real PostgreSQL transactions", () => {
 	let client: PrismaClient;
@@ -240,6 +237,100 @@ describe("image phase ownership with real PostgreSQL transactions", () => {
 		).resolves.toBe(false);
 	});
 
+	it("does not renew an expected epoch that expires while waiting for its row lock", async () => {
+		const subject = phase();
+		const owner = await owned(subject);
+		await client.$executeRaw`UPDATE media_workflow_phase_owner SET "leasedUntil" = clock_timestamp()+interval '900 milliseconds' WHERE "phaseKey"=${owner.phaseKey}`;
+		const waiting = gate();
+		let pid = 0;
+		let renewal!: Promise<{ owned: boolean }>;
+		await client.$transaction(async (tx) => {
+			await tx.$queryRaw`SELECT "phaseKey" FROM media_workflow_phase_owner WHERE "phaseKey"=${owner.phaseKey} FOR UPDATE`;
+			renewal = client.$transaction(async (waiter) => {
+				await lock(waiter, subject);
+				const [backend] = await waiter.$queryRaw<
+					Array<{ pid: number }>
+				>`SELECT pg_backend_pid() AS pid`;
+				pid = backend!.pid;
+				waiting.resolve();
+				return claimImagePhaseOwnerInTransaction(
+					{ phase: subject, workflowId: owner.workflowId, expectedOwner: owner },
+					waiter,
+				);
+			});
+			await waiting.promise;
+			await expectBlocked(pid);
+			await tx.$executeRaw`SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ("leasedUntil"-clock_timestamp())))+0.02) FROM media_workflow_phase_owner WHERE "phaseKey"=${owner.phaseKey}`;
+		});
+		await expect(renewal).resolves.toEqual({ owned: false });
+		expect(await owned(subject, "new-owner")).toEqual({
+			...owner,
+			workflowId: "new-owner",
+			epoch: owner.epoch + 1,
+		});
+	});
+
+	it.each(["workflowId", "epoch", "phaseKey", "borrowed"] as const)(
+		"rejects stale %s without changing a live lease",
+		async (field) => {
+			const subject = phase();
+			const owner = await owned(subject);
+			const before = await client.mediaWorkflowPhaseOwner.findUniqueOrThrow({
+				where: { phaseKey: owner.phaseKey },
+			});
+			const expectedOwner =
+				field === "borrowed"
+					? owner
+					: { ...owner, [field]: field === "epoch" ? owner.epoch + 1 : crypto.randomUUID() };
+			expect(
+				await claim(subject, field === "borrowed" ? "other" : owner.workflowId, { expectedOwner }),
+			).toEqual({ owned: false, phaseOwner: owner });
+			expect(
+				await client.mediaWorkflowPhaseOwner.findUniqueOrThrow({
+					where: { phaseKey: owner.phaseKey },
+				}),
+			).toEqual(before);
+		},
+	);
+
+	it("keeps a current owner while the business lease is active and blocks a new one until it ends", async () => {
+		const subject = phase();
+		const [clock] = await client.$queryRaw<
+			Array<{ future: Date; past: Date }>
+		>`SELECT clock_timestamp()+interval '10 minutes' AS future, clock_timestamp() AS past`;
+		const active = { businessLeasedUntil: clock!.future };
+		expect(await claim(subject, "first", active)).toEqual({ owned: false });
+		const owner = await owned(subject, "first");
+		for (const expectedOwner of [undefined, owner]) {
+			expect(await claim(subject, owner.workflowId, { ...active, expectedOwner })).toEqual({
+				owned: true,
+				phaseOwner: owner,
+			});
+		}
+		await expire(owner);
+		expect(await claim(subject, "first", active)).toEqual({ owned: false });
+		expect(await claim(subject, "first", { businessLeasedUntil: clock!.past })).toEqual({
+			owned: true,
+			phaseOwner: { ...owner, epoch: owner.epoch + 1 },
+		});
+	});
+
+	it("refuses to re-create an expected lease even if the next owner reuses its workflow ID", async () => {
+		const subject = phase();
+		const owner = await owned(subject);
+		await client.mediaWorkflowPhaseOwner.delete({ where: { phaseKey: owner.phaseKey } });
+		expect(await claim(subject, owner.workflowId, { expectedOwner: owner })).toEqual({
+			owned: false,
+		});
+		const next = await owned(subject, owner.workflowId);
+		expect(next.epoch).toBe(1);
+		expect(next.phaseKey).not.toBe(owner.phaseKey);
+		expect(await claim(subject, owner.workflowId, { expectedOwner: owner })).toEqual({
+			owned: false,
+			phaseOwner: next,
+		});
+	});
+
 	it("serializes two real claim transactions under the subject lock", async () => {
 		const subject = phase();
 		const held = gate();
@@ -418,7 +509,7 @@ describe("image phase ownership with real PostgreSQL transactions", () => {
 			{ timeout: 10_000 },
 		);
 		await held.promise;
-		const callback = wakeImageModerationWithOwner(f.identity, client);
+		const callback = wakeImageModeration(f.identity, client);
 		release.resolve();
 		const [owner, result] = await Promise.all([ownerCommit, callback]);
 		expect(result).toEqual({ status: "ready", phaseOwner: owner.phaseOwner });
@@ -436,7 +527,7 @@ describe("image phase ownership with real PostgreSQL transactions", () => {
 			verificationSubmissionUncertain: true,
 		});
 		await owned(f.phase);
-		await expect(wakeImageModerationWithOwner(f.identity, client)).resolves.toEqual({
+		await expect(wakeImageModeration(f.identity, client)).resolves.toEqual({
 			status: "recorded",
 		});
 		const saved = await client.mediaAsset.findUniqueOrThrow({ where: { id: f.asset.id } });
@@ -455,10 +546,7 @@ describe("image phase ownership with real PostgreSQL transactions", () => {
 			where: { id: f.phase.attemptId },
 		});
 		await expect(
-			wakeKieGenerationAttemptWithOwner(
-				{ attemptId: f.phase.attemptId, providerTaskId: f.taskId },
-				client,
-			),
+			wakeKieGenerationAttempt({ attemptId: f.phase.attemptId, providerTaskId: f.taskId }, client),
 		).resolves.toEqual({ status: "ready", phaseOwner: owner });
 		const after = await client.generationAttempt.findUniqueOrThrow({
 			where: { id: f.phase.attemptId },
@@ -495,10 +583,7 @@ describe("image phase ownership with real PostgreSQL transactions", () => {
 		const replacement = await owned(f.phase, "recovery-workflow");
 		expect(replacement.epoch).toBe(prior.epoch + 1);
 		await expect(
-			wakeKieGenerationAttemptWithOwner(
-				{ attemptId: f.phase.attemptId, providerTaskId: f.taskId },
-				client,
-			),
+			wakeKieGenerationAttempt({ attemptId: f.phase.attemptId, providerTaskId: f.taskId }, client),
 		).resolves.toEqual({ status: "recorded" });
 		expect(
 			await client.generationAttempt.findUniqueOrThrow({ where: { id: f.phase.attemptId } }),

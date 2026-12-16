@@ -3,12 +3,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { PrismaClient } from "../../generated/client";
 import { localSqlMetricsEnabled } from "../../query-metrics";
+import { markMediaAssetDeletedTransaction } from "./assets";
+import { expireGuestMediaTransaction } from "./guest-retention";
 import {
 	completeGenerationOutputTransferTransaction,
-	markMediaAssetDeletedTransaction,
 	reserveGenerationOutputStorageTransaction,
-} from "./assets";
-import { expireGuestMediaTransaction } from "./guest-retention";
+} from "./output-transfer";
 
 let client: PrismaClient;
 beforeAll(() => {
@@ -73,6 +73,7 @@ const completion = (f: Awaited<ReturnType<typeof fixture>>) => ({
 	checksum: "a".repeat(64),
 	storageEtag: "rc-etag",
 	storageVersionId: null,
+	directWrite: false,
 	deferOutputReview: true,
 });
 
@@ -133,8 +134,6 @@ describe("owner-fenced output storage with fresh reads", () => {
 												guestWatermark: {
 													version: "test-watermark",
 													deleteAfter: due,
-													watermarkedAt: clock!.now,
-													cleanStagingDeletedAt: clock!.now,
 												},
 											}
 										: {}),
@@ -227,14 +226,18 @@ describe("owner-fenced output storage with fresh reads", () => {
 							}
 							return result;
 						},
-						async updateMany({ args, query }) {
-							const result = await query(args);
-							if (args.where?.id === f.assetId && args.data.status === "DELETED") {
-								ready.resolve();
-								await release.promise;
-							}
-							return result;
-						},
+					},
+					async $queryRaw({ args, query }) {
+						const rows = await query(args);
+						if (
+							writer === "retention" &&
+							Array.isArray(rows) &&
+							rows.some((row) => row.id === f.assetId && row.objectKey)
+						) {
+							ready.resolve();
+							await release.promise;
+						}
+						return rows;
 					},
 				},
 			}) as unknown as PrismaClient;
@@ -259,8 +262,6 @@ describe("owner-fenced output storage with fresh reads", () => {
 												now: new Date(retentionNow.getTime() - 2_000),
 												guestWatermark: {
 													version: "test-watermark",
-													watermarkedAt: new Date(retentionNow.getTime() - 2_000),
-													cleanStagingDeletedAt: new Date(retentionNow.getTime() - 2_000),
 													deleteAfter: new Date(retentionNow.getTime() - 1_000),
 												},
 											}
@@ -332,13 +333,14 @@ describe("owner-fenced output storage with fresh reads", () => {
 		});
 		const failing = client.$extends({
 			query: {
-				outboxEvent: {
-					async createMany({ args, query }) {
-						const data = Array.isArray(args.data) ? args.data : [args.data];
-						if (data.some((row) => row.eventType === "MEDIA_ASSET_VERIFY"))
-							throw new Error("REVIEW_INSERT_FAILED");
-						return query(args);
-					},
+				async $queryRaw({ args, query }) {
+					const result = await query(args);
+					if (
+						args.sql.includes("INSERT INTO outbox_event") &&
+						args.sql.includes("MEDIA_ASSET_VERIFY")
+					)
+						throw new Error("REVIEW_INSERT_FAILED");
+					return result;
 				},
 			},
 		}) as unknown as PrismaClient;

@@ -1,8 +1,5 @@
-import {
-	EZPIC_PRODUCT_KEYS,
-	IMAGE_SKU_KEYS_BY_PRODUCT,
-	imageSkuKeySchema,
-} from "@repo/config/client";
+import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
+import { imageSkuKeySchema } from "@repo/config/product-schemas";
 import { z } from "zod";
 
 export const GENERATION_DURATION_MINIMUM_SAMPLES = 5;

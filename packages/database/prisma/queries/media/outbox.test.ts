@@ -28,28 +28,25 @@ describe("targeted Outbox claim transaction boundary", () => {
 		expect(queryRaw).toHaveBeenCalledOnce();
 		expect(transaction).not.toHaveBeenCalled();
 	});
-	it.each([undefined, "old-output-review"])(
-		"retains the Serializable transaction for legacy selector %s",
-		async (outputReviewEventId) => {
-			const queryRaw = vi.fn().mockResolvedValue([]);
-			const transaction = vi.fn(async (operation: (tx: unknown) => Promise<unknown>) =>
-				operation({ $queryRaw: queryRaw }),
-			);
-			const client = { $transaction: transaction } as unknown as MediaTransactionClient;
-			expect(
-				await claimOutboxBatch(
-					{ workerId: "legacy", limit: 1, leaseSeconds: 90, outputReviewEventId },
-					client,
-				),
-			).toEqual([]);
-			expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
-				isolationLevel: "Serializable",
-				maxWait: 5_000,
-				timeout: 20_000,
-			});
-			expect(queryRaw).toHaveBeenCalledOnce();
-		},
-	);
+	it("retains the Serializable transaction for untargeted recovery scans", async () => {
+		const queryRaw = vi.fn().mockResolvedValue([]);
+		const transaction = vi.fn(async (operation: (tx: unknown) => Promise<unknown>) =>
+			operation({ $queryRaw: queryRaw }),
+		);
+		const client = { $transaction: transaction } as unknown as MediaTransactionClient;
+		expect(
+			await claimOutboxBatch(
+				{ scope: "recovery", workerId: "recovery", limit: 1, leaseSeconds: 90 },
+				client,
+			),
+		).toEqual([]);
+		expect(transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+			isolationLevel: "Serializable",
+			maxWait: 5_000,
+			timeout: 20_000,
+		});
+		expect(queryRaw).toHaveBeenCalledOnce();
+	});
 	it("does not convert an explicit empty target into a scan", async () => {
 		const queryRaw = vi.fn();
 		const transaction = vi.fn();
@@ -57,6 +54,10 @@ describe("targeted Outbox claim transaction boundary", () => {
 			$queryRaw: queryRaw,
 			$transaction: transaction,
 		} as unknown as MediaTransactionClient;
+		await expect(
+			// @ts-expect-error an absent target and scope must never issue a scan
+			claimOutboxBatch({ workerId: "workflow", limit: 1, leaseSeconds: 90 }, client),
+		).rejects.toThrow("Invalid Outbox scope");
 		await expect(
 			claimOutboxBatch({ eventIds: [], workerId: "workflow", limit: 1, leaseSeconds: 90 }, client),
 		).rejects.toThrow("Invalid continuation events");
@@ -237,22 +238,20 @@ describe("same Workflow Outbox receipts", () => {
 		expect(findFirst).not.toHaveBeenCalled();
 	});
 	it("only resolves a lost fence as completed when durable PROCESSED evidence exists", async () => {
-		const queryRaw = vi.fn().mockResolvedValue([]);
-		const findFirst = vi
+		const queryRaw = vi
 			.fn()
-			.mockResolvedValueOnce({ id: "event", status: "PROCESSED" })
-			.mockResolvedValueOnce(null);
-		const client = {
-			$queryRaw: queryRaw,
-			outboxEvent: { findFirst },
-		} as unknown as MediaTransactionClient;
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([{ id: "event", status: "PROCESSED" }])
+			.mockResolvedValue([]);
+		const client = { $queryRaw: queryRaw } as unknown as MediaTransactionClient;
 		expect(
 			await beginWorkflowOutboxExecution({ ...receipt, timeoutSeconds: 120, now }, client),
 		).toMatchObject({ state: "completed" });
 		expect(
 			await beginWorkflowOutboxExecution({ ...receipt, timeoutSeconds: 120, now }, client),
 		).toEqual({ state: "lost", event: null });
-		expect(findFirst).toHaveBeenCalledWith({ where: { id: "event", status: "PROCESSED" } });
+		expect(queryRaw).toHaveBeenCalledTimes(4);
+		expect(queryRaw.mock.calls[1]![0].join("?")).toContain("event.\"status\" = 'PROCESSED'");
 	});
 	it("ACKs only the exact unexpired receipt and never falls back to an unfenced update", async () => {
 		const executeRaw = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);

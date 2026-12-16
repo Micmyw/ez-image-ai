@@ -3,7 +3,10 @@
 import { useSessionQuery } from "@auth/lib/api";
 import { publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
 import { captureConversionEntry } from "@repo/utils/lib/conversion-entry";
-import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
+import {
+	invalidatePendingBrowserGrowthAnalytics,
+	trackBrowserGrowthEvent,
+} from "@repo/utils/lib/growth-analytics-browser";
 import { PVUV_ORIGIN } from "@repo/utils/lib/pvuv";
 import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import { orpc } from "@shared/lib/orpc-query-utils";
@@ -19,7 +22,7 @@ export function ConversionTracking() {
 	const session = useSessionQuery();
 	const user = session.data?.user;
 	const lastPage = useRef<string | null>(null);
-	const lastUser = useRef<string | null>(null);
+	const lastUser = useRef<string | null | undefined>(undefined);
 	const memberId = user && !user.isAnonymous ? user.id : undefined;
 	const internal = user?.role === "admin" || !!session.data?.session.impersonatedBy;
 	const pvuvAllowed = analyticsAllowed && session.isSuccess && !internal;
@@ -51,14 +54,14 @@ export function ConversionTracking() {
 		} else if (!path) lastPage.current = null;
 	}, [pathname, analyticsAllowed, user?.role]);
 	useEffect(() => {
-		if (!analyticsAllowed || !user || user.isAnonymous) {
-			lastUser.current = null;
-			return;
-		}
-		if (lastUser.current === user.id) return;
-		lastUser.current = user.id;
+		if (!session.isSuccess) return;
+		const current = analyticsAllowed && memberId ? memberId : null;
+		if (lastUser.current === current) return;
+		if (lastUser.current !== undefined) invalidatePendingBrowserGrowthAnalytics();
+		lastUser.current = current;
+		if (!current) return;
 		// The API resolves identity from the session; no browser-supplied user ID is accepted.
 		void trackBrowserGrowthEvent({ name: "identity_observed" });
-	}, [user, analyticsAllowed]);
+	}, [session.isSuccess, memberId, analyticsAllowed]);
 	return null;
 }

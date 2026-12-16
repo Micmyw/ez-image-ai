@@ -63,8 +63,8 @@ const organizationPluginCapture = vi.hoisted(() => ({
 }));
 
 vi.mock("@better-auth/passkey", () => ({ passkey: vi.fn(() => ({ id: "passkey" })) }));
-vi.mock("@repo/database", () => ({
-	db: {},
+vi.mock("@repo/database/auth", () => ({
+	readRequestSession: () => undefined,
 	getInvitationById: vi.fn(),
 	getOrganizationMembership: vi.fn(),
 	getPurchasesByOrganizationId: vi.fn(),
@@ -79,8 +79,8 @@ vi.mock("@repo/logs", () => ({ logger: { error: vi.fn() } }));
 vi.mock("@repo/mail", () => ({ sendEmail: vi.fn() }));
 vi.mock("@repo/notifications", () => ({ createWelcomeNotification: vi.fn() }));
 vi.mock("@repo/payments", () => ({ cancelProviderSubscription: vi.fn() }));
-vi.mock("@repo/utils", () => ({ getBaseUrl: vi.fn(() => "http://localhost:3000") }));
-vi.mock("better-auth", () => ({ betterAuth: vi.fn(() => ({})) }));
+vi.mock("@repo/utils/lib/base-url", () => ({ getBaseUrl: vi.fn(() => "http://localhost:3000") }));
+vi.mock("better-auth/minimal", () => ({ betterAuth: vi.fn(() => ({})) }));
 vi.mock("better-auth/adapters/prisma", () => ({ prismaAdapter: vi.fn(() => ({})) }));
 vi.mock("better-auth/api", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("better-auth/api")>();
@@ -103,6 +103,7 @@ vi.mock("better-auth/plugins", () => ({
 }));
 vi.mock("./anonymous-boundary", () => ({
 	getAnonymousBootstrapEmail: vi.fn(),
+	isAnonymousBootstrap: vi.fn(() => false),
 	runRegisteredUserCreatedLifecycle: vi.fn(),
 }));
 vi.mock("./organization", () => ({ updateSeatsInOrganizationSubscription: vi.fn() }));

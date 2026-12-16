@@ -24,7 +24,7 @@ import {
 } from "../lib/motion-camera";
 import { playLoop, prefersStill } from "../lib/motion-playback";
 import { prepareScene, type PreparedScene } from "../lib/motion-scenes";
-import type { FineScene } from "./MotionFineLayers";
+import type { FineLayerCache, FineScene } from "./MotionFineLayers";
 import { MotionLayerEditor } from "./MotionLayerEditor";
 
 import "./motion-photo-editor.css";
@@ -193,6 +193,8 @@ function Camera({
 	const [phone, setPhone] = useState(false);
 	const [local, setLocal] = useState(initial);
 	const [fine, setFine] = useState<FineScene>();
+	// Camera is keyed by both the selected photo and account. Nothing survives that boundary.
+	const fineCache = useRef<FineLayerCache>({});
 	const [fineOpen, setFineOpen] = useState(false);
 	const art = fine ?? local;
 	const [move, setMove] = useState<CameraMove | "depth">(initial.masks.length ? "depth" : "push");
@@ -333,6 +335,7 @@ function Camera({
 					labels={labels}
 					image={image}
 					current={fine}
+					cache={fineCache}
 					back={() => setFineOpen(false)}
 					apply={(next) => {
 						setFine(next);

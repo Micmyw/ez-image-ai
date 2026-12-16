@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { PlanEntitlement } from "./product-schemas";
 
 // Subscription USD prices and monthly allowances have their own immutable cohort.
 // Image SKU repricing must not disable unchanged subscription plans.
@@ -12,70 +12,49 @@ import {
 	IMAGE_SKU_CREDIT_COSTS,
 	IMAGE_SKU_KEYS_BY_PRODUCT,
 	PLAN_IDS,
-	planIdSchema,
-	productModelKeySchema,
 	type ImageSkuKey,
 	type ProductModelKey,
 } from "./product";
 
-export const planEntitlementSchema = z.object({
-	id: planIdSchema,
-	monthlyCredits: z.number().int().nonnegative(),
-	maximumInputBytes: z.number().int().positive(),
-	allowedProducts: z.array(productModelKeySchema).min(1),
-	prices: z.array(
-		z.object({
-			interval: z.enum(["month", "year"]),
-			amount: z.number().positive(),
-			currency: z.literal("USD"),
-		}),
-	),
-});
-
-export type PlanEntitlement = z.infer<typeof planEntitlementSchema>;
-
-export const PLAN_ENTITLEMENTS = z
-	.array(planEntitlementSchema)
-	.length(PLAN_IDS.length)
-	.parse([
-		{
-			id: "free",
-			monthlyCredits: 0,
-			maximumInputBytes: 10 * 1024 * 1024,
-			allowedProducts: GUEST_TRIAL_PRODUCT_KEYS,
-			prices: [],
-		},
-		{
-			id: "creator",
-			monthlyCredits: 700,
-			maximumInputBytes: 20 * 1024 * 1024,
-			allowedProducts: [...EZPIC_PRODUCT_KEYS],
-			prices: [
-				{ interval: "month", amount: 19, currency: "USD" },
-				{ interval: "year", amount: 114, currency: "USD" },
-			],
-		},
-		{
-			id: "ultimate",
-			monthlyCredits: 1_800,
-			maximumInputBytes: 20 * 1024 * 1024,
-			allowedProducts: [...EZPIC_PRODUCT_KEYS],
-			prices: [
-				{ interval: "month", amount: 49, currency: "USD" },
-				{ interval: "year", amount: 294, currency: "USD" },
-			],
-		},
-		{
-			id: "studio",
-			monthlyCredits: 3_000,
-			maximumInputBytes: 20 * 1024 * 1024,
-			allowedProducts: [...EZPIC_PRODUCT_KEYS],
-			prices: [
-				{ interval: "month", amount: 79, currency: "USD" },
-				{ interval: "year", amount: 474, currency: "USD" },
-			],
-		},
-	]);
+export const PLAN_ENTITLEMENTS: PlanEntitlement[] = [
+	{
+		id: "free",
+		monthlyCredits: 0,
+		maximumInputBytes: 10 * 1024 * 1024,
+		allowedProducts: [...GUEST_TRIAL_PRODUCT_KEYS],
+		prices: [],
+	},
+	{
+		id: "creator",
+		monthlyCredits: 700,
+		maximumInputBytes: 20 * 1024 * 1024,
+		allowedProducts: [...EZPIC_PRODUCT_KEYS],
+		prices: [
+			{ interval: "month", amount: 19, currency: "USD" },
+			{ interval: "year", amount: 114, currency: "USD" },
+		],
+	},
+	{
+		id: "ultimate",
+		monthlyCredits: 1_800,
+		maximumInputBytes: 20 * 1024 * 1024,
+		allowedProducts: [...EZPIC_PRODUCT_KEYS],
+		prices: [
+			{ interval: "month", amount: 49, currency: "USD" },
+			{ interval: "year", amount: 294, currency: "USD" },
+		],
+	},
+	{
+		id: "studio",
+		monthlyCredits: 3_000,
+		maximumInputBytes: 20 * 1024 * 1024,
+		allowedProducts: [...EZPIC_PRODUCT_KEYS],
+		prices: [
+			{ interval: "month", amount: 79, currency: "USD" },
+			{ interval: "year", amount: 474, currency: "USD" },
+		],
+	},
+];
 
 export function getPlanEntitlement(planId: PlanEntitlement["id"]): PlanEntitlement {
 	const entitlement = PLAN_ENTITLEMENTS.find((plan) => plan.id === planId);
@@ -135,14 +114,14 @@ export function resolvePlanEntitlement(
 		metadata && typeof metadata === "object" && !Array.isArray(metadata)
 			? (metadata as Record<string, unknown>).planId
 			: undefined;
-	const parsedMetadataPlanId = planIdSchema.safeParse(metadataPlanId);
-	const normalizedPlanName = planName?.trim().toLowerCase();
-	const planId = parsedMetadataPlanId.success
-		? parsedMetadataPlanId.data
-		: normalizedPlanName
-			? PUBLIC_PLAN_NAME_ALIASES[normalizedPlanName]
-			: undefined;
-	return getPlanEntitlement(planId ?? "free");
+	const id = PLAN_IDS.find((key) => key === metadataPlanId);
+	if (id) return getPlanEntitlement(id);
+	const alias = planName?.trim().toLowerCase();
+	return getPlanEntitlement(
+		alias && Object.prototype.hasOwnProperty.call(PUBLIC_PLAN_NAME_ALIASES, alias)
+			? PUBLIC_PLAN_NAME_ALIASES[alias]
+			: "free",
+	);
 }
 
 const PUBLIC_PLAN_NAME_ALIASES: Readonly<Record<string, PlanEntitlement["id"]>> = {

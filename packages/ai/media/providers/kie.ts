@@ -80,6 +80,28 @@ const kieJobResultSchema = z
 	.object({ resultUrls: z.array(z.string().min(1)).optional() })
 	.passthrough();
 
+// Unknown fields on a failed task may carry output in a new wire format.
+// Only the financial rejection path needs this closed set.
+const kieRejectionRecordFields = new Set([
+	"taskId",
+	"model",
+	"state",
+	"param",
+	"paramJson",
+	"resultJson",
+	"failCode",
+	"failMsg",
+	"costTime",
+	"completeTime",
+	"createTime",
+	"creditsConsumed",
+	"operationType",
+	"progress",
+	"successFlag",
+	"errorCode",
+	"errorMessage",
+]);
+
 export interface KieProviderOptions extends HttpClientOptions {
 	apiKey: string;
 	baseUrl?: string;
@@ -240,12 +262,22 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 				providerCostMicros,
 			);
 			const data = job.data.data;
+			const failCode = String(data.failCode ?? "");
 			const rejection =
+				snapshot.status === "FAILED" &&
 				snapshot.retrieval?.source === "kie-record-info" &&
-				isKieRejectionWithoutOutput(data.resultJson, snapshot.providerTaskId) &&
-				["resultUrls", "response", "outputs", "output", "url", "resultUrl"].every(
-					(key) => data[key] === undefined,
-				)
+				(data.successFlag == null || data.successFlag === 2 || data.successFlag === 3) &&
+				(data.errorCode == null ||
+					data.errorCode === failCode ||
+					data.errorCode === Number(failCode)) &&
+				(data.errorMessage == null || data.errorMessage === data.failMsg) &&
+				isKieRejectionWithoutOutput(
+					data.resultJson,
+					snapshot.providerTaskId,
+					failCode,
+					data.failMsg ?? "",
+				) &&
+				Object.keys(data).every((key) => kieRejectionRecordFields.has(key))
 					? kieZeroCostRejectionEvidenceSchema.safeParse({
 							version: 1,
 							provider: "kie",
@@ -253,7 +285,7 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 							taskId: snapshot.providerTaskId,
 							...(typeof data.model === "string" ? { model: data.model } : {}),
 							state: data.state,
-							failCode: String(data.failCode ?? ""),
+							failCode,
 							failMsg: data.failMsg,
 							consumptionField: "creditsConsumed",
 							consumedCredits: data.creditsConsumed,

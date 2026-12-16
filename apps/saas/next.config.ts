@@ -136,6 +136,11 @@ const nextConfig: NextConfig = {
 		];
 	},
 	webpack: (config, { webpack, isServer, nextRuntime }) => {
+		// The same package imports resolve to different Prisma clients and WASM
+		// loaders. Never reuse a compiled server module across these targets.
+		if (isServer && config.cache?.type === "filesystem") {
+			config.cache.name += isWorkersBuild ? "-workers" : "-node";
+		}
 		config.plugins.push(
 			new webpack.IgnorePlugin({
 				resourceRegExp: isWorkersBuild ? /^pg-native$/ : /^pg-native$|^cloudflare:sockets$/,
@@ -143,6 +148,13 @@ const nextConfig: NextConfig = {
 		);
 
 		if (isServer && isWorkersBuild) {
+			// Keep a single Hono app and Better Auth instance in the outer Worker.
+			// Other Next.js builds and client-side auth remain unchanged.
+			if (nextRuntime === "nodejs") {
+				const apiBridge = path.resolve(import.meta.dirname, "cloudflare/api-bridge.ts");
+				config.resolve.alias["@repo/api/app$"] = apiBridge;
+				config.resolve.alias["@repo/auth$"] = apiBridge;
+			}
 			// Select worker-safe package implementations before Next bundles shared code.
 			config.resolve.conditionNames = ["workerd", ...(config.resolve.conditionNames ?? ["..."])];
 			// Keep Prisma/SVG precompiled module imports for OpenNext/Wrangler. Webpack's

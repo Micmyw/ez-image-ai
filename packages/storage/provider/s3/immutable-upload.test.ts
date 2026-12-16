@@ -454,6 +454,147 @@ describe("promoteStagedObject", () => {
 		s3.send.mockReset();
 	});
 
+	const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+	const guest = {
+		staging: { bucket: "media", key: "users/guest/staging/session/nonce.png" },
+		final: { bucket: "media", key: "users/guest/assets/asset/original.png" },
+		contentLength: png.length,
+		contentType: "image/png",
+		expectedSha256: createHash("sha256").update(png).digest("hex"),
+		preferSinglePut: true,
+	} as const;
+	const missing = Object.assign(new Error("missing"), { name: "NoSuchKey" });
+	const source = (body = png) => ({
+		Body: new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(body.subarray(0, 4));
+				controller.enqueue(body.subarray(4));
+				controller.close();
+			},
+		}),
+		ContentLength: png.length,
+		ContentType: guest.contentType,
+	});
+
+	it("uses a single conditional write after checking an existing staged destination", async () => {
+		s3.send.mockRejectedValueOnce(missing).mockResolvedValueOnce(source()).mockResolvedValueOnce({
+			ETag: "sealed",
+			VersionId: "first",
+		});
+		expect(await promoteStagedObject(guest)).toEqual({
+			bytes: png.length,
+			sha256: guest.expectedSha256,
+			etag: "sealed",
+			versionId: "first",
+		});
+		expect(s3.send).toHaveBeenCalledTimes(3);
+		expect(s3.send.mock.calls[0]![0].input.Key).toBe(guest.final.key);
+		expect(s3.send.mock.calls[1]![0].input.Key).toBe(guest.staging.key);
+		expect(s3.send.mock.calls[2]![0].input).toMatchObject({
+			Key: guest.final.key,
+			IfNoneMatch: "*",
+			Body: png,
+		});
+	});
+
+	it("does not replace a sealed guest image after an uncertain PUT or replayed staging upload", async () => {
+		const lost = new Error("lost PUT response");
+		s3.send
+			.mockRejectedValueOnce(missing)
+			.mockResolvedValueOnce(source())
+			.mockRejectedValueOnce(lost)
+			.mockResolvedValueOnce({ ...source(), ETag: "sealed" });
+		await expect(promoteStagedObject(guest)).rejects.toBe(lost);
+		await expect(promoteStagedObject(guest)).resolves.toMatchObject({
+			sha256: guest.expectedSha256,
+			etag: "sealed",
+		});
+		expect(s3.send).toHaveBeenCalledTimes(4);
+		expect(s3.send.mock.calls[3]![0].input.Key).toBe(guest.final.key);
+	});
+
+	it.each(["missing", "mismatched", "matching"])(
+		"validates a %s winner after a guest PUT conflict",
+		async (winner) => {
+			const conflict = Object.assign(new Error("write conflict"), {
+				name: "ConditionalRequestConflict",
+			});
+			s3.send
+				.mockRejectedValueOnce(missing)
+				.mockResolvedValueOnce(source())
+				.mockRejectedValueOnce(conflict);
+			const other = Buffer.from(png);
+			other[other.length - 1] = 0;
+			if (winner === "missing") s3.send.mockRejectedValueOnce(missing);
+			else
+				s3.send.mockResolvedValueOnce({
+					...source(winner === "matching" ? png : other),
+					ETag: "winner",
+				});
+			const pending = promoteStagedObject(guest);
+			if (winner === "missing") await expect(pending).rejects.toBe(conflict);
+			else if (winner === "mismatched")
+				await expect(pending).rejects.toMatchObject({ code: "OUTPUT_MEDIA_TYPE_MISMATCH" });
+			else
+				await expect(pending).resolves.toMatchObject({
+					sha256: guest.expectedSha256,
+					etag: "winner",
+				});
+			expect(s3.send).toHaveBeenCalledTimes(4);
+			expect(s3.send.mock.calls[3]![0].input.Key).toBe(guest.final.key);
+		},
+	);
+
+	it.each([{ ContentType: "image/webp" }, { ContentLength: 1024 }])(
+		"cancels changed guest staging metadata before reading or writing bytes %j",
+		async (invalid) => {
+			const cancel = vi.fn();
+			s3.send.mockRejectedValueOnce(missing).mockResolvedValueOnce({
+				...source(),
+				...invalid,
+				Body: new ReadableStream({ cancel }, { highWaterMark: 0 }),
+			});
+			await expect(promoteStagedObject(guest)).rejects.toMatchObject({
+				name: "MediaValidationError",
+			});
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(s3.send).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it("keeps a guest image above the 2 MiB limit on the durable multipart path", async () => {
+		const size = 2 * 1024 * 1024 + 1;
+		const payload = Buffer.alloc(size);
+		payload.set(png);
+		const stored = () => ({
+			Body: Readable.from([payload]),
+			ContentLength: size,
+			ContentType: guest.contentType,
+		});
+		const onMultipartUploadCreated = vi.fn(async () => {});
+		s3.send
+			.mockRejectedValueOnce(missing)
+			.mockResolvedValueOnce(stored())
+			.mockResolvedValueOnce({ UploadId: "durable" })
+			.mockResolvedValueOnce({ ETag: "part" })
+			.mockResolvedValueOnce({})
+			.mockResolvedValueOnce({ ...stored(), ETag: "verified" });
+		const expectedSha256 = createHash("sha256").update(payload).digest("hex");
+		await expect(
+			promoteStagedObject({
+				...guest,
+				contentLength: size,
+				expectedSha256,
+				promotion: { onMultipartUploadCreated },
+			}),
+		).resolves.toMatchObject({ bytes: size, sha256: expectedSha256, etag: "verified" });
+		expect(onMultipartUploadCreated).toHaveBeenCalledExactlyOnceWith({ uploadId: "durable" });
+		expect(s3.send.mock.calls[4]![0].input).toMatchObject({
+			UploadId: "durable",
+			IfNoneMatch: "*",
+		});
+	});
+
 	it("promotes small generated images with one conditional PUT and no reread", async () => {
 		const body = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 		s3.send
@@ -499,7 +640,7 @@ describe("promoteStagedObject", () => {
 				preferSinglePut: true,
 				expectedSha256: "a".repeat(64),
 			}),
-		).rejects.toThrow("UPLOAD_CHECKSUM_MISMATCH");
+		).rejects.toMatchObject({ message: "UPLOAD_CHECKSUM_MISMATCH", retryable: false });
 		expect(s3.send).toHaveBeenCalledTimes(2);
 	});
 

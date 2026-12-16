@@ -69,6 +69,15 @@ describe("prompt safety feedback", () => {
 		);
 		return { html, onNewPrompt, onRevise };
 	}
+	it("puts the input replacement action before the full explanation without changing the prompt", () => {
+		const { html, onNewPrompt, onRevise } = notice({ stage: "input", reason: "restrictedContent" });
+		const label = english.media.safety.replaceImage;
+		expect(html.split(label)).toHaveLength(2);
+		expect(html.indexOf(label)).toBeLessThan(html.indexOf("<dl"));
+		choices.buttons.get(label)!();
+		expect(onRevise).toHaveBeenCalledOnce();
+		expect(onNewPrompt).not.toHaveBeenCalled();
+	});
 	it("offers an editable independent outfit prompt only on explicit selection", () => {
 		const { html, onNewPrompt, onRevise } = notice();
 		expect(html).toContain("optional pack");

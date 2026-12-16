@@ -1,16 +1,20 @@
 import {
-	createExecutableRouteGraph,
-	createRouteGraphSnapshot,
-	executableRouteGraphOptionsFromEnvironment,
+	getExecutableCatalogEntry,
 	getCatalogImageSpecCell,
-	parseRouteGraphSnapshot,
 	quoteCatalogInput,
+} from "@repo/ai/media/catalog/catalog";
+import {
 	imageFormatCostAllowance,
 	GPT_IMAGE_26_COST_BASIS,
-	textImageRoutes,
+} from "@repo/ai/media/catalog/gpt-image-26";
+import { textImageRoutes } from "@repo/ai/media/catalog/image-input-routes";
+import {
+	createRouteGraphSnapshot,
+	configuredRouteGraphOptionsFromEnvironment,
+	parseRouteGraphSnapshot,
 	type ExecutableRouteGraphOptions,
-	type MediaModelInput,
-} from "@repo/ai";
+} from "@repo/ai/media/catalog/routing";
+import type { MediaModelInput } from "@repo/ai/media/catalog/schemas";
 import {
 	DEFAULT_PRODUCT_CONFIG,
 	MOTION_LAYERS,
@@ -39,7 +43,7 @@ export function buildMediaQuote(
 		/** Server-only retry input; an explicit undefined preserves an unmarked historical policy. */
 		imagePassBenefitPolicy?: unknown;
 	},
-	routeGraphOptions: ExecutableRouteGraphOptions = executableRouteGraphOptionsFromEnvironment(),
+	routeGraphOptions: ExecutableRouteGraphOptions = configuredRouteGraphOptionsFromEnvironment(),
 ) {
 	if (!DEFAULT_PRODUCT_CONFIG.features.mediaGeneration) throw new Error("MODEL_DISABLED");
 	const quote = quoteCatalogInput(input);
@@ -61,9 +65,10 @@ export function buildMediaQuote(
 			requestedOutputCount: count,
 		});
 	}
-	const entry = createExecutableRouteGraph(routeGraphOptions).getEntry(input.productKey);
+	const entry = getExecutableCatalogEntry(input.productKey, routeGraphOptions);
 	if (!entry) throw new Error("PROVIDER_UNAVAILABLE");
 	const selectedCell = getCatalogImageSpecCell(entry, quote.skuKey);
+	if (quote.skuKey && !selectedCell) throw new Error("PROVIDER_UNAVAILABLE");
 	if (
 		layered &&
 		!selectedCell?.routes.some((route) =>
@@ -89,17 +94,14 @@ export function buildMediaQuote(
 				)
 			: selectedRoutes;
 	if (!routes.length) throw new Error("PROVIDER_UNAVAILABLE");
-	if (quote.skuKey && !selectedCell) throw new Error("PROVIDER_UNAVAILABLE");
-	const maximumRouteCostMicros = Math.max(...routes.map((route) => route.providerCostMicros));
-	if (maximumRouteCostMicros > DEFAULT_PRODUCT_CONFIG.budgets.maximumJobCostMicros) {
-		throw new Error("PROVIDER_UNAVAILABLE");
-	}
 	const routeGraph = createRouteGraphSnapshot({
 		productKey: quote.productKey,
 		catalogVersion: quote.catalogVersion,
 		pricingVersion: quote.pricingVersion,
 		routes,
 	});
+	if (routeGraph.maximumRouteCostMicros > DEFAULT_PRODUCT_CONFIG.budgets.maximumJobCostMicros)
+		throw new Error("PROVIDER_UNAVAILABLE");
 	const routeGraphSnapshot: Prisma.InputJsonObject = {
 		allowedRoutes: routeGraph.allowedRoutes.map((route) => ({
 			provider: route.provider,
@@ -146,7 +148,7 @@ export function buildMediaQuote(
 	return {
 		...quote,
 		credits: BigInt(quote.credits),
-		costMicros: BigInt(maximumRouteCostMicros),
+		costMicros: BigInt(routeGraph.maximumRouteCostMicros),
 		pricingSnapshot,
 	};
 }
@@ -171,7 +173,7 @@ export function assertFrozenQuoteRouteGraphIsCurrent(
 		pricingVersion: quote.pricingVersion,
 		routeGraph: pricingSnapshot?.routeGraph,
 	});
-	const currentEntry = createExecutableRouteGraph(routeGraphOptions).getEntry(quote.productKey);
+	const currentEntry = getExecutableCatalogEntry(quote.productKey, routeGraphOptions);
 	if (!routeGraph || !currentEntry) throw new Error("PRICE_CHANGED");
 	const hasCurrentFrozenRoute = routeGraph.allowedRoutes.some((frozenRoute) =>
 		currentEntry.routes.some(

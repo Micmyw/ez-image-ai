@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const database = vi.hoisted(() => ({ findEffectiveSubscription: vi.fn() }));
 
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-effective-subscription", () => ({
 	findEffectivePaidSubscription: database.findEffectiveSubscription,
 }));
 vi.mock("@repo/database/client", () => ({ db: {} }));

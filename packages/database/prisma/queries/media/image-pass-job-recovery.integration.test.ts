@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { sqltag } from "@prisma/client/runtime/client";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -20,13 +21,17 @@ beforeAll(async () => {
 	pool = new Pool({ connectionString: raw });
 	await pool.query(`CREATE SCHEMA "${schema}"`);
 	await pool.query(
-		`CREATE TABLE "${schema}".generation_job (id text PRIMARY KEY, "executionEngine" text, "fundingSource" text, status text, "nextFinalizeAt" timestamptz, "updatedAt" timestamptz, "finalizationRetryCount" integer DEFAULT 0, "finalizationErrorCode" text)`,
+		`CREATE TABLE "${schema}".generation_job (id text PRIMARY KEY, version integer DEFAULT 1, "creditsReserved" bigint DEFAULT 0, "ownerId" text DEFAULT 'owner', "executionEngine" text, "fundingSource" text, status text, "nextFinalizeAt" timestamptz, "updatedAt" timestamptz, "finalizationRetryCount" integer DEFAULT 0, "finalizationErrorCode" text)`,
 	);
 	await pool.query(
 		`CREATE TABLE "${schema}".credit_reservation ("jobId" text PRIMARY KEY, status text)`,
 	);
 	await pool.query(
-		`CREATE TABLE "${schema}".image_pass_reservation ("jobId" text PRIMARY KEY, status text)`,
+		`CREATE TABLE "${schema}".image_pass_reservation ("jobId" text PRIMARY KEY, status text, "ownerId" text DEFAULT 'owner')`,
+	);
+	await pool.query(`CREATE TABLE "${schema}".generation_attempt ("jobId" text, status text)`);
+	await pool.query(
+		`CREATE TABLE "${schema}".outbox_event ("aggregateType" text,"aggregateId" text,"eventType" text,status text)`,
 	);
 	for (const [id, fundingSource, status, credit, pass, executionEngine] of [
 		["pass-active", "IMAGE_PASS", "CANCELED", null, "ACTIVE", "legacy"],
@@ -37,6 +42,8 @@ beforeAll(async () => {
 		["wrong-credit-binding", "IMAGE_PASS", "CANCELED", "ACTIVE", "RELEASED", "legacy"],
 		["wrong-pass-binding", "CREDITS", "CANCELED", "RELEASED", "ACTIVE", "legacy"],
 		["pass-native", "IMAGE_PASS", "CANCELED", null, "ACTIVE", "video-workflow-v1"],
+		["pass-other", "IMAGE_PASS", "CANCELED", null, "ACTIVE", "legacy"],
+		["pass-queued", "IMAGE_PASS", "CANCELED", null, "ACTIVE", "legacy"],
 		["pass-finalizing", "IMAGE_PASS", "FINALIZING", null, "ACTIVE", "legacy"],
 	] as const) {
 		await pool.query(
@@ -46,8 +53,17 @@ beforeAll(async () => {
 		if (credit)
 			await pool.query(`INSERT INTO "${schema}".credit_reservation VALUES ($1,$2)`, [id, credit]);
 		if (pass)
-			await pool.query(`INSERT INTO "${schema}".image_pass_reservation VALUES ($1,$2)`, [id, pass]);
+			await pool.query(
+				`INSERT INTO "${schema}".image_pass_reservation ("jobId",status) VALUES ($1,$2)`,
+				[id, pass],
+			);
 	}
+	await pool.query(
+		`UPDATE "${schema}".image_pass_reservation SET "ownerId"='other' WHERE "jobId"='pass-other'`,
+	);
+	await pool.query(
+		`INSERT INTO "${schema}".outbox_event VALUES ('GENERATION_JOB','pass-queued','GENERATION_SETTLE','PENDING')`,
+	);
 });
 afterAll(async () => {
 	if (!pool) return;
@@ -63,8 +79,8 @@ describe("independent pass settlement recovery SQL", () => {
 			await client.query(`SET LOCAL search_path TO "${schema}", public`);
 			const database = {
 				$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-					const text = strings.reduce((sql, part, i) => sql + (i ? `$${i}` : "") + part, "");
-					return (await client.query(text, values)).rows;
+					const sql = sqltag(strings, ...values);
+					return (await client.query(sql.text, sql.values)).rows;
 				},
 			};
 			const found = await createDatabaseFinalizingGenerationRecoveryStore(

@@ -1,3 +1,5 @@
+import { decodedBase64ByteLength } from "@repo/utils/lib/base64";
+
 import type {
 	FinalizationDependencies,
 	FinalizationFailure,
@@ -29,16 +31,16 @@ export async function finalizeMedia(
 	let terminalFailure: FinalizationFailure | undefined;
 	let retryFailure: FinalizationFailure | undefined;
 	for (const candidate of claim.candidates) {
-		const existing = await dependencies.store.findPersistedCandidate(claim.jobId, candidate.key);
-		if (existing) {
-			results.push({ ...existing, candidateKey: candidate.key });
+		const target = await dependencies.store.inspectCandidate(claim.jobId, candidate.key);
+		if ("approved" in target) {
+			results.push({ ...target, candidateKey: candidate.key });
 			continue;
 		}
 		if (candidate.output.kind === "inline-base64") {
-			const estimatedBytes = Math.floor((candidate.output.data.length * 3) / 4);
+			const inlineBytes = decodedBase64ByteLength(candidate.output.data);
 			if (
 				claim.mediaKind === "image" &&
-				estimatedBytes > (dependencies.maxInlineImageBytes ?? DEFAULT_MAX_INLINE_IMAGE_BYTES)
+				inlineBytes > (dependencies.maxInlineImageBytes ?? DEFAULT_MAX_INLINE_IMAGE_BYTES)
 			) {
 				terminalFailure ??= {
 					stage: "TRANSFER",
@@ -49,9 +51,7 @@ export async function finalizeMedia(
 			}
 		}
 		try {
-			const result = await dependencies.persistCandidate(claim, candidate, {
-				persistedCandidateChecked: true,
-			});
+			const result = await dependencies.persistCandidate(claim, candidate, target);
 			results.push({ ...result, candidateKey: candidate.key });
 		} catch (error) {
 			if (
@@ -70,6 +70,7 @@ export async function finalizeMedia(
 			}
 		}
 	}
+	const readyOutputs = results.filter((result) => result.approved).length;
 	const pending = results.filter((result) => result.moderationPending);
 	const outputReviewEventIds = [
 		...new Set(
@@ -83,30 +84,28 @@ export async function finalizeMedia(
 			retryFailure,
 			results,
 		);
-		if (resolution?.outcome === "TERMINAL") {
+		if (resolution.outcome === "TERMINAL") {
 			return {
 				outcome: "FINALIZED",
-				readyOutputs: results.filter((result) => result.approved).length,
+				readyOutputs,
 			};
 		}
 		return {
 			outcome: "RETRY_SCHEDULED",
-			readyOutputs: results.filter((result) => result.approved).length,
+			readyOutputs,
 			...continuation,
-			...(resolution?.outcome === "RETRY_SCHEDULED" && resolution.retryEvent
-				? { retryEvent: resolution.retryEvent }
-				: {}),
+			...(resolution.retryEvent ? { retryEvent: resolution.retryEvent } : {}),
 		};
 	}
 	if (pending.length) {
 		if (claim.candidates.length > 1)
-			await dependencies.store.recordFinalizationWait?.(claim, results);
+			await dependencies.store.recordFinalizationWait(claim, results);
 		// Transfer completion already bound these private assets. Verification owns
 		// the durable wait and wakes finalization when resolved; do not settle early
 		// or spend the technical retry budget while the detector is processing.
 		return {
 			outcome: "WAITING_MODERATION",
-			readyOutputs: results.filter((result) => result.approved).length,
+			readyOutputs,
 			...continuation,
 		};
 	}
@@ -120,7 +119,7 @@ export async function finalizeMedia(
 	);
 	return {
 		outcome: "FINALIZED",
-		readyOutputs: results.filter((result) => result.approved).length,
+		readyOutputs,
 		...(completedOutputReviewEventIds.length ? { completedOutputReviewEventIds } : {}),
 	};
 }

@@ -9,13 +9,8 @@ const testEnvironment = vi.hoisted(() => ({
 	databaseUrl: process.env.DATABASE_URL,
 	testDatabaseUrl: process.env.TEST_DATABASE_URL,
 }));
-const capabilityMocks = vi.hoisted(() => ({ loadGuestCapability: vi.fn() }));
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("../lib/guest-capability", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../lib/guest-capability")>()),
-	...capabilityMocks,
-}));
 vi.mock("@repo/database/client", async () => {
 	const connectionString = safeTestDatabaseUrl(
 		testEnvironment.testDatabaseUrl,
@@ -25,7 +20,8 @@ vi.mock("@repo/database/client", async () => {
 		import("@prisma/adapter-pg"),
 		import("@repo/database/generated-client"),
 	]);
-	return { db: new PrismaClient({ adapter: new PrismaPg({ connectionString }) }) };
+	const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+	return { db, getSnapshotReader: () => db };
 });
 
 import { auth } from "@repo/auth";
@@ -43,24 +39,13 @@ describe("getGuestEligibility claimed draft database boundary", () => {
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
+		vi.stubEnv("GUEST_MEDIA_ENABLED", "true");
+		vi.stubEnv("GUEST_PROMOTION_PERIOD", "launch-task-5");
 		vi.stubEnv("BETTER_AUTH_SECRET", "test-only-guest-browser-signing-secret-32-bytes");
 		await client.$executeRawUnsafe('TRUNCATE TABLE "user" CASCADE');
-		vi.mocked(auth.api.getSession).mockResolvedValue({
-			user: { id: "guest-placeholder", isAnonymous: true },
-			session: { id: "guest-session-placeholder", userId: "guest-placeholder" },
-		} as never);
-		capabilityMocks.loadGuestCapability.mockResolvedValue({
-			config: {
-				enabled: true,
-				promotionPeriod: "launch-task-5",
-				limits: {
-					maximumAcceptedTrialsPerSessionPerDay: 2,
-					maximumAcceptedTrialsPerDevicePerDay: 2,
-				},
-				abuseHmac: { secretKey: "test-secret", keyVersion: "test-v1" },
-			},
-			snapshot: { version: "guest-task-5" },
-		});
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
+		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
+		vi.stubEnv("MEDIA_NANO_BANANA_2_LITE_ENABLED", "true");
 	});
 
 	afterEach(() => vi.unstubAllEnvs());
@@ -68,7 +53,21 @@ describe("getGuestEligibility claimed draft database boundary", () => {
 		await client.$disconnect();
 	});
 
-	it("loads only the completed owner's submitted Standard draft relation", async () => {
+	it("loads only the completed owner's submitted Standard draft relation", async ({
+		onTestFinished,
+	}) => {
+		const policy = await client.runtimeConfigOverride.create({
+			data: {
+				configKey: "media.guestGeneration.enabled",
+				version: 2_026_121_502,
+				value: true,
+				reason: "guest eligibility",
+				createdByUserId: "test:guest-eligibility",
+			},
+		});
+		onTestFinished(async () => {
+			await client.runtimeConfigOverride.delete({ where: { id: policy.id } });
+		});
 		const fixture = await createClaimedDraftFixture();
 		const responseHeaders = new Headers();
 		ensureGuestBrowserSubject(new Headers(), responseHeaders);
@@ -78,11 +77,12 @@ describe("getGuestEligibility claimed draft database boundary", () => {
 			session: { id: `session-${fixture.ownerId}`, userId: fixture.ownerId },
 		} as never);
 
-		await expect(
+		const read = () =>
 			runWithCloudflareFreeEligibility("US", () =>
-				call(getGuestEligibility, undefined, { context: { headers } }),
-			),
-		).resolves.toMatchObject({
+				call(getGuestEligibility, {}, { context: { headers } }),
+			);
+		await expect(read()).resolves.toMatchObject({
+			capabilityVersion: expect.stringMatching(/^guest-v2026121502-/),
 			eligible: true,
 			reason: "AVAILABLE",
 			trialAllowance: { limit: 1, remaining: 1, resetsAt: null },
@@ -90,6 +90,37 @@ describe("getGuestEligibility claimed draft database boundary", () => {
 				sourceAssetId: fixture.assetId,
 				prompt: "Replace the background with a violet studio",
 			},
+		});
+		const disabled = await client.runtimeConfigOverride.create({
+			data: {
+				configKey: "media.model.image-gpt-image-2.enabled",
+				version: 2_026_121_503,
+				value: false,
+				reason: "temporarily disable the draft model",
+				createdByUserId: "test:guest-eligibility",
+			},
+		});
+		onTestFinished(async () => {
+			await client.runtimeConfigOverride.delete({ where: { id: disabled.id } });
+		});
+		await expect(read()).resolves.toMatchObject({
+			eligible: false,
+			reason: "DISABLED",
+			trialAllowance: { remaining: 0 },
+			claimedDraft: { sourceAssetId: fixture.assetId },
+		});
+		await client.runtimeConfigOverride.update({
+			where: { id: disabled.id },
+			data: { active: false },
+		});
+		await expect(read()).resolves.toMatchObject({ eligible: true, reason: "AVAILABLE" });
+		await client.runtimeConfigOverride.update({ where: { id: policy.id }, data: { value: false } });
+		await expect(read()).resolves.toMatchObject({
+			eligible: false,
+			reason: "DISABLED",
+			job: null,
+			claimedDraft: null,
+			trialAllowance: null,
 		});
 	});
 });
@@ -163,8 +194,10 @@ async function createClaimedDraftFixture() {
 			submittedByUserId: ownerId,
 			claimTokenHash: createHash("sha256").update(draftId).digest("hex"),
 			assetId,
-			productKey: "image-fast",
+			productKey: "image-gpt-image-2",
 			inputSnapshot: {
+				skuKey: "gpt-image-2-1k",
+				aspectRatio: "auto",
 				kind: "image-to-image",
 				prompt: "Replace the background with a violet studio",
 			},

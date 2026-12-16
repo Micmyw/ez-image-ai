@@ -14,11 +14,21 @@ import {
 	imagePassOfferAmountMicros,
 } from "@repo/config/image-pass.server";
 
-import type { Prisma } from "../../generated/client";
-import { findEffectivePaidSubscription } from "./billing";
+import { Prisma } from "#prisma-runtime-client";
+
+import type { SnapshotReader, SqlExecutor } from "../../client";
+import { unreadCountSql } from "../notifications";
+import {
+	effectiveSubscriptionSql,
+	findEffectivePaidSubscription,
+	type PaidSubscription,
+} from "./effective-subscription";
+import type { LedgerReplayRow } from "./idempotency";
+import { imageCreditBalanceSql, type ImageCreditBalance } from "./image-credit-access";
+import { loginBonusReceiptJoin, matchesLoginBonusReceipt } from "./login-bonus";
+import { disabledCatalogKeysSql } from "./model-switches";
 
 export type GenerationFundingSource = "CREDITS" | "IMAGE_PASS";
-type ImagePassReadClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 export interface GenerationFundingReservation {
 	id: string;
 	amount: bigint;
@@ -27,15 +37,15 @@ export interface GenerationFundingReservation {
 }
 export async function getGenerationFundingReservation(
 	jobId: string,
-	tx: Prisma.TransactionClient,
+	tx: SnapshotReader,
 	knownCreditReservation?: { id: string; amount: bigint; status: string } | null,
 ): Promise<GenerationFundingReservation | null> {
 	const credit =
 		knownCreditReservation === undefined
-			? await tx.creditReservation.findUnique({
-					where: { jobId },
-					select: { id: true, amount: true, status: true },
-				})
+			? (
+					await tx.$queryRaw<Array<Pick<GenerationFundingReservation, "id" | "amount" | "status">>>`
+					SELECT id,amount,status::text FROM credit_reservation WHERE "jobId"=${jobId}`
+				)[0]
 			: knownCreditReservation;
 	if (credit) {
 		if (!["ACTIVE", "SETTLED", "RELEASED"].includes(credit.status))
@@ -46,6 +56,10 @@ export async function getGenerationFundingReservation(
 			fundingSource: "CREDITS",
 		};
 	}
+	return getImagePassReservation(jobId, tx);
+}
+
+async function getImagePassReservation(jobId: string, tx: SnapshotReader) {
 	const [pass] = await tx.$queryRaw<
 		GenerationFundingReservation[]
 	>`SELECT r."id",1::bigint AS "amount",r."status",'IMAGE_PASS'::text AS "fundingSource" FROM "image_pass_reservation" r JOIN "generation_job" job ON job."id"=r."jobId" WHERE r."jobId"=${jobId} AND job."fundingSource"='IMAGE_PASS' AND job."creditsReserved"=0 AND job."ownerId"=r."ownerId"`;
@@ -70,7 +84,7 @@ export async function assertImagePassAvailable(
 		/** Server-derived: the current plan does not include this product. */
 		requireModelAccess?: boolean;
 	},
-	tx: ImagePassReadClient,
+	tx: SnapshotReader,
 ): Promise<void> {
 	assertImagePassSelection({ ...input, requestedOutputCount: input.requestedOutputCount ?? 1 });
 	assertImagePassBenefitSelection(input);
@@ -95,7 +109,7 @@ export async function assertImagePassAvailable(
 }
 export async function reserveImagePassForJobInTransaction(
 	input: { ownerId: string; jobId: string },
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 ) {
 	await lockImagePassOwner(input.ownerId, tx);
 	const [job] = await tx.$queryRaw<
@@ -125,7 +139,7 @@ export async function reserveImagePassForJobInTransaction(
 		skuKey: snapshot?.skuKey,
 		requestedOutputCount: policy?.requestedOutputCount,
 	});
-	const replay = await getGenerationFundingReservation(input.jobId, tx, null);
+	const replay = await getImagePassReservation(input.jobId, tx);
 	if (replay) return replay;
 	const benefitSelection = {
 		skuKey: snapshot?.skuKey,
@@ -185,7 +199,7 @@ export async function reserveImagePassForJobInTransaction(
 /** The settlement caller first verifies current moderation evidence under media-verification locks. */
 export async function finalizeImagePassReservationInTransaction(
 	input: { ownerId: string; jobId: string; hasUsableOutput: boolean },
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 ): Promise<{ status: "SETTLED" | "RELEASED"; replayed: boolean }> {
 	await lockImagePassOwner(input.ownerId, tx);
 	const [reservation] = await tx.$queryRaw<
@@ -458,63 +472,135 @@ export async function fulfillImagePassPurchaseInTransaction(
 	await tx.$executeRaw`UPDATE "payment_checkout_intent" SET "status"='COMPLETED',"activeScopeKey"=NULL,"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=${input.checkoutIntentId} AND "status"='PROVIDER_PENDING'`;
 	return { created: true, grantId };
 }
-export async function getImagePassBalance(
-	input: { ownerId: string },
-	tx: Prisma.TransactionClient,
-) {
-	const [row] = await tx.$queryRaw<
-		Array<{ available: bigint; reserved: bigint; consumed: bigint; revoked: bigint }>
-	>`
-		SELECT COUNT(*) FILTER (WHERE unit."status"='AVAILABLE' AND g."status"='ACTIVE') AS "available",
-		COUNT(*) FILTER (WHERE unit."status"='RESERVED') AS "reserved",COUNT(*) FILTER (WHERE unit."status"='CONSUMED') AS "consumed",COUNT(*) FILTER (WHERE unit."status"='REVOKED') AS "revoked"
-		FROM "image_pass_unit" unit JOIN "image_pass_grant" g ON g."id"=unit."grantId" WHERE g."ownerId"=${input.ownerId}`;
-	return {
-		available: Number(row?.available ?? 0),
-		reserved: Number(row?.reserved ?? 0),
-		consumed: Number(row?.consumed ?? 0),
-		revoked: Number(row?.revoked ?? 0),
-		// Frozen purchase terms plus the explicit current additive benefit.
-		// Historical USD 1 grants retain their own sizes and subscription policy.
-		availableSkuKeys: await getImagePassAvailableSkuKeys(input, tx),
-		subscriptionFreeSkuKeys: await getImagePassSubscriptionFreeSkuKeys(input, tx),
-	};
-}
-export async function getImagePassAvailableSkuKeys(
-	input: { ownerId: string },
-	tx: Prisma.TransactionClient,
-): Promise<string[]> {
-	const rows = await tx.$queryRaw<Array<{ offerSnapshot: unknown }>>`
-		SELECT DISTINCT g."offerSnapshot" FROM "image_pass_grant" g
-		WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE'
-		AND EXISTS (SELECT 1 FROM "image_pass_unit" unit WHERE unit."grantId"=g."id" AND unit."status"='AVAILABLE')`;
-	return [
-		...new Set(
-			rows.flatMap(({ offerSnapshot }) =>
-				imagePassEffectiveSkuKeys(offerSnapshot, IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY),
-			),
-		),
-	].sort();
+interface PassTotals {
+	available: bigint;
+	reserved: bigint;
+	consumed: bigint;
+	revoked: bigint;
+	offers: unknown[];
 }
 
-async function getImagePassSubscriptionFreeSkuKeys(
-	input: { ownerId: string },
-	tx: ImagePassReadClient,
-): Promise<string[]> {
-	const rows = await tx.$queryRaw<Array<{ offerSnapshot: unknown }>>`
-		SELECT DISTINCT g."offerSnapshot" FROM "image_pass_grant" g
-		WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE'
-		AND g."offerSnapshot"->>'offerVersion'=${IMAGE_PASS_PUBLIC_OFFER.offerVersion}
-		AND g."offerSnapshot"->>'subscriptionPolicy'='not-required'
-		AND EXISTS (SELECT 1 FROM "image_pass_unit" unit WHERE unit."grantId"=g."id" AND unit."status"='AVAILABLE')`;
-	return [
-		...new Set(
-			rows.flatMap(({ offerSnapshot }) =>
-				imagePassIncludesModelAccess(offerSnapshot) && isImagePassOfferSnapshot(offerSnapshot)
-					? imagePassEffectiveSkuKeys(offerSnapshot, IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY)
-					: [],
-			),
-		),
-	].sort();
+function imagePassBalanceSql(ownerId: string) {
+	return Prisma.sql`
+ SELECT COUNT(*) FILTER (WHERE unit.status='AVAILABLE' AND g.status='ACTIVE') AS available,
+  COUNT(*) FILTER (WHERE unit.status='RESERVED') AS reserved,
+  COUNT(*) FILTER (WHERE unit.status='CONSUMED') AS consumed,
+  COUNT(*) FILTER (WHERE unit.status='REVOKED') AS revoked,
+  COALESCE(jsonb_agg(DISTINCT g."offerSnapshot") FILTER (
+    WHERE unit.status='AVAILABLE' AND g.status='ACTIVE'
+  ),'[]'::jsonb) AS offers
+ FROM image_pass_grant g JOIN image_pass_unit unit ON unit."grantId"=g.id
+ WHERE g."ownerId"=${ownerId}`;
+}
+
+function passBalance({ available, reserved, consumed, revoked, offers }: PassTotals) {
+	const allowed = new Set<string>();
+	const independent = new Set<string>();
+	for (const snapshot of offers) {
+		// Historical USD 1 grants never acquire a subscription waiver.
+		const modelAccess = imagePassIncludesModelAccess(snapshot);
+		for (const key of imagePassEffectiveSkuKeys(snapshot, IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY)) {
+			allowed.add(key);
+			if (modelAccess) independent.add(key);
+		}
+	}
+	return {
+		available: Number(available),
+		reserved: Number(reserved),
+		consumed: Number(consumed),
+		revoked: Number(revoked),
+		availableSkuKeys: [...allowed].sort(),
+		subscriptionFreeSkuKeys: [...independent].sort(),
+	};
+}
+
+export async function getImagePassBalance({ ownerId }: { ownerId: string }, tx: SnapshotReader) {
+	const [row] = await tx.$queryRaw<PassTotals[]>`${imagePassBalanceSql(ownerId)}`;
+	return passBalance(row!);
+}
+
+type EditorSubscription =
+	| ({ paidId: string } & Pick<PaidSubscription, "status" | "currentPeriodEnd" | "graceEndsAt">)
+	| { paidId?: null };
+
+/** Keep pass units and lots in separate aggregates so they never multiply each other. */
+export async function getImageFundingBalance(
+	ownerId: string,
+	tx: SnapshotReader,
+	{
+		checkLoginBonus = false,
+		editor = false,
+		videoKeys,
+	}: {
+		checkLoginBonus?: boolean;
+		editor?: boolean;
+		videoKeys?: readonly string[];
+	} = {},
+	now = new Date(),
+) {
+	// The desktop editor can reuse the effective subscription selected for
+	// storage limits. Keep the optional video metadata out of balance polls.
+	const video =
+		editor && videoKeys?.length
+			? Prisma.sql`, ${disabledCatalogKeysSql(videoKeys)} AS "disabledVideoKeys",
+			paid.id AS "paidId", paid.status, paid."graceEndsAt", paid."currentPeriodEnd"`
+			: Prisma.empty;
+	// A negative result on the owner index proves the recent image queue is empty.
+	// Checking for any job avoids scanning a user's whole video history.
+	const navigation = editor
+		? Prisma.sql`, json_build_object(
+		'unread', (${unreadCountSql(ownerId)}),
+		'hasPurchases', EXISTS (SELECT 1 FROM purchase WHERE "userId"=${ownerId}),
+		'hasJobs', EXISTS (SELECT 1 FROM generation_job WHERE "ownerType"='USER' AND "ownerId"=${ownerId})
+	) AS navigation`
+		: Prisma.empty;
+	const [row] = await tx.$queryRaw<
+		(ImageCreditBalance &
+			PassTotals & {
+				paidPlan: PaidSubscription["plan"] | null;
+				disabledVideoKeys?: string[];
+				navigation?: { unread: number; hasPurchases: boolean; hasJobs: boolean };
+			} & EditorSubscription &
+			(LedgerReplayRow | { id: null }))[]
+	>`
+  SELECT credits.*, passes.*, paid.plan AS "paidPlan", ${
+		checkLoginBonus ? Prisma.sql`receipt.*` : Prisma.sql`NULL::text AS id`
+	}${navigation}${video}
+  FROM (${imageCreditBalanceSql(ownerId)}) credits
+  CROSS JOIN (${imagePassBalanceSql(ownerId)}) passes
+  LEFT JOIN (${effectiveSubscriptionSql({ ownerType: "USER", ownerId, now })}) paid ON true
+  ${checkLoginBonus ? loginBonusReceiptJoin(ownerId) : Prisma.empty}`;
+	if (!row) throw new Error("IMAGE_FUNDING_BALANCE_UNAVAILABLE");
+	const { spendableCredits, reservedCredits, creditDebt, version, hasPaidCredits } = row;
+	const subscription: PaidSubscription | null =
+		row.paidId && row.paidPlan
+			? {
+					id: row.paidId,
+					ownerType: "USER",
+					ownerId,
+					plan: row.paidPlan,
+					status: row.status,
+					currentPeriodEnd: row.currentPeriodEnd,
+					graceEndsAt: row.graceEndsAt,
+				}
+			: null;
+	return {
+		spendableCredits,
+		reservedCredits,
+		creditDebt,
+		version,
+		hasPaidCredits,
+		paidPlan: row.paidPlan,
+		navigation: row.navigation,
+		video: row.disabledVideoKeys && {
+			ownerId,
+			disabledKeys: new Set(row.disabledVideoKeys),
+			subscription,
+			now,
+		},
+		imagePass: passBalance(row),
+		needsLoginBonus: checkLoginBonus && (!row.id || !matchesLoginBonusReceipt(row, ownerId)),
+	};
 }
 
 export interface ImagePassPurchase {
@@ -551,7 +637,7 @@ async function lockImagePassPayment(
 ): Promise<void> {
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`image-pass-payment:paypal:${providerPaymentId}`},0))`;
 }
-async function lockImagePassOwner(ownerId: string, tx: Prisma.TransactionClient): Promise<void> {
+async function lockImagePassOwner(ownerId: string, tx: SqlExecutor): Promise<void> {
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`image-pass-owner:${ownerId}`},0))`;
 }
 async function writeImagePassLedger(
@@ -563,7 +649,7 @@ async function writeImagePassLedger(
 		referenceKey: string;
 		metadata?: Record<string, unknown>;
 	},
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 ): Promise<void> {
 	await tx.$executeRaw`INSERT INTO "image_pass_ledger_entry" ("id","grantId","unitId","jobId","operation","referenceKey","metadata") VALUES (${crypto.randomUUID()},${input.grantId},${input.unitId ?? null},${input.jobId ?? null},${input.operation},${input.referenceKey},${JSON.stringify(input.metadata ?? {})}::jsonb)`;
 }

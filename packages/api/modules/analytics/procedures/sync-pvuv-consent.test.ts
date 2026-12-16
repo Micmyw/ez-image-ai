@@ -1,12 +1,12 @@
 import { call } from "@orpc/server";
 import { auth } from "@repo/auth";
-import { setPvuvAnalyticsConsent } from "@repo/database";
+import { setPvuvAnalyticsConsent } from "@repo/database/analytics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { syncPvuvConsent } from "./sync-pvuv-consent";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({ setPvuvAnalyticsConsent: vi.fn() }));
+vi.mock("@repo/database/analytics", () => ({ setPvuvAnalyticsConsent: vi.fn() }));
 const origin = "https://ezimageai.com";
 function sync(allowed: boolean, extra: Record<string, string> = {}) {
 	return call(

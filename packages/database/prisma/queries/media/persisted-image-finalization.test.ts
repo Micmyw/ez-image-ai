@@ -86,21 +86,31 @@ function fixture(outputCount = 1) {
 			},
 		};
 	});
+	const enqueue = vi.fn(async (..._args: unknown[]) => [{ id: "settle", availableAt: now }]);
+	const outputs = vi.fn(async () =>
+		bindings.map(({ id, asset, ...binding }) => ({
+			...binding,
+			bindingId: id,
+			...asset,
+			evidence: asset.moderationResults[0],
+		})),
+	);
 	const tx = {
-		$queryRaw: vi.fn(async () => [attempt]),
-		generationJobAsset: {
-			findMany: vi.fn(async () => bindings),
-			updateMany: vi.fn(async () => ({ count: 1 })),
-		},
-		generationJob: { updateMany: vi.fn(async () => ({ count: 1 })) },
-		outboxEvent: {
-			upsert: vi.fn(async () => ({ id: "settle", status: "PENDING", availableAt: now })),
-		},
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			const query = sql.join("?");
+			if (query.includes("WITH latest_success")) return [attempt];
+			if (query.includes("FROM generation_job_asset")) return outputs();
+			if (query.includes("INSERT INTO outbox_event")) return enqueue(...values);
+			throw new Error("Unexpected finalization read");
+		}),
+		$executeRaw: vi.fn(async (_sql: TemplateStringsArray, ..._values: unknown[]) => 1),
 	};
 	return {
 		input,
 		attempt,
 		bindings,
+		enqueue,
+		outputs,
 		tx,
 		run: () => completePersistedImageFinalizationInTransaction(input, tx as never),
 	};
@@ -120,40 +130,34 @@ describe("persisted image finalization", () => {
 		const state = fixture(2);
 		state.bindings[1]!.position = 0;
 		expect(await state.run()).toBe(true);
-		expect(state.tx.generationJobAsset.updateMany).toHaveBeenCalledOnce();
-		expect(state.tx.generationJobAsset.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({ id: "binding-1" }),
-				data: { position: 1 },
-			}),
+		expect(state.tx.$executeRaw).toHaveBeenCalledTimes(2);
+		const [position, ...args] = state.tx.$executeRaw.mock.calls[0]!;
+		expect(position.join("?")).toContain("UPDATE generation_job_asset SET position=?");
+		expect(args).toEqual([
+			1,
+			"binding-1",
+			"job",
+			state.bindings[1]!.assetId,
+			state.bindings[1]!.assetChecksum,
+		]);
+		const [job, ...guard] = state.tx.$executeRaw.mock.calls[1]!;
+		expect(job.join("?")).toContain(
+			'"finalizationStage"=NULL,"finalizationErrorCode"=NULL,"nextFinalizeAt"=NULL',
 		);
-		expect(state.tx.generationJob.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					version: 3,
-					executionEngine: "legacy",
-					status: "FINALIZING",
-				}),
-				data: { finalizationStage: null, finalizationErrorCode: null, nextFinalizeAt: null },
-			}),
+		expect(job.join("?")).toContain(
+			`version=? AND "executionEngine"='legacy' AND status='FINALIZING'`,
 		);
-		expect(state.tx.outboxEvent.upsert).toHaveBeenCalledWith({
-			where: { dedupeKey: "generation-settle:job" },
-			create: {
-				eventType: "GENERATION_SETTLE",
-				aggregateType: "GENERATION_JOB",
-				aggregateId: "job",
-				dedupeKey: "generation-settle:job",
-				payload: { jobId: "job", version: 3 },
-			},
-			update: {},
-		});
+		expect(guard).toEqual(["job", 3, state.input.job.productKey, "owner", "STANDARD", "CREDITS"]);
+		expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+			"GENERATION_SETTLE",
+			"job",
+			"generation-settle:job",
+			JSON.stringify({ jobId: "job", version: 3 }),
+		);
 		const query = state.tx.$queryRaw.mock.calls[0]! as unknown as [TemplateStringsArray];
 		expect(query[0].join("?")).toContain("LEFT JOIN");
 		expect(query[0].join("?")).toContain("jsonb_array_length");
-		const projection = state.tx.generationJobAsset.findMany.mock.calls[0] as unknown as [
-			Record<string, unknown>,
-		];
+		const projection = state.tx.$queryRaw.mock.calls[1];
 		expect(JSON.stringify(projection)).not.toMatch(/rawEnvelope|responseSnapshot|transferEnvelope/);
 	});
 	it.each([
@@ -262,9 +266,8 @@ describe("persisted image finalization", () => {
 		const state = fixture(2);
 		mutate(state);
 		expect(await state.run()).toBe(false);
-		expect(state.tx.generationJobAsset.updateMany).not.toHaveBeenCalled();
-		expect(state.tx.generationJob.updateMany).not.toHaveBeenCalled();
-		expect(state.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		expect(state.tx.$executeRaw).not.toHaveBeenCalled();
+		expect(state.enqueue).not.toHaveBeenCalled();
 	});
 	it.each([
 		["outputTransferToken", "active"],
@@ -280,7 +283,7 @@ describe("persisted image finalization", () => {
 		const state = fixture();
 		Object.assign(state.bindings[0]!.asset, { [field]: value });
 		expect(await state.run()).toBe(false);
-		expect(state.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		expect(state.enqueue).not.toHaveBeenCalled();
 	});
 	it.each([null, 0, 5, 1.5])(
 		"rejects unknown or invalid envelope cardinality %s",
@@ -288,8 +291,8 @@ describe("persisted image finalization", () => {
 			const state = fixture();
 			Object.assign(state.attempt, { outputCount });
 			expect(await state.run()).toBe(false);
-			expect(state.tx.generationJobAsset.findMany).not.toHaveBeenCalled();
-			expect(state.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+			expect(state.outputs).not.toHaveBeenCalled();
+			expect(state.enqueue).not.toHaveBeenCalled();
 		},
 	);
 	it("does not replace guest watermark/retention or image-pass cardinality validation", async () => {
@@ -300,20 +303,20 @@ describe("persisted image finalization", () => {
 		const pass = fixture(2);
 		pass.input.job.fundingSource = "IMAGE_PASS";
 		expect(await pass.run()).toBe(false);
-		expect(pass.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		expect(pass.enqueue).not.toHaveBeenCalled();
 		const singlePass = fixture();
 		singlePass.input.job.fundingSource = "IMAGE_PASS";
 		expect(await singlePass.run()).toBe(true);
 	});
 	it("cannot queue settlement after the job version or binding changed", async () => {
 		const staleJob = fixture();
-		staleJob.tx.generationJob.updateMany.mockResolvedValue({ count: 0 });
+		staleJob.tx.$executeRaw.mockResolvedValue(0);
 		expect(await staleJob.run()).toBe(false);
-		expect(staleJob.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		expect(staleJob.enqueue).not.toHaveBeenCalled();
 		const staleBinding = fixture(2);
 		staleBinding.bindings[1]!.position = 0;
-		staleBinding.tx.generationJobAsset.updateMany.mockResolvedValue({ count: 0 });
+		staleBinding.tx.$executeRaw.mockResolvedValue(0);
 		expect(await staleBinding.run()).toBe(false);
-		expect(staleBinding.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		expect(staleBinding.enqueue).not.toHaveBeenCalled();
 	});
 });

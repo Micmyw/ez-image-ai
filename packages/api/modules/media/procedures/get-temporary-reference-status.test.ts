@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), status: vi.fn() }));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.session } } }));
-vi.mock("@repo/database", () => ({ getTemporaryReferenceStatus: mocks.status }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/media-temporary-reference-status", () => ({
+	getTemporaryReferenceStatus: mocks.status,
+}));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({}) }));
 
 import { signTemporaryReference } from "../lib/temporary-reference-token";
 import { getTemporaryReferenceStatus } from "./get-temporary-reference-status";
@@ -37,7 +39,7 @@ describe("temporary reference review status", () => {
 	});
 	afterEach(() => vi.unstubAllEnvs());
 
-	it.each(["NOT_STARTED", "PENDING", "APPROVED", "AVAILABLE", "UNAVAILABLE"])(
+	it.each(["NOT_STARTED", "PENDING", "APPROVED", "UNAVAILABLE"])(
 		"returns only the public %s state with private cache headers",
 		async (status) => {
 			mocks.status.mockResolvedValue({

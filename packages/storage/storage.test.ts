@@ -76,6 +76,32 @@ describe("private media storage policy", () => {
 		expect(() => decodeInlineBase64Image("data:video/mp4;base64,AAAA")).toThrow(/image/i);
 	});
 
+	it("decodes a multi-MiB PNG once without overflowing the validation stack", () => {
+		const image = Buffer.alloc(4 * 1024 * 1024);
+		FIXTURES.png.copy(image);
+		const { body } = decodeInlineBase64Image(`data:image/png;base64,${image.toString("base64")}`);
+		expect(body.equals(image)).toBe(true);
+	});
+
+	it("rejects oversized and malformed inline payloads without a retry", () => {
+		const data = FIXTURES.png.toString("base64");
+		for (const invalid of [
+			"",
+			data + "\n",
+			data.slice(0, -1),
+			data.slice(0, -4) + "=A==",
+			data + "AAAA",
+			data.slice(0, -3) + "h==",
+		]) {
+			expect(() => decodeInlineBase64MediaOutput({ mimeType: "image/png", data: invalid })).toThrow(
+				expect.objectContaining({ code: "OUTPUT_INLINE_BASE64_INVALID", retryable: false }),
+			);
+		}
+		expect(() =>
+			decodeInlineBase64MediaOutput({ mimeType: "image/svg+xml", data: "AAAA".repeat(700_000) }),
+		).toThrow(expect.objectContaining({ code: "OUTPUT_MEDIA_SIZE_EXCEEDED", retryable: false }));
+	});
+
 	it.each([
 		[FIXTURES.jpeg, "image/jpeg"],
 		[FIXTURES.png, "image/png"],
@@ -119,17 +145,34 @@ describe("remote URL policy", () => {
 		expect(resolve).not.toHaveBeenCalled();
 	});
 
-	it.each(["127.0.0.1", "10.1.2.3", "169.254.169.254", "::1", "fc00::1", "ff02::1"])(
-		"rejects unsafe resolved address %s",
-		async (address) => {
-			await expect(
-				assertAllowedRemoteUrl("https://cdn.provider.test/output", {
-					allowedHosts: ["cdn.provider.test"],
-					resolve: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
-				}),
-			).rejects.toThrow(/address/i);
-		},
-	);
+	it.each([
+		"0.0.0.0",
+		"127.0.0.1",
+		"10.1.2.3",
+		"100.127.255.255",
+		"169.254.169.254",
+		"172.31.255.255",
+		"192.0.0.255",
+		"192.0.2.1",
+		"192.168.0.1",
+		"198.19.255.255",
+		"198.51.100.14",
+		"203.0.113.10",
+		"239.0.0.1",
+		"255.255.255.255",
+		"::1",
+		"::ffff:127.0.0.1",
+		"::ffff:c0a8:0101",
+		"fc00::1",
+		"ff02::1",
+	])("rejects unsafe resolved address %s", async (address) => {
+		await expect(
+			assertAllowedRemoteUrl("https://cdn.provider.test/output", {
+				allowedHosts: ["cdn.provider.test"],
+				resolve: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
+			}),
+		).rejects.toThrow(/address/i);
+	});
 
 	it("rejects a hostname if any A or AAAA record is unsafe", async () => {
 		await expect(

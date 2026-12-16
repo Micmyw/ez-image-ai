@@ -1,7 +1,6 @@
 import type {
 	TaskRequest,
 	PollingTickResult,
-	OutputReviewContinuation,
 	TaskContinuation,
 	OutboxExecutionState,
 	TaskExecutionContext,
@@ -17,60 +16,47 @@ import {
 	type DatabaseConflictRetry,
 } from "@repo/jobs/orchestration/execution-recovery";
 import {
-	dispatchRouteForTask,
 	parseEventDeliveryResult,
-	parsePreparedEvent,
-	maintenanceTasksAt,
-	cleanupTasksAt,
+	isWorkflowEventTask,
 	taskDefinition,
 } from "@repo/jobs/orchestration/registry";
 
+import type { JobsParams, ScheduledBatch } from "./dispatch";
 import { isVideoEventTimeout as isWorkflowEventTimeout } from "./video-orchestrator";
 import { waitForDueTime } from "./wait-for-due-time";
 
-export { waitForDueTime } from "./wait-for-due-time";
-
 export interface DurableSteps {
-	/** Opt-in only after receivers support private event receipts. Old adapters stay compatible. */
-	targetedEventDelivery?: boolean;
-	fusedEventDelivery?: boolean;
-	phaseOwnership?: boolean;
-	deferOutputReview?: boolean;
 	do<T>(
 		name: string,
 		config: { retries: { limit: number; delay: string }; timeout: string },
 		callback: () => Promise<T>,
 	): Promise<T>;
 	sleep(name: string, duration: string): Promise<void>;
-	sleepUntil?(name: string, timestamp: Date | number): Promise<void>;
-	waitForEvent?(name: string, options: { type: string; timeout: string }): Promise<unknown>;
+	sleepUntil(name: string, timestamp: Date | number): Promise<void>;
+	waitForEvent(name: string, options: { type: string; timeout: string }): Promise<unknown>;
 }
 
-export function withTargetedEventDelivery(step: DurableSteps, executionVersion?: 2): DurableSteps {
-	return {
-		// WorkflowStep methods can be RPC proxies rather than native Functions.
-		// Call through the original receiver; Function.bind is not an RPC method.
-		do: (name, config, callback) => step.do(name, config, callback),
-		sleep: (name, duration) => step.sleep(name, duration),
-		...(step.sleepUntil
-			? { sleepUntil: (name: string, at: Date | number) => step.sleepUntil!(name, at) }
-			: {}),
-		targetedEventDelivery: true,
-		deferOutputReview: true,
-		...(executionVersion === 2 ? { fusedEventDelivery: true, phaseOwnership: true } : {}),
-		...(step.waitForEvent
-			? {
-					waitForEvent: (name: string, options: { type: string; timeout: string }) =>
-						step.waitForEvent!(name, options),
-				}
-			: {}),
-	};
+/** Both hosting profiles run the same steps on the original WorkflowStep receiver. */
+export async function runJobsWorkflow(
+	{ payload, instanceId }: { payload: JobsParams; instanceId: string },
+	step: DurableSteps,
+	invoke: InvokeTask,
+) {
+	if (payload.kind === "maintenance") {
+		await runMaintenance(payload, instanceId, step, invoke);
+	} else {
+		if (payload.notBefore !== undefined)
+			await waitForDueTime(step, "wake-continuation-due", payload.notBefore);
+		await runContinuation(payload.request, instanceId, step, invoke);
+	}
+	return { completed: true };
 }
+
 export type InvocationResult =
 	| {
 			status: "ok";
 			poll?: PollingTickResult;
-			outputReview?: OutputReviewContinuation;
+			cleanupIdle?: true;
 			continuation?: TaskContinuation;
 			continuations?: TaskContinuation[];
 			preparedEvent?: TaskRequest | null;
@@ -117,13 +103,15 @@ export async function runTask(
 	deadline?: number,
 	phaseOwner?: ImagePhaseOwner,
 ): Promise<(InvocationResult & { status: "ok" }) | { status: "expired" }> {
-	if (step.deferOutputReview && request.taskId === "media-finalize-generation")
-		request = { ...request, payload: { ...request.payload, deferOutputReview: true } };
-	if (step.targetedEventDelivery && request.taskId === "media-deliver-events") {
+	if (request.taskId === "media-deliver-events") {
 		await runTargetedEvents(request, runId, step, invoke, prefix, deadline);
 		return { status: "ok", continuation: { eventIds: [] } };
 	}
 	const definition = taskDefinition(request.taskId);
+	const ownsPhase =
+		isWorkflowEventTask(request.taskId) ||
+		request.taskId === "media-execute-event" ||
+		request.taskId === "media-poll-generation";
 	for (let attempt = 1; attempt <= definition.maxAttempts; attempt++) {
 		let retryImmediately = false;
 		// Capacity is not an execution attempt. A bounded durable wait lets a
@@ -143,9 +131,7 @@ export async function runTask(
 							attempt,
 							maxAttempts: definition.maxAttempts,
 							runId,
-							...(step.phaseOwnership
-								? { workflowId: runId, ...(phaseOwner ? { phaseOwner } : {}) }
-								: {}),
+							...(ownsPhase ? { workflowId: runId, ...(phaseOwner ? { phaseOwner } : {}) } : {}),
 						});
 					} catch {
 						return { status: "failed" };
@@ -153,52 +139,18 @@ export async function runTask(
 				},
 			);
 			if (result.status === "ok") {
-				if (request.taskId === "media-execute-event") parseEventDeliveryResult(request, result);
-				// Receipt-aware execution must be explicit, including after a rolling upgrade.
-				if (request.outboxReceipt) parseEventDeliveryResult(request, result);
+				if (request.taskId === "media-execute-event" || request.outboxReceipt) {
+					const delivery = parseEventDeliveryResult(request, result);
+					if (delivery.eventRetryAfterMs !== undefined)
+						throw new Error("EVENT_RETRY_CLOCK_NOT_NORMALIZED");
+				}
 				if (result.continuations !== undefined) {
 					await runContinuationBatch(result.continuations, runId, step, invoke, prefix);
 					return result;
 				}
 				const continuation = result.continuation ?? result.poll?.continuation;
-				if (continuation) {
-					await continueTask(continuation, runId, step, invoke, prefix);
-					return result;
-				}
-				if (request.taskId === "media-finalize-generation" && result.outputReview) {
-					for (const eventId of result.outputReview.eventIds) {
-						try {
-							// The heavy invocation has finished. The control executor claims this
-							// exact committed event using the same lease/receipt path as recovery.
-							await runTask(
-								{ taskId: "media-deliver-output-review", payload: { eventId } },
-								runId,
-								step,
-								invoke,
-								`${prefix}-output-review-${eventId}`,
-							);
-						} catch {
-							console.warn("output_review_delivery_deferred", { runId, outboxEventId: eventId });
-						}
-					}
-				}
-				if (shouldDeliverNextStage(request.taskId, result)) {
-					try {
-						// The previous invocation has released its executor slot and committed
-						// its Outbox events. Delivery remains leased and completion-acknowledged.
-						await runTask(
-							{ taskId: "media-deliver-outbox", payload: {} },
-							runId,
-							step,
-							invoke,
-							`${prefix}-next-stage`,
-						);
-					} catch {
-						// Never replay successful submission/verification because delivery failed.
-						// The committed Outbox remains available to scheduled recovery.
-						console.warn("immediate_outbox_delivery_deferred", { taskId: request.taskId, runId });
-					}
-				}
+				if (continuation) await continueTask(continuation, runId, step, invoke, prefix);
+				// A single job never scans unrelated events. Scheduled recovery owns unclaimed work.
 				return result;
 			}
 			if (result.status === "expired") return { status: "expired" };
@@ -326,26 +278,6 @@ async function runContinuationBatch(
 	);
 }
 
-function shouldDeliverNextStage(
-	taskId: string,
-	result: InvocationResult & { status: "ok" },
-): boolean {
-	if (taskId === "media-finalize-generation" && result.outputReview?.waiting) return false;
-	if (taskId === "media-poll-generation" || taskId === "media-verify-upload")
-		return result.poll?.done === true && result.poll.outboxCommitted !== false;
-	return (
-		Boolean(dispatchRouteForTask(taskId)) ||
-		[
-			"media-admit-guest-generation",
-			"media-process-provider-webhook",
-			"media-finalize-generation",
-			"media-archive-output",
-			"media-cancel-generation",
-			"media-settle-generation",
-		].includes(taskId)
-	);
-}
-
 export async function runPolling(
 	request: TaskRequest,
 	runId: string,
@@ -355,7 +287,7 @@ export async function runPolling(
 	options: { initialResult?: InvocationResult; phaseOwner?: ImagePhaseOwner } = {},
 ): Promise<InvocationResult | undefined> {
 	let phaseOwner = options.phaseOwner;
-	if (step.phaseOwnership && phaseOwner && phaseOwner.workflowId !== runId)
+	if (phaseOwner && phaseOwner.workflowId !== runId)
 		return {
 			status: "ok",
 			poll: { done: false, waitSeconds: 60, phaseOwner, phaseOwnershipLost: true },
@@ -367,16 +299,7 @@ export async function runPolling(
 		async () => Date.now() + 600_000,
 	);
 	for (let index = 0; index < 128; index++) {
-		// V2 checks this same persisted deadline inside the execution step itself.
-		// Keep historical budget step names for existing Workflow replay.
-		const expired = step.fusedEventDelivery
-			? false
-			: await step.do(
-					`${prefix}-budget-${index}`,
-					{ retries: { limit: 0, delay: "1 second" }, timeout: "5 seconds" },
-					async () => Date.now() >= deadline,
-				);
-		if (expired) return;
+		// runTask checks this persisted deadline inside the tick, including after capacity waits.
 		const { dueAt, ...correlation } = request.trace ?? {};
 		const tickRequest = {
 			...request,
@@ -405,7 +328,7 @@ export async function runPolling(
 		if (result.poll.phaseOwnershipLost === true) return result;
 		if (result.poll.done) return result;
 		// A shared input may already be owned by another live Workflow. It alone advances this phase.
-		if (step.phaseOwnership && phaseOwner && phaseOwner.workflowId !== runId) return result;
+		if (phaseOwner && phaseOwner.workflowId !== runId) return result;
 		if (request.taskId === "media-verify-upload" && result.poll.queryOnly === true)
 			request = { ...request, payload: { ...request.payload, queryOnly: true } };
 		const seconds = result.poll.waitSeconds;
@@ -419,7 +342,7 @@ export async function runPolling(
 		if (result.poll.retryImmediately === true) throw new Error("INVALID_IMMEDIATE_POLL");
 		if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60)
 			throw new Error("INVALID_POLL_WAIT");
-		if (step.phaseOwnership && phaseOwner && step.waitForEvent) {
+		if (phaseOwner) {
 			try {
 				await step.waitForEvent(`${prefix}-phase-wait-${index}`, {
 					type: imagePhaseEventType(phaseOwner),
@@ -452,11 +375,10 @@ async function runTargetedEvents(
 			let task: TaskRequest | null = null;
 			for (let preparation = 0; preparation < 128; preparation++) {
 				const prepareRequest = {
-					taskId: step.fusedEventDelivery ? "media-execute-event" : "media-prepare-event",
+					taskId: "media-execute-event",
 					payload: { eventId: ids[index] },
-					...(step.fusedEventDelivery ? { trace: { outboxEventId: ids[index] as string } } : {}),
+					trace: { outboxEventId: ids[index] as string },
 				};
-				// Retain the existing first step name for already persisted Workflows.
 				const preparePrefix = `${childPrefix}-prepare${preparation ? `-due-${preparation}` : ""}`;
 				const prepared = await runTask(
 					prepareRequest,
@@ -470,15 +392,12 @@ async function runTargetedEvents(
 					if (retryDeadline !== undefined) throw new Error("EVENT_PREPARE_DEADLINE_EXCEEDED");
 					return;
 				}
-				if (prepared.preparedEvent === undefined)
-					throw new Error("EVENT_RECEIVER_UPGRADE_REQUIRED");
-				const preparationResult = parseEventDeliveryResult(prepareRequest, prepared);
-				if (preparationResult.eventRecoveryState === "held")
+				if (prepared.eventRecoveryState === "held")
 					throw new Error("TASK_RECOVERY_REQUIRED:media-execute-event");
-				if (preparationResult.executedEvent) {
-					const child = preparationResult.executedEvent;
-					if (preparationResult.deliveryState === "lost") continue deliveryLoop;
-					if (preparationResult.poll?.done === false) {
+				if (prepared.executedEvent) {
+					const child = prepared.executedEvent;
+					if (prepared.deliveryState === "lost") continue deliveryLoop;
+					if (prepared.poll?.done === false) {
 						const result = await runPolling(child, runId, step, invoke, `${childPrefix}-verify`, {
 							initialResult: prepared,
 						});
@@ -487,10 +406,8 @@ async function runTargetedEvents(
 					}
 					return;
 				}
-				if (preparationResult.eventRetryAfterMs !== undefined)
-					throw new Error("EVENT_RETRY_CLOCK_NOT_NORMALIZED");
-				task = parsePreparedEvent(preparationResult.preparedEvent);
-				if (task || preparationResult.eventRetryAt === undefined) break;
+				task = prepared.preparedEvent ?? null;
+				if (task || prepared.eventRetryAt === undefined) break;
 				if (preparation === 127) throw new Error("EVENT_PREPARE_RETRY_EXHAUSTED");
 				// Covers the maximum 900-second execution lease plus grace, while
 				// retaining a finite preparation window even if another owner renews it.
@@ -499,14 +416,13 @@ async function runTargetedEvents(
 					{ retries: { limit: 0, delay: "1 second" }, timeout: "5 seconds" },
 					async () => Math.min(deadline ?? Infinity, Date.now() + 960_000),
 				);
-				if (preparationResult.eventRetryAt > retryDeadline)
+				if (prepared.eventRetryAt > retryDeadline)
 					throw new Error("EVENT_PREPARE_DEADLINE_EXCEEDED");
 				// This is the committed due/lease remainder, not a fixed retry floor.
 				// Waiting runs after the executor/DB scope has been released.
-				await waitForDueTime(step, `${preparePrefix}-wait`, preparationResult.eventRetryAt);
+				await waitForDueTime(step, `${preparePrefix}-wait`, prepared.eventRetryAt);
 			}
 			if (!task) break;
-			if (task.outboxReceipt?.eventId !== ids[index]) throw new Error("INVALID_PREPARED_EVENT");
 			// The prepare invocation has finished and released its control slot.
 			// Execute the child through normal lane admission; its receiver ACKs only
 			// after durable completion, before the returned continuation starts.
@@ -538,36 +454,58 @@ async function runTargetedEvents(
 }
 
 export async function runMaintenance(
-	timestamp: number,
+	{ timestamp, scope, tasks }: ScheduledBatch,
 	runId: string,
 	step: DurableSteps,
 	invoke: InvokeTask,
-	scope?: "cleanup",
 ): Promise<void> {
 	let failed = false;
-	// Workers serialize admission. Avoid starting competing maintenance calls
-	// that repeatedly sleep for capacity and crowd out live generation stages.
-	for (const taskId of scope === "cleanup"
-		? cleanupTasksAt(timestamp)
-		: maintenanceTasksAt(timestamp)) {
+	// Keep the same task list on replay. Only the top-level maintenance lease
+	// gets a synthetic worker ID. Image phases need the actual Workflow ID.
+	const scheduled: InvokeTask = (request, context) =>
+		invoke(
+			request,
+			request.payload.timestamp === timestamp
+				? { ...context, runId: `${runId}:${request.taskId}` }
+				: context,
+		);
+	// A scan is required after any write, failure or missing receipt, even
+	// when the original probe found nothing. Replay sees the same step results.
+	const cleanup = scope === "cleanup";
+	let flush = !cleanup;
+	for (const taskId of tasks) {
+		if (taskId === "media-deliver-cleanup-outbox") {
+			flush = true;
+			continue;
+		}
 		try {
-			await runTask({ taskId, payload: { timestamp } }, `${runId}:${taskId}`, step, invoke);
+			const result = await runTask({ taskId, payload: { timestamp } }, runId, step, scheduled);
+			if (result.status !== "ok" || result.cleanupIdle !== true) flush = true;
+		} catch {
+			flush = true;
+			failed = true;
+		}
+	}
+	if (flush) {
+		try {
+			if (cleanup)
+				await runTask(
+					{ taskId: "media-deliver-cleanup-outbox", payload: { timestamp } },
+					runId,
+					step,
+					scheduled,
+				);
+			else
+				await runTask(
+					{ taskId: "media-deliver-outbox", payload: {} },
+					runId,
+					step,
+					invoke,
+					"recovered-outbox",
+				);
 		} catch {
 			failed = true;
 		}
 	}
-	if (scope !== "cleanup")
-		try {
-			// Recovery may itself commit fresh events after the first Outbox pass.
-			await runTask(
-				{ taskId: "media-deliver-outbox", payload: {} },
-				runId,
-				step,
-				invoke,
-				"recovered-outbox",
-			);
-		} catch {
-			failed = true;
-		}
 	if (failed) throw new Error("MAINTENANCE_FAILED");
 }

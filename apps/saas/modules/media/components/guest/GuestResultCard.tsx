@@ -1,14 +1,14 @@
 import { Button } from "@repo/ui/components/button";
-import { trackJourneyResultVisible } from "@shared/lib/generation-journey";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { orpcClient } from "@shared/lib/orpc-client";
 import { DownloadIcon, ImageIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 
 import { WallpaperButton } from "../../../christmas/components/WallpaperButton";
 import { WallpaperResultPublisher } from "../../../christmas/lib/wallpaper-result-context";
 import { ColoringPageLink } from "../../../coloring/components/ColoringPageLink";
+import { useResultVisibility } from "../../hooks/use-result-visibility";
 import type { GuestTrialView } from "../../lib/guest-trial-state";
 import type { GuestTrialSnapshot } from "../../lib/guest-trial-state";
 import { ResultVersionActions } from "../ResultVersionActions";
@@ -17,6 +17,8 @@ export function GuestResultCard({
 	view,
 	resultUrl,
 	onDownload,
+	onPreviewError,
+	onResultLoad,
 	prompt,
 	aspectRatio,
 	registered = false,
@@ -26,6 +28,8 @@ export function GuestResultCard({
 	view: GuestTrialView;
 	resultUrl: string | null;
 	onDownload: () => void;
+	onPreviewError?: () => void;
+	onResultLoad?: (image: HTMLImageElement) => void;
 	prompt?: string;
 	aspectRatio?: string;
 	registered?: boolean;
@@ -40,50 +44,12 @@ export function GuestResultCard({
 			assetId: view.resultAssetId,
 			disposition: "inline" as const,
 		};
-		const access = registered
-			? await orpcClient.media.getAssetAccessUrl(input)
-			: await orpcClient.media.getGuestAssetAccessUrl(input);
+		const access = await orpcClient.media.getGuestAssetAccessUrl(input);
 		return access.url;
-	}, [registered, view.jobId, view.resultAssetId]);
-	const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
-	const [seenResult, setSeenResult] = useState<string>();
-	useEffect(() => {
-		if (
-			!loadedImage ||
-			!view.jobId ||
-			!view.resultAssetId ||
-			typeof IntersectionObserver === "undefined"
-		)
-			return;
-		let visible = false;
-		let recorded = false;
-		const record = () => {
-			if (
-				recorded ||
-				!visible ||
-				document.visibilityState !== "visible" ||
-				!loadedImage.isConnected ||
-				!loadedImage.naturalWidth ||
-				typeof loadedImage.checkVisibility !== "function" ||
-				!loadedImage.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-			)
-				return;
-			recorded = true;
-			setSeenResult(view.resultAssetId);
-			void trackJourneyResultVisible(view.jobId!);
-			void saasGrowthFunnel.guestResultViewed(view.resultAssetId!);
-		};
-		const observer = new IntersectionObserver(([entry]) => {
-			visible = Boolean(entry?.isIntersecting);
-			record();
-		});
-		observer.observe(loadedImage);
-		document.addEventListener("visibilitychange", record);
-		return () => {
-			observer.disconnect();
-			document.removeEventListener("visibilitychange", record);
-		};
-	}, [loadedImage, view.jobId, view.resultAssetId]);
+	}, [view.jobId, view.resultAssetId]);
+	const result = useResultVisibility(view.jobId, view.resultAssetId, onResultLoad, (jobId) => {
+		void saasGrowthFunnel.guestResultViewed(jobId);
+	});
 	const busy = Boolean(
 		view.jobId && !["ready", "rejected", "failed", "expired"].includes(view.state),
 	);
@@ -103,28 +69,23 @@ export function GuestResultCard({
 					prompt={prompt}
 					aspectRatio={aspectRatio}
 					watermarked
-					guest={!registered}
+					guest
 				/>
 			)}
-			<div className="min-h-48 relative aspect-[4/3] max-h-[65vh] overflow-hidden bg-background">
+			<div className="result-viewport relative max-h-[min(65svh,var(--result-height))] min-h-[min(12rem,var(--result-height))] w-full overflow-hidden bg-background">
 				{view.state === "ready" && resultUrl ? (
 					<img
 						key={resultUrl}
+						ref={result.previewRef}
+						fetchPriority="high"
 						src={resultUrl}
+						onError={onPreviewError}
 						alt={t("resultAlt")}
-						className="size-full object-contain"
-						onLoad={(event) => {
-							const element = event.currentTarget;
-							void element
-								.decode()
-								.then(() => {
-									if (element.isConnected) setLoadedImage(element);
-								})
-								.catch(() => undefined);
-						}}
+						className="aspect-[auto_4/3] max-h-[inherit] min-h-[inherit] w-full object-contain"
+						onLoad={(event) => result.loaded(event.currentTarget)}
 					/>
 				) : (
-					<div className="gap-3 p-6 flex size-full flex-col items-center justify-center text-center text-muted-foreground">
+					<div className="gap-3 p-6 flex aspect-[4/3] max-h-[inherit] min-h-[inherit] w-full flex-col items-center justify-center text-center text-muted-foreground">
 						<ImageIcon className="size-8" aria-hidden="true" />
 						<p className="text-sm">{t("resultPlaceholder")}</p>
 					</div>
@@ -162,19 +123,15 @@ export function GuestResultCard({
 							</div>
 						</details>
 					</div>
-					{versionInput &&
-						onVersionSignIn &&
-						view.jobId &&
-						view.resultAssetId &&
-						seenResult === view.resultAssetId && (
-							<ResultVersionActions
-								key={view.resultAssetId}
-								jobId={view.jobId}
-								assetId={view.resultAssetId}
-								input={versionInput}
-								guest={{ registered, onSignIn: onVersionSignIn }}
-							/>
-						)}
+					{versionInput && onVersionSignIn && view.jobId && view.resultAssetId && result.seen && (
+						<ResultVersionActions
+							key={view.resultAssetId}
+							jobId={view.jobId}
+							assetId={view.resultAssetId}
+							input={versionInput}
+							guest={{ registered, onSignIn: onVersionSignIn }}
+						/>
+					)}
 					{view.resultExpiresAt && (
 						<p className="mt-3 text-xs text-muted-foreground">
 							{t("resultExpires", { date: new Date(view.resultExpiresAt).toLocaleString() })}

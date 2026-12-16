@@ -33,6 +33,8 @@ export interface ConversionJob {
 	status: string;
 	failureCode: string | null;
 	inputRejected: boolean;
+	admissionEventId?: string | null;
+	nsfwRejected?: boolean;
 }
 
 export function registrationSource(value: unknown): string {
@@ -51,16 +53,49 @@ export function registrationSource(value: unknown): string {
 	return v.source === "direct" ? "direct" : "unknown";
 }
 
+// Restrict the indexed lookup to the submission window. Time alone never links a job:
+// the confirmation must contain the exact session-salted hash written by the server.
+// A late replay with no original confirmation leaves the click unclassified.
 export const CONVERSION_SQL = {
 	events: `SELECT * FROM growth_event WHERE "createdAt" >= $1 AND "createdAt" < $2 ORDER BY "createdAt", id LIMIT 20001`,
 	jobs: `SELECT j.id, j."submittedByUserId" AS "userId", j."productKey", j."createdAt", j."terminalAt", j.status::text, j."failureCode",
-		EXISTS (SELECT 1 FROM generation_job_asset b JOIN LATERAL
-			(SELECT m.status FROM asset_moderation_result m WHERE m."assetId" = b."assetId"
-				AND (b."assetChecksum" IS NULL OR m."assetChecksum" = b."assetChecksum")
-				AND m."createdAt" <= COALESCE(j."terminalAt", $2)
-				ORDER BY m."createdAt" DESC, m.id DESC LIMIT 1) review ON true
-			WHERE b."jobId" = j.id AND b.role = 'INPUT' AND review.status = 'REJECTED') AS "inputRejected"
-		FROM generation_job j WHERE j."createdAt" >= $1 AND j."createdAt" < $2 ORDER BY j."createdAt", j.id LIMIT 20001`,
+		(SELECT e.id FROM growth_event e
+			WHERE e."createdAt" >= j."createdAt" AND e."createdAt" < j."createdAt" + interval '10 minutes'
+				AND e."createdAt" < $2 AND e.name = 'generation_journey_confirmed_v1'
+				AND e.diagnostics->>'stage' = 'job_admitted'
+				AND e.diagnostics->>'jobHash' = 'sha256:' || encode(sha256(
+					convert_to(e."sessionHash" || ':growth-task:' || j.id, 'UTF8')), 'hex')
+			ORDER BY e."createdAt", e.id LIMIT 1) AS "admissionEventId",
+		reviews."inputRejected", reviews."nsfwRejected"
+		FROM generation_job j
+		CROSS JOIN LATERAL (
+			SELECT COALESCE(bool_or(b.role = 'INPUT' AND review.status = 'REJECTED'), false) AS "inputRejected",
+				COALESCE(bool_or(review.status = 'REJECTED' AND review."evidenceKind"::text = b.role::text
+					AND b."assetChecksum" = review."assetChecksum"
+					AND (review."reasonCode" = 'SEXUAL_CONTENT' OR (
+						review.provider = 'seeapi' AND review."reasonCode" = 'SEEAPI_CONTENT_NOT_ALLOWED'
+						AND review."providerTaskId" <> ''
+						AND review."rawEnvelope"#>'{evidence,models}' = '["nsfw-filter-2"]'::jsonb
+						AND review."rawEnvelope"#>>'{evidence,requestId}' = review."providerTaskId"
+						AND review."rawEnvelope"#>>'{evidence,seeapi,taskId}' = review."providerTaskId"
+						AND review."rawEnvelope"#>'{evidence,seeapi,flagged}' = 'true'::jsonb
+						AND review."rawEnvelope"#>'{evidence,seeapi,specialCare}' = '[]'::jsonb
+						AND CASE WHEN jsonb_typeof(review."rawEnvelope"#>'{evidence,seeapi,nsfw}') = 'array'
+							THEN jsonb_array_length(review."rawEnvelope"#>'{evidence,seeapi,nsfw}') BETWEEN 1 AND 3
+								AND review."rawEnvelope"#>'{evidence,seeapi,nsfw}'
+									<@ '["nudity","sexual_activity","sexual_suggestive"]'::jsonb
+							ELSE false END
+					))), false) AS "nsfwRejected"
+			FROM generation_job_asset b JOIN LATERAL
+				(SELECT m.status, m."evidenceKind", m."assetChecksum", m."reasonCode", m.provider,
+					m."providerTaskId", m."rawEnvelope" FROM asset_moderation_result m
+					WHERE m."assetId" = b."assetId"
+						AND (b."assetChecksum" IS NULL OR m."assetChecksum" = b."assetChecksum")
+						AND m."createdAt" <= COALESCE(j."terminalAt", $2) AND m."createdAt" < $2
+					ORDER BY m."createdAt" DESC, m.id DESC LIMIT 1) review ON true
+			WHERE b."jobId" = j.id AND b.role IN ('INPUT', 'OUTPUT')
+		) reviews
+		WHERE j."createdAt" >= $1 AND j."createdAt" < $2 ORDER BY j."createdAt", j.id LIMIT 20001`,
 };
 
 export async function readConversionObservations(

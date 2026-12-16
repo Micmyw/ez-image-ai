@@ -1,3 +1,4 @@
+import { CREDIT_PACK_KEYS } from "@repo/config/client";
 import React from "react";
 import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -74,8 +75,13 @@ vi.mock("next-intl", () => ({
 }));
 
 vi.mock("next/link", () => ({
-	default: ({ children, href, ...props }: React.ComponentProps<"a">) => (
-		<a href={String(href)} {...props}>
+	default: ({
+		children,
+		href,
+		prefetch,
+		...props
+	}: React.ComponentProps<"a"> & { prefetch?: boolean | null }) => (
+		<a href={String(href)} data-prefetch={String(prefetch)} {...props}>
 			{children}
 		</a>
 	),
@@ -152,30 +158,24 @@ vi.mock("@shared/lib/orpc-query-utils", () => ({
 		payments: {
 			createCreditPackCheckout: { mutationOptions: () => ({}) },
 			getCreditPackCheckoutState: { queryOptions: () => ({}) },
-			getCreditPackProviderAvailability: { queryOptions: () => ({}) },
+			getCreditPackProviderAvailability: { queryOptions: () => ({ availablePacks: true }) },
 		},
 	},
 }));
 vi.mock("@tanstack/react-query", () => ({
 	useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
-	useQuery: () => ({
-		data: undefined,
-		isPending: true,
-		isError: false,
-		isSuccess: false,
-		refetch: vi.fn(),
-	}),
-	useQueries: ({ queries }: { queries: unknown[] }) =>
-		queries.map(() => ({
-			data: {
-				providers: [
-					{ capabilities: { checkout: true }, name: "paypal" },
-					{ capabilities: { checkout: true }, name: "waffo" },
-				],
-			},
-			isError: false,
-			isPending: false,
-		})),
+	useQuery: ({ availablePacks }: { availablePacks?: boolean }) =>
+		availablePacks
+			? {
+					data: {
+						providers: CREDIT_PACK_KEYS.flatMap((packKey) =>
+							["paypal", "waffo"].map((name) => ({ packKey, name })),
+						),
+					},
+					isPending: false,
+					isError: false,
+				}
+			: { data: undefined, isPending: true, isError: false, isSuccess: false, refetch: vi.fn() },
 }));
 
 import { PublicPricingPlans } from "./PublicPricingPlans";
@@ -187,6 +187,7 @@ describe("PublicPricingPlans", () => {
 			expect(markup).toContain(`href="/pricing?plan=${plan}&amp;interval=year"`);
 		}
 		expect(markup).not.toContain('href="/settings/billing"');
+		expect(markup.match(/data-prefetch="false"/g)).toHaveLength(3);
 	});
 
 	it("opens on truthful yearly pricing with only Pro, Ultimate, and Max", () => {

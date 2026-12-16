@@ -2,11 +2,31 @@ import { isImageAutomaticDeletionEnabled } from "@repo/config";
 
 import { Prisma } from "#prisma-runtime-client";
 
-import type { OutboxEvent } from "../../generated/client";
+import { getRequestSqlDatabase, type SnapshotReader } from "../../client";
+import type { MediaAsset, OutboxEvent } from "../../generated/client";
+import { expiredAnalyticsPending } from "../analytics-retention";
+import {
+	scheduledGuestSafetySql,
+	guestSafetyDecision,
+	type GuestSafetyFacts,
+	type MonitorGuestOperationalSafetyOptions,
+} from "./admin-diagnostics";
+import { actionableFinalizations } from "./finalization-recovery";
+import { guestExpiryPending } from "./guest-retention";
+import {
+	dueDraft,
+	dueUploads,
+	dueVerifications,
+	archiveRecoverySql,
+	pendingAccountCopy,
+	type VerificationPolicy,
+} from "./recovery-sql";
 import type { MediaTransactionClient, OutboxClaimInput } from "./types";
 import { runSerializable } from "./types";
 
 export interface ClaimedOutboxRow {
+	/** One frozen route for executor selection only. Never authorizes a send. */
+	dispatchHint?: [string, string] | null;
 	id: string;
 	eventType: string;
 	aggregateType: string;
@@ -39,6 +59,114 @@ function outboxClock(now?: Date): Prisma.Sql {
 	return now === undefined ? Prisma.sql`clock_timestamp()` : Prisma.sql`${now}::timestamptz`;
 }
 
+const archive = archiveRecoverySql(Prisma.sql`(SELECT "now" FROM tick)`);
+const pendingFinalization = Prisma.sql`EXISTS (${actionableFinalizations()})`;
+const processingPayments = Prisma.sql`EXISTS (
+			SELECT 1 FROM "payment_event" WHERE "status" = 'PROCESSING'
+		)`;
+
+const dueOutbox = Prisma.sql`"availableAt" <= tick."now" AND (
+	"status" = 'PENDING' OR ("status" = 'LEASED' AND "leasedUntil" <= tick."now")
+)`;
+const cleanupTypes = Prisma.join([
+	"MEDIA_OBJECT_DELETE",
+	"MEDIA_MULTIPART_ABORT",
+	"MEDIA_UPLOAD_CLEANUP",
+	"ACCOUNT_INPUT_COPY_ORPHAN_CHECK",
+]);
+
+const recoveryScope = Prisma.sql`AND "eventType" NOT IN (${cleanupTypes})`;
+const cleanupScope = Prisma.sql`AND "eventType" IN (${cleanupTypes})`;
+// Claim, lease replay and response-loss recovery must bind the exact same identity.
+const imageTarget = Prisma.sql`(
+	("aggregateType" = 'MEDIA_ASSET' AND "eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_OUTPUT_ARCHIVE')
+		AND "payload"->>'assetId' = "aggregateId")
+	OR ("aggregateType" = 'GENERATION_JOB' AND "eventType" IN ('GENERATION_DISPATCH','GENERATION_FINALIZE','GENERATION_FINALIZE_RETRY','GENERATION_SETTLE')
+		AND "payload"->>'jobId' = "aggregateId")
+)`;
+
+// Only a consumer-confirmed retention wait can be parked. Unmarked intents
+// still run their first check and ancillary cleanup; owner/admin deletion and
+// new staging cleanup have separate intents and retain their consumer fences.
+function cleanupRetention(autoDelete: boolean) {
+	return autoDelete
+		? Prisma.empty
+		: Prisma.sql`AND NOT ("aggregateType" = 'MEDIA_ASSET'
+			AND "eventType" IN ('MEDIA_OBJECT_DELETE', 'MEDIA_UPLOAD_CLEANUP', 'MEDIA_MULTIPART_ABORT')
+			AND "lastError" IS NOT DISTINCT FROM 'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
+}
+
+export type ScheduledWork = {
+	copies: boolean;
+	outbox: boolean;
+	finalization: boolean;
+	verification: boolean;
+	payments: boolean;
+	reconcile: boolean;
+	guest: boolean;
+	uploads: boolean;
+	cleanup: boolean;
+};
+
+/** One snapshot per tick. A positive check starts the normal lease-guarded
+ * handler, including for future reservations and imminent review deadlines. */
+export async function readScheduledWork(
+	client: SnapshotReader,
+	policy: VerificationPolicy & {
+		autoDelete: boolean;
+		fiveMinute: Required<MonitorGuestOperationalSafetyOptions> | null;
+		uploadsAt: Date | null;
+	},
+) {
+	const { uploadsAt, fiveMinute, autoDelete } = policy;
+	const guest = fiveMinute ? guestExpiryPending(fiveMinute.now, autoDelete) : Prisma.sql`FALSE`;
+	const safety = fiveMinute
+		? scheduledGuestSafetySql(fiveMinute, autoDelete)
+		: Prisma.sql`NULL::jsonb`;
+	// Only include the five expiry probes when the maintenance batch is due.
+	const uploads = uploadsAt
+		? Prisma.sql`EXISTS (SELECT 1 FROM generation_draft WHERE ${dueDraft(uploadsAt)})
+		OR EXISTS (${dueUploads(uploadsAt)}) OR ${expiredAnalyticsPending()}`
+		: Prisma.sql`FALSE`;
+	const [row] = await client.$queryRaw<
+		Array<ScheduledWork & { safety: GuestSafetyFacts | null }>
+	>(Prisma.sql`
+		WITH tick AS MATERIALIZED (SELECT clock_timestamp() + interval '5 seconds' AS "now")
+		SELECT
+			EXISTS (SELECT 1 FROM "outbox_event", tick
+				WHERE ${pendingAccountCopy()} AND "availableAt" <= tick."now") AS "copies",
+			EXISTS (SELECT 1 FROM "outbox_event", tick
+				WHERE ${dueOutbox} ${recoveryScope}) AS "outbox",
+			${pendingFinalization} AS "finalization",
+			${processingPayments} AS "payments",
+			(${uploads}) AS "uploads",
+			(${guest}) AS "guest", ${safety} AS safety,
+			(${!!fiveMinute} AND EXISTS (SELECT 1 FROM "generation_attempt"
+				WHERE "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING'))) AS "reconcile",
+			(EXISTS (${archive.expired}) OR EXISTS (${archive.guards}) OR EXISTS (${archive.stranded})
+				OR EXISTS (SELECT 1 FROM "media_workflow_phase_owner", tick
+					WHERE "leasedUntil" < tick."now" - interval '24 hours')
+				OR EXISTS (${dueVerifications(policy)})) AS "verification",
+			EXISTS (SELECT 1 FROM "outbox_event", tick
+				WHERE ${dueOutbox} ${cleanupScope} ${cleanupRetention(policy.autoDelete)}
+			) AS "cleanup"`);
+	if (!row || row.safety === undefined) throw new Error("SCHEDULED_CHECK_UNAVAILABLE");
+	const { safety: facts, ...work } = row;
+	if (fiveMinute && facts !== null && guestSafetyDecision(facts, fiveMinute).automaticOverride)
+		work.guest = true;
+	return work;
+}
+
+export function readDueVerificationAssets(
+	client: Pick<Prisma.TransactionClient, "$queryRaw">,
+	policy: VerificationPolicy,
+	input: { limit: number; now: Date },
+) {
+	return client.$queryRaw<Array<Pick<MediaAsset, "id" | "mimeType">>>`SELECT "id","mimeType"
+		FROM (${dueVerifications(policy, input.now)}) AS due
+		ORDER BY "updatedAt","id" LIMIT ${input.limit}`;
+}
+
 export interface WorkflowOutboxPreparation {
 	event: ClaimedOutboxRow | null;
 	/** Remaining database time, never a cross-runtime absolute clock comparison. */
@@ -50,21 +178,10 @@ export async function readWorkflowOutboxEvent(
 	eventId: string,
 	client: MediaTransactionClient,
 ): Promise<OutboxEvent | null> {
-	const [event] = await client.$queryRaw<OutboxEvent[]>`
+	const [event] = await getRequestSqlDatabase(client).$queryRaw<OutboxEvent[]>`
 		SELECT event.* FROM "outbox_event" event WHERE event."id" = ${eventId}
-		AND ((event."aggregateType" = 'MEDIA_ASSET' AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED', 'MEDIA_OUTPUT_ARCHIVE')
-		 AND (event."payload"->>'assetId' IS NULL OR event."payload"->>'assetId' = event."aggregateId"))
-		 OR (event."aggregateType" = 'GENERATION_JOB' AND event."eventType" IN ('JOB_CREATED', 'GENERATION_DISPATCH', 'GENERATION_FINALIZE', 'GENERATION_FINALIZE_RETRY', 'GENERATION_SETTLE')
-		 AND (event."payload"->>'jobId' IS NULL OR event."payload"->>'jobId' = event."aggregateId")))`;
+		AND ${imageTarget}`;
 	return event ?? null;
-}
-
-/** Legacy callers keep their row/null contract; new callers retain pending delivery. */
-export async function prepareWorkflowOutboxEvent(
-	input: { eventId: string; workerId: string; now?: Date },
-	client: MediaTransactionClient,
-): Promise<ClaimedOutboxRow | null> {
-	return (await prepareWorkflowOutboxDelivery(input, client)).event;
 }
 
 /** Replaying a lost prepare response resumes only this Workflow's still-live lease. */
@@ -85,14 +202,13 @@ export async function prepareWorkflowOutboxDelivery(
 	if (claimed[0]) return { event: claimed[0] };
 	// The fallback also distinguishes a future due time or another live lease
 	// from a terminal/missing event. A failed claim is never a completion receipt.
-	const [observed] = await client.$queryRaw<Array<OutboxEvent & { observedAt: Date }>>`
+	const [observed] = await getRequestSqlDatabase(client).$queryRaw<
+		Array<OutboxEvent & { observedAt: Date }>
+	>`
 		SELECT event.*, ${outboxClock(input.now)} AS "observedAt"
 		FROM "outbox_event" event
 		WHERE event."id" = ${input.eventId} AND event."status" IN ('PENDING', 'LEASED')
-		AND ((event."aggregateType" = 'MEDIA_ASSET' AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED', 'MEDIA_OUTPUT_ARCHIVE')
-		 AND (event."payload"->>'assetId' IS NULL OR event."payload"->>'assetId' = event."aggregateId"))
-		 OR (event."aggregateType" = 'GENERATION_JOB' AND event."eventType" IN ('JOB_CREATED', 'GENERATION_DISPATCH', 'GENERATION_FINALIZE', 'GENERATION_FINALIZE_RETRY', 'GENERATION_SETTLE')
-		 AND (event."payload"->>'jobId' IS NULL OR event."payload"->>'jobId' = event."aggregateId")))`;
+		AND ${imageTarget}`;
 	if (!observed) return { event: null };
 	const { observedAt, ...event } = observed;
 	const ownedLease = Boolean(
@@ -138,13 +254,13 @@ export async function beginWorkflowOutboxExecution(
 	const engineProjection =
 		input.observeExecutionEngine === true
 			? Prisma.sql`, CASE
-			WHEN event."aggregateType" = 'MEDIA_ASSET' AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED', 'MEDIA_OUTPUT_ARCHIVE')
+			WHEN event."aggregateType" = 'MEDIA_ASSET' AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_OUTPUT_ARCHIVE')
 				THEN (SELECT asset."verificationEngine" FROM "media_asset" asset WHERE asset."id" = event."aggregateId")
-			WHEN event."aggregateType" = 'GENERATION_JOB' AND event."eventType" IN ('JOB_CREATED', 'GENERATION_DISPATCH')
+			WHEN event."aggregateType" = 'GENERATION_JOB' AND event."eventType" = 'GENERATION_DISPATCH'
 				THEN (SELECT job."executionEngine" FROM "generation_job" job WHERE job."id" = event."aggregateId")
 			ELSE NULL END AS "observedExecutionEngine"`
 			: Prisma.empty;
-	const renewed = await client.$queryRaw<
+	const renewed = await getRequestSqlDatabase(client).$queryRaw<
 		Array<OutboxEvent & { observedExecutionEngine?: string | null }>
 	>`
 		UPDATE "outbox_event" event
@@ -156,7 +272,7 @@ export async function beginWorkflowOutboxExecution(
 		AND event."leasedUntil" > ${clock}
 		AND (event."lastError" IS NULL OR split_part(event."lastError", ':', 1) NOT IN ('RECOVERY_REQUIRED', 'EXECUTION_IN_PROGRESS', 'RECOVERY_QUERY_IN_PROGRESS')
 			OR (${input.allowQueryRecovery === true} AND event."lastError" = 'RECOVERY_REQUIRED' AND event."aggregateType" = 'MEDIA_ASSET'
-				AND event."eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED')))
+				AND event."eventType" = 'MEDIA_ASSET_VERIFY'))
 		RETURNING event.* ${engineProjection}`;
 	if (renewed[0]) {
 		const { observedExecutionEngine, ...event } = renewed[0];
@@ -176,19 +292,18 @@ export async function beginWorkflowOutboxExecution(
 	}
 	// The common path is one conditional UPDATE RETURNING. Only lost-response
 	// replay needs another read, and a completed row never reruns business code.
-	const event = await client.outboxEvent.findFirst({
-		where: { id: input.eventId, status: "PROCESSED" },
-	});
-	if (event) return { state: "completed" as const, event };
-	const [held] = await client.$queryRaw<OutboxEvent[]>`
+	const [observed] = await getRequestSqlDatabase(client).$queryRaw<OutboxEvent[]>`
 		SELECT event.* FROM "outbox_event" event
-		WHERE event."id" = ${input.eventId} AND event."status" = 'LEASED'
-		AND event."leaseOwner" = ${input.workerId} AND event."leaseToken" = ${input.leaseToken}
-		AND event."leasedUntil" > ${clock}
-		AND split_part(event."lastError", ':', 1) IN ('RECOVERY_REQUIRED', 'EXECUTION_IN_PROGRESS', 'RECOVERY_QUERY_IN_PROGRESS')`;
-	return held
-		? { state: "recovery-required" as const, event: held }
-		: { state: "lost" as const, event: null };
+		WHERE event."id" = ${input.eventId}
+		AND (event."status" = 'PROCESSED' OR (
+			event."status" = 'LEASED' AND event."leaseOwner" = ${input.workerId}
+			AND event."leaseToken" = ${input.leaseToken} AND event."leasedUntil" > ${clock}
+			AND split_part(event."lastError", ':', 1) IN ('RECOVERY_REQUIRED', 'EXECUTION_IN_PROGRESS', 'RECOVERY_QUERY_IN_PROGRESS')
+		))`;
+	if (!observed) return { state: "lost" as const, event: null };
+	return observed.status === "PROCESSED"
+		? { state: "completed" as const, event: observed }
+		: { state: "recovery-required" as const, event: observed };
 }
 
 /** A successful task is the receipt; Workflow creation or PENDING is never sufficient. */
@@ -197,7 +312,7 @@ export async function completeWorkflowOutboxExecution(
 	client: MediaTransactionClient,
 ): Promise<boolean> {
 	const clock = outboxClock(input.now);
-	const count = await client.$executeRaw`
+	const count = await getRequestSqlDatabase(client).$executeRaw`
 		UPDATE "outbox_event" event
 		SET "status" = 'PROCESSED', "processedAt" = ${clock},
 		    "leaseOwner" = NULL, "leaseToken" = NULL, "leasedUntil" = NULL,
@@ -219,7 +334,7 @@ export async function deferWorkflowOutboxExecution(
 ): Promise<boolean> {
 	assertExecutionMarker(input.executionMarker);
 	const clock = outboxClock(input.now);
-	const count = await client.$executeRaw`
+	const count = await getRequestSqlDatabase(client).$executeRaw`
 		UPDATE "outbox_event" event
 		SET "lastError" = CASE WHEN split_part(event."lastError", ':', 1) = 'RECOVERY_QUERY_IN_PROGRESS'
 			THEN 'RECOVERY_REQUIRED' ELSE NULL END
@@ -237,7 +352,7 @@ export async function failWorkflowOutboxExecution(
 ): Promise<boolean> {
 	assertExecutionMarker(input.executionMarker);
 	const clock = outboxClock(input.now);
-	const count = await client.$executeRaw`
+	const count = await getRequestSqlDatabase(client).$executeRaw`
 		UPDATE "outbox_event" event
 		SET "lastError" = 'RECOVERY_REQUIRED'
 		WHERE event."id" = ${input.eventId} AND event."status" = 'LEASED'
@@ -252,75 +367,29 @@ export async function claimOutboxBatch(
 ) {
 	if (input.limit < 1 || input.limit > 100) throw new Error("Outbox claim limit is invalid");
 	if (input.leaseSeconds < 1) throw new Error("Outbox lease duration is invalid");
-	if (
-		input.eventIds !== undefined &&
-		(input.outputReviewEventId !== undefined ||
-			input.eventIds.length < 1 ||
-			input.eventIds.length > 100 ||
-			input.eventIds.some((id) => !id || id.length > 256))
-	)
-		throw new Error("Invalid continuation events");
+	const { eventIds, scope } = input;
+	if (eventIds !== undefined) {
+		if (scope !== undefined) throw new Error("Invalid Outbox scope");
+		if (
+			!Array.isArray(eventIds) ||
+			eventIds.length < 1 ||
+			eventIds.length > 100 ||
+			eventIds.some((id) => typeof id !== "string" || !id || id.length > 256)
+		)
+			throw new Error("Invalid continuation events");
+	} else if (scope !== "cleanup" && scope !== "recovery") throw new Error("Invalid Outbox scope");
 	const clock = outboxClock(input.now);
-	const target =
-		input.eventIds !== undefined
-			? Prisma.sql`AND "id" IN (${Prisma.join(input.eventIds)})
-		AND (("aggregateType" = 'MEDIA_ASSET' AND "eventType" IN ('MEDIA_ASSET_VERIFY', 'MEDIA_ASSET_MODERATION_REQUESTED', 'MEDIA_OUTPUT_ARCHIVE')
-		 AND ("payload"->>'assetId' IS NULL OR "payload"->>'assetId' = "aggregateId"))
-		 OR ("aggregateType" = 'GENERATION_JOB' AND "eventType" IN ('JOB_CREATED', 'GENERATION_DISPATCH', 'GENERATION_FINALIZE', 'GENERATION_FINALIZE_RETRY', 'GENERATION_SETTLE')
-		 AND ("payload"->>'jobId' IS NULL OR "payload"->>'jobId' = "aggregateId")))`
-			: input.outputReviewEventId === undefined
-				? Prisma.empty
-				: Prisma.sql`
-		AND "id" = ${input.outputReviewEventId}
-		AND "eventType" = 'MEDIA_ASSET_VERIFY' AND "aggregateType" = 'MEDIA_ASSET'
-		AND ("payload"->>'assetId' IS NULL OR "payload"->>'assetId' = "aggregateId")
-		AND EXISTS (SELECT 1 FROM "media_asset" asset
-			WHERE asset."id" = "outbox_event"."aggregateId" AND asset."kind" = 'OUTPUT'
-			AND asset."mimeType" LIKE 'image/%')`;
-	if (
-		input.scope !== undefined &&
-		(!["recovery", "cleanup"].includes(input.scope) ||
-			input.eventIds !== undefined ||
-			input.outputReviewEventId !== undefined)
-	)
-		throw new Error("Invalid Outbox scope");
-	const cleanupTypes = Prisma.join([
-		"MEDIA_OBJECT_DELETE",
-		"MEDIA_MULTIPART_ABORT",
-		"MEDIA_UPLOAD_CLEANUP",
-		"ACCOUNT_INPUT_COPY_ORPHAN_CHECK",
-	]);
-	const scope =
-		input.scope === "cleanup"
-			? Prisma.sql`AND "eventType" IN (${cleanupTypes})`
-			: input.scope === "recovery"
-				? Prisma.sql`AND "eventType" NOT IN (${cleanupTypes})`
-				: Prisma.empty;
-	// Only a consumer-confirmed retention wait can be parked. Unmarked intents
-	// still run their first check and ancillary cleanup; owner/admin deletion and
-	// new staging cleanup have separate intents and retain their consumer fences.
-	const retention =
-		isImageAutomaticDeletionEnabled() ||
-		input.eventIds !== undefined ||
-		input.outputReviewEventId !== undefined ||
-		input.scope === "recovery"
-			? Prisma.empty
-			: Prisma.sql`AND NOT ("aggregateType" = 'MEDIA_ASSET'
-				AND "eventType" IN ('MEDIA_OBJECT_DELETE', 'MEDIA_UPLOAD_CLEANUP', 'MEDIA_MULTIPART_ABORT')
-				AND "lastError" IS NOT DISTINCT FROM 'MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')`;
-	const claim = (tx: Prisma.TransactionClient) =>
+	const target = eventIds
+		? Prisma.sql`AND "id" IN (${Prisma.join(eventIds)}) AND ${imageTarget}`
+		: scope === "cleanup"
+			? Prisma.sql`${cleanupScope} ${cleanupRetention(isImageAutomaticDeletionEnabled())}`
+			: recoveryScope;
+	const claim = (tx: SnapshotReader) =>
 		tx.$queryRaw<ClaimedOutboxRow[]>`
 			WITH tick AS MATERIALIZED (SELECT ${clock} AS "now"), claimable AS (
 				SELECT "id"
 				FROM "outbox_event", tick
-				WHERE "availableAt" <= tick."now"
-				  ${target}
-				  ${scope}
-				  ${retention}
-				  AND (
-					"status" = 'PENDING'
-					OR ("status" = 'LEASED' AND "leasedUntil" <= tick."now")
-				  )
+				WHERE ${dueOutbox} ${target}
 				ORDER BY "availableAt", "createdAt", "id"
 				FOR UPDATE OF "outbox_event" SKIP LOCKED
 				LIMIT ${input.limit}
@@ -335,12 +404,27 @@ export async function claimOutboxBatch(
 			WHERE event."id" = claimable."id"
 			RETURNING event."id", event."eventType", event."aggregateType",
 			          event."aggregateId", event."dedupeKey", event."payload",
-			          event."attempts", event."leaseToken", event."leasedUntil", event."availableAt"`;
+			          event."attempts", event."leaseToken", event."leasedUntil", event."availableAt",
+			          CASE WHEN event."eventType"='GENERATION_DISPATCH' AND event."aggregateType"='GENERATION_JOB'
+						AND event.payload->>'jobId'=event."aggregateId" THEN (
+						SELECT ARRAY[routes->0->>'provider', routes->0->>'providerModelId']
+						FROM generation_job j
+						CROSS JOIN LATERAL (SELECT j."pricingSnapshot"#>'{routeGraph,allowedRoutes}' AS routes) graph
+						WHERE j.id=event."aggregateId" AND j."executionEngine"='legacy'
+							AND j.status IN ('RESERVED','DISPATCH_QUEUED') AND to_jsonb(j.version)=event.payload->'version'
+							AND jsonb_typeof(routes)='array' AND routes->1 IS NULL
+							AND jsonb_typeof(routes->0->'provider')='string' AND jsonb_typeof(routes->0->'providerModelId')='string'
+					  ) END AS "dispatchHint"`;
 	// Exact event IDs need no cross-statement snapshot: this statement selects,
 	// locks and updates the same rows atomically. Keep any caller-owned transaction
-	// intact, and retain Serializable scanning/legacy output-review semantics.
-	if (input.eventIds !== undefined || !("$transaction" in client)) return claim(client);
-	return runSerializable(client as MediaTransactionClient, claim);
+	// intact. Both scheduled partitions retain Serializable scans.
+	if (input.eventIds !== undefined) return claim(getRequestSqlDatabase(client));
+	// The scoped database proxies resolve delegates on property access. An
+	// `in` check sees their empty proxy targets, not the transaction delegate.
+	const database = client as MediaTransactionClient;
+	return typeof database.$transaction === "function"
+		? runSerializable(database, claim)
+		: claim(client);
 }
 
 export async function completeOutboxEvent(

@@ -7,11 +7,21 @@ import frenchMessages from "../../../../../../packages/i18n/translations/fr/saas
 
 let activeMessages = messages;
 vi.mock("@payments/components/SubscriptionCompensation", () => ({
-	SubscriptionCompensationDialog: () => null,
+	SubscriptionCompensationDialog: (props: { enabled: boolean }) => {
+		mocks.compensation(props.enabled);
+		return null;
+	},
 }));
 
-const mocks = vi.hoisted(() => ({ useQuery: vi.fn(), temporaryStatus: vi.fn() }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.useQuery }));
+const mocks = vi.hoisted(() => ({
+	useQuery: vi.fn(),
+	temporaryStatus: vi.fn(),
+	compensation: vi.fn(),
+	visible: true,
+}));
+vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.useQuery, skipToken: Symbol() }));
+vi.mock("@auth/hooks/use-session", () => ({ useSession: vi.fn() }));
+vi.mock("../../hooks/use-page-visible", () => ({ usePageVisible: () => mocks.visible }));
 vi.mock("../../hooks/use-temporary-reference-status", () => ({
 	useTemporaryReferenceStatus: mocks.temporaryStatus,
 }));
@@ -35,8 +45,110 @@ import { ImageSourcePanel } from "./ImageSourcePanel";
 
 describe("private input safety feedback", () => {
 	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.visible = true;
 		mocks.temporaryStatus.mockReturnValue({ data: undefined, error: null });
 	});
+	it("pauses hidden reads, backs off on errors and stops using an expired grant", () => {
+		mocks.useQuery.mockReturnValue({});
+		const panel = (
+			<ImageSourcePanel
+				ownerId="owner"
+				sourceAssetId="input"
+				onChange={vi.fn()}
+				onReadyChange={vi.fn()}
+			/>
+		);
+		mocks.visible = false;
+		renderToStaticMarkup(panel);
+		const paused = mocks.useQuery.mock.lastCall![0];
+		expect(paused.enabled).toBe(false);
+		expect(paused.refetchInterval({ state: {} })).toBe(false);
+		mocks.visible = true;
+		renderToStaticMarkup(panel);
+		const options = mocks.useQuery.mock.lastCall![0];
+		const now = Date.now();
+		const staleAfter = (ms: number) =>
+			options.staleTime({
+				state: { data: { expiresAt: new Date(now + ms).toISOString() }, dataUpdatedAt: now },
+			});
+		expect(staleAfter(300000)).toBe(240000);
+		expect(staleAfter(15000)).toBe(10000);
+		expect(staleAfter(-1)).toBe(0);
+		expect(
+			options.refetchInterval({ state: { error: new Error("offline"), errorUpdateCount: 6 } }),
+		).toBe(10000);
+		expect(
+			options.refetchInterval({
+				state: { data: { url: "old" }, error: new Error("ASSET_SAFETY_PENDING") },
+			}),
+		).toBe(2000);
+	});
+	it.each([
+		[true, true],
+		[true, false],
+		[false, true],
+	])("polls only for an active (%s) and visible (%s) composer", (active, visible) => {
+		mocks.visible = visible;
+		const watching = active && visible;
+		mocks.useQuery.mockReturnValue({});
+		const source = {
+			ownerId: "owner",
+			sourceAssetId: "private-input",
+			onChange: vi.fn(),
+			onReadyChange: vi.fn(),
+			active,
+		};
+		renderToStaticMarkup(
+			<ImageSourcePanel
+				{...source}
+				temporaryReference={{
+					assetId: "private-input",
+					token: "signed-reference",
+					expiresAt: new Date(Date.now() + 60000).toISOString(),
+				}}
+			/>,
+		);
+		expect(mocks.temporaryStatus).toHaveBeenCalledWith(
+			expect.objectContaining({ enabled: watching }),
+		);
+		expect(mocks.useQuery.mock.calls.at(-1)![0].enabled).toBe(false);
+		renderToStaticMarkup(<ImageSourcePanel {...source} />);
+		const preview = mocks.useQuery.mock.calls.at(-1)![0];
+		expect(preview.enabled).toBe(watching);
+		expect(preview.queryKey).toEqual(["media-asset-preview", "private-input", "owner"]);
+		expect(preview.refetchInterval({ state: {} })).toBe(watching ? 2_000 : false);
+	});
+	it("waits for the owner before requesting or showing a private URL", () => {
+		mocks.useQuery.mockReturnValue({ data: { url: "private-preview" } });
+		const markup = renderToStaticMarkup(
+			<ImageSourcePanel sourceAssetId="private-input" onChange={vi.fn()} onReadyChange={vi.fn()} />,
+		);
+		const options = mocks.useQuery.mock.calls.at(-1)![0];
+		expect(options.enabled).toBe(false);
+		expect(options.refetchInterval({ state: {} })).toBe(false);
+		expect(markup).not.toContain("private-preview");
+	});
+	it.each(["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND"])(
+		"stops preview queries after %s without claiming compensation",
+		(code) => {
+			const error = { code };
+			mocks.useQuery.mockReturnValue({ isError: true, error });
+			const markup = renderToStaticMarkup(
+				<ImageSourcePanel
+					ownerId="owner"
+					sourceAssetId="private-input"
+					onChange={vi.fn()}
+					onReadyChange={vi.fn()}
+				/>,
+			);
+			expect(markup).not.toContain("<img");
+			expect(mocks.useQuery.mock.calls.at(-1)![0].refetchInterval({ state: { error } })).toBe(
+				false,
+			);
+			expect(mocks.compensation).toHaveBeenCalledWith(false);
+		},
+	);
 	it.each([messages, frenchMessages])(
 		"renders the visible preparation status in the account locale",
 		(locale) => {
@@ -46,6 +158,7 @@ describe("private input safety feedback", () => {
 				const markup = renderToStaticMarkup(
 					<ImageSourcePanel
 						compact
+						ownerId="owner"
 						sourceAssetId="private-input"
 						onChange={vi.fn()}
 						onReadyChange={vi.fn()}
@@ -65,7 +178,12 @@ describe("private input safety feedback", () => {
 			data: { url: "https://private.test/previous-preview" },
 		});
 		const markup = renderToStaticMarkup(
-			<ImageSourcePanel sourceAssetId="private-input" onChange={vi.fn()} onReadyChange={vi.fn()} />,
+			<ImageSourcePanel
+				ownerId="owner"
+				sourceAssetId="private-input"
+				onChange={vi.fn()}
+				onReadyChange={vi.fn()}
+			/>,
 		);
 		expect(markup).not.toContain("previous-preview");
 		expect(markup).not.toContain("<img");
@@ -77,6 +195,7 @@ describe("private input safety feedback", () => {
 			mocks.useQuery.mockReturnValue({ isError: true, error });
 			const markup = renderToStaticMarkup(
 				<ImageSourcePanel
+					ownerId="owner"
 					sourceAssetId="private-input"
 					compact
 					onChange={vi.fn()}
@@ -125,6 +244,33 @@ describe("private input safety feedback", () => {
 			}
 		},
 	);
+	it("keeps the replacement action without repeating the active job's rejection or billing", () => {
+		mocks.useQuery.mockReturnValue({});
+		mocks.temporaryStatus.mockReturnValue({
+			blockedInJob: true,
+			data: { status: "REJECTED", moderationReason: null },
+		});
+		const markup = renderToStaticMarkup(
+			<ImageSourcePanel
+				compact
+				presentation="composer"
+				ownerId="owner"
+				sourceAssetId="private-input"
+				temporaryReference={{
+					assetId: "private-input",
+					token: "signed-reference",
+					expiresAt: new Date(Date.now() + 60000).toISOString(),
+				}}
+				onChange={vi.fn()}
+				onReadyChange={vi.fn()}
+			/>,
+		);
+		expect(markup).toContain(messages.media.safety.replaceImage);
+		expect(markup.split(messages.media.editor.source.unavailable)).toHaveLength(2);
+		expect(markup).not.toContain(messages.media.safety.billing.beforeGeneration);
+		expect(markup).not.toContain('role="alert"');
+		expect(markup).not.toContain("<img");
+	});
 	it.each(["REJECTED", "UNAVAILABLE"])(
 		"shows %s before Generate without leaking provider diagnostics",
 		(status) => {

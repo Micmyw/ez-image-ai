@@ -3,7 +3,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { connectMediaJobEvents } from "../lib/job-events";
+import { connectMediaJobEvents, jobEventsUrl } from "../lib/job-events";
 
 const subscriptions = new WeakMap<QueryClient, Map<string, { users: number; close(): void }>>();
 
@@ -11,10 +11,11 @@ export function useJobEvents(input: {
 	jobId: string | null;
 	ownerId?: string;
 	enabled: boolean;
+	hasInitialSnapshot?: boolean;
 	queryKey: readonly unknown[];
 }): void {
 	const queryClient = useQueryClient();
-	const { jobId, ownerId, enabled } = input;
+	const { jobId, ownerId, enabled, hasInitialSnapshot } = input;
 	const queryKeyJson = JSON.stringify(input.queryKey);
 	useEffect(() => {
 		if (!enabled || !jobId || !ownerId || typeof WebSocket === "undefined") return;
@@ -24,30 +25,31 @@ export function useJobEvents(input: {
 		let entry = entries.get(key);
 		if (!entry) {
 			const queryKey: unknown[] = JSON.parse(queryKeyJson);
-			const url = new URL(
-				`/api/media/jobs/${encodeURIComponent(jobId)}/events`,
-				window.location.href,
-			);
-			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 			let current = true;
-			const close = connectMediaJobEvents({
-				jobId,
-				url: url.toString(),
-				refresh: async () => {
-					// An earlier in-flight read may predate the commit. Restart it rather than
-					// accepting its stale snapshot and waiting for another polling interval.
-					await queryClient.cancelQueries({ queryKey, exact: true });
-					if (current)
-						await queryClient.refetchQueries(
-							{ queryKey, exact: true, type: "active" },
-							{ throwOnError: true },
-						);
-				},
+			let close: (() => void) | undefined;
+			// A panel mounted and discarded during the same commit needs no upgrade.
+			queueMicrotask(() => {
+				if (!current) return;
+				close = connectMediaJobEvents({
+					jobId,
+					hasInitialSnapshot,
+					url: jobEventsUrl(jobId, "account"),
+					refresh: async () => {
+						// A pending read may predate the commit that sent this hint.
+						await queryClient.cancelQueries({ queryKey, exact: true });
+						if (current)
+							await queryClient.refetchQueries(
+								{ queryKey, exact: true, type: "active" },
+								{ throwOnError: true },
+							);
+					},
+				});
 			});
 			entry = {
 				users: 0,
 				close: () => {
 					current = false;
+					if (!close) return;
 					close();
 					void queryClient.cancelQueries({ queryKey, exact: true });
 				},
@@ -62,5 +64,5 @@ export function useJobEvents(input: {
 				entry.close();
 			}
 		};
-	}, [enabled, jobId, ownerId, queryClient, queryKeyJson]);
+	}, [enabled, hasInitialSnapshot, jobId, ownerId, queryClient, queryKeyJson]);
 }

@@ -10,7 +10,7 @@ import {
 	type GenerationDurationInput,
 	type GenerationDurationEstimate,
 } from "../../../shared/generation-duration";
-import type { MediaDatabaseClient } from "./types";
+import type { SnapshotReader } from "../../client";
 
 interface DurationAggregate {
 	sampleSize: number;
@@ -23,7 +23,7 @@ interface DurationAggregate {
 /** Read-only, bounded whole-job observations. No per-user or per-job fields leave this query. */
 export async function getGenerationDurationEstimate(
 	input: GenerationDurationInput,
-	client: MediaDatabaseClient,
+	client: SnapshotReader,
 ): Promise<GenerationDurationEstimate> {
 	const selection = generationDurationInputSchema.parse(input);
 	const [aggregate] = await client.$queryRaw<DurationAggregate[]>(Prisma.sql`

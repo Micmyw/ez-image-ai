@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { readBoundedBody, signRequest, verifyRequest } from "./auth";
 
@@ -39,6 +39,44 @@ describe("internal dispatch authentication", () => {
 			false,
 		);
 		await expect(signRequest("short", "POST", "/internal/dispatch", body, now)).rejects.toThrow();
+	});
+
+	it("reuses a resolved signing key within one secret and verifies rotation against the current secret", async () => {
+		const imports = vi.spyOn(crypto.subtle, "importKey");
+		try {
+			const current = secret + "-current";
+			const rotated = secret + "-rotated";
+			const signed = await signRequest(current, "POST", "/internal/dispatch", body, now);
+			expect(await verifyRequest(current, "POST", "/internal/dispatch", body, signed, now)).toBe(
+				true,
+			);
+			expect(imports).toHaveBeenCalledOnce();
+			expect(await verifyRequest(rotated, "POST", "/internal/dispatch", body, signed, now)).toBe(
+				false,
+			);
+			expect(imports).toHaveBeenCalledTimes(2);
+		} finally {
+			imports.mockRestore();
+		}
+	});
+
+	it("preserves signed bytes split across characters and rejects malformed UTF-8", async () => {
+		const input = (parts: Uint8Array[]) =>
+			new Request("https://jobs.example/internal/dispatch", {
+				method: "POST",
+				body: new ReadableStream({
+					start(controller) {
+						for (const part of parts) controller.enqueue(part);
+						controller.close();
+					},
+				}),
+				duplex: "half",
+			} as RequestInit);
+		const encoded = new TextEncoder().encode("\uFEFF图");
+		expect(
+			await readBoundedBody(input([encoded.slice(0, 4), encoded.slice(4)]), encoded.length),
+		).toBe("\uFEFF图");
+		await expect(readBoundedBody(input([encoded.slice(0, 4)]))).rejects.toThrow();
 	});
 
 	it("enforces the actual streamed byte limit without trusting Content-Length", async () => {

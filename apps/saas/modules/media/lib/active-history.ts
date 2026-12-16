@@ -5,6 +5,14 @@ export interface LoadedHistory<T> {
 	pageParams: unknown[];
 }
 
+export function activeHistoryIds<T>(
+	data: LoadedHistory<T>,
+	getId: (item: T) => string,
+	isActive: (item: T) => boolean,
+) {
+	return [...new Set(data.pages.flatMap((page) => page.items.filter(isActive).map(getId)))];
+}
+
 /** Read every loaded active item, including older pages, without rereading settled pages. */
 export async function readActiveHistory<TItem, TUpdate>({
 	data,
@@ -19,7 +27,7 @@ export async function readActiveHistory<TItem, TUpdate>({
 	read: (id: string) => Promise<TUpdate>;
 	signal: AbortSignal;
 }): Promise<Map<string, TUpdate>> {
-	const ids = [...new Set(data.pages.flatMap((page) => page.items.filter(isActive).map(getId)))];
+	const ids = activeHistoryIds(data, getId, isActive);
 	const updates = new Map<string, TUpdate>();
 	let next = 0;
 	await Promise.all(

@@ -4,6 +4,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { createSnapshotReader } from "../../client";
 import { PrismaClient } from "../../generated/client";
 import {
 	canRecoverGuestDraftClaim,
@@ -13,13 +14,15 @@ import {
 import {
 	acquireGuestBootstrapPrincipalLease,
 	bindGuestBootstrapPrincipalLease,
-	bindGuestBootstrapToExistingOwner,
 	cleanupGuestBootstrapPrincipalLease,
 	consumeGuestBootstrap,
 	createGuestMediaUploadIntentTransaction,
-	createGuestSessionBootstrapWithClaimFence,
-	loadGuestUploadCompletion,
 } from "./guest-bootstrap";
+import {
+	readGuestUploadReview,
+	readGuestRuntimeSwitches,
+	resolveGuestRuntimeConfigOverride,
+} from "./guest-runtime";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -54,6 +57,18 @@ describe("guest bootstrap consumption", () => {
 		principalClient = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
 	});
 
+	it("uses identical browser and model switch projections on a direct snapshot", async ({
+		onTestFinished,
+	}) => {
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		onTestFinished(() => reader.$disconnect());
+		const keys = ["media.generation.enabled", "media.model.image-gpt-2.enabled"];
+		const lookup = { browserSubjectHash: randomUUID() };
+		const expected = await readGuestRuntimeSwitches(client, keys, lookup);
+		expect(expected.trialUsed).toBe(false);
+		await expect(readGuestRuntimeSwitches(reader, keys, lookup)).resolves.toEqual(expected);
+	});
+
 	afterAll(async () => {
 		if (createdBootstrapIds.length) {
 			await client.guestSessionBootstrap.deleteMany({ where: { id: { in: createdBootstrapIds } } });
@@ -67,25 +82,134 @@ describe("guest bootstrap consumption", () => {
 		await Promise.all([client?.$disconnect(), principalClient?.$disconnect()]);
 	});
 
+	it("reads current guest policy, original activation and active model stops in one snapshot", async () => {
+		await client.$transaction(async (tx) => {
+			await tx.$executeRaw`CREATE TEMP TABLE runtime_config_override (
+				"configKey" text, version int, "createdAt" timestamptz DEFAULT now(), value jsonb,
+				active boolean DEFAULT true, "revertedAt" timestamptz
+			) ON COMMIT DROP`;
+			const guest = "media.guestGeneration.enabled";
+			const product = "media.model.image-gpt-image-2.enabled";
+			const keys = ["media.generation.enabled", product];
+			const metadata = JSON.stringify({
+				enabled: true,
+				abuseHmacInitialActivation: true,
+				abuseHmacKeyVersion: "first",
+				abuseHmacKeyIdentity: "a".repeat(64),
+			});
+			await tx.$executeRaw`INSERT INTO runtime_config_override ("configKey",version,value,active)
+				VALUES (${product},2,'false',true), ('media.generation.enabled',3,'false',false),
+				('unrelated',4,'false',true)`;
+			expect(await readGuestRuntimeSwitches(tx, keys)).toEqual({
+				override: null,
+				disabledKeys: [product],
+			});
+			await tx.$executeRaw`INSERT INTO runtime_config_override ("configKey",version,value)
+				VALUES (${guest},5,${metadata}::jsonb)`;
+			expect(await resolveGuestRuntimeConfigOverride(tx)).toMatchObject({
+				version: 5,
+				abuseHmacInitialActivation: true,
+			});
+			await tx.$executeRaw`UPDATE runtime_config_override SET "revertedAt"=now(), active=false WHERE version=5`;
+			await tx.$executeRaw`INSERT INTO runtime_config_override ("configKey",version,value)
+				VALUES (${guest},6,${metadata}::jsonb),('media.generation.enabled',7,'false')`;
+			await tx.$executeRaw`CREATE TEMPORARY TABLE guest_trial_entitlement
+				(LIKE public.guest_trial_entitlement INCLUDING ALL) ON COMMIT DROP`;
+			const browserSubjectHash = "a".repeat(64);
+			expect((await readGuestRuntimeSwitches(tx, keys, { browserSubjectHash })).trialUsed).toBe(
+				false,
+			);
+			await tx.$executeRaw`INSERT INTO pg_temp.guest_trial_entitlement ("subjectKey","trialId")
+				VALUES (${"browser:" + browserSubjectHash}, 'receipt')`;
+			expect((await readGuestRuntimeSwitches(tx, keys, { browserSubjectHash })).trialUsed).toBe(
+				true,
+			);
+			const changed = await readGuestRuntimeSwitches(tx, keys);
+			expect(changed).not.toHaveProperty("trialUsed");
+			expect(changed.override).toMatchObject({ version: 6, abuseHmacInitialActivation: false });
+			expect(changed.disabledKeys.sort()).toEqual(keys);
+		});
+	});
+
+	it("returns policy only at decision and bounds verification retry hints", async () => {
+		const fixture = await createReadyGuestUploadFixture(`review-time-${randomUUID()}`);
+		await client.$transaction(async (tx) => {
+			await tx.$executeRaw`CREATE TEMP TABLE runtime_config_override (
+				"configKey" text, version int, "createdAt" timestamptz DEFAULT now(), value jsonb,
+				active boolean DEFAULT true, "revertedAt" timestamptz
+			) ON COMMIT DROP`;
+			const key = "media.generation.enabled";
+			await tx.$executeRaw`INSERT INTO runtime_config_override ("configKey",version,value)
+				VALUES (${key},1,'false'), ('media.guestGeneration.enabled',2,'true')`;
+			await expect(readGuestUploadReview(fixture, tx, [key])).resolves.toMatchObject({
+				state: "DECIDED",
+				switches: { disabledKeys: [key], override: { version: 2 } },
+			});
+			await tx.$executeRaw`UPDATE media_asset SET status='VERIFYING',"verificationNextAttemptAt"=now()+interval '5 seconds'
+				WHERE id=${fixture.assetId}`;
+			await expect(readGuestUploadReview(fixture, tx, [key])).resolves.toEqual({
+				state: "VERIFYING",
+				retryAfterMs: 1000,
+			});
+			await tx.$executeRaw`UPDATE media_asset SET "verificationNextAttemptAt"=NULL WHERE id=${fixture.assetId}`;
+			await expect(readGuestUploadReview(fixture, tx, [key])).resolves.toEqual({
+				state: "VERIFYING",
+				retryAfterMs: 500,
+			});
+			// Anchor the simulated receipt to each statement, even on a slow test runner.
+			await tx.$executeRaw`CREATE TEMP VIEW media_upload_session AS
+				SELECT id,"assetId","tokenHash","guestCompletionConsumedAt","guestCapabilityVersion",
+					"guestOriginHash","guestExpectedSha256",status,"expiresAt",statement_timestamp() AS "completedAt"
+				FROM public.media_upload_session`;
+			const read = () => readGuestUploadReview(fixture, tx, [key]);
+			// A task already accepted by the reviewer still uses its regular interval.
+			await expect(read()).resolves.toEqual({ state: "VERIFYING", retryAfterMs: 500 });
+			await tx.$executeRaw`UPDATE media_asset SET "verificationProviderTaskId"=NULL WHERE id=${fixture.assetId}`;
+			await expect(read()).resolves.toEqual({ state: "VERIFYING", retryAfterMs: 150 });
+			await tx.$executeRaw`UPDATE media_asset SET "verificationNextAttemptAt"=clock_timestamp()+interval '5 seconds'
+				WHERE id=${fixture.assetId}`;
+			await expect(read()).resolves.toEqual({ state: "VERIFYING", retryAfterMs: 1000 });
+			await tx.$executeRaw`DROP VIEW pg_temp.media_upload_session`;
+		});
+	});
+
+	it("reads pending and decided uploads through a request snapshot without caching an earlier decision", async ({
+		onTestFinished,
+	}) => {
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		onTestFinished(() => reader.$disconnect());
+		const fixture = await createReadyGuestUploadFixture(`snapshot-${randomUUID()}`);
+		const keys = ["media.generation.enabled"];
+		const read = () => readGuestUploadReview(fixture, reader, keys);
+		await expect(read()).resolves.toEqual(await readGuestUploadReview(fixture, client, keys));
+		await expect(
+			readGuestUploadReview({ ...fixture, originHash: "wrong" }, reader, keys),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		await client.mediaAsset.update({
+			where: { id: fixture.assetId },
+			data: { status: "VERIFYING" },
+		});
+		await expect(read()).resolves.toEqual({ state: "VERIFYING", retryAfterMs: 500 });
+	});
 	it("claims a reviewed new upload for an existing guest and replays without transferring twice", async () => {
 		const ownerId = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
 		const otherOwnerId = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
 		for (let upload = 0; upload < 2; upload++) {
 			const fixture = await createReadyGuestUploadFixture(`existing-guest-${randomUUID()}`);
-			await expect(loadGuestUploadCompletion(fixture, client)).resolves.toMatchObject({
-				assetId: fixture.assetId,
-				ownerId: fixture.ownerId,
-				status: "COMPLETED",
-				reviewPending: false,
+			await expect(readGuestUploadReview(fixture, client, [])).resolves.toMatchObject({
+				state: "DECIDED",
+				switches: { disabledKeys: [] },
 			});
 			for (const invalid of [
 				{ completionTokenHash: "invalid" },
+				{ ownerId: "another" },
+				{ assetId: "another" },
 				{ originHash: "invalid" },
 				{ capabilityVersion: "invalid" },
 				{ expectedSha256: "invalid" },
 				{ now: new Date(Date.now() + 24 * 60 * 60_000) },
 			])
-				await expect(loadGuestUploadCompletion({ ...fixture, ...invalid }, client)).rejects.toThrow(
+				await expect(readGuestUploadReview({ ...fixture, ...invalid }, client, [])).rejects.toThrow(
 					"GUEST_UPLOAD_UNAVAILABLE",
 				);
 			const claimTokenHash = randomUUID().replaceAll("-", "").padEnd(64, "0");
@@ -110,6 +234,17 @@ describe("guest bootstrap consumption", () => {
 			const input = {
 				claimTokenHash,
 				userId: ownerId,
+				expectedAssetId: fixture.assetId,
+				selection: {
+					productKey: settings.productKey,
+					input: {
+						kind: "image-to-image",
+						prompt: settings.prompt,
+						skuKey: settings.skuKey,
+						aspectRatio: settings.aspectRatio,
+						outputFormat: settings.outputFormat,
+					},
+				},
 				allowedProductKeys: ["image-minimax-h3"] as const,
 			};
 			const receipt = { ...fixture, ...settings, claimTokenHash };
@@ -117,9 +252,9 @@ describe("guest bootstrap consumption", () => {
 			const reservation = await client.storageUsageReservation.findUniqueOrThrow({
 				where: reservationWhere,
 			});
-			await expect(loadGuestUploadCompletion(fixture, client)).rejects.toThrow(
-				"GUEST_UPLOAD_UNAVAILABLE",
-			);
+			await expect(readGuestUploadReview(fixture, client, [])).resolves.toMatchObject({
+				state: "CONSUMED",
+			});
 			const before = await client.generationDraft.findUniqueOrThrow({ where: { id: draft.id } });
 			expect(
 				await Promise.all([
@@ -166,23 +301,7 @@ describe("guest bootstrap consumption", () => {
 					}),
 				};
 				await expect(
-					claimGuestGenerationDraftTransaction(
-						{
-							...input,
-							expectedAssetId: fixture.assetId,
-							selection: {
-								productKey: settings.productKey,
-								input: {
-									kind: "image-to-image",
-									prompt: settings.prompt,
-									skuKey: settings.skuKey,
-									aspectRatio: settings.aspectRatio,
-									outputFormat: settings.outputFormat,
-								},
-							},
-						},
-						lostCommitResponse as never,
-					),
+					claimGuestGenerationDraftTransaction(input, lostCommitResponse as never),
 				).rejects.toThrow("SIMULATED_LOST_COMMIT_RESPONSE");
 				expect(lostCommitResponse.$queryRaw).toHaveBeenCalledTimes(1);
 				expect(
@@ -213,6 +332,18 @@ describe("guest bootstrap consumption", () => {
 				}),
 			).toBe(0);
 			expect(await canRecoverGuestDraftClaim(receipt, client)).toBe(false);
+			const boundReceipt = { ...receipt, anonymousOwnerId: ownerId };
+			expect(await canRecoverGuestDraftClaim(boundReceipt, client)).toBe(true);
+			for (const changed of [
+				{ anonymousOwnerId: otherOwnerId },
+				{ prompt: "changed prompt" },
+				{ expectedSha256: "0".repeat(64) },
+				{ claimTokenHash: "0".repeat(64) },
+			]) {
+				expect(await canRecoverGuestDraftClaim({ ...boundReceipt, ...changed }, client)).toBe(
+					false,
+				);
+			}
 			expect(await client.mediaAsset.findUnique({ where: { id: fixture.assetId } })).toMatchObject({
 				ownerId,
 				status: "READY",
@@ -253,10 +384,11 @@ describe("guest bootstrap consumption", () => {
 			...input.selection,
 			input: { ...input.selection.input, prompt: "Different client hint" },
 		};
-		const claimed = await claimGuestGenerationDraftTransaction(
-			{ ...input, selection: changedHint },
-			client,
-		);
+		await expect(
+			claimGuestGenerationDraftTransaction({ ...input, selection: changedHint }, client),
+		).rejects.toThrow("DRAFT_UNAVAILABLE");
+		expect(await readFences()).toEqual(before);
+		const claimed = await claimGuestGenerationDraftTransaction(input, client);
 		expect(claimed.input).toMatchObject({
 			prompt: input.selection.input.prompt,
 			sourceAssetId: fixture.assetId,
@@ -273,27 +405,18 @@ describe("guest bootstrap consumption", () => {
 
 	it("reuses the binding already committed by anonymous sign-in", async () => {
 		const { input, fixture } = await createReviewedClaim();
-		await client.$transaction((tx) =>
-			bindGuestBootstrapToExistingOwner(
-				{ claimHash: input.claimTokenHash, ownerId: input.userId },
-				tx,
-			),
-		);
+		await client.guestSessionBootstrap.update({
+			where: { claimHash: input.claimTokenHash },
+			data: { ownerId: input.userId, completedAt: new Date(), version: { increment: 1 } },
+		});
 		const binding = () =>
 			client.guestSessionBootstrap.findUniqueOrThrow({
 				where: { claimHash: input.claimTokenHash },
 			});
 		const before = await binding();
-		const onReviewedSource = vi.fn();
-		await claimGuestGenerationDraftTransaction({ ...input, onReviewedSource }, client);
+		const claimed = await claimGuestGenerationDraftTransaction(input, client);
 		expect(await binding()).toEqual(before);
-		expect(onReviewedSource).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({
-				bootstrapId: before.id,
-				ownerId: input.userId,
-				assetId: fixture.assetId,
-			}),
-		);
+		expect(claimed.input.sourceAssetId).toBe(fixture.assetId);
 	});
 
 	it("serializes two drafts at one owner's last available quota slot", async () => {
@@ -375,7 +498,8 @@ describe("guest bootstrap consumption", () => {
 		const [access] = await client.$queryRaw<
 			Array<{ exposed: boolean; invoker: boolean; app: boolean }>
 		>`
-			SELECT EXISTS (SELECT FROM aclexplode(p.proacl) acl WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE')
+			SELECT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+                WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE')
 				OR EXISTS (SELECT FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
 					AND has_function_privilege(r.oid, p.oid, 'execute')) AS exposed,
 				NOT p.prosecdef AS invoker, NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname = 'ezpic_app'
@@ -388,7 +512,7 @@ describe("guest bootstrap consumption", () => {
 		const [held, independent] = await Promise.all([createReviewedClaim(), createReviewedClaim()]);
 		const blocker = new Client({ connectionString: safeTestDatabaseUrl() });
 		await blocker.connect();
-		const phases: string[] = [];
+		const databaseTiming = vi.fn();
 		try {
 			await blocker.query("BEGIN");
 			await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
@@ -410,7 +534,7 @@ describe("guest bootstrap consumption", () => {
 				});
 			};
 			const [claim, other, release] = await Promise.allSettled([
-				claimGuestGenerationDraftTransaction(held.input, client, (phase) => phases.push(phase)),
+				claimGuestGenerationDraftTransaction(held.input, client, databaseTiming),
 				claimIndependently(),
 				blocker.query("SELECT pg_sleep(6.1)").then(() => blocker.query("COMMIT")),
 			]);
@@ -423,13 +547,15 @@ describe("guest bootstrap consumption", () => {
 		} finally {
 			await blocker.end();
 		}
-		expect(phases).toEqual(["database_claim"]);
+		expect(databaseTiming).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ claimLockMs: expect.any(Number) }),
+		);
 		for (const { input, fixture } of [held, independent]) {
 			expect(
 				await client.mediaAsset.findUniqueOrThrow({ where: { id: fixture.assetId } }),
 			).toMatchObject({ ownerId: input.userId, status: "READY", checksum: fixture.expectedSha256 });
 		}
-	});
+	}, 20_000);
 
 	it("rolls back a quota refusal and accepts the same reviewed upload after capacity returns", async () => {
 		const { input, fixture, draft } = await createReviewedClaim();
@@ -535,7 +661,7 @@ describe("guest bootstrap consumption", () => {
 			return { userId, value: userId };
 		});
 
-		const results = await Promise.all(
+		const results = await Promise.allSettled(
 			Array.from({ length: 32 }, () =>
 				consumeGuestBootstrap(
 					{
@@ -544,8 +670,6 @@ describe("guest bootstrap consumption", () => {
 						origin: "https://app.test",
 						principalEmail: fixture.principalEmail,
 						promotionPeriod: fixture.promotionPeriod,
-						ipHash: "ip-hash",
-						subnetHash: "subnet-hash",
 						limits: guestBoundaryLimits(),
 					},
 					createPrincipal,
@@ -554,25 +678,27 @@ describe("guest bootstrap consumption", () => {
 			),
 		);
 
-		expect(new Set(results.map((result) => result.userId)).size).toBe(1);
-		expect(results.filter((result) => result.outcome === "CREATED")).toHaveLength(1);
-		expect(results.filter((result) => result.outcome === "REPLAY")).toHaveLength(31);
+		const successes = results.filter((result) => result.status === "fulfilled");
+		expect(successes).toHaveLength(1);
+		const userId = successes[0]!.value.userId;
+		for (const result of results)
+			if (result.status === "rejected") {
+				expect(["GUEST_BOOTSTRAP_IN_PROGRESS", "GUEST_BOOTSTRAP_UNAVAILABLE"]).toContain(
+					result.reason.message,
+				);
+			}
 		expect(createPrincipal).toHaveBeenCalledOnce();
-		await expect(client.session.count({ where: { userId: results[0]!.userId } })).resolves.toBe(1);
-		await expect(
-			client.guestSessionBootstrap.findUnique({
-				where: { claimHash: fixture.claimHash },
-				select: { ownerId: true, completedAt: true },
-			}),
-		).resolves.toEqual({ ownerId: results[0]!.userId, completedAt: expect.any(Date) });
+		expect(await client.session.count({ where: { userId } })).toBe(1);
+		// Losing requests neither poll nor advance the winner's version.
+		expect(
+			await client.guestSessionBootstrap.findUnique({ where: { claimHash: fixture.claimHash } }),
+		).toMatchObject({ ownerId: userId, completedAt: expect.any(Date), version: 2 });
 	});
 
 	it("makes bootstrap creation wait for the same claim fence used by lease operations", async () => {
 		const claimHash = randomUUID().replaceAll("-", "").padEnd(64, "0");
 		const promotionPeriod = `integration-${randomUUID()}`;
-		const draftId = await createDraftFixture(claimHash);
-		const bootstrapId = randomUUID();
-		createdBootstrapIds.push(bootstrapId);
+		const fixture = await createReadyGuestUploadFixture(promotionPeriod);
 		let lockHeld!: () => void;
 		const lockHeldSignal = new Promise<void>((resolve) => {
 			lockHeld = resolve;
@@ -587,32 +713,30 @@ describe("guest bootstrap consumption", () => {
 			await lockRelease;
 		});
 		await lockHeldSignal;
-		let writerFinished = false;
-		const writer = principalClient
-			.$transaction((tx) =>
-				createGuestSessionBootstrapWithClaimFence(
-					{
-						id: bootstrapId,
-						promotionPeriod,
-						claimHash,
-						idempotencyKey: `bootstrap:${bootstrapId}`,
-						claimedDraftId: draftId,
-						expiresAt: new Date(Date.now() + 60_000),
-						maximumOutstandingBootstraps: TEST_MAXIMUM_OUTSTANDING_BOOTSTRAPS,
-					},
-					tx,
-				),
-			)
-			.then(() => {
-				writerFinished = true;
-			});
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(writerFinished).toBe(false);
-		await expect(client.guestSessionBootstrap.count({ where: { claimHash } })).resolves.toBe(0);
-
-		releaseLock();
-		await Promise.all([blocker, writer]);
-		expect(writerFinished).toBe(true);
+		const writer = finalizeGuestDraftFromReadyUploadTransaction(
+			{
+				...fixture,
+				claimTokenHash: claimHash,
+				consumedTokenHash: randomUUID(),
+				maximumOutstandingBootstraps: TEST_MAXIMUM_OUTSTANDING_BOOTSTRAPS,
+				expiresAt: new Date(Date.now() + 60_000),
+				productKey: "image-minimax-h3",
+				skuKey: "minimax-h3-1k",
+				prompt: "Preserve this photo",
+			},
+			principalClient,
+		);
+		try {
+			await waitForDatabaseLockWaiters(1);
+			expect(await client.guestSessionBootstrap.count({ where: { claimHash } })).toBe(0);
+		} finally {
+			releaseLock();
+			await blocker;
+		}
+		const draft = await writer;
+		expect(await client.guestSessionBootstrap.findUnique({ where: { claimHash } })).toMatchObject({
+			claimedDraftId: draft.id,
+		});
 	});
 
 	it("recovers an orphan after cleanup failure and rejects the old owner's late bind after takeover", async () => {
@@ -623,14 +747,13 @@ describe("guest bootstrap consumption", () => {
 			client,
 			{ leaseDurationMs: 50 },
 		);
-		expect(firstLease.outcome).toBe("ACQUIRED");
-		if (firstLease.outcome !== "ACQUIRED") throw new Error("expected acquired lease");
 
 		const oldUserId = await createPrincipalFixture(fixture.principalEmail);
 		await expect(
 			bindGuestBootstrapPrincipalLease(
 				{
 					claimHash: fixture.claimHash,
+					principalEmail: fixture.principalEmail,
 					leaseToken: firstLease.leaseToken,
 					leaseVersion: firstLease.leaseVersion,
 					userId: `missing_${randomUUID()}`,
@@ -639,6 +762,27 @@ describe("guest bootstrap consumption", () => {
 				client,
 			),
 		).rejects.toThrow();
+
+		await expect(
+			bindGuestBootstrapPrincipalLease(
+				{
+					claimHash: fixture.claimHash,
+					principalEmail: "different@anonymous.invalid",
+					leaseToken: firstLease.leaseToken,
+					leaseVersion: firstLease.leaseVersion,
+					userId: oldUserId,
+					now: new Date(leaseStartedAt.getTime() + 1),
+				},
+				client,
+			),
+		).rejects.toThrow("GUEST_BOOTSTRAP_LEASE_LOST");
+		expect(
+			(
+				await client.guestSessionBootstrap.findUniqueOrThrow({
+					where: { claimHash: fixture.claimHash },
+				})
+			).ownerId,
+		).toBeNull();
 
 		const unavailableCleanupClient = {
 			$transaction: vi.fn().mockRejectedValue(new Error("simulated cleanup outage")),
@@ -661,8 +805,7 @@ describe("guest bootstrap consumption", () => {
 			client,
 			{ leaseDurationMs: 1_000 },
 		);
-		expect(takeover.outcome).toBe("ACQUIRED");
-		if (takeover.outcome !== "ACQUIRED") throw new Error("expected takeover lease");
+
 		await expect(client.user.count({ where: { id: oldUserId } })).resolves.toBe(0);
 		await expect(client.session.count({ where: { userId: oldUserId } })).resolves.toBe(0);
 
@@ -670,6 +813,7 @@ describe("guest bootstrap consumption", () => {
 			bindGuestBootstrapPrincipalLease(
 				{
 					claimHash: fixture.claimHash,
+					principalEmail: fixture.principalEmail,
 					leaseToken: firstLease.leaseToken,
 					leaseVersion: firstLease.leaseVersion,
 					userId: oldUserId,
@@ -683,6 +827,7 @@ describe("guest bootstrap consumption", () => {
 		await bindGuestBootstrapPrincipalLease(
 			{
 				claimHash: fixture.claimHash,
+				principalEmail: fixture.principalEmail,
 				leaseToken: takeover.leaseToken,
 				leaseVersion: takeover.leaseVersion,
 				userId: replacementUserId,
@@ -724,8 +869,6 @@ describe("guest bootstrap consumption", () => {
 					origin: "https://evil.test",
 					principalEmail: originFixture.principalEmail,
 					promotionPeriod: originFixture.promotionPeriod,
-					ipHash: "ip-hash-expired",
-					subnetHash: "subnet-hash-expired",
 					limits: guestBoundaryLimits(1),
 				},
 				createPrincipal,
@@ -743,8 +886,6 @@ describe("guest bootstrap consumption", () => {
 					origin: "https://app.test",
 					principalEmail: expiredFixture.principalEmail,
 					promotionPeriod: expiredFixture.promotionPeriod,
-					ipHash: "ip-hash-expired",
-					subnetHash: "subnet-hash-expired",
 					limits: guestBoundaryLimits(1),
 					now: new Date(expiryBoundary.getTime() + 1),
 				},
@@ -762,8 +903,6 @@ describe("guest bootstrap consumption", () => {
 					origin: "https://app.test",
 					principalEmail: cappedFixture.principalEmail,
 					promotionPeriod: cappedFixture.promotionPeriod,
-					ipHash: "ip-hash-capped",
-					subnetHash: "subnet-hash-capped",
 					limits: {
 						...guestBoundaryLimits(1),
 						maximumGlobalRequestsPerMinute: 0,
@@ -789,7 +928,6 @@ describe("guest bootstrap consumption", () => {
 					...guestConsumeInput(fixture),
 					limits: {
 						...guestConsumeInput(fixture).limits,
-						maximumGlobalQueueDepth: 100,
 						maximumGlobalRequestsPerMinute: 0,
 					},
 				},
@@ -798,6 +936,16 @@ describe("guest bootstrap consumption", () => {
 			),
 		).rejects.toThrow("GUEST_TEMPORARY_USER_CAP_EXCEEDED");
 		expect(createPrincipal).not.toHaveBeenCalled();
+		expect(
+			await client.guestSessionBootstrap.findUniqueOrThrow({
+				where: { claimHash: fixture.claimHash },
+			}),
+		).toMatchObject({
+			principalLeaseToken: null,
+			principalLeaseExpiresAt: null,
+			version: 0,
+			ownerId: null,
+		});
 	});
 
 	it("enforces the total-temporary-principal cap before identity creation", async () => {
@@ -815,7 +963,6 @@ describe("guest bootstrap consumption", () => {
 					...guestConsumeInput(principalTarget),
 					limits: {
 						...guestConsumeInput(principalTarget).limits,
-						maximumOutstandingBootstraps: 100,
 						maximumTemporaryPrincipals: 1,
 					},
 				},
@@ -829,28 +976,9 @@ describe("guest bootstrap consumption", () => {
 
 	it("allows shared upload networks while retaining boundary-global capacity", async () => {
 		await client.guestAbuseBucket.deleteMany({ where: { scope: { startsWith: "guest-upload" } } });
-		const sharedIpHash = `upload-ip-${randomUUID()}`;
-		const sharedSubnetHash = `upload-subnet-${randomUUID()}`;
-		const limits = {
-			...guestBoundaryLimits(2),
-			maximumRequestsPerIpPerTenMinutes: 1,
-			maximumRequestsPerIpPerDay: 1,
-			maximumRequestsPerSubnetPerDay: 1,
-		};
-		const first = guestUploadIntentInput(
-			"promotion-a",
-			"upload-promotion-a",
-			sharedIpHash,
-			sharedSubnetHash,
-			limits,
-		);
-		const second = guestUploadIntentInput(
-			"promotion-b",
-			"upload-promotion-b",
-			sharedIpHash,
-			sharedSubnetHash,
-			limits,
-		);
+		const limits = guestBoundaryLimits(2);
+		const first = guestUploadIntentInput("promotion-a", "upload-promotion-a", limits);
+		const second = guestUploadIntentInput("promotion-b", "upload-promotion-b", limits);
 
 		await expect(createGuestMediaUploadIntentTransaction(first, client)).resolves.toBeDefined();
 		await expect(createGuestMediaUploadIntentTransaction(second, client)).resolves.toBeDefined();
@@ -860,7 +988,7 @@ describe("guest bootstrap consumption", () => {
 			}),
 		).resolves.toBe(2);
 		const scopes = await client.guestAbuseBucket.findMany({
-			where: { subjectHash: { in: [sharedIpHash, sharedSubnetHash, "global"] } },
+			where: { subjectHash: "global" },
 			select: { scope: true, subjectHash: true, requestCount: true },
 		});
 		expect(scopes.some(({ scope }) => scope === "guest-upload:global:day")).toBe(false);
@@ -889,12 +1017,7 @@ describe("guest bootstrap consumption", () => {
 	it.each(["", "bad:scope", "x".repeat(65)])(
 		"rejects invalid upload promotion scope %j before writing rows",
 		async (promotionPeriod) => {
-			const input = guestUploadIntentInput(
-				"invalid-promotion",
-				promotionPeriod,
-				`invalid-upload-ip-${randomUUID()}`,
-				`invalid-upload-subnet-${randomUUID()}`,
-			);
+			const input = guestUploadIntentInput("invalid-promotion", promotionPeriod);
 
 			await expect(createGuestMediaUploadIntentTransaction(input, client)).rejects.toThrow(
 				"GUEST_UPLOAD_CONFIGURATION_INVALID",
@@ -902,7 +1025,7 @@ describe("guest bootstrap consumption", () => {
 			await expect(
 				Promise.all([
 					client.mediaAsset.count({ where: { ownerId: input.ownerId } }),
-					client.guestAbuseBucket.count({ where: { subjectHash: input.ipHash } }),
+					client.guestAbuseBucket.count({ where: { subjectHash: input.sessionId } }),
 				]),
 			).resolves.toEqual([0, 0]);
 		},
@@ -910,25 +1033,20 @@ describe("guest bootstrap consumption", () => {
 
 	it("keeps upload global capacity cross-promotion and creates no rejected upload rows", async () => {
 		await client.guestAbuseBucket.deleteMany({ where: { scope: { startsWith: "guest-upload" } } });
-		const first = guestUploadIntentInput(
-			"global-a",
-			"upload-global-a",
-			`upload-global-ip-a-${randomUUID()}`,
-			`upload-global-subnet-a-${randomUUID()}`,
-			{ ...guestBoundaryLimits(100), maximumGlobalRequestsPerMinute: 1 },
-		);
-		const rejected = guestUploadIntentInput(
-			"global-b",
-			"upload-global-b",
-			`upload-global-ip-b-${randomUUID()}`,
-			`upload-global-subnet-b-${randomUUID()}`,
-			{ ...guestBoundaryLimits(100), maximumGlobalRequestsPerMinute: 1 },
-		);
+		const first = guestUploadIntentInput("global-a", "upload-global-a", {
+			...guestBoundaryLimits(100),
+			maximumGlobalRequestsPerMinute: 1,
+		});
+		const rejected = guestUploadIntentInput("global-b", "upload-global-b", {
+			...guestBoundaryLimits(100),
+			maximumGlobalRequestsPerMinute: 1,
+		});
 
 		await createGuestMediaUploadIntentTransaction(first, client);
-		await expect(createGuestMediaUploadIntentTransaction(rejected, client)).rejects.toThrow(
-			"GUEST_UPLOAD_RATE_LIMITED",
-		);
+		await expect(createGuestMediaUploadIntentTransaction(rejected, client)).rejects.toMatchObject({
+			message: "GUEST_UPLOAD_RATE_LIMITED",
+			retryAt: expect.any(Number),
+		});
 		await expect(
 			Promise.all([
 				client.mediaAsset.count({ where: { ownerId: rejected.ownerId } }),
@@ -949,42 +1067,29 @@ describe("guest bootstrap consumption", () => {
 		await client.guestAbuseBucket.deleteMany({
 			where: { scope: { startsWith: "guest-bootstrap" } },
 		});
-		const sharedIpHash = `bootstrap-ip-${randomUUID()}`;
-		const sharedSubnetHash = `bootstrap-subnet-${randomUUID()}`;
 		const first = await createBootstrapFixture({ promotionPeriod: "bootstrap-promotion-a" });
 		const second = await createBootstrapFixture({ promotionPeriod: "bootstrap-promotion-b" });
 		const createPrincipal = async ({ email }: { email: string }) => {
 			const userId = await createPrincipalFixture(email);
 			return { userId, value: userId };
 		};
-		const limits = {
-			...guestBoundaryLimits(2),
-			maximumRequestsPerIpPerTenMinutes: 1,
-			maximumRequestsPerIpPerDay: 1,
-			maximumRequestsPerSubnetPerDay: 1,
-		};
+		const limits = guestBoundaryLimits(2);
 
 		await expect(
-			consumeGuestBootstrap(
-				{ ...guestConsumeInput(first), ipHash: sharedIpHash, subnetHash: sharedSubnetHash, limits },
-				createPrincipal,
-				client,
-			),
-		).resolves.toMatchObject({ outcome: "CREATED" });
+			consumeGuestBootstrap({ ...guestConsumeInput(first), limits }, createPrincipal, client),
+		).resolves.toMatchObject({ userId: expect.any(String) });
 		await expect(
 			consumeGuestBootstrap(
 				{
 					...guestConsumeInput(second),
-					ipHash: sharedIpHash,
-					subnetHash: sharedSubnetHash,
 					limits,
 				},
 				createPrincipal,
 				client,
 			),
-		).resolves.toMatchObject({ outcome: "CREATED" });
+		).resolves.toMatchObject({ userId: expect.any(String) });
 		const scopes = await client.guestAbuseBucket.findMany({
-			where: { subjectHash: { in: [sharedIpHash, sharedSubnetHash, "global"] } },
+			where: { subjectHash: "global" },
 			select: { scope: true, subjectHash: true, requestCount: true },
 		});
 		expect(scopes.some(({ scope }) => scope === "guest-bootstrap:global:day")).toBe(false);
@@ -1057,7 +1162,6 @@ describe("guest bootstrap consumption", () => {
 		const maximumTemporaryPrincipals = existingPrincipals + 1;
 		const limits = {
 			...guestBoundaryLimits(100),
-			maximumOutstandingBootstraps: 100,
 			maximumTemporaryPrincipals,
 		};
 		let markRowsLocked!: () => void;
@@ -1090,7 +1194,7 @@ describe("guest bootstrap consumption", () => {
 		await blocker;
 
 		for (const [index, result] of results.entries()) {
-			if (result.status === "fulfilled" && result.value.outcome === "ACQUIRED") {
+			if (result.status === "fulfilled") {
 				const fixture = index === 0 ? first : second;
 				await cleanupGuestBootstrapPrincipalLease(
 					{
@@ -1177,12 +1281,12 @@ describe("guest bootstrap consumption", () => {
 		await expect(countOutstandingBootstraps(now)).resolves.toBe(maximumOutstandingBootstraps);
 	});
 
-	it("allows a claim to drain an already over-cap outstanding bootstrap backlog", async () => {
+	it("allows a claim to drain an outstanding bootstrap backlog", async () => {
 		const blocker = await createBootstrapFixture({ promotionPeriod: "bootstrap-drain-blocker" });
 		const target = await createBootstrapFixture({ promotionPeriod: "bootstrap-drain-target" });
 		const now = new Date();
 		const outstandingBefore = await countOutstandingBootstraps(now);
-		const maximumOutstandingBootstraps = outstandingBefore - 1;
+		expect(outstandingBefore).toBeGreaterThanOrEqual(2);
 		const createPrincipal = vi.fn(async ({ email }: { email: string }) => {
 			const userId = await createPrincipalFixture(email);
 			return { userId, value: userId };
@@ -1192,16 +1296,12 @@ describe("guest bootstrap consumption", () => {
 			consumeGuestBootstrap(
 				{
 					...guestConsumeInput(target),
-					limits: {
-						...guestBoundaryLimits(100),
-						maximumOutstandingBootstraps,
-					},
 					now,
 				},
 				createPrincipal,
 				client,
 			),
-		).resolves.toMatchObject({ outcome: "CREATED" });
+		).resolves.toMatchObject({ userId: expect.any(String) });
 		expect(blocker.bootstrapId).toBeTruthy();
 		expect(createPrincipal).toHaveBeenCalledOnce();
 		await expect(countOutstandingBootstraps(now)).resolves.toBe(outstandingBefore - 1);
@@ -1217,20 +1317,16 @@ async function createBootstrapFixture(
 	const principalEmail = `guest-${randomUUID()}@anonymous.invalid`;
 	createdBootstrapIds.push(bootstrapId);
 	const draftId = await createDraftFixture(claimHash);
-	await client.$transaction((tx) =>
-		createGuestSessionBootstrapWithClaimFence(
-			{
-				id: bootstrapId,
-				promotionPeriod,
-				claimHash,
-				idempotencyKey: `bootstrap:${bootstrapId}`,
-				claimedDraftId: draftId,
-				expiresAt: overrides.expiresAt ?? new Date(Date.now() + 60_000),
-				maximumOutstandingBootstraps: TEST_MAXIMUM_OUTSTANDING_BOOTSTRAPS,
-			},
-			tx,
-		),
-	);
+	await client.guestSessionBootstrap.create({
+		data: {
+			id: bootstrapId,
+			promotionPeriod,
+			claimHash,
+			idempotencyKey: `bootstrap:${bootstrapId}`,
+			claimedDraftId: draftId,
+			expiresAt: overrides.expiresAt ?? new Date(Date.now() + 60_000),
+		},
+	});
 	return { bootstrapId, claimHash, principalEmail, promotionPeriod };
 }
 
@@ -1267,8 +1363,6 @@ function guestConsumeInput(
 		origin: "https://app.test",
 		principalEmail: fixture.principalEmail,
 		promotionPeriod: fixture.promotionPeriod,
-		ipHash: `ip-${randomUUID()}`,
-		subnetHash: `subnet-${randomUUID()}`,
 		limits: guestBoundaryLimits(),
 		...overrides,
 	};
@@ -1276,14 +1370,7 @@ function guestConsumeInput(
 
 function guestBoundaryLimits(maximum = 100) {
 	return {
-		maximumRequestsPerMinute: maximum,
-		maximumRequestsPerIpPerHour: maximum,
-		maximumGlobalQueueDepth: maximum,
-		maximumOutstandingBootstraps: 100,
 		maximumTemporaryPrincipals: 100,
-		maximumRequestsPerIpPerTenMinutes: maximum,
-		maximumRequestsPerIpPerDay: maximum,
-		maximumRequestsPerSubnetPerDay: maximum,
 		maximumGlobalRequestsPerMinute: maximum,
 		maximumGlobalRequestsPerHour: maximum,
 	};
@@ -1292,8 +1379,6 @@ function guestBoundaryLimits(maximum = 100) {
 function guestUploadIntentInput(
 	label: string,
 	promotionPeriod: string,
-	ipHash: string,
-	subnetHash: string,
 	abuseLimits = guestBoundaryLimits(),
 ) {
 	const suffix = `${label}-${randomUUID()}`;
@@ -1301,6 +1386,8 @@ function guestUploadIntentInput(
 	return {
 		assetId: `asset-${suffix}`,
 		sessionId: `session-${suffix}`,
+		finalizationToken: randomUUID(),
+		browserSubjectHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
 		ownerType: "USER" as const,
 		ownerId: `guest-${suffix}`,
 		kind: "INPUT" as const,
@@ -1317,8 +1404,6 @@ function guestUploadIntentInput(
 		originHash: randomUUID().replaceAll("-", "").padEnd(64, "0"),
 		expectedSha256: randomUUID().replaceAll("-", "").padEnd(64, "0"),
 		deleteAfter: new Date(now.getTime() + 24 * 60 * 60_000),
-		ipHash,
-		subnetHash,
 		abuseLimits,
 		abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
 	};
@@ -1363,12 +1448,7 @@ async function createReviewedClaim() {
 }
 
 async function createReadyGuestUploadFixture(promotionPeriod: string) {
-	const input = guestUploadIntentInput(
-		`ready-${promotionPeriod}`,
-		promotionPeriod,
-		`ready-ip-${randomUUID()}`,
-		`ready-subnet-${randomUUID()}`,
-	);
+	const input = guestUploadIntentInput(`ready-${promotionPeriod}`, promotionPeriod);
 	await createGuestMediaUploadIntentTransaction(input, client);
 	const now = new Date();
 	const validUntil = new Date(now.getTime() + 60 * 60_000);
@@ -1421,6 +1501,8 @@ async function createReadyGuestUploadFixture(promotionPeriod: string) {
 		where: { id: input.sessionId },
 		data: {
 			status: "COMPLETED",
+			finalizationToken: null,
+			finalizationLeaseExpiresAt: null,
 			completedAt: now,
 			stagedTerminalizationToken: null,
 		},

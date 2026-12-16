@@ -7,7 +7,27 @@ import {
 } from "./temporary-reference-review";
 
 describe("temporary reference pre-review presentation", () => {
-	it.each(["PENDING", "APPROVED", "AVAILABLE", "NOT_STARTED"] as const)(
+	it("only changes the pending label for an approved active input and preserves denials", () => {
+		const pending = { status: "PENDING" as const, moderationReason: null };
+		const before = temporaryReferenceReviewPresentation(pending, null);
+		expect(temporaryReferenceReviewPresentation(pending, null, true)).toEqual({
+			...before,
+			status: "ready",
+		});
+		for (const status of ["REJECTED", "UNAVAILABLE", "NOT_STARTED"] as const) {
+			const data = { status, moderationReason: null };
+			expect(temporaryReferenceReviewPresentation(data, null, true)).toEqual(
+				temporaryReferenceReviewPresentation(data, null),
+			);
+		}
+		expect(
+			temporaryReferenceReviewPresentation(pending, { code: "NOT_FOUND" }, true),
+		).toMatchObject({
+			canSubmit: false,
+			status: "unavailable",
+		});
+	});
+	it.each(["PENDING", "APPROVED", "NOT_STARTED"] as const)(
 		"allows %s to use the existing Generate admission and review",
 		(status) => {
 			expect(
@@ -73,6 +93,17 @@ describe("temporary reference pre-review presentation", () => {
 	it("polls only active, pending references and retries transient reads without creating a new review", () => {
 		const data: TemporaryReferenceReview = { status: "PENDING", moderationReason: null };
 		expect(temporaryReferenceReviewPollingInterval({ enabled: true, data })).toBe(1000);
+		expect(temporaryReferenceReviewPollingInterval({ enabled: true, data, reads: 3 })).toBe(2000);
+		expect(temporaryReferenceReviewPollingInterval({ enabled: true, data, reads: 10 })).toBe(5000);
+		expect(
+			temporaryReferenceReviewPollingInterval({
+				enabled: true,
+				data,
+				errors: 3,
+				error: new Error("network"),
+			}),
+		).toBe(10000);
+		expect(temporaryReferenceReviewPollingInterval({ enabled: true, data, errors: 3 })).toBe(1000);
 		expect(
 			temporaryReferenceReviewPollingInterval({ enabled: true, error: new Error("network") }),
 		).toBe(1000);

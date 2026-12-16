@@ -91,11 +91,18 @@ describe("reliable generation orchestration", () => {
 			],
 		};
 		const recordFinalization = vi.fn(async () => undefined);
-		const recordFinalizationRetry = vi.fn(async () => undefined);
+		const recordFinalizationRetry = vi.fn(async () => ({
+			outcome: "RETRY_SCHEDULED" as const,
+			retryCount: round,
+		}));
 		const finalizationStore: FinalizationStore = {
 			claimFinalization: vi.fn(async () => claim),
-			findPersistedCandidate: vi.fn(async () => null),
+			inspectCandidate: vi.fn(async () => ({
+				assetId: "test-target",
+				productKey: "image-nano-banana",
+			})),
 			recordFinalization,
+			recordFinalizationWait: vi.fn(),
 			recordFinalizationRetry,
 		};
 		let round = 0;
@@ -190,12 +197,14 @@ function createInMemoryStore() {
 				input: { kind: "text-to-image" as const, prompt: "hello" },
 			};
 		},
-		async recordSubmissionStarted() {},
-		async recordSubmission(_attemptId: string, submission: { providerTaskId?: string }) {
+		async consumeSubmissionPermit() {
+			return true;
+		},
+		async recordSubmission(attemptId: string, submission: { providerTaskId?: string }) {
 			state.providerTaskId = submission.providerTaskId ?? null;
 			state.status = "PROVIDER_PENDING";
+			return { eventIds: [], pollAttemptId: attemptId };
 		},
-		async recordSynchronousCompletion() {},
 		async recordUncertainSubmission() {},
 		async recordProviderAdapterUnavailable() {},
 		async recordRejectedSubmission() {},
@@ -235,8 +244,8 @@ function createInMemoryStore() {
 				candidates: state.candidates,
 			};
 		},
-		async findPersistedCandidate() {
-			return null;
+		async inspectCandidate() {
+			return { assetId: "test-target", productKey: "image-nano-banana" };
 		},
 		async recordFinalization(
 			_claim: unknown,
@@ -245,22 +254,15 @@ function createInMemoryStore() {
 			state.assets = results.filter((result) => result.approved).map((result) => result.assetId);
 			state.status = "READY_TO_SETTLE";
 		},
-		async recordFinalizationRetry() {},
-		async claimSettlement() {
-			if (state.status !== "READY_TO_SETTLE") return null;
-			state.status = "SETTLING";
-			return {
-				jobId: "job-1",
-				reservationId: "reservation-1",
-				reservedCredits: 4n,
-				chargeCredits: 4n,
-				readyOutputCount: state.assets.length,
-				providerCostMicros: 1_000n,
-			};
+		async recordFinalizationWait() {},
+		async recordFinalizationRetry() {
+			throw new Error("Unexpected retry");
 		},
-		async settle() {
+		async settleForJob() {
+			if (state.status !== "READY_TO_SETTLE") return { outcome: "SKIPPED" } as const;
 			state.settlementCount += 1;
 			state.status = state.assets.length > 0 ? "SUCCEEDED" : "FAILED";
+			return { outcome: "SETTLED" } as const;
 		},
 	};
 }

@@ -22,9 +22,8 @@ const mocks = vi.hoisted(() => {
 	};
 	const dispatchStore = {
 		claimDispatch: vi.fn<DispatchStore["claimDispatch"]>(),
-		recordSubmissionStarted: vi.fn(),
+		consumeSubmissionPermit: vi.fn(async () => true),
 		recordSubmission: vi.fn(),
-		recordSynchronousCompletion: vi.fn(),
 		recordUncertainSubmission: vi.fn(),
 		recordProviderAdapterUnavailable: vi.fn(),
 		recordRejectedSubmission: vi.fn(),
@@ -46,17 +45,20 @@ const mocks = vi.hoisted(() => {
 		cleanup: vi.fn(),
 		copyAccountInput: vi.fn(),
 		copyReviewEvents: vi.fn(async () => ["copy-review"]),
-		initialEvents: vi.fn(async () => [] as string[]),
 		cleanupAccountInputCopyOrphan: vi.fn(),
 		recoverAccountInputCopyTasks: vi.fn(),
 		cancel: vi.fn(),
-		admit: vi.fn(),
 		payment: vi.fn(),
 		providerEvent: vi.fn(),
 		subscriptions: vi.fn(),
 		verify: vi.fn(),
 		finalize: vi.fn(),
-		expireGuest: vi.fn(),
+		expireGuest: vi.fn(async () => ({
+			expiredAssets: 0,
+			expiredJobs: 0,
+			removedAnonymousUsers: 0,
+			cleanupEvents: 0,
+		})),
 		expireDrafts: vi.fn(async () => 2),
 		expireUploadSessions: vi.fn(async () => 3),
 		purgeExpiredAnalytics: vi.fn(),
@@ -90,7 +92,6 @@ const mocks = vi.hoisted(() => {
 			getAnyRegisteredProvider: vi.fn(() => adapter),
 			databaseOutboxStore: outboxStore,
 			databaseStorageCleanupDependencies: {},
-			databaseGuestAdmissionDependencies: {},
 			databaseProviderCancellationStore: {},
 			databaseVerifyUploadDependencies: {},
 			databaseGuestMediaExpiryDependencies: {},
@@ -110,29 +111,35 @@ vi.mock("./client", () => ({ dispatchJob: mocks.dispatch }));
 vi.mock("@repo/database/media-account-input-copy", () => ({
 	getAccountInputCopyReviewEventIds: mocks.copyReviewEvents,
 }));
-vi.mock("@repo/database/client", () => ({
+vi.mock("@repo/database/client", async (original) => ({
+	...(await original<Record<string, unknown>>()),
 	db: {
-		mediaAsset: { findMany: mocks.findAssets, findUnique: mocks.findAsset },
+		mediaAsset: { findUnique: mocks.findAsset },
 		generationJob: { findUnique: mocks.findJob },
 		generationAttempt: { findUnique: mocks.findAttempt, findFirst: mocks.findAttempt },
 		providerWebhookEvent: { findUnique: mocks.findProviderEvent },
 	},
 }));
 vi.mock("@repo/database", async () => ({
-	MEDIA_VERIFICATION_OBSERVATION_SELECT: (
-		await import("../../../database/prisma/queries/media/continuations")
-	).MEDIA_VERIFICATION_OBSERVATION_SELECT,
+	readGenerationEngine: async (identity: { jobId: string } | { attemptId: string }) =>
+		"jobId" in identity
+			? (await mocks.findJob(identity.jobId))?.executionEngine
+			: (await mocks.findAttempt(identity.attemptId))?.job.executionEngine,
+	readVerificationObservation: (id: string) => mocks.findAsset(id, "observation"),
+	readVerificationProgress: (id: string) => mocks.findAsset(id, "progress"),
+	readVerificationEngine: async (id: string) =>
+		(await mocks.findAsset(id, "engine"))?.verificationEngine,
 	expireGenerationDrafts: mocks.expireDrafts,
 	expirePendingMediaUploadSessions: mocks.expireUploadSessions,
 	purgeExpiredAnalytics: mocks.purgeExpiredAnalytics,
 	recoverExpiredPaymentEvents: mocks.recoverPayments,
+	readDueVerificationAssets: mocks.findAssets,
 	recoverProviderOriginalArchives: mocks.recoverOriginalArchives,
 	monitorGuestOperationalSafety: mocks.monitorGuest,
 	getAssetGenerationContinuation: mocks.continuation,
 	getFinalizationContinuation: mocks.continuation,
 	getSubmittedGenerationContinuation: mocks.continuation,
 	getProviderEventContinuation: mocks.continuation,
-	getInitialGenerationEventIds: mocks.initialEvents,
 	deleteExpiredImagePhaseOwners: vi.fn(async () => 0),
 	prepareWorkflowOutboxDelivery: mocks.prepareEvent,
 	beginWorkflowOutboxExecution: mocks.beginEvent,
@@ -160,7 +167,6 @@ vi.mock("../handlers/account-input-copy", () => ({
 	recoverAccountInputCopyTasks: mocks.recoverAccountInputCopyTasks,
 }));
 vi.mock("../handlers/cancel-generation", () => ({ cancelProviderGeneration: mocks.cancel }));
-vi.mock("../handlers/admit-guest-generation", () => ({ admitGuestGeneration: mocks.admit }));
 vi.mock("../handlers/verify-upload", () => ({ verifyUpload: mocks.verify }));
 vi.mock("../handlers/finalize-media", () => ({ finalizeMedia: mocks.finalize }));
 vi.mock("../handlers/expire-guest-media", () => ({ expireGuestMedia: mocks.expireGuest }));
@@ -212,9 +218,9 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.continuation.mockReset().mockResolvedValue({ eventIds: [] });
 	mocks.dispatch.mockResolvedValue(undefined);
+	mocks.verify.mockReset().mockResolvedValue({ outboxCommitted: false });
 	mocks.cleanup.mockResolvedValue(undefined);
 	mocks.cancel.mockResolvedValue(undefined);
-	mocks.admit.mockResolvedValue(undefined);
 	mocks.providerEvent.mockReset().mockResolvedValue({ outcome: "PROCESSED" });
 	mocks.outboxStore.claimBatch.mockResolvedValue([]);
 	mocks.outboxStore.complete.mockResolvedValue(undefined);
@@ -222,7 +228,6 @@ beforeEach(() => {
 	mocks.outboxStore.release.mockResolvedValue(undefined);
 	mocks.dispatchStore.claimDispatch.mockResolvedValue(null);
 	mocks.dispatchStore.recordSubmission.mockReset();
-	mocks.dispatchStore.recordSynchronousCompletion.mockReset();
 	mocks.findAsset.mockResolvedValue(null);
 	mocks.findJob.mockResolvedValue(null);
 	mocks.findAttempt.mockResolvedValue(null);
@@ -274,7 +279,8 @@ describe("fused control ownership admission", () => {
 		});
 		if (assetReview)
 			mocks.verify.mockResolvedValueOnce({
-				verificationCommit: { assetId: "asset", generation: 1, eventIds: [] },
+				outboxCommitted: false,
+				verificationCommit: { assetId: "asset", generation: 1, status: "READY", eventIds: [] },
 			});
 		return row;
 	}
@@ -323,10 +329,7 @@ describe("fused control ownership admission", () => {
 			prepare(false, engine);
 			mocks.findJob.mockResolvedValue({ executionEngine: engine ?? "legacy" });
 			await executeTask({ taskId: "media-execute-event", payload: { eventId: "event" } }, context);
-			expect(mocks.findJob).toHaveBeenCalledExactlyOnceWith({
-				where: { id: "job" },
-				select: { executionEngine: true },
-			});
+			expect(mocks.findJob).toHaveBeenCalledExactlyOnceWith("job");
 			if (engine) expect(mocks.dispatchStore.claimDispatch).not.toHaveBeenCalled();
 		},
 	);
@@ -394,18 +397,11 @@ describe("Node task executor", () => {
 	it("returns the committed canonical settlement event on the output review completion response", async () => {
 		const { getAssetGenerationContinuation } =
 			await vi.importActual<typeof import("@repo/database")>("@repo/database");
-		const findEvents = vi.fn(
-			async (query: { where: { AND: Array<{ dedupeKey?: { in: string[] } }> } }) =>
-				query.where.AND[0]?.dedupeKey?.in.includes("generation-settle:job-1")
-					? [{ id: "committed-settlement-event" }]
-					: [],
-		);
+		const findEvents = vi.fn(async (_sql: TemplateStringsArray, ..._args: unknown[]) => [
+			{ matched: true, eventIds: ["committed-settlement-event"] },
+		]);
 		mocks.continuation.mockImplementationOnce(() =>
-			getAssetGenerationContinuation("output", {
-				mediaAsset: { findUnique: async () => ({ kind: "OUTPUT", verificationGeneration: 1 }) },
-				generationJobAsset: { findMany: async () => [{ jobId: "job-1" }] },
-				outboxEvent: { findMany: findEvents },
-			} as never),
+			getAssetGenerationContinuation("output", { $queryRaw: findEvents } as never),
 		);
 		mocks.verify.mockResolvedValueOnce({ outboxCommitted: true });
 		mocks.findAsset.mockResolvedValue({
@@ -421,30 +417,21 @@ describe("Node task executor", () => {
 			outboxCommitted: true,
 			continuation: { eventIds: ["committed-settlement-event"] },
 		});
-		expect(findEvents).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: {
-					AND: [
-						expect.objectContaining({
-							aggregateType: "GENERATION_JOB",
-							eventType: { in: ["GENERATION_FINALIZE_RETRY", "GENERATION_SETTLE"] },
-						}),
-						{ status: { in: ["PENDING", "LEASED"] } },
-					],
-				},
-			}),
-		);
+		expect(findEvents).toHaveBeenCalledOnce();
+		const [query, assetId] = findEvents.mock.calls[0]!;
+		expect(assetId).toBe("output");
+		expect(query.join("")).toContain("generation-settle:");
+		expect(query.join("")).toContain("event.\"status\" IN ('PENDING', 'LEASED')");
 	});
 	it("enables streaming-only dependencies only through the private executor configuration", async () => {
 		const task = {
 			taskId: "media-finalize-generation",
-			payload: { jobId: "job", version: 0, deferOutputReview: true },
+			payload: { jobId: "job", version: 0 },
 		};
 		await executeTask(task, context, { streamingTransfersOnly: true });
 		expect(mocks.runtime.createFinalizationDependencies).toHaveBeenLastCalledWith(
 			expect.anything(),
 			{
-				deferOutputReview: true,
 				streamingTransfersOnly: true,
 				dispatchArchive: expect.any(Function),
 			},
@@ -452,7 +439,7 @@ describe("Node task executor", () => {
 		await executeTask(task, context);
 		expect(mocks.runtime.createFinalizationDependencies).toHaveBeenLastCalledWith(
 			expect.anything(),
-			{ deferOutputReview: true, dispatchArchive: expect.any(Function) },
+			{ dispatchArchive: expect.any(Function) },
 		);
 		expect(mocks.finalize).toHaveBeenCalledTimes(2);
 	});
@@ -466,7 +453,7 @@ describe("Node task executor", () => {
 			}),
 		]);
 		await executeTask(
-			{ taskId: "media-deliver-output-review", payload: { eventId: "outbox-1" } },
+			{ taskId: "media-deliver-events", payload: { eventIds: ["outbox-1"] } },
 			context,
 		);
 		expect(mocks.dispatch).toHaveBeenCalledWith(
@@ -485,14 +472,14 @@ describe("Node task executor", () => {
 		mocks.outboxStore.claimBatch.mockResolvedValue([review]);
 		mocks.dispatch.mockRejectedValue(new OutboxDeliveryPendingError());
 		await executeTask(
-			{ taskId: "media-deliver-output-review", payload: { eventId: review.id } },
+			{ taskId: "media-deliver-events", payload: { eventIds: [review.id] } },
 			context,
 		);
 		expect(mocks.outboxStore.claimBatch).toHaveBeenLastCalledWith({
 			workerId: `workflow:${context.runId}`,
-			limit: 1,
+			limit: 100,
 			leaseSeconds: 90,
-			outputReviewEventId: review.id,
+			eventIds: [review.id],
 		});
 		expect(mocks.outboxStore.complete).not.toHaveBeenCalled();
 		expect(mocks.outboxStore.defer).toHaveBeenCalledOnce();
@@ -592,7 +579,7 @@ describe("Node task executor", () => {
 			event({
 				eventType: "GENERATION_SETTLE",
 				aggregateId: "video-1",
-				payload: { version: 0 },
+				payload: { jobId: "video-1", version: 0 },
 			}),
 		]);
 		await executeTask({ taskId: "media-deliver-outbox", payload: {} }, context);
@@ -626,10 +613,7 @@ describe("Node task executor", () => {
 			);
 			expect(info).not.toHaveBeenCalled();
 			expect(mocks.findAsset).toHaveBeenCalledTimes(2);
-			expect(mocks.findAsset).toHaveBeenNthCalledWith(1, {
-				where: { id: "asset-1" },
-				select: { verificationEngine: true },
-			});
+			expect(mocks.findAsset).toHaveBeenNthCalledWith(1, "asset-1", "engine");
 		} finally {
 			info.mockRestore();
 		}
@@ -685,10 +669,7 @@ describe("Node task executor", () => {
 				continuation: { eventIds: ["committed-event"] },
 			});
 			// The existing execution-engine admission read stays in place.
-			expect(mocks.findAsset).toHaveBeenCalledExactlyOnceWith({
-				where: { id: "output" },
-				select: { verificationEngine: true },
-			});
+			expect(mocks.findAsset).toHaveBeenCalledExactlyOnceWith("output", "engine");
 			expect(mocks.continuation).not.toHaveBeenCalled();
 		},
 	);
@@ -740,20 +721,12 @@ describe("Node task executor", () => {
 			context,
 		);
 		expect(mocks.findAsset).toHaveBeenCalledOnce();
-		expect(mocks.findAsset).toHaveBeenCalledWith({
-			where: { id: "output" },
-			select: expect.objectContaining({
-				verificationEngine: true,
-				verificationGeneration: true,
-				updatedAt: true,
-				verificationSubmissionUncertain: true,
-			}),
-		});
-		expect(mocks.findAsset.mock.calls[0]![0].select).not.toHaveProperty("objectKey");
+		expect(mocks.findAsset).toHaveBeenCalledWith("output", "observation");
 		expect(mocks.verify).toHaveBeenCalledWith(
 			{ assetId: "output", queryOnly: true },
 			mocks.runtime.databaseVerifyUploadDependencies,
 			{ asset },
+			context,
 		);
 	});
 
@@ -789,11 +762,21 @@ describe("Node task executor", () => {
 				context,
 				{ now: () => now },
 			),
-		).toEqual({ done: false, waitSeconds: 3, continuation: { eventIds: [] } });
+		).toEqual({
+			done: false,
+			waitSeconds: 3,
+			outboxCommitted: false,
+			continuation: { eventIds: [] },
+		});
 		mocks.findAsset.mockResolvedValue({ status: "READY", deletedAt: null });
 		expect(
 			await executeTask({ taskId: "media-verify-upload", payload: { assetId: "output" } }, context),
-		).toEqual({ done: true, waitSeconds: 0, continuation: { eventIds: [] } });
+		).toEqual({
+			done: true,
+			waitSeconds: 0,
+			outboxCommitted: false,
+			continuation: { eventIds: [] },
+		});
 	});
 	it("immediately continues a committed bound image query when a callback became due during retrieval", async () => {
 		const now = new Date("2026-10-22T00:00:00Z");
@@ -874,6 +857,15 @@ describe("Node task executor", () => {
 		expect(result).not.toHaveProperty("retryImmediately");
 	});
 
+	it("only delivers the Outbox on the first scheduled pass", async () => {
+		const scheduled = { taskId: "media-deliver-outbox", payload: { timestamp: 1_000 } };
+		await expect(executeTask(scheduled, context)).resolves.toEqual({ claimed: 0, delivered: 0 });
+		mocks.outboxStore.claimBatch.mockResolvedValueOnce([event()]);
+		await expect(executeTask(scheduled, context)).resolves.toMatchObject({ claimed: 1 });
+		expect(mocks.recoverPayments).not.toHaveBeenCalled();
+		expect(mocks.finalizationRecovery).not.toHaveBeenCalled();
+	});
+
 	it("keeps payment recovery failures independent from durable Outbox delivery", async () => {
 		mocks.recoverPayments.mockRejectedValueOnce(
 			new Error("PAYMENT_LEASE_RECOVERY_AUDIT_UNAVAILABLE"),
@@ -909,6 +901,12 @@ describe("Node task executor", () => {
 			expect.objectContaining({ limit: 25 }),
 		);
 		expect(mocks.finalizationStore.recoverCandidate).toHaveBeenCalledTimes(2);
+	});
+
+	it("leaves provider adapters uninitialized during an empty reconciliation", async () => {
+		mocks.reconciliationStore.claimStale.mockResolvedValueOnce([]);
+		await executeTask({ taskId: "media-reconcile-generations", payload: {} }, context);
+		expect(mocks.runtime.createReconciliationProviderRegistry).not.toHaveBeenCalled();
 	});
 
 	it("freezes a due attempt when its recovery adapter is unavailable instead of resubmitting", async () => {
@@ -1082,9 +1080,8 @@ describe("Node task executor", () => {
 		{ continuation: { eventIds: [], pollAttemptId: "attempt-1" }, synchronous: false },
 		{ continuation: { eventIds: ["committed-finalize-1"] }, synchronous: true },
 		{ continuation: { eventIds: [] }, synchronous: true },
-		{ continuation: undefined, synchronous: false },
 	])(
-		"uses committed continuation and keeps legacy void fallback (%j)",
+		"returns the exact committed continuation without another read (%j)",
 		async ({ continuation, synchronous }) => {
 			mocks.dispatchStore.claimDispatch.mockResolvedValue({
 				attemptId: "attempt-1",
@@ -1107,12 +1104,8 @@ describe("Node task executor", () => {
 					: {}),
 			});
 			mocks.adapter.normalizeResult.mockResolvedValue({ outputs: [] });
-			const record = synchronous
-				? mocks.dispatchStore.recordSynchronousCompletion
-				: mocks.dispatchStore.recordSubmission;
+			const record = mocks.dispatchStore.recordSubmission;
 			record.mockResolvedValueOnce(continuation);
-			const expected = continuation ?? { eventIds: [], pollAttemptId: "attempt-1" };
-			mocks.continuation.mockResolvedValueOnce(expected);
 			expect(
 				await executeTask(
 					{
@@ -1122,8 +1115,10 @@ describe("Node task executor", () => {
 					context,
 					{ now: () => new Date(1_200_000) },
 				),
-			).toEqual({ outcome: "SUBMITTED", continuation: expected });
-			expect(mocks.continuation).toHaveBeenCalledTimes(continuation === undefined ? 1 : 0);
+			).toEqual({ outcome: "SUBMITTED", continuation });
+			expect(mocks.continuation).not.toHaveBeenCalled();
+			expect(mocks.adapter.normalizeResult).toHaveBeenCalledTimes(synchronous ? 1 : 0);
+			expect(record.mock.calls[0]?.[2]).toEqual(synchronous ? { outputs: [] } : undefined);
 			expect(mocks.dispatch).not.toHaveBeenCalled();
 			expect(record).toHaveBeenCalledTimes(1);
 			expect(mocks.dispatchStore.recordUncertainSubmission).not.toHaveBeenCalled();
@@ -1131,7 +1126,7 @@ describe("Node task executor", () => {
 		},
 	);
 
-	it("keeps the compatibility continuation query for a skipped dispatch", async () => {
+	it("recovers the committed successor for a skipped dispatch", async () => {
 		mocks.continuation.mockResolvedValueOnce({ eventIds: ["recovery-event"] });
 		await expect(
 			executeTask(
@@ -1277,8 +1272,7 @@ describe("Node task executor", () => {
 		);
 	});
 
-	it("rejects misrouted cleanup without ACK and awaits cancellation and guest admission", async () => {
-		mocks.initialEvents.mockResolvedValueOnce(["guest-dispatch-event"]);
+	it("rejects misrouted cleanup without ACK and awaits cancellation", async () => {
 		mocks.cleanup.mockRejectedValueOnce(new Error("storage unavailable"));
 		mocks.outboxStore.claimBatch.mockResolvedValue([
 			event(),
@@ -1288,21 +1282,15 @@ describe("Node task executor", () => {
 				aggregateId: "job-1",
 				payload: { version: 1 },
 			}),
-			event({
-				id: "guest-1",
-				eventType: "GUEST_GENERATION_ELIGIBLE",
-				aggregateId: "job-2",
-				payload: { trialId: "trial-1" },
-			}),
 		]);
 		expect(
 			await executeTask({ taskId: "media-deliver-outbox", payload: {} }, context, {
 				assertInlineTask: assertWorkerInlineTask,
 			}),
 		).toEqual({
-			claimed: 3,
-			delivered: 2,
-			continuations: [{ eventIds: [] }, { eventIds: ["guest-dispatch-event"] }],
+			claimed: 2,
+			delivered: 1,
+			continuations: [{ eventIds: [] }],
 		});
 		expect(mocks.outboxStore.release).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -1317,10 +1305,6 @@ describe("Node task executor", () => {
 			expect.anything(),
 		);
 		expect(mocks.cancel).toHaveBeenCalledWith({ jobId: "job-1", version: 1 }, expect.anything());
-		expect(mocks.admit).toHaveBeenCalledWith(
-			{ jobId: "job-2", trialId: "trial-1" },
-			expect.anything(),
-		);
 		expect(mocks.dispatch).not.toHaveBeenCalled();
 	});
 
@@ -1354,11 +1338,11 @@ describe("Node task executor", () => {
 		]);
 	});
 
-	it.each(["PAYMENT_EVENT_RECEIVED", "JOB_CREATED"])(
+	it.each(["PAYMENT_EVENT_RECEIVED", "GENERATION_DISPATCH"])(
 		"keeps %s pending through capacity/startup waits and retries failed execution before ACK",
 		async (eventType) => {
 			const childTaskId =
-				eventType === "JOB_CREATED"
+				eventType === "GENERATION_DISPATCH"
 					? "media-dispatch-image-kie-nano-banana-2"
 					: "media-process-payment-event";
 			mocks.resolveDispatchRoute.mockResolvedValue({
@@ -1368,8 +1352,11 @@ describe("Node task executor", () => {
 			});
 			const first = event({
 				eventType,
-				aggregateId: eventType === "JOB_CREATED" ? "job-1" : "payment-1",
-				payload: eventType === "JOB_CREATED" ? { version: 1 } : { paymentEventId: "payment-1" },
+				aggregateId: eventType === "GENERATION_DISPATCH" ? "job-1" : "payment-1",
+				payload:
+					eventType === "GENERATION_DISPATCH"
+						? { jobId: "job-1", version: 1 }
+						: { paymentEventId: "payment-1" },
 			});
 			mocks.outboxStore.claimBatch
 				.mockResolvedValueOnce([first])
@@ -1407,18 +1394,7 @@ describe("Node task executor", () => {
 		},
 	);
 
-	it("preserves quarantine opt-in and guest operational safety with scheduled time", async () => {
-		await executeTask(
-			{
-				taskId: "media-verify-upload",
-				payload: { assetId: "asset-1", allowQuarantinedReverification: true },
-			},
-			context,
-		);
-		expect(mocks.verify).toHaveBeenCalledWith(
-			{ assetId: "asset-1", allowQuarantinedReverification: true },
-			mocks.runtime.databaseVerifyUploadDependencies,
-		);
+	it("preserves guest operational safety with scheduled time", async () => {
 		const timestamp = Date.UTC(2026, 8, 8, 14, 0);
 		await executeTask({ taskId: "media-expire-guest-media", payload: { timestamp } }, context, {
 			environment: {
@@ -1455,12 +1431,37 @@ describe("Node task executor", () => {
 		).toMatchObject({ done: true, waitSeconds: 0 });
 	});
 
+	it("only certifies idle cleanup for a successful first expiry without mutations", async () => {
+		const { executeForWorkflow } = await import("./execution-envelope");
+		const execute = vi.fn(async () => ({ cleanupIdle: true, ignored: "private" }));
+		const adapter = { execute, poll: vi.fn() };
+		const task = { taskId: "media-expire-guest-media", payload: { timestamp: Date.now() } };
+		expect(await executeTask(task, context)).toMatchObject({ cleanupIdle: true });
+		mocks.expireGuest.mockResolvedValueOnce({
+			expiredAssets: 1,
+			expiredJobs: 0,
+			cleanupEvents: 2,
+			removedAnonymousUsers: 0,
+		});
+		expect(await executeTask(task, context)).toMatchObject({ cleanupIdle: false });
+		expect(await executeForWorkflow(adapter, task, { ...context, attempt: 1 })).toEqual({
+			status: "ok",
+			cleanupIdle: true,
+		});
+		expect(await executeForWorkflow(adapter, task, { ...context, attempt: 2 })).toEqual({
+			status: "ok",
+		});
+		expect(
+			await executeForWorkflow(adapter, { taskId: "media-deliver-outbox", payload: {} }, context),
+		).toEqual({ status: "ok" });
+	});
 	it("runs analytics retention in upload maintenance and still expires uploads if analytics fails", async () => {
 		const timestamp = Date.UTC(2026, 10, 19, 12, 15);
 		const task = { taskId: "media-expire-uploads", payload: { timestamp } };
 		await expect(executeTask(task, context)).resolves.toEqual({
 			expiredDrafts: 2,
 			expiredUploadSessions: 3,
+			cleanupIdle: false,
 		});
 		mocks.purgeExpiredAnalytics.mockRejectedValueOnce(new Error("analytics purge failed"));
 		await expect(executeTask(task, context)).rejects.toThrow("analytics purge failed");
@@ -1519,14 +1520,10 @@ describe("Node task executor", () => {
 		);
 	});
 
-	it("recovers independent archives and due verification leases, policies, and quarantined legacy evidence", async () => {
+	it("recovers independent archives and routes due verifications by actual media type", async () => {
 		mocks.findAssets.mockResolvedValue([
-			{ id: "asset-1", status: "VERIFYING", verificationLastErrorCode: null },
-			{
-				id: "asset-2",
-				status: "QUARANTINED",
-				verificationLastErrorCode: "LEGACY_EVIDENCE_UNTRUSTED",
-			},
+			{ id: "asset-1", mimeType: "image/png" },
+			{ id: "asset-2", mimeType: "image/gif" },
 		]);
 		mocks.dispatch.mockRejectedValueOnce(new Error("temporary admission failure"));
 		expect(
@@ -1538,50 +1535,24 @@ describe("Node task executor", () => {
 			}),
 		).toEqual({ recovered: 1 });
 		expect(mocks.recoverOriginalArchives).toHaveBeenCalledExactlyOnceWith(expect.anything());
-		expect(mocks.findAssets).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					deletedAt: null,
-					OR: [
-						{
-							status: "VERIFYING",
-							OR: [
-								{
-									verificationLeaseToken: null,
-									OR: [
-										{ verificationNextAttemptAt: null },
-										{ verificationNextAttemptAt: { lte: expect.any(Date) } },
-									],
-								},
-								{ verificationLeasedUntil: { lte: expect.any(Date) } },
-								{ verificationLeaseToken: { not: null }, verificationLeasedUntil: null },
-							],
-						},
-						{
-							status: "READY",
-							OR: [
-								{ verificationValidUntil: { lte: expect.any(Date) } },
-								{ verificationProvider: { not: "seeapi" } },
-								{ verificationRuleVersion: { not: MEDIA_VERIFICATION_RULE_VERSION } },
-								{ verificationPolicyVersion: { not: MEDIA_VERIFICATION_POLICY_VERSION } },
-							],
-						},
-						{ status: "QUARANTINED", verificationLastErrorCode: "LEGACY_EVIDENCE_UNTRUSTED" },
-					],
-				}),
-				orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
-				take: 25,
-			}),
+		expect(mocks.findAssets).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			{
+				provider: "seeapi",
+				rule: MEDIA_VERIFICATION_RULE_VERSION,
+				version: MEDIA_VERIFICATION_POLICY_VERSION,
+			},
+			{ limit: 25, now: expect.any(Date) },
 		);
 		expect(mocks.dispatch.mock.calls).toEqual([
 			[
 				"media-verify-upload",
-				{ assetId: "asset-1", allowQuarantinedReverification: false },
+				{ assetId: "asset-1" },
 				{ idempotencyKey: "verification-recovery:workflow-1:asset-1" },
 			],
 			[
 				"media-verify-upload",
-				{ assetId: "asset-2", allowQuarantinedReverification: true },
+				{ assetId: "asset-2", requiresGeneratedImageProcessing: true },
 				{ idempotencyKey: "verification-recovery:workflow-1:asset-2" },
 			],
 		]);

@@ -3,14 +3,21 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { isExplicitVideoVerificationTarget } from "../../../../../tests/load/video-verification-target";
 import { PrismaClient } from "../../generated/client";
-import { recordAssetModeration } from "./assets";
 import { createCreditGrant } from "./credits";
-import { createGenerationDraftTransaction } from "./drafts";
 import { createGenerationJobTransaction } from "./jobs";
 import {
 	createModeratedGenerationQuoteTransaction,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
+import { appendVerificationEvidence } from "./verification-writes";
+
+const detector = {
+	evidenceKind: "INPUT" as const,
+	provider: "test",
+	providerTaskId: null,
+	ruleVersion: "asset-rule-v1",
+	policyVersion: "policy-v1",
+};
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
@@ -323,29 +330,39 @@ describe("media verification evidence invariants", () => {
 			},
 		});
 
-		await recordAssetModeration(
-			{
-				assetId: asset.id,
-				provider: "test",
-				status: "ERROR",
-				rawEnvelope: { decision: "ERROR", attempt: 1 },
-			},
-			client,
-		);
-		await recordAssetModeration(
-			{
-				assetId: asset.id,
-				provider: "test",
-				status: "APPROVED",
-				validUntil: new Date(Date.now() + 60_000),
-				rawEnvelope: { decision: "ALLOW", attempt: 2 },
-			},
-			client,
-		);
-
-		await expect(
-			client.assetModerationResult.count({ where: { assetId: asset.id } }),
-		).resolves.toBe(2);
+		const proof = {
+			...detector,
+			assetId: asset.id,
+			assetChecksum: checksum,
+			verificationGeneration: asset.verificationGeneration,
+		};
+		await appendVerificationEvidence(client, {
+			...proof,
+			attemptNumber: 1,
+			status: "ERROR",
+			reasonCode: "FIRST_ERROR",
+			rawEnvelope: { decision: "ERROR", attempt: 1 },
+		});
+		const approval = {
+			...proof,
+			attemptNumber: 2,
+			status: "APPROVED" as const,
+			reasonCode: "ALLOW",
+			validUntil: new Date(Date.now() + 60_000),
+			rawEnvelope: { decision: "ALLOW", attempt: 2 },
+		};
+		await appendVerificationEvidence(client, approval);
+		await appendVerificationEvidence(client, { ...approval, reasonCode: "OBSOLETE" });
+		expect(
+			await client.assetModerationResult.findMany({
+				where: { assetId: asset.id },
+				orderBy: { attemptNumber: "asc" },
+				select: { attemptNumber: true, reasonCode: true, assetChecksum: true },
+			}),
+		).toEqual([
+			{ attemptNumber: 1, reasonCode: "FIRST_ERROR", assetChecksum: checksum },
+			{ attemptNumber: 2, reasonCode: "ALLOW", assetChecksum: checksum },
+		]);
 	});
 
 	it("appends concurrent moderation diagnostics with distinct attempt numbers", async () => {
@@ -365,17 +382,17 @@ describe("media verification evidence invariants", () => {
 
 		await expect(
 			Promise.all(
-				["FIRST_ERROR", "SECOND_ERROR"].map((reasonCode) =>
-					recordAssetModeration(
-						{
-							assetId: asset.id,
-							provider: "test",
-							status: "ERROR",
-							categories: { reasonCode },
-							rawEnvelope: { decision: "ERROR", reasonCode },
-						},
-						client,
-					),
+				["FIRST_ERROR", "SECOND_ERROR"].map((reasonCode, index) =>
+					appendVerificationEvidence(client, {
+						...detector,
+						assetId: asset.id,
+						assetChecksum: null,
+						verificationGeneration: asset.verificationGeneration,
+						attemptNumber: index + 1,
+						status: "ERROR",
+						reasonCode,
+						rawEnvelope: { decision: "ERROR", reasonCode },
+					}),
 				),
 			),
 		).resolves.toHaveLength(2);
@@ -623,43 +640,6 @@ describe("media verification evidence invariants", () => {
 				where: { ownerType: "USER", ownerId, idempotencyKey: `moderation-expiry-job-${suffix}` },
 			}),
 		).resolves.toBe(0);
-	});
-
-	it("persists the SHA-256 already computed for an anonymous draft upload", async () => {
-		const suffix = crypto.randomUUID();
-		const assetId = `draft_asset_${suffix.replaceAll("-", "")}`;
-		const checksum = "d".repeat(64);
-
-		await createGenerationDraftTransaction(
-			{
-				claimTokenHash: suffix.replaceAll("-", "").padEnd(64, "0").slice(0, 64),
-				productKey: "image-nano-banana-2-lite",
-				input: {
-					kind: "image-to-image",
-					prompt: "draft",
-					skuKey: "nano-banana-2-lite-1k",
-					aspectRatio: "auto",
-				},
-				expiresAt: new Date(Date.now() + 60_000),
-				asset: {
-					id: assetId,
-					objectKey: `drafts/${suffix}.png`,
-					mimeType: "image/png",
-					byteSize: 16n,
-					checksum,
-					finalizedAt: new Date(),
-				},
-			},
-			client,
-		);
-
-		await expect(
-			client.mediaAsset.findUniqueOrThrow({ where: { id: assetId } }),
-		).resolves.toMatchObject({
-			status: "VERIFYING",
-			checksum,
-			finalizedAt: expect.any(Date),
-		});
 	});
 });
 

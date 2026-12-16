@@ -29,8 +29,8 @@ vi.mock("@repo/storage", () => ({
 		height: 480,
 	})),
 }));
-vi.mock("../media/procedures/complete-upload-session", () => ({
-	completeOwnedUploadSession: vi.fn(),
+vi.mock("./seal-upload", () => ({
+	sealVideoUpload: vi.fn(),
 }));
 vi.mock("../media/lib/plan-entitlement", () => ({
 	loadUserPlanEntitlement: async () => ({ maximumInputBytes: 8_000_000 }),
@@ -43,7 +43,7 @@ import { createMediaUploadSessionTransaction } from "@repo/database/media-assets
 import { getVideoUploadSession, recordVideoInputIdentity } from "@repo/database/video-v1-uploads";
 import { inspectPrivateImage, normalizeVideoReferenceToPng } from "@repo/storage";
 
-import { completeOwnedUploadSession } from "../media/procedures/complete-upload-session";
+import { sealVideoUpload } from "./seal-upload";
 import { completeVideoUpload, createVideoUpload, validateVideoUpload } from "./uploads";
 
 const user = { id: "owner" };
@@ -97,9 +97,7 @@ describe("video V1 immutable upload boundary", () => {
 	});
 	it("uses server-sealed original, preserves dimensions, and never reports moderation approved", async () => {
 		const result = await completeVideoUpload(user, { sessionId: "session" });
-		expect(completeOwnedUploadSession).toHaveBeenCalledWith({ sessionId: "session" }, "owner", {
-			expectedVerificationEngine: "video-workflow-v1",
-		});
+		expect(sealVideoUpload).toHaveBeenCalledWith({ sessionId: "session" }, "owner", "video");
 		expect(getVideoUploadSession).toHaveBeenCalledExactlyOnceWith("owner", "session");
 		expect(normalizeVideoReferenceToPng).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -125,9 +123,7 @@ describe("video V1 immutable upload boundary", () => {
 		});
 	});
 	it("refuses unknown owner/session without storage work", async () => {
-		vi.mocked(completeOwnedUploadSession).mockRejectedValueOnce(
-			new Error("VIDEO_UPLOAD_NOT_FOUND"),
-		);
+		vi.mocked(sealVideoUpload).mockRejectedValueOnce(new Error("VIDEO_UPLOAD_NOT_FOUND"));
 		await expect(completeVideoUpload(user, { sessionId: "foreign" })).rejects.toThrow(
 			"VIDEO_UPLOAD_NOT_FOUND",
 		);

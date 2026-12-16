@@ -91,7 +91,7 @@ describe("private Node runtime", () => {
 		expect(execute.mock.calls[0]?.[1]).toEqual(context);
 		expect(execute.mock.calls[0]?.[1]).not.toHaveProperty("phaseOwner");
 	});
-	it("keeps a legacy run ID diagnostic and never invents a Workflow owner", async () => {
+	it("keeps a non-Workflow run ID diagnostic and never invents a Workflow owner", async () => {
 		const { url, execute } = await start();
 		const context = { attempt: 1, maxAttempts: 5, runId: "workflow_1" };
 		expect(
@@ -118,6 +118,7 @@ describe("private Node runtime", () => {
 			maxAttempts: taskDefinition("media-poll-generation").maxAttempts,
 		};
 		const response = await signedEnvelope(url, {
+			supportsImmediatePolling: true,
 			request: { taskId: "media-poll-generation", payload: { attemptId: "attempt" } },
 			context,
 		});
@@ -203,25 +204,17 @@ describe("private Node runtime", () => {
 		expect(response.status).toBe(401);
 		expect(execute).not.toHaveBeenCalled();
 	});
-	it("keeps pre-claim recovery nominal, receipt-bound and compatible with legacy callers", async () => {
+	it("keeps pre-claim recovery nominal and receipt-bound", async () => {
 		const task = {
 			taskId: "media-finalize-generation",
 			payload: { jobId: "job", version: 0 },
 			outboxReceipt: { eventId: "event", workerId: "worker", leaseToken: "token" },
 		};
 		const { url, execute } = await start();
-		for (const [supportsDatabaseConflictRetry, request, error, expectedStatus] of [
-			[true, task, new OutputTransferClaimConflictError(new Error("private cause")), 503],
-			[undefined, task, new OutputTransferClaimConflictError(null), 502],
-			["true", task, new OutputTransferClaimConflictError(null), 502],
+		for (const [request, error, expectedStatus] of [
+			[task, new OutputTransferClaimConflictError(new Error("private cause")), 503],
+			[{ ...task, outboxReceipt: undefined }, new OutputTransferClaimConflictError(null), 502],
 			[
-				true,
-				{ ...task, outboxReceipt: undefined },
-				new OutputTransferClaimConflictError(null),
-				502,
-			],
-			[
-				true,
 				task,
 				Object.assign(new Error("private URL"), {
 					code: "OUTPUT_TRANSFER_CLAIM_CONFLICT",
@@ -230,7 +223,6 @@ describe("private Node runtime", () => {
 				502,
 			],
 			[
-				true,
 				{ ...task, taskId: "media-settle-generation" },
 				new OutputTransferClaimConflictError(null),
 				502,
@@ -244,7 +236,6 @@ describe("private Node runtime", () => {
 					maxAttempts: taskDefinition(request.taskId).maxAttempts,
 					runId: "run",
 				},
-				supportsDatabaseConflictRetry,
 			});
 			const response = await fetch(`${url}/internal/execute`, {
 				method: "POST",
@@ -262,40 +253,34 @@ describe("private Node runtime", () => {
 					: { status: "failed" },
 			);
 		}
-		expect(execute).toHaveBeenCalledTimes(6);
+		expect(execute).toHaveBeenCalledTimes(4);
 	});
-	it("limits settlement retries to confirmed transaction rollback and an opted-in receipt", async () => {
+	it("limits settlement retries to confirmed transaction rollback and a valid receipt", async () => {
 		const settlement = {
 			taskId: "media-settle-generation",
 			payload: { jobId: "job", version: 0 },
 			outboxReceipt: { eventId: "event", workerId: "worker", leaseToken: "token" },
 		};
 		const { url, execute } = await start();
-		for (const [supportsDatabaseConflictRetry, request, error, expectedStatus] of [
-			[true, settlement, new SettlementTransactionConflictError({ code: "55P03" }), 503],
-			[undefined, settlement, new SettlementTransactionConflictError(null), 502],
-			[false, settlement, new SettlementTransactionConflictError(null), 502],
-			["true", settlement, new SettlementTransactionConflictError(null), 502],
+		for (const [request, error, expectedStatus] of [
+			[settlement, new SettlementTransactionConflictError({ code: "55P03" }), 503],
 			[
-				true,
 				{ ...settlement, outboxReceipt: undefined },
 				new SettlementTransactionConflictError(null),
 				502,
 			],
 			[
-				true,
 				{ ...settlement, taskId: "media-finalize-generation" },
 				new SettlementTransactionConflictError(null),
 				502,
 			],
-			[true, settlement, { code: "P2034" }, 502],
+			[settlement, { code: "P2034" }, 502],
 			[
-				true,
 				settlement,
 				{ code: "SETTLEMENT_TRANSACTION_CONFLICT", phase: "TRANSACTION_ROLLED_BACK" },
 				502,
 			],
-			[true, settlement, new Error("COMMIT response lost", { cause: { code: "ECONNRESET" } }), 502],
+			[settlement, new Error("COMMIT response lost", { cause: { code: "ECONNRESET" } }), 502],
 		] as const) {
 			execute.mockRejectedValueOnce(error);
 			const body = JSON.stringify({
@@ -305,7 +290,6 @@ describe("private Node runtime", () => {
 					maxAttempts: taskDefinition(request.taskId).maxAttempts,
 					runId: "run",
 				},
-				supportsDatabaseConflictRetry,
 			});
 			const response = await fetch(`${url}/internal/execute`, {
 				method: "POST",
@@ -323,14 +307,14 @@ describe("private Node runtime", () => {
 					: { status: "failed" },
 			);
 		}
-		expect(execute).toHaveBeenCalledTimes(9);
+		expect(execute).toHaveBeenCalledTimes(6);
 	});
 	it.each([
-		["media-poll-generation", { attemptId: "attempt" }, 5],
-		["media-verify-upload", { assetId: "asset", queryOnly: true }, 1],
+		["media-poll-generation", { attemptId: "attempt" }],
+		["media-verify-upload", { assetId: "asset", queryOnly: true }],
 	] as const)(
-		"negotiates immediate %s results while preserving legacy waits",
-		async (taskId, payload, legacyWaitSeconds) => {
+		"requires signed immediate polling support before running %s",
+		async (taskId, payload) => {
 			const result = {
 				done: false,
 				waitSeconds: 0,
@@ -339,11 +323,8 @@ describe("private Node runtime", () => {
 				continuation: { eventIds: [] },
 				...(taskId === "media-verify-upload" ? { queryOnly: true } : {}),
 			};
-			const { url } = await start(
-				vi.fn().mockResolvedValue(result),
-				4,
-				vi.fn().mockResolvedValue(result),
-			);
+			const run = vi.fn().mockResolvedValue(result);
+			const { url } = await start(run, 4, run);
 			for (const supportsImmediatePolling of [undefined, false, "true", true]) {
 				const body = JSON.stringify({
 					request: { taskId, payload },
@@ -355,16 +336,14 @@ describe("private Node runtime", () => {
 					body,
 					headers: await signRequest(secret, "POST", "/internal/execute", body),
 				});
+				if (supportsImmediatePolling !== true) {
+					expect(response.status).toBe(400);
+					continue;
+				}
 				expect(response.status).toBe(200);
-				const { retryImmediately: _immediate, ...legacy } = result;
-				expect(await response.json()).toEqual({
-					status: "ok",
-					poll:
-						supportsImmediatePolling === true
-							? result
-							: { ...legacy, waitSeconds: legacyWaitSeconds },
-				});
+				expect(await response.json()).toEqual({ status: "ok", poll: result });
 			}
+			expect(run).toHaveBeenCalledOnce();
 		},
 	);
 	it("wakes opted-in requests from release without a retry and reports real occupancy intervals", async () => {
@@ -432,6 +411,7 @@ describe("private Node runtime", () => {
 		const { url } = await start(execute);
 		const call = async (request: TaskRequest) => {
 			const body = JSON.stringify({
+				supportsImmediatePolling: true,
 				request,
 				context: {
 					attempt: 1,
@@ -446,7 +426,7 @@ describe("private Node runtime", () => {
 			});
 		};
 		expect(
-			await (await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).json(),
+			await (await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).json(),
 		).toEqual({ status: "ok", preparedEvent });
 		execute.mockResolvedValueOnce({
 			preparedEvent: null,
@@ -454,7 +434,7 @@ describe("private Node runtime", () => {
 			privateUrl: "secret",
 		});
 		expect(
-			await (await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).json(),
+			await (await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).json(),
 		).toEqual({ status: "ok", preparedEvent: null, eventRetryAfterMs: 811 });
 		execute.mockResolvedValueOnce({
 			done: false,
@@ -473,7 +453,7 @@ describe("private Node runtime", () => {
 		expect((await call(preparedEvent)).status).toBe(502);
 		execute.mockResolvedValueOnce({ preparedEvent: { ...preparedEvent, privateUrl: "secret" } });
 		expect(
-			(await call({ taskId: "media-prepare-event", payload: { eventId: "event" } })).status,
+			(await call({ taskId: "media-execute-event", payload: { eventId: "event" } })).status,
 		).toBe(502);
 		const calls = execute.mock.calls.length;
 		expect(
@@ -534,13 +514,13 @@ describe("private Node runtime", () => {
 		const { url } = await start(
 			vi.fn().mockResolvedValue({
 				outcome: "WAITING_MODERATION",
-				outputReviewEventIds: ["event"],
+				continuation: { eventIds: ["event"] },
 				privateUrl: "hidden",
 			}),
 		);
 		expect(await (await request(url)).json()).toEqual({
 			status: "ok",
-			outputReview: { waiting: true, eventIds: ["event"] },
+			continuation: { eventIds: ["event"] },
 		});
 	});
 	it.each(["media-poll-generation", "media-verify-upload"])(
@@ -557,6 +537,7 @@ describe("private Node runtime", () => {
 				const payload =
 					taskId === "media-poll-generation" ? { attemptId: "attempt-1" } : { assetId: "asset-1" };
 				const body = JSON.stringify({
+					supportsImmediatePolling: true,
 					request: {
 						taskId,
 						payload,
@@ -603,6 +584,7 @@ describe("private Node runtime", () => {
 			}),
 		);
 		const body = JSON.stringify({
+			supportsImmediatePolling: true,
 			request: { taskId: "media-verify-upload", payload: { assetId: "asset" } },
 			context: { attempt: 1, maxAttempts: 8, runId: "run" },
 		});

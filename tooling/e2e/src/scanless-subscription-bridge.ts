@@ -1,4 +1,4 @@
-import type { MediaJobEventsNamespace } from "@repo/jobs/realtime/context";
+import type { MediaJobSubscriptionNamespace } from "@repo/jobs/realtime/context";
 
 export const SCANLESS_SUBSCRIPTION_PATH = "/__scanless/job-events";
 
@@ -51,7 +51,7 @@ export function createScanlessSubscriptionNamespace(
 		url: string,
 		init: { method: string; headers: Record<string, string> },
 	) => Promise<Response>,
-): MediaJobEventsNamespace {
+): MediaJobSubscriptionNamespace {
 	return {
 		idFromName: (name) => name,
 		get: (name) => ({

@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock("./generation-preflight", () => ({ readCurrentGenerationPolicy: lookup }));
+
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("explicit client required");
 	},
 }));
 vi.mock("./credits", () => ({
-	reserveCreditsInTransaction: async () => ({
+	reserveNewImageJobCredits: async () => ({
 		id: "credit-reservation",
 		amount: 5n,
 		status: "ACTIVE",
@@ -28,7 +32,7 @@ describe("subscriber image job admission storage", () => {
 				{ ...f.input, validateCurrentEligibility: true },
 				f.client as never,
 			);
-			expect(f.tx.subscription.findMany).toHaveBeenCalledTimes(1);
+			expect(lookup).toHaveBeenCalledTimes(1);
 			expect(f.jobs[0]?.pricingSnapshot).toMatchObject({
 				aggregateStoragePolicy: { maximumBytes: paid ? null : "100" },
 			});
@@ -89,38 +93,29 @@ function fixture(paid: boolean, usage = 1_000_000_000_000n) {
 		inputFingerprint: "",
 	};
 	quote.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(quote);
+	lookup.mockReset().mockResolvedValue({
+		paidPlan: paid ? { metadata: { planId: "creator" }, name: "creator" } : null,
+		disabled: false,
+		storageUsageBytes: usage,
+		dailyCostMicros: 0n,
+	});
 	const tx = {
 		$executeRaw: async () => 1,
-		$queryRaw: async () => [{ now: new Date() }],
-		runtimeConfigOverride: { findMany: async () => [] },
-		subscription: {
-			findMany: vi.fn(async () =>
-				paid
-					? [
-							{
-								id: "paid-a",
-								provider: "paypal",
-								status: "ACTIVE",
-								plan: { name: "creator", metadata: { planId: "creator" } },
-								periods: [{ paidAmount: 100n, refundedAmount: 0n }],
-							},
-						]
-					: [],
-			),
-		},
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
-		generationQuote: { findUnique: async () => quote },
-		generationJob: {
-			findUnique: async () => null,
-			create: async ({ data }: { data: Record<string, unknown> }) => {
+		$queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
+			const sql = parts.join("?");
+			if (sql.includes("FROM generation_quote")) return [quote];
+			if (sql.includes("INSERT INTO generation_job")) {
+				const data = {
+					creditsReserved: values[8],
+					pricingSnapshot: JSON.parse(String(values[11])),
+				};
 				jobs.push(data);
-				return { ...data, id: "job-a", status: "QUEUED", version: 1 };
-			},
+				return [{ ...data, id: "job-a", status: "RESERVED", version: 0 }];
+			}
+			if (sql.includes("INSERT INTO outbox_event"))
+				return [{ id: "dispatch", availableAt: new Date(), now: new Date() }];
+			return [{ now: new Date() }];
 		},
-		generationJobAsset: { findMany: async () => [] },
-		storageUsageReservation: { aggregate: async () => ({ _sum: { bytes: usage } }) },
-		creditAccount: { findUnique: async () => ({ id: "account-a" }) },
-		outboxEvent: { create: async () => ({}), findMany: async () => [{ id: "outbox-a" }] },
 	};
 	return {
 		tx,

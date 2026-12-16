@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 
-import { getMediaDatabaseClient, type MediaDatabaseClient } from "./types";
+import { GUEST_TRIAL_PRODUCT_KEYS } from "@repo/config/guest-trial";
+
+import {
+	getRequestSqlDatabase,
+	getSnapshotReader,
+	type SnapshotReader,
+	type SqlExecutor,
+} from "../../client";
+import type { MediaDatabaseClient } from "./types";
 
 export interface MediaJobNotification {
 	eventId: string;
@@ -23,40 +31,47 @@ export function mediaJobNotification(input: {
 
 /** Call inside the transaction which makes the result visible. */
 export async function recordMediaJobNotification(
-	tx: MediaDatabaseClient,
+	tx: SqlExecutor,
 	input: { jobId: string; revision: string },
 ): Promise<MediaJobNotification> {
 	const notification = mediaJobNotification(input);
-	// Receiver-first rollout: old Outbox consumers must drain before producers are enabled.
 	if (process.env.MEDIA_JOB_EVENTS_ENABLED !== "true") return notification;
 	const digest = notification.eventId.slice(4);
 	// The ID is already known; a duplicate-safe insert avoids an upsert existence read.
-	await tx.outboxEvent.createMany({
-		data: [
-			{
-				id: notification.eventId,
-				eventType: "MEDIA_JOB_UPDATED",
-				aggregateType: "GenerationJob",
-				aggregateId: input.jobId,
-				dedupeKey: `media-job-updated:${digest}`,
-				payload: { ...notification },
-			},
-		],
-		skipDuplicates: true,
-	});
+	await tx.$executeRaw`
+		INSERT INTO outbox_event(id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
+		VALUES(${notification.eventId},'MEDIA_JOB_UPDATED','GenerationJob',${input.jobId},${"media-job-updated:" + digest},${JSON.stringify(notification)}::jsonb)
+		ON CONFLICT ("dedupeKey") DO NOTHING`;
 	return notification;
 }
 
 export async function ownsMediaJobSubscription(
 	userId: string,
 	jobId: string,
-	client?: MediaDatabaseClient,
+	reader: SnapshotReader = getSnapshotReader(),
 ): Promise<boolean> {
-	const job = await getMediaDatabaseClient(client).generationJob.findFirst({
-		where: { id: jobId, ownerType: "USER", ownerId: userId },
-		select: { id: true },
-	});
-	return Boolean(job);
+	const [owned] = await reader.$queryRaw<Array<{ owned: boolean }>>`
+        SELECT true AS owned FROM generation_job
+        WHERE id=${jobId} AND "ownerType"='USER' AND "ownerId"=${userId}`;
+	return owned?.owned === true;
+}
+
+/** Notification only. The anonymous session may follow its own current trial,
+ * never a registered account, another trial, or a previous compensated job. */
+export async function guestJobSubscriptionExpiry(
+	ownerId: string,
+	jobId: string,
+	reader: SnapshotReader = getSnapshotReader(),
+) {
+	const [row] = await reader.$queryRaw<{ expiresAt: Date }[]>`
+		SELECT trial."expiresAt" FROM generation_job job
+		JOIN guest_media_trial trial ON trial.id=job."guestTrialId" AND trial."ownerId"=job."ownerId"
+		WHERE job.id=${jobId} AND job."ownerType"='USER' AND job."ownerId"=${ownerId}
+			AND job."executionEngine"='legacy' AND job."serviceClass"='GUEST_SLOW'
+			AND job."productKey"=ANY(${[...GUEST_TRIAL_PRODUCT_KEYS]}::text[])
+			AND (trial."currentJobId"=job.id OR trial."consumedJobId"=job.id)
+			AND trial."expiresAt">clock_timestamp()`;
+	return row?.expiresAt.getTime() ?? null;
 }
 
 /** The fast publisher must never steal a consumer's lease or ACK before hub persistence. */
@@ -64,14 +79,9 @@ export async function acknowledgePublishedMediaJobNotification(
 	notification: MediaJobNotification,
 	client?: MediaDatabaseClient,
 ): Promise<void> {
-	await getMediaDatabaseClient(client).outboxEvent.updateMany({
-		where: {
-			id: notification.eventId,
-			eventType: "MEDIA_JOB_UPDATED",
-			aggregateId: notification.jobId,
-			status: "PENDING",
-			leaseToken: null,
-		},
-		data: { status: "PROCESSED", processedAt: new Date(), lastError: null },
-	});
+	const db = client ? getRequestSqlDatabase(client) : getRequestSqlDatabase();
+	await db.$executeRaw`
+		UPDATE outbox_event SET status='PROCESSED',"processedAt"=clock_timestamp(),"lastError"=NULL
+		WHERE id=${notification.eventId} AND "eventType"='MEDIA_JOB_UPDATED'
+			AND "aggregateId"=${notification.jobId} AND status='PENDING' AND "leaseToken" IS NULL`;
 }

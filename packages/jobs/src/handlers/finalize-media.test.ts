@@ -34,14 +34,18 @@ const CLAIM: FinalizationClaim = {
 
 function createStore(): FinalizationStore & {
 	claimFinalization: ReturnType<typeof vi.fn>;
-	findPersistedCandidate: ReturnType<typeof vi.fn>;
+	inspectCandidate: ReturnType<typeof vi.fn>;
 	recordFinalization: ReturnType<typeof vi.fn>;
 	recordFinalizationRetry: ReturnType<typeof vi.fn>;
 } {
 	return {
 		claimFinalization: vi.fn(async () => CLAIM),
-		findPersistedCandidate: vi.fn(async () => null),
+		inspectCandidate: vi.fn(async () => ({
+			assetId: "test-target",
+			productKey: "image-nano-banana",
+		})),
 		recordFinalization: vi.fn(async () => undefined),
+		recordFinalizationWait: vi.fn(),
 		recordFinalizationRetry: vi.fn(async () => ({
 			outcome: "RETRY_SCHEDULED" as const,
 			retryCount: 1,
@@ -105,8 +109,9 @@ describe("finalizeMedia terminal transfer policy", () => {
 		const persisted = new Map<string, { assetId: string; approved: boolean }>();
 		const conflict = new OutputTransferClaimConflictError({ code: "P2034" });
 		let secondClaimFailed = false;
-		store.findPersistedCandidate.mockImplementation(
-			async (_jobId: string, key: string) => persisted.get(key) ?? null,
+		store.inspectCandidate.mockImplementation(
+			async (_jobId: string, key: string) =>
+				persisted.get(key) ?? { assetId: "test-target", productKey: "image-nano-banana" },
 		);
 		const persistCandidate = vi.fn(
 			async (_claim: FinalizationClaim, candidate: { key: string }) => {
@@ -156,9 +161,10 @@ describe("finalizeMedia terminal transfer policy", () => {
 			outputReviewEventIds: ["committed-first-review"],
 		});
 		expect(persistCandidate).toHaveBeenCalledWith(claim, claim.candidates[0], {
-			persistedCandidateChecked: true,
+			assetId: "test-target",
+			productKey: "image-nano-banana",
 		});
-		expect(store.findPersistedCandidate).toHaveBeenCalledOnce();
+		expect(store.inspectCandidate).toHaveBeenCalledOnce();
 		expect(store.recordFinalization).not.toHaveBeenCalled();
 		expect(store.recordFinalizationRetry).not.toHaveBeenCalled();
 	});
@@ -219,6 +225,39 @@ describe("finalizeMedia terminal transfer policy", () => {
 		);
 		expect(store.recordFinalization).not.toHaveBeenCalled();
 	});
+
+	it.each(["YQ==", "YWI=", "YWJj"])(
+		"allows exactly the decoded byte limit for %s",
+		async (data) => {
+			const store = createStore();
+			store.claimFinalization.mockResolvedValueOnce({
+				...CLAIM,
+				candidates: [
+					{
+						key: "exact",
+						output: {
+							kind: "inline-base64",
+							mimeType: "image/png",
+							data,
+							trust: "untrusted-transfer-candidate",
+						},
+					},
+				],
+			});
+			const persistCandidate = vi.fn(async () => ({ assetId: "approved", approved: true }));
+			await expect(
+				finalizeMedia(
+					{ jobId: CLAIM.jobId, version: 0 },
+					{
+						store,
+						persistCandidate,
+						maxInlineImageBytes: Buffer.from(data, "base64").byteLength,
+					},
+				),
+			).resolves.toMatchObject({ outcome: "FINALIZED", readyOutputs: 1 });
+			expect(persistCandidate).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	it("records an oversized inline candidate as a deterministic transfer failure", async () => {
 		const store = createStore();

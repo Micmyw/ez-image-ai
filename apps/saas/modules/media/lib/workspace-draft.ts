@@ -20,6 +20,8 @@ import {
 } from "./tool-return-path";
 
 export interface WorkspaceDraft {
+	/** Suppress automatic work on an unchanged submission. Never authorizes a job. */
+	submitted?: true;
 	/** Browser-local capsule ID only; never a media authorization token. */
 	authDraftId?: string;
 	temporaryReference?: TemporaryReferenceReceipt;
@@ -64,7 +66,11 @@ const storedDraftSchema = z
 		version: z.literal(1),
 		savedAt: z.number().int().nonnegative(),
 		ownerId: z.string().min(1).max(128),
-		pathname: z.string().startsWith("/").max(256).default("/create"),
+		pathname: z
+			.string()
+			.startsWith("/")
+			.max(256)
+			.refine((path) => !path.startsWith("/effects/")),
 		values: generationFormValuesSchema
 			.extend({
 				prompt: z.string().max(10_000),
@@ -74,9 +80,8 @@ const storedDraftSchema = z
 			.refine((value) =>
 				(IMAGE_SKU_KEYS_BY_PRODUCT[value.productKey] as readonly string[]).includes(value.skuKey),
 			),
-		// Accept old drafts without restoring their transient result selection.
-		jobId: z.string().min(1).max(128).nullable().optional(),
 		parentJobId: z.string().min(1).max(128).nullable(),
+		submitted: z.literal(true).optional(),
 		temporaryReference: temporaryReferenceReceiptSchema.optional(),
 		fundingSource: z.enum(["CREDITS", "IMAGE_PASS"]).optional(),
 		authDraftId: z.uuid().optional(),
@@ -98,6 +103,7 @@ export function saveWorkspaceDraft(
 			pathname,
 			values: draft.values,
 			parentJobId: draft.parentJobId,
+			submitted: draft.submitted,
 			temporaryReference: draft.temporaryReference,
 			fundingSource: draft.fundingSource,
 			authDraftId: draft.authDraftId,
@@ -112,6 +118,19 @@ export function saveWorkspaceDraft(
 	}
 }
 
+function readWorkspaceDraft(serialized: string | null, ownerId: string, now: number) {
+	if (!serialized || serialized.length > 65_000) return null;
+	const parsed = storedDraftSchema.safeParse(JSON.parse(serialized));
+	if (
+		!parsed.success ||
+		parsed.data.ownerId !== ownerId ||
+		now - parsed.data.savedAt > 3_600_000 ||
+		parsed.data.savedAt > now + 300_000
+	)
+		return null;
+	return parsed.data;
+}
+
 export function loadWorkspaceDraft(
 	storage: WorkspaceStorage,
 	ownerId: string,
@@ -121,40 +140,29 @@ export function loadWorkspaceDraft(
 	try {
 		const key = workspaceStorageKey(ownerId, pathname);
 		const serialized = storage.getItem(key);
-		if (!serialized || serialized.length > 65_000) return null;
-		const parsed = storedDraftSchema.safeParse(JSON.parse(serialized));
-		if (
-			!parsed.success ||
-			parsed.data.ownerId !== ownerId ||
-			now - parsed.data.savedAt > 3_600_000 ||
-			parsed.data.savedAt > now + 300_000
-		) {
+		if (!serialized) return null;
+		const data = readWorkspaceDraft(serialized, ownerId, now);
+		if (!data) {
 			storage.removeItem(key);
 			return null;
 		}
 		if (
-			parsed.data.pathname !== pathname &&
+			data.pathname !== pathname &&
 			!(
 				scopedImageToolPath(pathname) === FIGURINE_PATH &&
-				scopedImageToolPath(parsed.data.pathname) === FIGURINE_PATH &&
+				scopedImageToolPath(data.pathname) === FIGURINE_PATH &&
 				safeWorkspaceReturnPath(pathname) &&
-				safeWorkspaceReturnPath(parsed.data.pathname)
-			) &&
-			!(
-				parsed.data.pathname.startsWith("/effects/") &&
-				pathname.startsWith("/blog/") &&
-				sanitizeEffectEditorReturnPath(parsed.data.pathname) === pathname
+				safeWorkspaceReturnPath(data.pathname)
 			)
 		)
 			return null;
 		return {
-			values: parsed.data.values,
-			parentJobId: parsed.data.parentJobId,
-			...(parsed.data.authDraftId ? { authDraftId: parsed.data.authDraftId } : {}),
-			...(parsed.data.fundingSource ? { fundingSource: parsed.data.fundingSource } : {}),
-			...(parsed.data.temporaryReference
-				? { temporaryReference: parsed.data.temporaryReference }
-				: {}),
+			values: data.values,
+			parentJobId: data.parentJobId,
+			...(data.submitted && { submitted: true as const }),
+			...(data.authDraftId ? { authDraftId: data.authDraftId } : {}),
+			...(data.fundingSource ? { fundingSource: data.fundingSource } : {}),
+			...(data.temporaryReference ? { temporaryReference: data.temporaryReference } : {}),
 		};
 	} catch {
 		return null;
@@ -173,17 +181,9 @@ export function workspaceDraftReturnPath(
 		const key = isolatedPaths.some((path) => recentKey === workspaceStorageKey(ownerId, path))
 			? recentKey!
 			: WORKSPACE_DRAFT_KEY;
-		const serialized = storage.getItem(key);
-		if (!serialized || serialized.length > 65_000) return "/create";
-		const parsed = storedDraftSchema.safeParse(JSON.parse(serialized));
-		if (
-			!parsed.success ||
-			parsed.data.ownerId !== ownerId ||
-			now - parsed.data.savedAt > 3_600_000 ||
-			parsed.data.savedAt > now + 300_000
-		)
-			return "/create";
-		const path = safeWorkspaceReturnPath(parsed.data.pathname);
+		const data = readWorkspaceDraft(storage.getItem(key), ownerId, now);
+		if (!data) return "/create";
+		const path = safeWorkspaceReturnPath(data.pathname);
 		if (!path) return "/create";
 		const url = new URL(path, "https://workspace-return.invalid");
 		url.searchParams.set("resume", "workspace");

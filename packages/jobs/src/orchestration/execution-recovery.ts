@@ -13,9 +13,7 @@ export type DatabaseConflictRetry =
 export function databaseConflictRetryFor(
 	error: unknown,
 	request: TaskRequest,
-	supportsDatabaseConflictRetry: boolean,
 ): DatabaseConflictRetry | undefined {
-	if (!supportsDatabaseConflictRetry) return undefined;
 	if (error instanceof OutputTransferClaimConflictError)
 		return parseDatabaseConflictRetry(request, {
 			status: "retry",

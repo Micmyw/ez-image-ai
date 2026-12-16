@@ -1,37 +1,52 @@
-import type { FetchHandler } from "@orpc/server/fetch";
-
+import { editorProcedure } from "./editor-routes";
 import { apiDocsPath, apiSpecPath, initializeOnce } from "./handler-support";
 import type { ApiRequestContext } from "./procedures";
 
-const getRpcHandler = initializeOnce(async () =>
-	(await import("./rpc-handler")).createRpcHandler(),
-);
-const getOpenApiHandler = initializeOnce(async () =>
-	(await import("./openapi-handler")).createOpenApiHandler(),
-);
+type RouterModule = { router: Parameters<typeof import("./rpc-handler").createRpcHandler>[0] };
+
+function handlers(loadRouter: () => Promise<RouterModule>) {
+	return {
+		rpc: initializeOnce(async () => {
+			const [protocol, { router }] = await Promise.all([import("./rpc-handler"), loadRouter()]);
+			return protocol.createRpcHandler(router);
+		}),
+		rest: initializeOnce(async () => {
+			const [protocol, { router }] = await Promise.all([import("./openapi-handler"), loadRouter()]);
+			return protocol.createOpenApiHandler(router);
+		}),
+	};
+}
+
+const application = handlers(() => import("./router"));
+// Only the finite set of registered procedures can create handlers.
+// A rejected construction retries through initializeOnce, never through another route.
+const loaded = new Map<() => Promise<RouterModule>, ReturnType<typeof handlers>>();
+
+function handlersFor(method: string, path: string) {
+	const endpoint = editorProcedure(method, path);
+	if (!endpoint) return application;
+	let cached = loaded.get(endpoint);
+	if (!cached) {
+		cached = handlers(endpoint);
+		loaded.set(endpoint, cached);
+	}
+	return cached;
+}
+
 const getOpenApiReferenceHandler = initializeOnce(async () =>
 	(await import("./openapi-reference")).createOpenApiReferenceHandler(),
 );
 
-type ApiHandler = Pick<FetchHandler<ApiRequestContext>, "handle">;
+export async function handleProcedure(request: Request, path: string, context: ApiRequestContext) {
+	const routes = handlersFor(request.method, path);
+	if (path.startsWith("/api/rpc/")) {
+		return (await routes.rpc()).handle(request, { prefix: "/api/rpc", context });
+	}
+	const options = { prefix: "/api", context } as const;
+	const result = await (await routes.rest()).handle(request, options);
+	if (result.matched || request.method !== "GET") return result;
 
-export const rpcHandler: ApiHandler = {
-	async handle(request, options) {
-		return (await getRpcHandler()).handle(request, options);
-	},
-};
-
-export const openApiHandler: ApiHandler = {
-	async handle(request, options) {
-		const result = await (await getOpenApiHandler()).handle(request, options);
-		if (result.matched || request.method !== "GET") return result;
-
-		const pathname = new URL(request.url).pathname.replace(/\/$/, "");
-		const prefix = options.prefix?.replace(/\/$/, "") ?? "";
-		if (pathname !== `${prefix}${apiDocsPath}` && pathname !== `${prefix}${apiSpecPath}`) {
-			return result;
-		}
-
-		return (await getOpenApiReferenceHandler()).handle(request, options);
-	},
-};
+	const pathname = path.replace(/\/$/, "");
+	if (pathname !== `/api${apiDocsPath}` && pathname !== `/api${apiSpecPath}`) return result;
+	return (await getOpenApiReferenceHandler()).handle(request, options);
+}

@@ -26,8 +26,8 @@ import {
 import { loadUserPlanEntitlement } from "../media/lib/plan-entitlement";
 import { enforceMediaRateLimit } from "../media/lib/rate-limit";
 import { mediaUploadLimits } from "../media/lib/storage-limits";
-import { completeOwnedUploadSession } from "../media/procedures/complete-upload-session";
 import { signOwnedVideoInputPreview } from "../video-v1/input-preview";
+import { sealVideoUpload } from "../video-v1/seal-upload";
 import { validateVideoUpload } from "../video-v1/uploads";
 
 export async function createVideoEffectUpload(
@@ -103,10 +103,7 @@ export async function completeVideoEffectUpload(
 	user: { id: string },
 	input: { sessionId: string },
 ) {
-	await completeOwnedUploadSession(input, user.id, {
-		expectedVerificationEngine: "video-workflow-v1",
-		expectedInputKind: "video-template",
-	});
+	await sealVideoUpload(input, user.id, "video-template");
 	const completed = await getVideoUploadSession(user.id, input.sessionId);
 	if (!completed?.asset.checksum || !completed.asset.storageEtag || !completed.asset.finalizedAt)
 		throw new Error("VIDEO_INPUT_NOT_SEALED");

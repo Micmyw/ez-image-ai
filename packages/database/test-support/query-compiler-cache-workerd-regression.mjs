@@ -133,7 +133,7 @@ try {
 		await readFile(
 			path.join(
 				root,
-				"packages/database/prisma/generated-worker/internal/query_compiler_fast_bg.wasm",
+				"packages/database/prisma/generated-worker/internal/query_compiler_small_bg.wasm",
 			),
 		),
 	);

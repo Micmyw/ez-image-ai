@@ -90,13 +90,27 @@ async function fixture(verificationEngine = "legacy") {
 }
 
 describe("fenced verification submission and pending handoff", () => {
-	it("avoids submission/binding pre-reads and reads a pending event only on a dedupe conflict", async () => {
+	it("avoids submission/binding pre-reads and returns even a deduplicated poll in the same write", async () => {
 		const f = await fixture();
 		let phase = "claim";
 		const preReads: string[] = [];
 		let pollLookups = 0;
+		let pollCommits = 0;
 		const observed = client.$extends({
 			query: {
+				async $queryRaw({ args, query }) {
+					if (
+						args.sql.includes("INSERT INTO asset_moderation_result") &&
+						args.sql.includes("INSERT INTO outbox_event")
+					)
+						pollCommits++;
+					else if (
+						/^\s*SELECT[\s\S]*FROM outbox_event/i.test(args.sql) &&
+						args.values.includes(`media-asset-verify:${f.assetId}:g1:poll`)
+					)
+						pollLookups++;
+					return query(args);
+				},
 				mediaAsset: {
 					findFirst({ args, query }) {
 						if (phase === "submission" || phase === "binding") preReads.push(phase);
@@ -152,7 +166,8 @@ describe("fenced verification submission and pending handoff", () => {
 			outboxCommitted: false,
 			queryOnly: true,
 		});
-		expect(pollLookups).toBe(1);
+		expect(pollLookups).toBe(0);
+		expect(pollCommits).toBe(2);
 		expect(await client.outboxEvent.count({ where: { dedupeKey: event.dedupeKey } })).toBe(1);
 		expect(f.submit).toHaveBeenCalledOnce();
 		expect(f.retrieve).toHaveBeenCalledTimes(2);

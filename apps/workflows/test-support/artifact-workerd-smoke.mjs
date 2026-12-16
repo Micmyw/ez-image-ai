@@ -41,8 +41,12 @@ assert(
 	source.includes("/admin-bots/transport-worker.ts"),
 	"Worker bot transport must survive final bundling",
 );
-const wasmFiles = (await readdir(output)).filter((file) => file.endsWith(".wasm"));
+// Wrangler can leave unreferenced hashed files from an earlier local build.
+const wasmFiles = (await readdir(output)).filter(
+	(file) => file.endsWith(".wasm") && source.includes(file),
+);
 assert.equal(wasmFiles.length, 2, "Expected Prisma query compiler and SVG renderer");
+assert(wasmFiles.some((file) => file.endsWith("query_compiler_small_bg.wasm")));
 const secret = "artifact-smoke-only-32-character-secret";
 const compatibility = {
 	compatibilityDate: "2026-09-10",
@@ -68,6 +72,7 @@ const runtime = new Miniflare(
   }
   if (new URL(request.url).pathname === '/internal/execute') {
     const name = request.headers.get('x-test-executor') || 'jobs-primary';
+    if(name==='control') return env.CONTROL.fetch(request);
     return env.EXECUTOR.get(env.EXECUTOR.idFromName(name)).fetch(request);
   }
   return env.JOBS_ENTRY.fetch(request);
@@ -75,7 +80,10 @@ const runtime = new Miniflare(
 				durableObjects: {
 					EXECUTOR: { className: "WorkerJobs", scriptName: "jobs", useSQLite: true },
 				},
-				serviceBindings: { JOBS_ENTRY: "jobs" },
+				serviceBindings: {
+					JOBS_ENTRY: "jobs",
+					CONTROL: { name: "jobs", entrypoint: "ControlExecutor" },
+				},
 				workflows: {
 					VIDEO: {
 						name: "video-v1-artifact",
@@ -92,6 +100,10 @@ const runtime = new Miniflare(
 					{ type: "ESModule", path: path.join(output, "workers.js") },
 					...wasmFiles.map((file) => ({ type: "CompiledWasm", path: path.join(output, file) })),
 				],
+				serviceBindings: {
+					JOBS_CONTROL: { name: "jobs", entrypoint: "ControlExecutor" },
+					JOBS_TRANSFER: { name: "jobs", entrypoint: "TransferExecutor" },
+				},
 				durableObjects: { JOBS_EXECUTOR: { className: "WorkerJobs", useSQLite: true } },
 				workflows: {
 					VIDEO_WORKFLOW: { name: "video-v1-artifact", className: "VideoGenerationWorkflowV1" },
@@ -155,7 +167,7 @@ try {
 	assert.equal((await request("/internal/dispatch", "{}")).status, 401);
 	assert.equal((await request("/internal/execute", "{}")).status, 401);
 	assert.equal((await request("/internal/execute", "{}", true)).status, 400);
-	for (const name of ["jobs-control", "jobs-maintenance"]) {
+	for (const name of ["control", "jobs-maintenance"]) {
 		assert.equal((await request("/internal/execute", "{}", false, name)).status, 401);
 		assert.equal(
 			(
@@ -176,22 +188,24 @@ try {
 		);
 	}
 	if (checkDatabase) {
-		// Five request-owned Prisma contexts across heavy and control objects. Missing IDs
+		// Five independent Prisma contexts in the real service entrypoint. Missing IDs
 		// query local Hyperdrive without provider calls or business-state mutations.
 		await Promise.all(
-			["jobs-primary", "jobs-control", "jobs-control", "jobs-control", "jobs-control"].map(
-				async (name, index) => {
+			Array(5)
+				.fill("control")
+				.map(async (name, index) => {
 					const response = await request(
 						"/internal/execute",
 						JSON.stringify({
 							request: {
 								taskId: "media-poll-generation",
 								payload: { attemptId: randomUUID() },
-								// Both legacy envelopes and traced envelopes must pass final-artifact admission.
+								// Trace data may be omitted on a direct poll.
 								...(index % 2 === 0
 									? { trace: { outboxEventId: randomUUID(), dueAt: Date.now(), pollTick: 0 } }
 									: {}),
 							},
+							supportsImmediatePolling: true,
 							context: { attempt: 1, maxAttempts: 3, runId: "artifact-smoke" },
 						}),
 						true,
@@ -208,11 +222,9 @@ try {
 							continuation: { eventIds: [] },
 						},
 					});
-				},
-			),
+				}),
 		);
 		// Cancellation is foreground control work, isolated from global maintenance.
-		// Use a sixth missing-ID query after the four legacy control slots are released.
 		const cancellation = JSON.stringify({
 			request: {
 				taskId: "media-cancel-generation",
@@ -224,7 +236,7 @@ try {
 			(await request("/internal/execute", cancellation, true, "jobs-maintenance")).status,
 			400,
 		);
-		const response = await request("/internal/execute", cancellation, true, "jobs-control");
+		const response = await request("/internal/execute", cancellation, true, "control");
 		const result = await response.json();
 		assert.equal(response.status, 200, JSON.stringify(result));
 		assert.deepEqual(result, { status: "ok", continuation: { eventIds: [] } });
@@ -239,9 +251,7 @@ try {
 			context: { attempt: 1, maxAttempts: 3, runId: "artifact-output-review" },
 		});
 		assert.equal((await request("/internal/execute", body, true, "jobs-maintenance")).status, 400);
-		const response = await request("/internal/execute", body, true, "jobs-control");
-		assert.equal(response.status, 200);
-		assert.deepEqual(await response.json(), { status: "ok" });
+		assert.equal((await request("/internal/execute", body, true, "control")).status, 400);
 		const generic = JSON.stringify({
 			request: {
 				taskId: "media-deliver-events",
@@ -253,10 +263,9 @@ try {
 			(await request("/internal/execute", generic, true, "jobs-maintenance")).status,
 			400,
 		);
-		assert.deepEqual(
-			await (await request("/internal/execute", generic, true, "jobs-control")).json(),
-			{ status: "ok" },
-		);
+		assert.deepEqual(await (await request("/internal/execute", generic, true, "control")).json(), {
+			status: "ok",
+		});
 	}
 	process.stdout.write(
 		JSON.stringify({

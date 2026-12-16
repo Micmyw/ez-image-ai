@@ -10,8 +10,12 @@ import {
 } from "@repo/config/growth-experiments";
 import type { UnifiedAppMessages } from "@repo/i18n";
 
+import english from "../../../packages/i18n/translations/en/marketing.json";
 import { GPT_IMAGE_2_6_EXAMPLES } from "../modules/image-tools/lib/gpt-image-2-6-examples";
+import { SHOWCASE_ITEMS } from "../modules/landing/lib/showcase-items";
 import { buildChristmasResultPreview } from "./fixtures/christmas-result-preview.mjs";
+import { mockGuestChallenge } from "./fixtures/guest-challenge";
+import { disabledExcept, observeGenerationSubmissions } from "./fixtures/image-availability";
 import { buildWallpaperResultInteraction } from "./fixtures/wallpaper-result-interaction.mjs";
 
 const indexableRoutes = [
@@ -174,63 +178,6 @@ test("Seedream 5.5 examples apply their settings and transparency works on deskt
 }, testInfo) => {
 	test.setTimeout(150_000);
 	await mockPublicImageAvailability(page);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "2026-11-13.2",
-					pricingVersion: "2026-11-13.2",
-					products: [
-						{
-							key: "image-seedream-5-5",
-							label: "Seedream 5.5",
-							description: "Precise edits and transparent PNGs",
-							mediaKind: "image",
-							inputKinds: ["text-to-image", "image-to-image"],
-							credits: 12,
-							skuMatrix: {
-								defaultSkuKey: "seedream-5-5-1-5k",
-								dimensions: [
-									{
-										key: "resolution",
-										label: "Resolution",
-										options: ["1k", "1.5k", "2k"].map((key) => ({ key, label: key.toUpperCase() })),
-									},
-								],
-								cells: ["1k", "1.5k", "2k"].map((key, index) => ({
-									skuKey: `seedream-5-5-${key.replace(".", "-")}`,
-									label: key.toUpperCase(),
-									parameterValues: { resolution: key },
-									credits: [8, 12, 20][index],
-									aspectRatios: ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"],
-									controls: [
-										{
-											key: "outputFormat",
-											label: "Format",
-											defaultValue: "png",
-											options: ["png", "jpeg"].map((format) => ({
-												key: format,
-												label: format.toUpperCase(),
-											})),
-										},
-										{
-											key: "background",
-											label: "Background",
-											defaultValue: "auto",
-											options: ["auto", "transparent", "opaque"].map((value) => ({
-												key: value,
-												label: value,
-											})),
-										},
-									],
-								})),
-							},
-						},
-					],
-				},
-			},
-		}),
-	);
 	for (const width of [1440, 390]) {
 		await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
 		await expectPublicPage(page, "/seedream-5-5", "index");
@@ -386,54 +333,6 @@ test("MiniMax H3 page opens the right model and supplied prompts on desktop and 
 }, testInfo) => {
 	test.setTimeout(150_000);
 	await mockPublicImageAvailability(page);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "2026-11-13.1",
-					pricingVersion: "2026-11-13.1",
-					products: [
-						{
-							key: "image-minimax-h3",
-							label: "MiniMax H3 Image",
-							description: "Create and edit images",
-							mediaKind: "image",
-							inputKinds: ["text-to-image", "image-to-image"],
-							credits: 5,
-							skuMatrix: {
-								defaultSkuKey: "minimax-h3-1k",
-								dimensions: [
-									{
-										key: "resolution",
-										label: "Resolution",
-										options: ["1k", "2k", "4k"].map((key) => ({ key, label: key.toUpperCase() })),
-									},
-								],
-								cells: ["1k", "2k", "4k"].map((key, index) => ({
-									skuKey: `minimax-h3-${key}`,
-									label: key.toUpperCase(),
-									parameterValues: { resolution: key },
-									credits: [5, 10, 20][index],
-									aspectRatios: ["auto", "1:1", "3:2"],
-									controls: [
-										{
-											key: "outputFormat",
-											label: "Format",
-											defaultValue: "png",
-											options: ["png", "jpeg"].map((format) => ({
-												key: format,
-												label: format.toUpperCase(),
-											})),
-										},
-									],
-								})),
-							},
-						},
-					],
-				},
-			},
-		}),
-	);
 	for (const width of [1440, 390]) {
 		await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
 		await expectPublicPage(page, "/minimax-h3-image", "index");
@@ -522,68 +421,6 @@ test("GPT Image 2.6 tools put a usable composer first at desktop and phone width
 }, testInfo) => {
 	test.setTimeout(180_000);
 	await mockPublicImageAvailability(page);
-	const product = {
-		key: "image-gpt-image-2-6-flare",
-		label: "GPT Image 2.6 Flare",
-		description: "Speed-focused creation",
-		mediaKind: "image",
-		inputKinds: ["text-to-image", "image-to-image"],
-		credits: 20,
-		skuMatrix: {
-			defaultSkuKey: "gpt-image-2-6-flare-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "gpt-image-2-6-flare-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 20,
-					aspectRatios: ["auto", "1:1", "3:2", "4:5"],
-					controls: [
-						{
-							key: "outputFormat",
-							label: "Format",
-							defaultValue: "png",
-							options: ["png", "jpeg", "gif", "svg"].map((key) => ({
-								key,
-								label: key.toUpperCase(),
-							})),
-						},
-					],
-				},
-			],
-		},
-	};
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "2026-11-11.1",
-					pricingVersion: "2026-11-11.1",
-					products: [
-						product,
-						{
-							...product,
-							key: "image-gpt-image-2-6-sunburst",
-							label: "GPT Image 2.6 Sunburst",
-							credits: 25,
-							skuMatrix: {
-								...product.skuMatrix,
-								defaultSkuKey: "gpt-image-2-6-sunburst-1k",
-								cells: product.skuMatrix.cells.map((cell) => ({
-									...cell,
-									skuKey: "gpt-image-2-6-sunburst-1k",
-									credits: 25,
-								})),
-							},
-						},
-					],
-				},
-			},
-		}),
-	);
 	for (const width of [1440, 390]) {
 		await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
 		for (const [path, heading, format] of [
@@ -713,38 +550,76 @@ test("GPT Image 2.6 tools put a usable composer first at desktop and phone width
 				animations: "disabled",
 			});
 		}
-		await expectPublicPage(page, "/", "index");
-		await expect(page.locator('[data-test="homepage-showcase"]')).toBeVisible();
-		await page.getByRole("button", { name: "Close previews", exact: true }).click();
-		const homepageExample = page.locator('#models [data-model-example="citrus-pool"]');
-		await homepageExample.scrollIntoViewIfNeeded();
-		const picture = homepageExample.locator(".model-example-media img");
-		await expect
-			.poll(() => picture.evaluate((image) => (image as HTMLImageElement).naturalWidth))
-			.toBeGreaterThan(0);
-		await expect(picture).toHaveAttribute("srcset", /citrus-pool-1440/);
-		await homepageExample.getByRole("button", { name: "View prompt", exact: true }).click();
-		await page
-			.getByRole("dialog")
-			.getByRole("button", { name: "Use this prompt", exact: true })
-			.click();
-		const citrus = GPT_IMAGE_2_6_EXAMPLES.sunburst.find((example) => example.id === "citrus-pool")!;
-		await expect(page.locator("#image-editor textarea").first()).toHaveValue(citrus.prompt);
-		await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-			"GPT Image 2.6 Sunburst",
-		);
-		await page.locator('[data-generator-panel="image"] [data-generator-mode="video"]').click();
-		await expect(page.locator('[data-generator-panel="video"]')).toBeVisible();
-		await homepageExample.getByRole("button", { name: "Use this prompt", exact: true }).click();
-		await expect(page.locator('[data-generator-panel="image"]')).toBeVisible();
-		await expect(page.locator("#image-editor textarea").first()).toHaveValue(citrus.prompt);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-			true,
-		);
-		await page
-			.locator("#models")
-			.screenshot({ path: testInfo.outputPath("homepage-citrus-" + width + ".png") });
 	}
+});
+
+test("homepage editing ideas reuse gallery prompts without changing the model or reference", async ({
+	page,
+	context,
+	baseURL,
+}, testInfo) => {
+	test.setTimeout(120_000);
+	await mockPublicImageAvailability(page);
+	await context.addCookies([
+		{ name: "consent", value: "false", url: baseURL! },
+		{ name: "consent_version", value: "2", url: baseURL! },
+	]);
+	const submissions = observeGenerationSubmissions(page);
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await expectPublicPage(page, "/", "index");
+	await page.getByRole("button", { name: "Close previews", exact: true }).click();
+	const section = page.locator("#editing-ideas");
+	const editor = page.locator('[data-generator-panel="image"]');
+	const model = editor.locator('[data-test="landing-model-trigger"]');
+	const prompt = editor.locator("#landing-edit-prompt");
+	await model.click();
+	await page.getByRole("button", { name: "Seedream", exact: true }).click();
+	await page.locator('[data-test="landing-model-image-seedream-5-5"]').click();
+	await expect(model).toContainText("Seedream 5.5");
+	await page
+		.locator("#landing-source-image")
+		.setInputFiles(path.resolve("public/images/image-tools/kingfisher.jpg"));
+	const reference = editor.getByRole("img", { name: /kingfisher.jpg/i });
+	await expect(reference).toBeVisible();
+	const names = [
+		"birthdayPortrait",
+		"tangerineCamera",
+		"lunarGreenhouse",
+		"mediterranean",
+	] as const;
+	for (const width of [1440, 390]) {
+		await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+		const visible = width === 390 ? names.slice(0, 2) : names;
+		await section.scrollIntoViewIfNeeded();
+		await expect(section.getByRole("button")).toHaveCount(visible.length);
+		for (const key of visible) {
+			const card = section.locator(`[data-editing-idea="${key}"]`);
+			const picture = card.locator("img");
+			await expect(card).toBeEnabled();
+			await expect(picture).toHaveAttribute("alt", english.home.showcase.items[key].alt);
+			await expect(picture).toHaveAttribute("srcset", /case-.*384w/);
+			await expect
+				.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth))
+				.toBeGreaterThan(0);
+			if (key === "birthdayPortrait") {
+				await picture.click();
+			} else {
+				if (key === "tangerineCamera") {
+					await editor.locator('[data-generator-mode="video"]').click();
+					await expect(page.locator('[data-generator-panel="video"]')).toBeVisible();
+				}
+				await card.press("Enter");
+			}
+			await expect(prompt).toHaveValue(english.home.showcase.items[key].prompt);
+			await expect(prompt).toBeFocused();
+			await expect(prompt).toBeInViewport();
+			await expect(model).toContainText("Seedream 5.5");
+			await expect(reference).toBeVisible();
+		}
+		await section.screenshot({ path: testInfo.outputPath(`homepage-ideas-${width}.png`) });
+	}
+	expect(submissions).toEqual([]);
 });
 
 test("Vidu Q4 guide separates official access from other EzImageAI models", async ({
@@ -791,161 +666,85 @@ test("Vidu Q4 guide separates official access from other EzImageAI models", asyn
 	await expect(page.locator('link[rel="alternate"][hreflang]')).toHaveCount(0);
 });
 
-async function mockPublicImageAvailability(
-	page: import("@playwright/test").Page,
-	aspectRatios = ["auto", "1:1"],
-) {
-	const product = {
-		key: "image-nano-banana-2-lite",
-		label: "Nano Banana 2 Lite",
-		description: "Fast private image editing",
-		credits: "5",
-		accessHint: "guest-trial",
-		aspectRatios,
-		skuMatrix: {
-			defaultSkuKey: "nano-banana-2-lite-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "nano-banana-2-lite-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 5,
-					aspectRatios,
-					controls: [],
-				},
-			],
-		},
-	};
+async function mockPublicImageAvailability(page: Page) {
+	await mockGuestChallenge(page);
+	await page.route("**/api/media/guest-drafts/upload", (route) =>
+		route.fulfill({
+			json: {
+				status: "SEALED",
+				assetId: "public-reference",
+				expiresAt: new Date(Date.now() + 60_000).toISOString(),
+			},
+		}),
+	);
 	await page.route("**/api/media/guest-capability", (route) =>
 		route.fulfill({
 			json: {
 				version: "image-to-image-e2e",
 				enabled: true,
 				reason: route.request().headers()["x-ezpic-check-trial"] === "1" ? "TRIAL_AVAILABLE" : null,
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				products: [product],
-				queueEstimate: { kind: "capacity" },
-			},
-		}),
-	);
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "image-to-image-e2e",
-					pricingVersion: "image-to-image-e2e",
-					products: [{ ...product, inputKinds: ["text-to-image", "image-to-image"] }],
-				},
+				disabledProducts: disabledExcept("image-nano-banana-2-lite"),
 			},
 		}),
 	);
 }
 
-test("a late catalog keeps the composer still and exposes models through the picker", async ({
+test("the local picker keeps the composer stable without a catalog or guest request", async ({
 	page,
 }) => {
-	await mockPublicImageAvailability(page);
+	const reads: string[] = [];
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (
+			[
+				"/api/rpc/media/getPublicCatalog",
+				"/api/media/catalog",
+				"/api/media/guest-capability",
+			].includes(path)
+		)
+			reads.push(path);
+	});
 	await page.route("**/api/analytics/policy", (route) =>
 		route.fulfill({ json: { requiresOptIn: false, privacySignal: true } }),
 	);
-	const ready = Promise.withResolvers<void>();
-	const products = (
-		[
-			["image-gpt-image-2", "gpt-image-2-1k"],
-			["image-seedream-5-5", "seedream-5-5-1k"],
-		] as const
-	).map(([key, skuKey]) => ({
-		key,
-		label: key,
-		description: key,
-		credits: IMAGE_SKU_CREDIT_COSTS[skuKey],
-		inputKinds: ["text-to-image"],
-		skuMatrix: {
-			defaultSkuKey: skuKey,
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey,
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: IMAGE_SKU_CREDIT_COSTS[skuKey],
-					aspectRatios: ["auto", "1:1"],
-					controls: [],
-				},
-			],
-		},
-	}));
-	let available = true;
-	await page.route("**/api/rpc/media/getPublicCatalog**", async (route) => {
-		await ready.promise;
-		return route.fulfill({
-			json: {
-				json: {
-					catalogVersion: "model-picker",
-					pricingVersion: "model-picker",
-					products: available ? products : [],
-				},
-			},
-		});
-	});
 	const editor = "/create?lang=fr";
 	const controls = page.locator('[data-test="landing-controls-panel"]');
 	const model = controls.locator('[data-test="landing-model-trigger"]');
 	const prompt = page.locator('[data-test="landing-prompt-panel"] textarea');
 	const purposes = page.getByRole("group", { name: "Choisissez un usage" });
 	const top = () => controls.evaluate((node) => node.getBoundingClientRect().y + window.scrollY);
-	try {
-		await page.setViewportSize({ width: 320, height: 640 });
-		await page.goto(editor);
-		await page.evaluate(() => document.fonts.ready.then(() => undefined));
-		await expect(model).toBeDisabled();
-		await expect(prompt).toBeVisible();
-		const pendingY = await top();
-		ready.resolve();
-		await expect(model).toBeEnabled();
-		await expect(model).toContainText("GPT Image 2");
-		await expect(purposes).toHaveCount(0);
-		expect(await top()).toBe(pendingY);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-
-		await prompt.fill("Une photo de mon jardin");
-		await model.press("Enter");
-		await page.getByRole("button", { name: "Seedream", exact: true }).press("Enter");
-		const seedream = page.locator('[data-test="landing-model-image-seedream-5-5"]');
-		const credits = IMAGE_SKU_CREDIT_COSTS["seedream-5-5-1k"];
-		await expect(seedream).toContainText(`${credits} crédits`);
-		await seedream.press("Enter");
-		await expect(model).toContainText("Seedream 5.5");
-		await expect(controls.locator('[data-test="generation-credit-amount"]')).toHaveText(
-			String(credits),
-		);
-		await expect(prompt).toHaveValue("Une photo de mon jardin");
-
-		await page.setViewportSize({ width: 1280, height: 960 });
-		await expect(purposes).toHaveCount(0);
-		await expect(model).toBeVisible();
-		await expect(prompt).toBeVisible();
-
-		available = false;
-		await page.setViewportSize({ width: 320, height: 640 });
-		await page.goto(editor);
-		await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute(
-			"data-stage",
-			"ready",
-		);
-		await expect(model).toBeDisabled();
-		await expect(purposes).toHaveCount(0);
-	} finally {
-		ready.resolve();
-	}
+	await page.setViewportSize({ width: 320, height: 640 });
+	await page.goto(editor);
+	await page.evaluate(() => document.fonts.ready.then(() => undefined));
+	await expect(prompt).toBeVisible();
+	await expect(model).toBeEnabled();
+	await expect(model).toContainText("GPT Image 2");
+	await expect(purposes).toHaveCount(0);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+	await prompt.fill("Une photo de mon jardin");
+	const initialY = await top();
+	await model.press("Enter");
+	await page.getByRole("button", { name: "Seedream", exact: true }).press("Enter");
+	const seedream = page.locator('[data-test="landing-model-image-seedream-5-5"]');
+	await expect(seedream).toContainText(`Dès ${IMAGE_SKU_CREDIT_COSTS["seedream-5-5-1k"]} crédits`);
+	await seedream.press("Enter");
+	await expect(model).toContainText("Seedream 5.5");
+	await expect(controls.locator('[data-test="generation-credit-amount"]')).toHaveText(
+		String(IMAGE_SKU_CREDIT_COSTS["seedream-5-5-1-5k"]),
+	);
+	await expect(prompt).toHaveValue("Une photo de mon jardin");
+	expect(await top()).toBe(initialY);
+	await page.setViewportSize({ width: 1280, height: 960 });
+	await expect(purposes).toHaveCount(0);
+	await expect(model).toBeVisible();
+	await expect(prompt).toBeVisible();
+	await page.setViewportSize({ width: 320, height: 640 });
+	await page.reload();
+	await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute("data-stage", "ready");
+	await expect(model).toBeEnabled();
+	await expect(model).toContainText("Seedream 5.5");
+	await expect(purposes).toHaveCount(0);
+	expect(reads).toEqual([]);
 });
 
 test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
@@ -957,6 +756,10 @@ test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
 	await expect(page.getByRole("heading", { level: 1 })).toContainText(
 		/AI Image Editor No Restrictions/i,
 	);
+	const showcase = page.locator('[data-test="homepage-showcase"]');
+	await expect(showcase).toBeVisible();
+	await showcase.getByRole("button", { name: "Close previews", exact: true }).click();
+	await expect(showcase).toBeHidden();
 	const entry = page.locator('[data-quick-start="christmas"]');
 	await expect(entry).toHaveAttribute("href", "/christmas-wallpaper");
 	await expect(page.locator("footer a[href='/christmas-wallpaper']")).toBeAttached();
@@ -1005,7 +808,7 @@ test("Christmas wallpaper presets preserve photos and export clean crops at actu
 	page,
 }, testInfo) => {
 	test.setTimeout(120_000);
-	await mockPublicImageAvailability(page, ["auto", "1:1", "9:16", "16:9"]);
+	await mockPublicImageAvailability(page);
 	await page.goto("/christmas-wallpaper");
 	await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
 	await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
@@ -1135,21 +938,34 @@ test("Christmas wallpaper presets preserve photos and export clean crops at actu
 	await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
 	await page.goto("/christmas-wallpaper?job=private-example");
 	await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
-	await mockPublicImageAvailability(page, ["auto", "1:1"]);
+	const submissions = observeGenerationSubmissions(page);
 	await page.goto("/christmas-wallpaper");
+	await page
+		.locator("#landing-source-image")
+		.setInputFiles(path.resolve(__dirname, "../public/images/christmas/pet.webp"));
+	await expect(page.locator('[data-test="landing-source-panel"] img')).toBeVisible();
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
+		"Nano Banana 2 Lite",
+	);
 	await page
 		.locator(".christmas-editor")
 		.getByRole("button", { name: "Desktop", exact: true })
 		.click();
-	await expect(page.locator(".christmas-editor [role='alert']")).toContainText("does not support");
-	await expect(prompt).toHaveValue(/tall 9:16 composition/);
+	// Nano Banana 2 Lite supports both orientations in the local catalog.
+	await expect(prompt).toHaveValue(/wide 16:9 composition/);
+	await expect(editor.locator('[data-test="landing-output-settings-trigger"]')).toContainText(
+		"16:9",
+	);
+	await expect(editor.locator('[data-test="landing-source-panel"] img')).toBeVisible();
+	await expect(editor.getByRole("alert")).toHaveCount(0);
+	expect(submissions).toEqual([]);
 });
 
 test("Christmas screen preview follows ready results and preserves applied crops", async ({
 	page,
 }, testInfo) => {
 	test.setTimeout(120_000);
-	await mockPublicImageAvailability(page, ["auto", "1:1", "9:16", "16:9"]);
+	await mockPublicImageAvailability(page);
 	// Exercise portrait/landscape comparison with local, pre-existing artwork.
 	await page.route("**/images/christmas/street.webp", (route) =>
 		route.fulfill({
@@ -1355,7 +1171,7 @@ test("Christmas wallpaper account status and history stay readable in the season
 	page,
 }, testInfo) => {
 	test.setTimeout(120_000);
-	await mockPublicImageAvailability(page, ["auto", "1:1", "9:16", "16:9"]);
+	await mockPublicImageAvailability(page);
 	await page.goto("/christmas-wallpaper");
 	await expect(
 		page.locator(".christmas-editor").getByRole("button", { name: "Desktop", exact: true }),
@@ -1417,7 +1233,11 @@ test("editing examples open the create page with an editable prompt", async ({ p
 	await mockPublicImageAvailability(page);
 	await expectPublicPage(page, "/examples", "index");
 	await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-	await expect(page.locator('#examples a[href^="/create?example="]')).toHaveCount(12);
+	const links = page.locator('#examples a[href^="/create?example="]');
+	await expect(links).toHaveCount(SHOWCASE_ITEMS.length);
+	expect(
+		await links.evaluateAll((items) => items.map((item) => item.getAttribute("href"))),
+	).toEqual(SHOWCASE_ITEMS.map(({ key }) => `/create?example=${key}`));
 	await page.locator('#examples a[href="/create?example=mediterranean"]').click();
 	await expect(page).toHaveURL(/\/create\?example=mediterranean$/, { timeout: 30_000 });
 	await expect(page.locator("#landing-edit-prompt")).toHaveValue(/sunlit mediterranean retreat/i);
@@ -1522,7 +1342,7 @@ test.describe("image-to-image landing page", () => {
 			const prompt = generator.getByRole("textbox", { name: "Image prompt", exact: true });
 			const action = generator.locator('[data-test="landing-generate"]');
 			await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
-				"Nano Banana 2 Lite",
+				"GPT Image 2",
 			);
 			const chooser = page.waitForEvent("filechooser");
 			await page.getByRole("button", { name: "Try this edit with my photo" }).first().click();
@@ -1552,7 +1372,10 @@ test.describe("image-to-image landing page", () => {
 			await generator.getByRole("button", { name: /^Open output settings:/ }).click();
 			const settings = page.locator('[data-test="landing-output-settings-panel"]');
 			await expect(settings).toBeVisible();
-			await expect(settings.locator('[data-fixed-setting="resolution"]')).toHaveText("1K");
+			await expect(settings.getByRole("button", { name: "1K", exact: true })).toHaveAttribute(
+				"aria-pressed",
+				"true",
+			);
 			await settings.getByText("1:1", { exact: true }).click();
 			await expect(settings.getByRole("radio", { name: "1:1", exact: true })).toBeChecked();
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
@@ -1579,6 +1402,9 @@ test.describe("image-to-image landing page", () => {
 				),
 			});
 			await expect(page.getByRole("img", { name: /preview of reference.png/i })).toBeVisible();
+			await expect(page.locator('[data-test="landing-model-trigger"]')).toContainText(
+				"Nano Banana 2 Lite",
+			);
 			await expect(
 				generator.getByRole("textbox", { name: "Edit instruction", exact: true }),
 			).toHaveValue(/Keep the product, its shape/);
@@ -1611,18 +1437,23 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 	page,
 	context,
 }) => {
+	test.setTimeout(150_000);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.route("**/api/analytics/policy", (route) =>
 		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
 	);
+	await page.route("**/api/analytics/traffic", (route) =>
+		route.fulfill({ json: { accepted: true } }),
+	);
 	const logged: string[] = [];
 	await page.route("**/api/analytics/events", (route) => {
-		const event = route.request().postDataJSON()?.event;
-		if (
-			event?.name === "experiment_exposed" &&
-			event.properties.experiment?.experimentId === HOMEPAGE_HEADLINE_EXPERIMENT
-		)
-			logged.push(event.properties.experiment.variant);
+		for (const { event } of route.request().postDataJSON().observations) {
+			if (
+				event?.name === "experiment_exposed" &&
+				event.properties.experiment?.experimentId === "homepage-headline-v2"
+			)
+				logged.push(event.properties.experiment.variant);
+		}
 		return route.fulfill({ json: { accepted: true } });
 	});
 	for (const arm of ["control", "prompt"]) {
@@ -1640,19 +1471,37 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 		);
 		await page.goto("/");
 		const title =
-			arm === "control" ? "AI Image Editor No Restrictions" : "Edit Photos With a Prompt";
+			arm === "control" ? "AI Image Editor No Restrictions" : "AI Image Editor With a Prompt";
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+		await expect(page).toHaveTitle("AI Image Editor No Restrictions — Prompt Editing | EzImageAI");
+		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+			"content",
+			"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
+		);
 		const showcase = page.locator("#homepage-showcase");
 		await expect(showcase).toBeVisible({ timeout: 15_000 });
 		await showcase.getByRole("button", { name: "Close previews" }).click();
 		await expect(showcase).toBeHidden();
+		await expect(page.getByText("Upload an image and describe the change you want.")).toBeVisible();
+		await expect(page.locator('[data-test="content-policy-reminder"]')).toContainText(
+			"Adult / NSFW content is prohibited",
+		);
 		await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
 		await expect.poll(() => logged.includes(arm), { timeout: 15_000 }).toBe(true);
+		await page.locator("[data-portrait]").screenshot({
+			path: test.info().outputPath(`headline-${arm}.png`),
+		});
 		await page.reload();
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
 	}
+	await page.setViewportSize({ width: 1366, height: 900 });
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("AI Image Editor With a Prompt");
+	await page.goto("/?lang=de");
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("KI-Bildeditor mit Texteingabe");
 	await page.goto("/create");
-	await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Edit Photos With a Prompt");
+	await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(
+		"AI Image Editor With a Prompt",
+	);
 });
 
 test.describe("consolidated public routes", () => {

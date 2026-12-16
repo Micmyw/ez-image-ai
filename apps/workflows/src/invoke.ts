@@ -3,16 +3,38 @@ import { CAPACITY_WAIT_MS } from "@repo/jobs/orchestration/capacity";
 import type { TaskRequest } from "@repo/jobs/orchestration/contracts";
 import { parseDatabaseConflictRetry } from "@repo/jobs/orchestration/execution-recovery";
 import { parseEventDeliveryResult, taskDefinition } from "@repo/jobs/orchestration/registry";
+import { workerExecutionTarget, type ManagedLane } from "@repo/jobs/orchestration/worker-executors";
 
 import type { InvocationResult, InvokeTask } from "./orchestrator";
+
+type ExecutorService = { fetch(request: Request): Promise<Response> };
+export interface ExecutionBindings {
+	WORKFLOWS_DISPATCH_SECRET: string;
+	JOBS_CONTROL: ExecutorService;
+	JOBS_TRANSFER: ExecutorService;
+}
+
+export function createJobsInvoker(
+	env: ExecutionBindings,
+	managed: (lane: ManagedLane) => ExecutorService,
+) {
+	return createExecutorInvoker(
+		env.WORKFLOWS_DISPATCH_SECRET,
+		(request) => {
+			const target = workerExecutionTarget(request);
+			return target === "JOBS_CONTROL" || target === "JOBS_TRANSFER"
+				? env[target]
+				: managed(target);
+		},
+		() => managed("heavy"),
+	);
+}
 
 /** Same bounded signed contract for Workflow and direct callback continuations. */
 export function createExecutorInvoker(
 	secret: string,
-	executorFor: (request: TaskRequest) => { fetch(request: Request): Promise<Response> },
-	heavyExecutorFor?: (
-		request: TaskRequest,
-	) => { fetch(request: Request): Promise<Response> } | undefined,
+	executorFor: (request: TaskRequest) => ExecutorService,
+	heavyExecutorFor?: (request: TaskRequest) => ExecutorService | undefined,
 ): InvokeTask {
 	return async (request, context): Promise<InvocationResult> => {
 		const body = JSON.stringify({
@@ -20,7 +42,6 @@ export function createExecutorInvoker(
 			context,
 			waitForCapacityMs: CAPACITY_WAIT_MS,
 			supportsImmediatePolling: true,
-			supportsDatabaseConflictRetry: true,
 		});
 		const signed = async () =>
 			new Request("https://executor/internal/execute", {
@@ -50,7 +71,7 @@ export function createExecutorInvoker(
 			response = await heavy.fetch(await signed());
 		}
 		if (response.status === 429) {
-			// Legacy receivers (and a container starting up) may return plain text.
+			// Container startup may return plain text.
 			const result = (await response.json().catch(() => null)) as {
 				capacityWaited?: unknown;
 			} | null;
@@ -66,7 +87,7 @@ export function createExecutorInvoker(
 		if (!response.ok) return { status: "failed" };
 		const result = (await response.json()) as InvocationResult;
 		if (result.status !== "ok") throw new Error("INVALID_RUNTIME_RESPONSE");
-		if (["media-prepare-event", "media-execute-event"].includes(request.taskId)) {
+		if ("eventRetryAfterMs" in result) {
 			const delivery = parseEventDeliveryResult(request, result);
 			if (delivery.eventRetryAfterMs !== undefined) {
 				// The DB and a hybrid Node executor need not share the Workflow clock.

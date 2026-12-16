@@ -1,6 +1,5 @@
 export interface RecoverMediaVerificationCandidate {
 	assetId: string;
-	allowQuarantinedReverification: boolean;
 	requiresGeneratedImageProcessing?: boolean;
 }
 

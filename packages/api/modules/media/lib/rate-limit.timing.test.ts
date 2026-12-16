@@ -23,7 +23,7 @@ describe("admission rate limit timing", () => {
 			if (allowed) await expect(result).resolves.toBeUndefined();
 			else await expect(result).rejects.toThrow("RATE_LIMITED");
 			expect(mocks.query).toHaveBeenCalledOnce();
-			expect(mocks.query.mock.calls[0]).toContain(action);
+			expect(mocks.query.mock.calls[0]?.[0].values).toContain(action);
 			expect(mocks.info).toHaveBeenCalledWith(
 				"media.flow.timing",
 				expect.objectContaining({

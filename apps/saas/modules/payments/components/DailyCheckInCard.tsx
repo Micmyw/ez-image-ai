@@ -23,17 +23,16 @@ export function DailyCheckInCard({ ownerId, id }: { ownerId: string; id?: string
 	});
 	const claim = useMutation(
 		orpc.media.claimDailyCheckIn.mutationOptions({
-			onSuccess: (result, { expectedOwnerId }) => {
-				const key = orpc.media.getDailyCheckIn.queryKey({ input: { expectedOwnerId } });
-				client.setQueryData(key, result);
-			},
-			onSettled: async (_result, _error, { expectedOwnerId }) => {
-				// A lost response can still mean a committed grant. Refresh both owner-bound reads.
+			onSettled: async (result, error, { expectedOwnerId }) => {
+				const queryKey = orpc.media.getDailyCheckIn.queryKey({ input: { expectedOwnerId } });
+				// The claim returns the current UTC day's receipt, even on replay or
+				// rollover. A lost response still needs both owner-bound reads.
+				if (!error) {
+					await client.cancelQueries({ queryKey, exact: true });
+					client.setQueryData(queryKey, result);
+				}
 				await Promise.all([
-					client.invalidateQueries({
-						queryKey: orpc.media.getDailyCheckIn.queryKey({ input: { expectedOwnerId } }),
-						exact: true,
-					}),
+					error && client.invalidateQueries({ queryKey, exact: true }),
 					client.invalidateQueries({
 						queryKey: creditAccountQueryKey(expectedOwnerId),
 						exact: true,

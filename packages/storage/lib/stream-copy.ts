@@ -7,10 +7,11 @@ import type { MediaContentType } from "../types";
 import {
 	assertDetectedMediaType,
 	assertMediaKind,
+	detectMediaType,
 	MediaValidationError,
 	type MediaKind,
 } from "./media-signatures";
-import { currentRemoteMediaTransport } from "./remote-media-runtime";
+import { currentRemoteMediaTransport, type RemoteMediaReader } from "./remote-media-runtime";
 import type { RemoteUrlPolicyOptions, ValidatedRemoteUrl } from "./remote-url-policy";
 import { assertAllowedRemoteUrl, RemoteMediaPolicyError } from "./remote-url-policy";
 
@@ -158,10 +159,10 @@ export async function copyRemoteRequestToMultipart(
 	return copyRemoteStreamToMultipart(source, target);
 }
 
-export interface RemoteStreamResponse {
+export interface RemoteStreamResponse<Body = Readable> {
 	status: number;
 	headers: Record<string, string | undefined>;
-	stream: Readable;
+	stream: Body;
 }
 
 export interface OpenedRemoteMedia extends RemoteStreamResponse {
@@ -187,12 +188,18 @@ export async function inspectRemoteMedia(
 	initialUrl: string,
 	options: RemoteMediaRequestOptions & { expectedKind: MediaKind },
 ): Promise<{ contentType: MediaContentType }> {
-	const response = await openInspectedRemoteMedia(initialUrl, options);
-	try {
-		return { contentType: response.contentType };
-	} finally {
-		response.stream.destroy();
-	}
+	const response = await openInspectedRemoteReader(initialUrl, options);
+	response.stream.cancel();
+	return { contentType: response.contentType };
+}
+
+type Inspection = RemoteMediaRequestOptions & { expectedKind: MediaKind; maximumBytes?: number };
+
+/** Missing lengths can be streamed. Zero and malformed lengths are invalid for images. */
+export function remoteMediaLength(value: string | undefined) {
+	if (value === undefined) return;
+	const length = Number(value);
+	return Number.isSafeInteger(length) && /^\d+$/.test(value) ? length : 0;
 }
 
 /**
@@ -202,25 +209,85 @@ export async function inspectRemoteMedia(
  */
 export async function openInspectedRemoteMedia(
 	initialUrl: string,
-	options: RemoteMediaRequestOptions & { expectedKind: MediaKind },
+	options: Inspection,
 ): Promise<OpenedRemoteMedia> {
-	const response = await requestRemoteMediaStream(initialUrl, options);
-	const iterator = response.stream[Symbol.asyncIterator]();
-	const prefetched: Buffer[] = [];
+	const opened = await openInspectedRemoteReader(initialUrl, options);
+	return { ...opened, stream: nodeStream(opened.stream) };
+}
+
+/** Keep the approved preview on the Worker byte path through the HTTP response.
+ * Do not pull the rest of the image while its owner and approval are rechecked. */
+export async function openInspectedRemoteBody(initialUrl: string, options: Inspection) {
+	const { stream, ...metadata } = await openInspectedRemoteReader(initialUrl, options);
+	return { ...metadata, body: remoteMediaBody(stream) };
+}
+
+export function remoteMediaBody(stream: RemoteMediaReader) {
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				try {
+					const chunk = await stream.read();
+					if (chunk === null) controller.close();
+					else controller.enqueue(chunk);
+				} catch (error) {
+					stream.cancel();
+					throw error;
+				}
+			},
+			cancel: () => stream.cancel(),
+		},
+		{ highWaterMark: 0 },
+	);
+}
+
+/** Reuse the inspected bytes directly for hashing and transformations. */
+export async function openInspectedRemoteReader(initialUrl: string, options: Inspection) {
+	if (
+		options.maximumBytes !== undefined &&
+		(!Number.isSafeInteger(options.maximumBytes) || options.maximumBytes < 1)
+	)
+		throw new Error("Byte limit is invalid");
+	const response = await requestSource(initialUrl, options);
+	const reader = remoteMediaReader(response.stream);
+	const prefetched: Uint8Array[] = [];
 	try {
-		const contentType = await detectMediaTypeFromIterator(
-			iterator,
-			options.expectedKind,
-			prefetched,
-		);
+		// Bounded previews must never advertise a malformed length or forward
+		// bytes beyond it. A missing length still uses the actual byte limit.
+		const maximum = options.maximumBytes ?? Infinity;
+		const declared =
+			options.maximumBytes === undefined
+				? undefined
+				: remoteMediaLength(response.headers["content-length"]);
+		if (declared !== undefined && (!declared || declared > maximum))
+			throw new MediaValidationError("OUTPUT_MEDIA_SIZE_EXCEEDED", "Invalid remote media length");
+		const contentType = await inspectPrefix(reader, prefetched);
+		assertMediaKind(contentType, options.expectedKind);
+		let remaining = declared ?? maximum;
 		return {
 			...response,
 			contentType,
-			stream: replayInspectedStream(response.stream, iterator, prefetched),
+			declared,
+			stream: {
+				async read() {
+					if (prefetched.length && reader.failure) throw reader.failure;
+					const chunk = prefetched.shift() ?? (await reader.read());
+					if (chunk) remaining -= chunk.byteLength;
+					if (remaining < 0 || (chunk === null && declared !== undefined && remaining !== 0))
+						throw new MediaValidationError(
+							"OUTPUT_MEDIA_SIZE_EXCEEDED",
+							"Remote media does not match its length or byte limit",
+						);
+					return chunk;
+				},
+				cancel: () => {
+					prefetched.length = 0;
+					reader.cancel();
+				},
+			},
 		};
 	} catch (error) {
-		response.stream.destroy();
-		await iterator.return?.().catch(() => undefined);
+		reader.cancel();
 		throw error;
 	}
 }
@@ -229,13 +296,24 @@ export async function requestRemoteMediaStream(
 	initialUrl: string,
 	options: RemoteMediaRequestOptions,
 ): Promise<RemoteStreamResponse & { url: URL }> {
+	const response = await requestSource(initialUrl, options);
+	const { stream } = response;
+	return { ...response, stream: "destroy" in stream ? stream : nodeStream(stream) };
+}
+
+function discard(stream: Readable | RemoteMediaReader) {
+	if ("destroy" in stream) stream.destroy();
+	else stream.cancel();
+}
+
+async function requestSource(initialUrl: string, options: RemoteMediaRequestOptions) {
 	let current: string | URL = initialUrl;
 	for (let redirect = 0; redirect <= options.maxRedirects; redirect += 1) {
 		const validated = await assertAllowedRemoteUrl(current, options);
 		const request = options.request ?? currentRemoteMediaTransport()?.request ?? requestRemoteHttps;
 		const response = await request(validated, options);
 		if (response.status >= 300 && response.status < 400) {
-			response.stream.destroy();
+			discard(response.stream);
 			const location = response.headers.location;
 			if (!location || redirect === options.maxRedirects) {
 				throw new RemoteMediaPolicyError(
@@ -254,7 +332,7 @@ export async function requestRemoteMediaStream(
 			continue;
 		}
 		if (response.status < 200 || response.status >= 300) {
-			response.stream.destroy();
+			discard(response.stream);
 			throw new Error(`Remote media request failed with status ${response.status}`);
 		}
 		return { ...response, url: validated.url };
@@ -265,77 +343,58 @@ export async function requestRemoteMediaStream(
 	);
 }
 
-async function detectMediaTypeFromIterator(
-	iterator: AsyncIterator<unknown>,
-	expectedKind: MediaKind,
-	prefetched: Buffer[],
-): Promise<MediaContentType> {
-	const headerChunks: Buffer[] = [];
-	let headerBytes = 0;
-	for (;;) {
-		const { value, done } = await iterator.next();
-		if (done) break;
-		const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value as Uint8Array);
-		if (!chunk.byteLength) continue;
-		prefetched.push(chunk);
-		if (headerBytes < 64) {
-			const slice = chunk.subarray(0, 64 - headerBytes);
-			headerChunks.push(slice);
-			headerBytes += slice.byteLength;
-		}
-		try {
-			const contentType = assertDetectedMediaType(Buffer.concat(headerChunks));
-			assertMediaKind(contentType, expectedKind);
-			return contentType;
-		} catch (error) {
-			if (
-				headerBytes >= 64 ||
-				!(error instanceof MediaValidationError) ||
-				error.code !== "OUTPUT_MEDIA_TYPE_UNSUPPORTED"
-			)
-				throw error;
-		}
-	}
-	const contentType = assertDetectedMediaType(Buffer.concat(headerChunks));
-	assertMediaKind(contentType, expectedKind);
-	return contentType;
+export function remoteMediaReader(source: Readable | RemoteMediaReader): RemoteMediaReader {
+	if (!("destroy" in source)) return source;
+	const iterator = source[Symbol.asyncIterator]();
+	return {
+		get failure() {
+			return source.errored;
+		},
+		async read() {
+			const { value, done } = await iterator.next();
+			if (done) return null;
+			if (!(value instanceof Uint8Array))
+				throw new Error("Remote media stream did not produce bytes");
+			return value;
+		},
+		cancel() {
+			// Interrupt a pending next() before releasing the iterator.
+			source.destroy();
+			void iterator.return?.().catch(() => undefined);
+		},
+	};
 }
 
-function replayInspectedStream(
-	source: Readable,
-	iterator: AsyncIterator<unknown>,
-	prefetched: Buffer[],
-): Readable {
-	let reading = false;
+async function inspectPrefix(reader: RemoteMediaReader, prefetched: Uint8Array[]) {
+	const header = new Uint8Array(64);
+	let size = 0;
+	while (size < header.length) {
+		const chunk = await reader.read();
+		if (chunk === null) break;
+		if (!chunk.byteLength) continue;
+		prefetched.push(chunk);
+		const prefix = chunk.subarray(0, header.length - size);
+		header.set(prefix, size);
+		size += prefix.length;
+		const type = detectMediaType(header.subarray(0, size));
+		if (type) return type;
+	}
+	return assertDetectedMediaType(header.subarray(0, size));
+}
+
+function nodeStream(reader: RemoteMediaReader): Readable {
 	return new Readable({
-		objectMode: false,
 		read() {
-			if (reading) return;
-			reading = true;
-			const next = async () => {
-				const prefix = prefetched.shift();
-				return prefix ? { done: false, value: prefix } : iterator.next();
-			};
-			void next().then(
-				({ done, value }) => {
-					reading = false;
-					if (!this.destroyed) this.push(done ? null : value);
+			void reader.read().then(
+				(chunk) => {
+					if (!this.destroyed) this.push(chunk);
 				},
-				(error: Error) => {
-					reading = false;
-					this.destroy(error);
-				},
+				(error: Error) => this.destroy(error),
 			);
 		},
 		destroy(error, callback) {
-			// Cancel upstream before waiting for a pending iterator.next(). A close
-			// listener alone would deadlock when the supplier stalls mid-download.
-			source.destroy(error ?? undefined);
-			prefetched.length = 0;
-			Promise.resolve(iterator.return?.()).then(
-				() => callback(error),
-				() => callback(error),
-			);
+			reader.cancel();
+			callback(error);
 		},
 	});
 }

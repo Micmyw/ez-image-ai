@@ -127,12 +127,10 @@ describe("image-pass funding contract", () => {
 					},
 				])
 				.mockResolvedValueOnce([reservation]),
-			subscription: { findMany: vi.fn() },
 		};
 		await expect(
 			reserveImagePassForJobInTransaction({ ownerId: "owner", jobId: "job" }, tx as never),
 		).resolves.toEqual(reservation);
-		expect(tx.subscription.findMany).not.toHaveBeenCalled();
 		expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
 	});
 	it("uses post-lock database time to resolve the subscription before choosing a pass", async () => {
@@ -158,25 +156,19 @@ describe("image-pass funding contract", () => {
 				])
 				.mockResolvedValueOnce([])
 				.mockResolvedValueOnce([{ now: databaseNow }])
+				.mockResolvedValueOnce([])
 				.mockResolvedValueOnce([
 					{ id: "unit", grantId: "grant", offerSnapshot: getImagePassOfferSnapshot() },
 				]),
-			subscription: { findMany: vi.fn(async () => []) },
-			billingPeriod: { fields: { paidAmount: "paidAmount" } },
 		};
 		await expect(
 			reserveImagePassForJobInTransaction({ ownerId: "owner", jobId: "job" }, tx as never),
 		).resolves.toMatchObject({ fundingSource: "IMAGE_PASS" });
-		expect(tx.subscription.findMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					OR: expect.arrayContaining([
-						expect.objectContaining({ currentPeriodEnd: { gt: databaseNow } }),
-					]),
-				}),
-			}),
-		);
-		expect(tx.$queryRaw.mock.calls[3].slice(1)).toContain(false);
+		const subscription = tx.$queryRaw.mock.calls[3][1];
+		expect(subscription.sql).toContain('s."currentPeriodEnd">');
+		expect(subscription.values).toContain(databaseNow);
+		expect(subscription.values).toContain("owner");
+		expect(tx.$queryRaw.mock.calls[4].slice(1)).toContain(false);
 	});
 	it("supports the highest current image SKU as exactly one successful output", () => {
 		expect(() =>
@@ -341,18 +333,17 @@ describe("GPT Image 2.6 pass admission", () => {
 					})
 					.mockResolvedValueOnce([])
 					.mockResolvedValueOnce([{ now: new Date("2099-01-01T00:00:00Z") }])
+					.mockResolvedValueOnce([])
 					.mockResolvedValueOnce([
 						{ id: "unit", grantId: "grant", offerSnapshot: getImagePassOfferSnapshot() },
 					]),
-				subscription: { findMany: vi.fn(async () => []) },
-				billingPeriod: { fields: { paidAmount: "paidAmount" } },
 			};
 			await expect(
 				reserveImagePassForJobInTransaction({ ownerId: "owner", jobId: "job" }, tx as never),
 			).resolves.toMatchObject({ fundingSource: "IMAGE_PASS", amount: 1n });
 			expect(events[0]).toContain("pg_advisory_xact_lock");
 			expect(events[1]).toContain("FOR UPDATE");
-			const [parts, ...parameters] = tx.$queryRaw.mock.calls[3] as unknown as [
+			const [parts, ...parameters] = tx.$queryRaw.mock.calls[4] as unknown as [
 				TemplateStringsArray,
 				...unknown[],
 			];
@@ -404,8 +395,9 @@ describe("GPT Image 2.6 pass admission", () => {
 			const tx = {
 				$queryRaw: vi
 					.fn()
-					.mockResolvedValueOnce([{ available: 2n, reserved: 0n, consumed: 1n, revoked: 0n }])
-					.mockResolvedValue([{ offerSnapshot }]),
+					.mockResolvedValueOnce([
+						{ available: 2n, reserved: 0n, consumed: 1n, revoked: 0n, offers: [offerSnapshot] },
+					]),
 			};
 			const balance = await getImagePassBalance({ ownerId: "owner" }, tx as never);
 			const current = offerSnapshot.offerVersion === "2026-11-04.2";
@@ -416,6 +408,7 @@ describe("GPT Image 2.6 pass admission", () => {
 				current ? [...IMAGE_SKU_KEYS].sort() : [],
 			);
 			expect(balance.available).toBe(2);
+			expect(tx.$queryRaw).toHaveBeenCalledOnce();
 			expect(JSON.stringify(offerSnapshot)).toBe(original);
 		}
 	});

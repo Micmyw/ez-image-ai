@@ -53,12 +53,14 @@ export function PublicPricingPlans({
 	locale,
 	initialView,
 	hideViewToggle = false,
+	active = true,
 }: {
 	className?: string;
 	headingLevel?: 2 | 3;
 	locale: string;
 	initialView?: PricingView;
 	hideViewToggle?: boolean;
+	active?: boolean;
 }) {
 	const t = useTranslations();
 	const [selectedView, setSelectedView] = useState<PricingView | undefined>(initialView);
@@ -320,6 +322,7 @@ export function PublicPricingPlans({
 									</div>
 
 									<Link
+										prefetch={false}
 										href={upgradeHref(
 											{ planId, interval: showAnnualPrice ? "year" : "month" },
 											locale,
@@ -388,7 +391,7 @@ export function PublicPricingPlans({
 						})}
 					</div>
 					{creditPacksOpened ? (
-						<CreditPackPaymentOptions active={showingCreditPacks}>
+						<CreditPackPaymentOptions active={active && showingCreditPacks}>
 							{creditPackCards}
 						</CreditPackPaymentOptions>
 					) : (

@@ -49,11 +49,13 @@ export function createWaffoPromptScanner(environment: Record<string, string | un
 	const merchantId = environment.WAFFO_MERCHANT_ID?.trim();
 	const privateKey = environment.WAFFO_PRIVATE_KEY?.trim();
 	if (!merchantId || !privateKey) throw new Error("WAFFO_CONFIGURATION_INCOMPLETE");
-	const client = new WaffoPancake({ merchantId, privateKey, fetch: fetchPromptScan });
+	// The SDK parses the RSA key. Ordinary SeeAPI decisions never need it.
+	let client: WaffoPancake | undefined;
 	return async (prompt: string): Promise<WaffoPromptDecision> => {
 		if (!prompt.trim() || prompt.length > 10_000) {
 			return { decision: "ERROR", reasonCode: "MODERATION_INVALID_INPUT" };
 		}
+		client ??= new WaffoPancake({ merchantId, privateKey, fetch: fetchPromptScan });
 		try {
 			const verdict = verdictSchema.parse(
 				await client.contentSafety.scanPrompt({

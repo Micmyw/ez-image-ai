@@ -1,4 +1,6 @@
-export const DEFAULT_FINALIZATION_STALE_AFTER_SECONDS = 300;
+import { DEFAULT_FINALIZATION_STALE_AFTER_SECONDS } from "@repo/database/media-finalization-recovery";
+
+export { DEFAULT_FINALIZATION_STALE_AFTER_SECONDS };
 
 export interface FinalizingGenerationRecoveryCandidate {
 	jobId: string;
@@ -44,9 +46,6 @@ export async function recoverFinalizingGenerations(
 		0,
 		limit,
 	);
-	const results = await Promise.allSettled(
-		candidates.map((candidate) => dependencies.recoverCandidate(candidate, { now, staleBefore })),
-	);
 	const summary: FinalizingGenerationRecoveryResult = {
 		scanned: candidates.length,
 		recovered: 0,
@@ -54,14 +53,17 @@ export async function recoverFinalizingGenerations(
 		exhausted: 0,
 		failed: 0,
 	};
-	for (const result of results) {
-		if (result.status === "rejected") {
+	// Each Worker owns one connection. Waiting for a locked job must not
+	// consume the transaction start timeout for the rest of the batch.
+	for (const candidate of candidates) {
+		try {
+			const result = await dependencies.recoverCandidate(candidate, { now, staleBefore });
+			if (result === "RECOVERED") summary.recovered += 1;
+			else if (result === "EXHAUSTED") summary.exhausted += 1;
+			else summary.skipped += 1;
+		} catch {
 			summary.failed += 1;
-			continue;
 		}
-		if (result.value === "RECOVERED") summary.recovered += 1;
-		else if (result.value === "EXHAUSTED") summary.exhausted += 1;
-		else summary.skipped += 1;
 	}
 	return summary;
 }

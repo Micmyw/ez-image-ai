@@ -53,6 +53,25 @@ describe("provider-aware payment schema parity", () => {
 		}
 	});
 
+	it("indexes account and billing plan lookups without restricting repeat purchases", () => {
+		for (const [table, field] of [
+			[getPostgresTableConfig(postgresPurchase), "userId"],
+			[getMySqlTableConfig(mySqlPurchase), "userId"],
+			[getSqliteTableConfig(sqlitePurchase), "userId"],
+			[getPostgresTableConfig(postgresSubscription), "planId"],
+			[getMySqlTableConfig(mySqlSubscription), "planId"],
+			[getSqliteTableConfig(sqliteSubscription), "planId"],
+			[getPostgresTableConfig(postgresCheckoutIntent), "billingPlanId"],
+			[getMySqlTableConfig(mySqlCheckoutIntent), "billingPlanId"],
+			[getSqliteTableConfig(sqliteCheckoutIntent), "billingPlanId"],
+		] as const) {
+			const index = table.indexes.find(
+				(entry) => entry.config.name === `${table.name}_${field}_idx`,
+			);
+			expect(index?.config.unique).toBeFalsy();
+			expect(index?.config.columns).toMatchObject([{ name: field }]);
+		}
+	});
 	it("scopes purchase and subscription identities by provider in every Drizzle variant", () => {
 		const configs = [
 			getPostgresTableConfig(postgresPurchase),

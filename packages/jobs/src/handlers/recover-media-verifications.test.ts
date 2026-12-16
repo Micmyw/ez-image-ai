@@ -9,8 +9,8 @@ describe("recoverMediaVerifications", () => {
 			{ limit: 2 },
 			{
 				listCandidates: async () => [
-					{ assetId: "asset-1", allowQuarantinedReverification: false },
-					{ assetId: "asset-2", allowQuarantinedReverification: true },
+					{ assetId: "asset-1" },
+					{ assetId: "asset-2", requiresGeneratedImageProcessing: true },
 				],
 				trigger,
 			},
@@ -18,16 +18,14 @@ describe("recoverMediaVerifications", () => {
 
 		expect(result).toEqual({ recovered: 2 });
 		expect(trigger.mock.calls).toEqual([
-			[{ assetId: "asset-1", allowQuarantinedReverification: false }],
-			[{ assetId: "asset-2", allowQuarantinedReverification: true }],
+			[{ assetId: "asset-1" }],
+			[{ assetId: "asset-2", requiresGeneratedImageProcessing: true }],
 		]);
 	});
 
 	it("continues dispatching other assets when one Trigger call fails", async () => {
 		const trigger = vi
-			.fn<
-				(candidate: { assetId: string; allowQuarantinedReverification: boolean }) => Promise<void>
-			>()
+			.fn<(candidate: { assetId: string }) => Promise<void>>()
 			.mockRejectedValueOnce(new Error("temporary Trigger failure"))
 			.mockResolvedValueOnce(undefined);
 
@@ -35,10 +33,7 @@ describe("recoverMediaVerifications", () => {
 			recoverMediaVerifications(
 				{ limit: 10 },
 				{
-					listCandidates: async () => [
-						{ assetId: "asset-1", allowQuarantinedReverification: false },
-						{ assetId: "asset-2", allowQuarantinedReverification: false },
-					],
+					listCandidates: async () => [{ assetId: "asset-1" }, { assetId: "asset-2" }],
 					trigger,
 				},
 			),

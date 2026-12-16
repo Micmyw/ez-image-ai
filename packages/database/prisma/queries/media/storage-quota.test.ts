@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const subscription = vi.hoisted(() => vi.fn());
-vi.mock("./billing", () => ({ findEffectivePaidSubscription: subscription }));
+vi.mock("./effective-subscription", () => ({ findEffectivePaidSubscription: subscription }));
 
 import {
 	effectiveMediaStorageLimit,
@@ -49,43 +49,35 @@ describe("subscriber aggregate storage policy", () => {
 	it("honors an admitted subscriber output after the subscription expires", async () => {
 		const tx = boundOutput(freezeAggregateStoragePolicy({ credits: "5" }, null));
 		expect(
-			await outputMediaStorageLimit({ ...owner, assetId: "output-a" }, freeLimit, tx as never),
+			await outputMediaStorageLimit({ ...owner, jobId: "job-a" }, freeLimit, tx as never),
 		).toBeNull();
 	});
 	it("applies a new paid subscription to output admitted under the free quota", async () => {
 		subscription.mockResolvedValue({ id: "new-subscription" });
 		const tx = boundOutput(freezeAggregateStoragePolicy({ credits: "5" }, freeLimit));
 		expect(
-			await outputMediaStorageLimit({ ...owner, assetId: "output-a" }, freeLimit, tx as never),
+			await outputMediaStorageLimit({ ...owner, jobId: "job-a" }, freeLimit, tx as never),
 		).toBeNull();
 	});
 	it("keeps the current free quota when an older admission recorded a larger finite cap", async () => {
 		const tx = boundOutput(freezeAggregateStoragePolicy({ credits: "5" }, freeLimit));
-		expect(
-			await outputMediaStorageLimit({ ...owner, assetId: "output-a" }, 100n, tx as never),
-		).toBe(100n);
+		expect(await outputMediaStorageLimit({ ...owner, jobId: "job-a" }, 100n, tx as never)).toBe(
+			100n,
+		);
 	});
 	it("does not adopt a frozen policy through another owner's output binding", async () => {
 		const tx = boundOutput(freezeAggregateStoragePolicy({}, null));
 		expect(
 			await outputMediaStorageLimit(
-				{ ...owner, ownerId: "other-owner", assetId: "output-a" },
+				{ ...owner, ownerId: "other-owner", jobId: "job-a" },
 				freeLimit,
 				tx as never,
 			),
 		).toBe(freeLimit);
 	});
-	it("requires exactly one explicit job or output asset identity", async () => {
-		const tx = boundOutput(freezeAggregateStoragePolicy({}, null));
-		await expect(outputMediaStorageLimit(owner, freeLimit, tx as never)).rejects.toThrow(
-			"OUTPUT_STORAGE_BINDING_REQUIRED",
-		);
+	it("requires a bound job identity", async () => {
 		await expect(
-			outputMediaStorageLimit(
-				{ ...owner, assetId: "output-a", jobId: "job-a" },
-				freeLimit,
-				tx as never,
-			),
+			outputMediaStorageLimit({ ...owner, jobId: "" }, freeLimit, boundOutput({}) as never),
 		).rejects.toThrow("OUTPUT_STORAGE_BINDING_REQUIRED");
 	});
 	it("retry pricing comparison keeps every original financial field", () => {
@@ -99,7 +91,7 @@ describe("subscriber aggregate storage policy", () => {
 		subscription.mockResolvedValue({ id: "new-subscription" });
 		expect(
 			await outputMediaStorageLimit(
-				{ ...owner, assetId: "output-a" },
+				{ ...owner, jobId: "job-a" },
 				freeLimit,
 				boundOutput({}) as never,
 			),
@@ -109,17 +101,12 @@ describe("subscriber aggregate storage policy", () => {
 
 function boundOutput(pricingSnapshot: Record<string, unknown>) {
 	return {
-		generationJobAsset: {
-			findFirst: async ({
-				where,
-			}: {
-				where: { assetId: string; role: string; job: typeof owner };
-			}) =>
-				where.assetId === "output-a" &&
-				where.role === "OUTPUT" &&
-				where.job.ownerId === owner.ownerId &&
-				where.job.ownerType === owner.ownerType
-					? { job: { pricingSnapshot } }
+		generationJob: {
+			findFirst: async ({ where }: { where: typeof owner & { id: string } }) =>
+				where.id === "job-a" &&
+				where.ownerId === owner.ownerId &&
+				where.ownerType === owner.ownerType
+					? { pricingSnapshot }
 					: null,
 		},
 	};

@@ -42,17 +42,22 @@ export class LoginBonusPostgresPort {
 			!target.pathname.includes("test")
 		)
 			throw new Error("ISOLATED_TEST_DATABASE_REQUIRED");
-		this.pool = new Pool({ connectionString: target.toString(), max: 12 });
+		this.pool = new Pool({
+			connectionString: target.toString(),
+			max: 12,
+			options: `-c search_path=${this.schema}`,
+		});
 		await this.pool.query(`CREATE SCHEMA "${this.schema}"`);
 		await this.pool.query(`
 			CREATE TABLE ${this.table("user")} (id text PRIMARY KEY, "isAnonymous" boolean);
 			CREATE TABLE ${this.table("credit_account")} (id text PRIMARY KEY, "ownerType" text NOT NULL, "ownerId" text NOT NULL,
-				"spendableCredits" bigint NOT NULL DEFAULT 0 CHECK ("spendableCredits">=0), "reservedCredits" bigint NOT NULL DEFAULT 0 CHECK ("reservedCredits">=0), "creditDebt" bigint NOT NULL DEFAULT 0 CHECK ("creditDebt">=0), version integer NOT NULL DEFAULT 0, UNIQUE ("ownerType", "ownerId"));
+				"spendableCredits" bigint NOT NULL DEFAULT 0 CHECK ("spendableCredits">=0), "reservedCredits" bigint NOT NULL DEFAULT 0 CHECK ("reservedCredits">=0), "creditDebt" bigint NOT NULL DEFAULT 0 CHECK ("creditDebt">=0), version integer NOT NULL DEFAULT 0,
+				"freeGenerationCount" integer NOT NULL DEFAULT 0, "updatedAt" timestamptz NOT NULL DEFAULT now(), UNIQUE ("ownerType", "ownerId"));
 			CREATE TABLE ${this.table("credit_lot")} (id text PRIMARY KEY, "accountId" text NOT NULL REFERENCES ${this.table("credit_account")}(id),
 				"grantReferenceKey" text NOT NULL, "grantedAmount" bigint NOT NULL, "remainingAmount" bigint NOT NULL, "reservedAmount" bigint NOT NULL DEFAULT 0,
 				"expiredUnrefundedAmount" bigint NOT NULL DEFAULT 0, "expiresAt" timestamptz, "createdAt" timestamptz NOT NULL DEFAULT now());
 			CREATE TABLE ${this.table("credit_reservation")} (id text PRIMARY KEY, "accountId" text NOT NULL REFERENCES ${this.table("credit_account")}(id), "jobId" text NOT NULL UNIQUE,
-				amount bigint NOT NULL, "settledAmount" bigint NOT NULL DEFAULT 0, "releasedAmount" bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'ACTIVE', "createdAt" timestamptz NOT NULL DEFAULT now());
+				amount bigint NOT NULL, "settledAmount" bigint NOT NULL DEFAULT 0, "releasedAmount" bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'ACTIVE', "createdAt" timestamptz NOT NULL DEFAULT now(), "updatedAt" timestamptz NOT NULL DEFAULT now());
 			CREATE TABLE ${this.table("credit_reservation_allocation")} (id text PRIMARY KEY, "reservationId" text NOT NULL REFERENCES ${this.table("credit_reservation")}(id),
 				"lotId" text NOT NULL REFERENCES ${this.table("credit_lot")}(id), amount bigint NOT NULL, "settledAmount" bigint NOT NULL DEFAULT 0,
 				"releasedAmount" bigint NOT NULL DEFAULT 0, "revokedAmount" bigint NOT NULL DEFAULT 0, "revokedSettledAmount" bigint NOT NULL DEFAULT 0, "revokedReleasedAmount" bigint NOT NULL DEFAULT 0);
@@ -214,6 +219,10 @@ export class LoginBonusPostgresPort {
 	}
 	client(): MediaTransactionClient {
 		return {
+			$queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
+				const sql = sqltag(strings, ...values);
+				return this.rows(sql.text, sql.values);
+			},
 			user: {
 				findUnique: async ({ where }: { where: { id: string } }) =>
 					(await this.rows(`SELECT * FROM ${this.table("user")} WHERE id=$1`, [where.id]))[0] ??

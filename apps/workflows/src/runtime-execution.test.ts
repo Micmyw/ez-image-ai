@@ -1,4 +1,4 @@
-import { getDatabaseClient } from "@repo/database/client";
+import { getDatabaseClient, runWithDatabaseClient } from "@repo/database/client";
 import { signRequest } from "@repo/jobs/orchestration/auth";
 import type { TaskRequest } from "@repo/jobs/orchestration/contracts";
 import { taskDefinition } from "@repo/jobs/orchestration/registry";
@@ -16,7 +16,13 @@ vi.mock("@repo/jobs/orchestration/executor", () => ({ executeTask: mocks.execute
 vi.mock("@repo/jobs/orchestration/polling", () => ({ executePollingTick: mocks.poll }));
 vi.mock("@repo/database/client", async (original) => ({
 	...(await original<typeof import("@repo/database/client")>()),
-	createRuntimeDatabaseClient: mocks.createDatabase,
+	createWorkerDatabaseScope: (...args: unknown[]) => {
+		const client = mocks.createDatabase(...args);
+		return {
+			run: (callback: () => unknown) => runWithDatabaseClient(client, callback),
+			dispose: client.$disconnect,
+		};
+	},
 }));
 vi.mock("@repo/database/media-job-notifications", () => ({
 	acknowledgePublishedMediaJobNotification: mocks.ack,
@@ -46,7 +52,10 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function runtime(send: (request: Request) => Promise<Response>, managed = true) {
+function runtime(
+	send: (hint: { jobId: string; eventId: string }) => Promise<string | null>,
+	managed = true,
+) {
 	const lifetimes: Promise<unknown>[] = [];
 	const env = {
 		WORKFLOWS_DISPATCH_SECRET: secret,
@@ -54,7 +63,7 @@ function runtime(send: (request: Request) => Promise<Response>, managed = true) 
 		HYPERDRIVE: { connectionString: "test-only" },
 		IMAGES: {},
 		JOBS: {},
-		MEDIA_JOB_EVENTS: { idFromName: (name: string) => name, get: () => ({ fetch: send }) },
+		MEDIA_JOB_EVENTS: { idFromName: (name: string) => name, get: () => ({ publish: send }) },
 	} as unknown as RuntimeExecutionEnvironment;
 	const handler = createRuntimeExecutionHandler(env, {
 		admission: "request",
@@ -72,6 +81,7 @@ function runtime(send: (request: Request) => Promise<Response>, managed = true) 
 async function signed(jobId = "job", polling = false) {
 	const taskId = polling ? "media-poll-generation" : "media-verify-upload";
 	const body = JSON.stringify({
+		supportsImmediatePolling: true,
 		request: { taskId, payload: polling ? { attemptId: jobId } : { assetId: jobId } },
 		context: { attempt: 1, maxAttempts: taskDefinition(taskId).maxAttempts, runId: jobId },
 	});
@@ -105,7 +115,7 @@ afterEach(() => {
 
 describe("request-owned notification lifetime", () => {
 	it("returns before notification, survives response cancellation, and disconnects only after DB ACK", async () => {
-		const receipt = deferred<Response>();
+		const receipt = deferred<string>();
 		const ack = deferred<void>();
 		const ackStarted = deferred<void>();
 		const observations: unknown[] = [];
@@ -125,7 +135,7 @@ describe("request-owned notification lifetime", () => {
 		expect(worker.lifetimes).toHaveLength(1);
 		await response.body!.cancel();
 		expect(clients[0]!.$disconnect).not.toHaveBeenCalled();
-		receipt.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipt.resolve(event.eventId);
 		await ackStarted.promise;
 		expect(clients[0]!.$disconnect).not.toHaveBeenCalled();
 		ack.resolve();
@@ -173,9 +183,7 @@ describe("request-owned notification lifetime", () => {
 			const release = deferred<void>();
 			const worker = runtime(async () => {
 				await release.promise;
-				return failure === "receipt"
-					? new Response("unavailable", { status: 503 })
-					: Response.json({ persisted: true, eventId: event.eventId });
+				return failure === "receipt" ? null : event.eventId;
 			});
 			if (failure === "ack") mocks.ack.mockRejectedValue(new Error("ACK_UNAVAILABLE"));
 			if (failure === "task")
@@ -199,7 +207,7 @@ describe("request-owned notification lifetime", () => {
 	);
 
 	it("keeps overlapping request scopes and late ACKs isolated", async () => {
-		const receipts = [deferred<Response>(), deferred<Response>()];
+		const receipts = [deferred<string>(), deferred<string>()];
 		const received = new Map<string, { index: number; database: unknown }>();
 		const observations: unknown[] = [];
 		mocks.execute.mockImplementation(async (task: TaskRequest) => {
@@ -207,8 +215,7 @@ describe("request-owned notification lifetime", () => {
 			await publishCommittedMediaJobNotifications([{ ...event, jobId }], getDatabaseClient());
 			return completed;
 		});
-		const worker = runtime(async (request) => {
-			const { jobId } = (await request.json()) as typeof event;
+		const worker = runtime(async ({ jobId }) => {
 			const index = received.size;
 			received.set(jobId, { index, database: getDatabaseClient() });
 			return receipts[index]!.promise;
@@ -227,11 +234,11 @@ describe("request-owned notification lifetime", () => {
 		]);
 		expect(responses.map(({ status }) => status)).toEqual([200, 200]);
 		expect(clients[0]).not.toBe(clients[1]);
-		receipts[1]!.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipts[1]!.resolve(event.eventId);
 		await worker.lifetimes[1];
 		expect(clients[1]!.$disconnect).toHaveBeenCalledOnce();
 		expect(clients[0]!.$disconnect).not.toHaveBeenCalled();
-		receipts[0]!.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipts[0]!.resolve(event.eventId);
 		await Promise.all(worker.lifetimes);
 		expect(observations).toEqual([
 			{
@@ -253,7 +260,7 @@ describe("request-owned notification lifetime", () => {
 
 	it("waits for already-started notifications when the caller has no platform lifetime", async () => {
 		const started = deferred<void>();
-		const receipt = deferred<Response>();
+		const receipt = deferred<string>();
 		const worker = runtime(() => {
 			started.resolve();
 			return receipt.promise;
@@ -266,7 +273,7 @@ describe("request-owned notification lifetime", () => {
 		await started.promise;
 		expect(returned).toBe(false);
 		expect(clients[0]!.$disconnect).not.toHaveBeenCalled();
-		receipt.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipt.resolve(event.eventId);
 		expect((await response).status).toBe(200);
 		expect(mocks.ack).toHaveBeenCalledOnce();
 		expect(clients[0]!.$disconnect).toHaveBeenCalledOnce();

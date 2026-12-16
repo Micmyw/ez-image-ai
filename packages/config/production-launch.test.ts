@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	assertEzPicEnvironmentMatrixConfigured,
+	disabledEzPicProductKeysFromEnvironment,
 	EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS,
 	isEzPicProductEnvironmentEnabled,
 	packEzPicImageModelFlags,
@@ -122,6 +123,9 @@ describe("packed image model environment flags", () => {
 				const flat = { ...productionEnvironment, [key]: value };
 				const packed = packEzPicImageModelFlags(flat);
 				expect(isEzPicProductEnvironmentEnabled(product, packed)).toBe(value === "true");
+				expect(disabledEzPicProductKeysFromEnvironment(packed).has(product)).toBe(
+					value === "false",
+				);
 				expect(isEzPicProductEnvironmentEnabled(product, packed)).toBe(
 					isEzPicProductEnvironmentEnabled(product, flat),
 				);
@@ -144,6 +148,14 @@ describe("packed image model environment flags", () => {
 	);
 
 	it.each(modelEntries)("retains legacy absence defaults for %s", (product, key) => {
+		expect(disabledEzPicProductKeysFromEnvironment({ NODE_ENV: "development" }).has(product)).toBe(
+			optionalKeys.has(key),
+		);
+		expect(
+			disabledEzPicProductKeysFromEnvironment({ EZPIC_DEPLOYMENT_ENVIRONMENT: "staging" }).has(
+				product,
+			),
+		).toBe(true);
 		expect(isEzPicProductEnvironmentEnabled(product, { NODE_ENV: "production" })).toBe(false);
 		expect(isEzPicProductEnvironmentEnabled(product, { NODE_ENV: "development" })).toBe(
 			!optionalKeys.has(key),
@@ -182,6 +194,7 @@ describe("packed image model environment flags", () => {
 			for (const NODE_ENV of ["production", "development"]) {
 				const input = { ...productionEnvironment, NODE_ENV, MEDIA_IMAGE_MODEL_FLAGS: value };
 				expect(isEzPicProductEnvironmentEnabled("image-nano-banana-2-lite", input)).toBe(false);
+				expect(disabledEzPicProductKeysFromEnvironment(input).size).toBe(modelEntries.length);
 				expect(() => validateEzPicLaunchEnvironment(input)).toThrow("MEDIA_IMAGE_MODEL_FLAGS");
 			}
 		},
@@ -194,6 +207,7 @@ describe("packed image model environment flags", () => {
 			[key]: value === "true" ? "false" : "true",
 		};
 		expect(isEzPicProductEnvironmentEnabled("image-nano-banana-2-lite", input)).toBe(false);
+		expect(disabledEzPicProductKeysFromEnvironment(input).size).toBe(modelEntries.length);
 		expect(() => validateEzPicLaunchEnvironment(input)).toThrow(
 			"MEDIA_IMAGE_MODEL_FLAGS conflicts",
 		);

@@ -7,9 +7,8 @@ import {
 import { ToolPromptProvider } from "@media/lib/tool-prompt-context";
 import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import { FeedbackRewardEntry } from "@shared/components/FeedbackRewardEntry";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
-import { StudioShell } from "@shared/components/studio/StudioShell";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -39,7 +38,7 @@ export async function PhotoToColoringPage({
 }) {
 	const t = await getTranslations("coloring");
 	return (
-		<StudioShell>
+		<ImageStudioShell>
 			<main className="coloring-page">
 				<script
 					type="application/ld+json"
@@ -50,7 +49,9 @@ export async function PhotoToColoringPage({
 				<div className="coloring-container">
 					<header className="coloring-intro">
 						<nav aria-label="Breadcrumb">
-							<Link href="/">EzImageAI</Link>
+							<Link prefetch={false} href="/">
+								EzImageAI
+							</Link>
 							<span aria-hidden="true">/</span>
 							<span>Photo to Coloring Page</span>
 						</nav>
@@ -164,17 +165,25 @@ export async function PhotoToColoringPage({
 						</div>
 					</section>
 					<section className="coloring-related" aria-label="Related tools and guidance">
-						<Link href="/image-to-image">More image-to-image edits ↗</Link>
-						<Link href="/docs/image-editing">Image editing guide ↗</Link>
-						<Link href="/pricing">Plans and credits ↗</Link>
-						<Link href="/privacy">How photos are handled ↗</Link>
+						<Link prefetch={false} href="/image-to-image">
+							More image-to-image edits ↗
+						</Link>
+						<Link prefetch={false} href="/docs/image-editing">
+							Image editing guide ↗
+						</Link>
+						<Link prefetch={false} href="/pricing">
+							Plans and credits ↗
+						</Link>
+						<Link prefetch={false} href="/privacy">
+							How photos are handled ↗
+						</Link>
 					</section>
 				</div>
 				<footer className="coloring-footer">
 					<PublicFooterLinks />
 				</footer>
 			</main>
-		</StudioShell>
+		</ImageStudioShell>
 	);
 }
 
@@ -192,25 +201,22 @@ export async function ColoringWorkspace({
 				key={`${filters.guestJob}:${filters.guestAsset}`}
 				assetId={filters.guestAsset}
 				jobId={filters.guestJob}
-				registered={registered}
 			/>
 		) : null;
 	if (registered)
 		return (
-			<RegisteredWorkspaceBoundary>
-				<MainAccountBoundary>
-					{guestSource ?? (
-						<RegisteredEditor
-							searchParams={searchParams}
-							requireReference
-							sourceOnlyPrompt={buildColoringPrompt()}
-							sourceActions={
-								filters.asset ? <ColoringSourcePrint assetId={filters.asset} /> : undefined
-							}
-						/>
-					)}
-				</MainAccountBoundary>
-			</RegisteredWorkspaceBoundary>
+			<MainAccountBoundary>
+				{guestSource ?? (
+					<RegisteredEditor
+						searchParams={searchParams}
+						requireReference
+						sourceOnlyPrompt={buildColoringPrompt()}
+						sourceActions={
+							filters.asset ? <ColoringSourcePrint assetId={filters.asset} /> : undefined
+						}
+					/>
+				)}
+			</MainAccountBoundary>
 		);
 	if (guestSource) return guestSource;
 	const t = await getTranslations("coloring.handoff");
@@ -218,7 +224,10 @@ export async function ColoringWorkspace({
 		<>
 			{typeof filters.asset === "string" && filters.asset && (
 				<output className="mb-3 text-sm block">
-					<Link href={`/login?redirectTo=${encodeURIComponent(coloringPageHref(filters.asset))}`}>
+					<Link
+						prefetch={false}
+						href={`/login?redirectTo=${encodeURIComponent(coloringPageHref(filters.asset))}`}
+					>
 						{t("signIn")}
 					</Link>
 				</output>

@@ -4,6 +4,11 @@ import {
 	claimImagePhaseOwnerInTransaction,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "@repo/database";
+import {
+	createWorkerDatabaseScope,
+	getDatabaseClient,
+	runWithDatabaseClientConstructionObserver,
+} from "@repo/database/client";
 import { PrismaClient, type Prisma } from "@repo/database/generated-client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -203,22 +208,73 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 	}
 
 	it.each([true, false])(
-		"accepts the actual committed UPDATE RETURNING tuples (owner=%s) without rewriting",
+		"accepts the committed job and attempt tuples (owner=%s) without rewriting",
 		async (owned) => {
 			const f = await fixture({ owned });
 			const claim = await f.claim();
 			const before = await tuples(claim);
 			expect(before.attemptRowVersion).toMatch(/^\d+$/);
 			expect(before.jobRowVersion).toMatch(/^\d+$/);
-			await expect(
-				f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-			).resolves.toBeUndefined();
+			await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
 			expect(await tuples(claim)).toEqual(before);
-			await expect(
-				f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-			).resolves.toBe(false);
+			await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		},
 	);
+
+	it("prepares the existing unsent attempt only once and preserves its identity", async () => {
+		const f = await fixture();
+		const attempt = await client.generationAttempt.create({
+			data: {
+				jobId: f.job.id,
+				attemptNumber: 1,
+				provider: route.provider,
+				providerModelId: route.providerModelId,
+				requestSnapshot: {},
+			},
+		});
+		const claim = await f.claim();
+		expect(claim.attemptId).toBe(attempt.id);
+		expect(await f.store.consumeSubmissionPermit(claim)).toBe(true);
+		expect(await f.store.consumeSubmissionPermit(claim)).toBe(false);
+		expect(await f.store.claimDispatch(f.payload)).toBeNull();
+		expect(await client.generationAttempt.findMany({ where: { jobId: f.job.id } })).toMatchObject([
+			{ id: attempt.id, status: "SUBMISSION_UNCERTAIN", uncertainSubmission: true },
+		]);
+	});
+
+	it("claims, verifies the one-use permit and records an image task with only the request SQL pool", async () => {
+		const scope = createWorkerDatabaseScope(process.env.TEST_DATABASE_URL!, { direct: true });
+		const created = vi.fn();
+		try {
+			const f = await scope.run(() => fixture({ database: getDatabaseClient() }));
+			await runWithDatabaseClientConstructionObserver(created, () =>
+				scope.run(async () => {
+					await expect(dispatchGeneration(f.payload, f.dependencies)).resolves.toMatchObject({
+						outcome: "SUBMITTED",
+					});
+					await expect(dispatchGeneration(f.payload, f.dependencies)).resolves.toEqual({
+						outcome: "SKIPPED",
+					});
+				}),
+			);
+			expect(f.submit).toHaveBeenCalledOnce();
+			expect(created).not.toHaveBeenCalled();
+			const [attempt] = await client.generationAttempt.findMany({ where: { jobId: f.job.id } });
+			expect(attempt).toMatchObject({
+				status: "RUNNING",
+				uncertainSubmission: false,
+				providerTaskId: "task-" + f.job.ownerId,
+				errorSnapshot: {},
+			});
+			expect(attempt?.nextReconcileAt?.getTime()).toBeGreaterThan(attempt!.submittedAt!.getTime());
+			expect(await client.generationJob.findUnique({ where: { id: f.job.id } })).toMatchObject({
+				status: "PROVIDER_PENDING",
+				version: f.job.version + 2,
+			});
+		} finally {
+			await scope.dispose();
+		}
+	});
 
 	it("uses the original immutable input and persists accepted provider identity once", async () => {
 		const f = await fixture();
@@ -251,9 +307,7 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 			expect(after.attemptUpdatedAt).toEqual(before.attemptUpdatedAt);
 			expect(after.submittedAt).toEqual(before.submittedAt);
 			expect(after.attemptRowVersion).not.toBe(before.attemptRowVersion);
-			await expect(
-				f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-			).resolves.toBe(false);
+			await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		},
 	);
 
@@ -266,42 +320,30 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 		expect(after.jobVersion).toBe(before.jobVersion);
 		expect(after.jobUpdatedAt).toEqual(before.jobUpdatedAt);
 		expect(after.jobRowVersion).not.toBe(before.jobRowVersion);
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 	});
 
-	it("retains the legacy writer and detects its rewrite within the same application millisecond", async () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
+	it("cannot rewrite a prepared attempt by supplying just its ID", async () => {
 		const f = await fixture();
 		const claim = await f.claim();
 		const before = await tuples(claim);
 		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner),
-		).resolves.toBeUndefined();
-		const after = await tuples(claim);
-		expect(after.submittedAt).toEqual(before.submittedAt);
-		expect(after.attemptRowVersion).not.toBe(before.attemptRowVersion);
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
+			// @ts-expect-error An attempt ID alone must never authorize dispatch.
+			f.store.consumeSubmissionPermit(claim.attemptId),
 		).resolves.toBe(false);
+		expect(await tuples(claim)).toEqual(before);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
 	});
 
 	it("rejects copied and cross-store claims without a fallback transaction", async () => {
 		const observer = transactionObserver();
 		const f = await fixture({ database: observer.database });
 		const claim = await f.claim();
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, structuredClone(claim)),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(structuredClone(claim))).resolves.toBe(false);
 		const other = createDatabaseDispatchStore(observer.database, f.storeOptions);
-		await expect(
-			other.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(other.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		expect(observer.state.count).toBe(1);
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBeUndefined();
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
 	});
 
 	it("does not mint a proof or submit after an actual claim commit loses its response", async () => {
@@ -311,9 +353,7 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 			"COMMIT_RESPONSE_LOST",
 		);
 		const leaked = observer.state.committed as DispatchClaim;
-		await expect(
-			f.store.recordSubmissionStarted(leaked.attemptId, leaked.phaseOwner, leaked),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(leaked)).resolves.toBe(false);
 		await expect(dispatchGeneration(f.payload, f.dependencies)).resolves.toEqual({
 			outcome: "SKIPPED",
 		});
@@ -339,9 +379,7 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 		).resolves.toMatchObject({ outcome: "RECONCILE" });
 		expect(f.submit).not.toHaveBeenCalled();
 		const checks = observer.state.count;
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		expect(observer.state.count).toBe(checks);
 		expect(
 			await client.generationAttempt.findUniqueOrThrow({ where: { id: claim.attemptId } }),
@@ -413,9 +451,7 @@ describe("committed dispatch preparation with real PostgreSQL", () => {
 				}
 				await new Promise((resolve) => setTimeout(resolve, 10));
 			}
-			await expect(
-				f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-			).resolves.toBe(false);
+			await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		} finally {
 			takeOver();
 		}

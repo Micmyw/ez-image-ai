@@ -1,4 +1,4 @@
-import { NotificationSchema } from "@repo/database";
+import { NotificationSchema } from "@repo/database/schema";
 import { resolveNotificationLink, listNotificationRowsForUser } from "@repo/notifications";
 import { z } from "zod";
 

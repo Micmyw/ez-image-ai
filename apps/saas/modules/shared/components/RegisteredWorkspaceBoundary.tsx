@@ -1,5 +1,8 @@
 import { sessionQueryKey } from "@auth/lib/api";
 import { getOrganizationList, getSession } from "@auth/lib/server";
+import { creditAccountQueryKey } from "@media/lib/credit-account-query";
+import { getEditorAccount } from "@media/lib/editor-account.server";
+import { jobHistoryKey } from "@media/lib/job-status";
 import { organizationListQueryKey } from "@organizations/lib/api";
 import { listPurchases } from "@payments/lib/server";
 import { config as authConfig } from "@repo/auth/config";
@@ -13,7 +16,13 @@ import { getMessages } from "next-intl/server";
 import { redirect } from "next/navigation";
 import type { PropsWithChildren } from "react";
 
-export async function RegisteredWorkspaceBoundary({ children }: PropsWithChildren) {
+import { videoAvailabilityQueryKey } from "../../video-v1/api";
+
+export async function RegisteredWorkspaceBoundary({
+	children,
+	imageEditor = false,
+	withSidebar = true,
+}: PropsWithChildren<{ imageEditor?: boolean; withSidebar?: boolean }>) {
 	const session = await getSession();
 
 	if (!session) {
@@ -38,18 +47,41 @@ export async function RegisteredWorkspaceBoundary({ children }: PropsWithChildre
 		},
 	] = await Promise.all([
 		getMessages(),
-		authConfig.organizations.enable
+		!imageEditor && authConfig.organizations.enable
 			? queryClient.prefetchQuery({
 					queryKey: organizationListQueryKey,
 					queryFn: getOrganizationList,
 				})
 			: undefined,
-		paymentsConfig.billingAttachedTo === "user"
-			? queryClient.prefetchQuery({
-					queryKey: orpc.payments.listPurchases.queryKey({ input: {} }),
-					queryFn: () => listPurchases(),
+		imageEditor
+			? getEditorAccount(withSidebar).then((snapshot) => {
+					if (!snapshot) return;
+					if (!snapshot.needsLoginBonus)
+						queryClient.setQueryData(creditAccountQueryKey(session.user.id), snapshot.account);
+					if (snapshot.videoAvailability)
+						queryClient.setQueryData(
+							videoAvailabilityQueryKey(session.user.id),
+							snapshot.videoAvailability,
+						);
+					const navigation = snapshot.navigation;
+					if (!navigation) return;
+					if (navigation.hasJobs === false)
+						queryClient.setQueryData(jobHistoryKey(session.user.id, { recent: true }), {
+							pages: [{ items: [], nextCursor: null }],
+							pageParams: [undefined],
+						});
+					queryClient.setQueryData(orpc.notifications.unreadCount.queryKey({ input: {} }), {
+						count: navigation.unread,
+					});
+					if (!navigation.hasPurchases && paymentsConfig.billingAttachedTo === "user")
+						queryClient.setQueryData(orpc.payments.listPurchases.queryKey({ input: {} }), []);
 				})
-			: undefined,
+			: paymentsConfig.billingAttachedTo === "user"
+				? queryClient.prefetchQuery({
+						queryKey: orpc.payments.listPurchases.queryKey({ input: {} }),
+						queryFn: () => listPurchases(),
+					})
+				: undefined,
 	]);
 	return (
 		<HydrationBoundary state={dehydrate(queryClient)}>

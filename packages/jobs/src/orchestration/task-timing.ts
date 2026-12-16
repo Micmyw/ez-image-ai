@@ -1,6 +1,50 @@
 import type { OutboxLease } from "../contracts";
 import type { TaskExecutionContext, TaskRequest } from "./contracts";
 
+type StageDetails = {
+	attemptNumber?: number;
+	generation?: number;
+	finalizedToTaskStartMs?: number | null;
+	outboxCommitted?: boolean;
+	status?: string;
+	decision?: string;
+	source?: string;
+	query?: number;
+	nextAllowedQueryAt?: number | null;
+	queryStartedAt?: number;
+	allowedQueryToStartMs?: number | null;
+	errorCode?: string;
+	recovered?: boolean;
+};
+
+export type VerificationStage = (stage: string, details?: StageDetails) => void;
+
+/** Buffer timings only for this bounded verification attempt. Commit markers
+ * retain their own timestamps even when notification delivery takes longer. */
+export async function withVerificationTiming<T>(
+	assetId: string,
+	verify: (record: VerificationStage, startedAt: number) => Promise<T>,
+): Promise<T> {
+	const startedAt = Date.now();
+	let previous = startedAt;
+	const stages: object[] = [];
+	const record: VerificationStage = (stage, details) => {
+		const at = Date.now();
+		stages.push({ stage, at, stageMs: at - previous, ...details });
+		previous = at;
+	};
+	record("verification_started");
+	try {
+		return await verify(record, startedAt);
+	} finally {
+		try {
+			console.info("media.upload.verification", JSON.stringify({ assetId, stages }));
+		} catch {
+			// Never turn a logging error into a second detector call.
+		}
+	}
+}
+
 /** Deferring a delivery changes availableAt, not its original diagnostic due time. */
 export function outboxTaskTrace(event: OutboxLease): Pick<TaskRequest, "trace"> {
 	const payload = event.payload as { originalDueAt?: unknown } | null;

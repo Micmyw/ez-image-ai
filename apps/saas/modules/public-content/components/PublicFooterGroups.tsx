@@ -2,7 +2,7 @@
 
 import {
 	localizedPublicHref,
-	PUBLIC_FOOTER_GROUPS,
+	publicFooterGroups,
 } from "@shared/components/studio/public-navigation";
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
@@ -15,9 +15,13 @@ export function PublicFooterGroups({ children }: { children: ReactNode }) {
 	const t = useTranslations();
 	return (
 		<div className="public-footer-groups">
-			{PUBLIC_FOOTER_GROUPS.map((group) => (
-				<nav key={group.id} aria-label={t(group.labelKey)} data-footer-group={group.id}>
-					<h2>{t(group.labelKey)}</h2>
+			{publicFooterGroups(locale).map((group) => (
+				<nav
+					key={group.id}
+					aria-label={"englishLabel" in group ? group.englishLabel : t(group.labelKey)}
+					data-footer-group={group.id}
+				>
+					<h2>{"englishLabel" in group ? group.englishLabel : t(group.labelKey)}</h2>
 					<ul>
 						{group.links
 							.filter((link) => !("englishLabel" in link) || locale === "en")

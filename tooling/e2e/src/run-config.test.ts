@@ -2,16 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { configuredSharedKieCapacity } from "../../../packages/database/prisma/queries/media/shared-provider-capacity";
-
-void test("local mock jobs have explicit shared-provider dispatch capacity", () => {
+void test("pins the local provider fixture budget", () => {
 	const runner = readFileSync(new URL("./run.ts", import.meta.url), "utf8");
-	const capacity = /VIDEO_V1_PROVIDER_CONCURRENCY:\s*"(\d+)"/.exec(runner)?.[1];
-	assert.equal(
-		configuredSharedKieCapacity({ VIDEO_V1_PROVIDER_CONCURRENCY: capacity }),
-		8,
-		"the loopback mock runner must configure its slots rather than bypass the provider gate",
-	);
+	assert.match(runner, /VIDEO_V1_PROVIDER_CONCURRENCY:\s*"8"/);
 });
 
 void test("pins new local image jobs to the configured Kie SKU catalog", () => {

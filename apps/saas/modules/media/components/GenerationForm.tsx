@@ -40,6 +40,7 @@ import {
 	type Ref,
 	useCallback,
 	useEffect,
+	useEffectEvent,
 	useImperativeHandle,
 	useMemo,
 	useRef,
@@ -59,12 +60,14 @@ import {
 } from "../../landing/lib/prompt-selection";
 import { useShowcasePrompt } from "../../landing/lib/use-showcase-prompt";
 import { useGeneration } from "../hooks/use-generation";
+import type { PendingUpload } from "../hooks/use-media-upload";
 import {
 	replaceImageModelInUrl,
 	useModelNavigation,
 	useRequestedImageModel,
 	useRequestedImageOutputFormat,
 } from "../hooks/use-model-navigation";
+import { usePageVisible } from "../hooks/use-page-visible";
 import { useReferencePromptCapture } from "../hooks/use-reference-prompt-capture";
 import { creditAccountOwnerId } from "../lib/credit-account-query";
 import {
@@ -75,15 +78,17 @@ import {
 import {
 	isEditorProductKey,
 	DEFAULT_EDITOR_PRODUCT_KEY,
-	type EditorDraftInput,
 	type EditorProductKey,
 } from "../lib/editor-recovery";
+import type { EditorWorkspaceState } from "../lib/editor-workspace-state";
 import {
 	buildGenerationInput,
 	type GenerationFormValues,
 	generationFormValuesSchema,
 } from "../lib/form-schema";
 import { useGenerationMode } from "../lib/generation-mode-context";
+import { observeGenerationNsfwRejection } from "../lib/generation-nsfw-observation";
+import { imageCatalog } from "../lib/image-catalog";
 import { imagePassCoversSku, imagePassIncludesSkuAccess } from "../lib/image-pass-eligibility";
 import {
 	constrainImageSpecMatrixToOutputFormat,
@@ -112,9 +117,12 @@ import type { PhotoPicker } from "./MediaUploader";
 
 import "./editor/generation-composer.css";
 
+type GenerationClick = { actionRef?: string; startedAt: number };
+
 export function GenerationForm({
 	photoActionRef,
 	onCreated,
+	onGenerationStart,
 	onDraftChange,
 	onSourceChanged,
 	ready = true,
@@ -134,10 +142,12 @@ export function GenerationForm({
 }: {
 	photoActionRef?: Ref<(detail: LandingPromptSelectedDetail) => boolean>;
 	onCreated: (jobId: string) => void;
+	onGenerationStart?: () => void;
 	onDraftChange?: (
 		values: GenerationFormValues,
 		reference?: TemporaryReferenceReceipt,
 		fundingSource?: ImageFundingSource,
+		submitted?: true,
 	) => void;
 	initialTemporaryReference?: TemporaryReferenceReceipt;
 	initialReferenceFile?: File;
@@ -146,7 +156,7 @@ export function GenerationForm({
 	onSourceChanged?: () => void;
 	ready?: boolean;
 	jobId?: string | null;
-	initialDraft?: EditorDraftInput | null;
+	initialDraft?: EditorWorkspaceState["initialDraft"];
 	initialProductKey?: EditorProductKey;
 	allowedProductKeys?: EditorProductKey[];
 	allowedImageSkuKeys?: ImageSkuKey[];
@@ -164,21 +174,25 @@ export function GenerationForm({
 	const mounted = useRef(true);
 	const submittingRef = useRef<object | null>(null);
 	const photoPicker = useRef<PhotoPicker>(null);
-	const journeyActionRef = useRef<string | undefined>(undefined);
-	const journeyStartedAt = useRef<number | undefined>(undefined);
-	const acceptedJob = useRef<{ id: string; ownerId: string; draftKey: string } | null>(null);
-	const [checkingDuplicate, setCheckingDuplicate] = useState(false);
+	const [waiting, setWaiting] = useState<{
+		request: AbortSignal;
+		selection: string;
+		click: GenerationClick;
+		receipt?: TemporaryReferenceReceipt;
+	} | null>(null);
+	const acceptedJob = useRef<{ id: string; ownerId: string } | null>(null);
 	const [duplicateWarning, setDuplicateWarning] = useState<{
 		ownerId: string;
 		version: number;
 		jobId: string | null;
+		click: GenerationClick;
 	} | null>(null);
 	if (currentOwner.current !== ownerId) {
 		currentOwner.current = ownerId;
 		actionVersion.current += 1;
 		submittingRef.current = null;
 		acceptedJob.current = null;
-		setCheckingDuplicate(false);
+		setWaiting(null);
 		setDuplicateWarning(null);
 	}
 	useEffect(() => {
@@ -242,11 +256,10 @@ export function GenerationForm({
 		parentJobId: !referenceSuspended && hasSource && !temporaryReference ? parentJobId : null,
 		ownerId,
 	});
-	// A sibling can populate the browser catalog before this streamed form hydrates.
-	// Keep its recovery markup identical until the workspace is ready for input.
+	// Keep recovery markup stable until the private draft is ready for input.
 	const products = useMemo(
 		() =>
-			(ready ? (generation.catalog.data?.products ?? []) : [])
+			(ready ? imageCatalog.products : [])
 				.map((product) =>
 					rasterOnly && product.skuMatrix
 						? { ...product, skuMatrix: constrainImageSpecMatrixToRaster(product.skuMatrix) }
@@ -306,11 +319,12 @@ export function GenerationForm({
 							}
 						: product,
 				),
-		[ready, generation.catalog.data?.products, t, requestedOutputFormat, paidTemplate, rasterOnly],
+		[ready, t, requestedOutputFormat, paidTemplate, rasterOnly],
 	);
-	const [sourceReady, setSourceReady] = useState(initialSourceReady);
-	const [sourcePending, setSourcePending] = useState(false);
-	const sourcePendingRef = useRef(false);
+	const [sourceReady, setSourceReady] = useState<boolean | null>(initialSourceReady);
+	const [sourceUpload, setSourceUpload] = useState<PendingUpload>(null);
+	const sourcePending = Boolean(sourceUpload);
+	const sourcePendingRef = useRef<PendingUpload>(null);
 	const [upgradeOpen, setUpgradeOpen] = useState(false);
 	const active = useGenerationMode()?.mode !== "video";
 	const activeRef = useRef(active);
@@ -403,26 +417,21 @@ export function GenerationForm({
 	const values = presetOnly
 		? { ...watched, prompt: presetPrompt!, aspectRatio: presetRatio ?? watched.aspectRatio }
 		: watched;
-	useReferencePromptCapture({
-		ownerId,
-		assetId: values.sourceAssetId,
-		productKey: values.productKey,
-		prompt: values.prompt,
-		enabled: ready && !referenceSuspended,
-	});
 	const product = products.find((candidate) => candidate.key === values.productKey);
 	const passSelected = fundingSource === "IMAGE_PASS";
-	const passAvailable = generation.imagePass?.data?.available;
+	const { data: balance, isError: balanceFailed } = generation.creditAccount;
+	const passBalance = balance?.imagePass;
+	const passAvailable = passBalance?.available;
 	// A balance-read outage is not an admission verdict. Submit the selected funding
 	// source once and let the authoritative quote/reservation validate current funds.
-	const passAccessUnknown = Boolean(generation.imagePass?.isError || !generation.imagePass?.data);
+	const passAccessUnknown = Boolean(balanceFailed || !passBalance);
 	// Coverage and independent model access come from the owner's frozen grants.
-	const passSkuAllowed = imagePassCoversSku(generation.imagePass?.data, values.skuKey);
+	const passSkuAllowed = imagePassCoversSku(passBalance, values.skuKey);
 	const passReady =
 		passSelected && (passAccessUnknown || (passSkuAllowed && (passAvailable ?? 0) >= 1));
 	const paidSelectionValid = !paidTemplate || isPaidTemplateSelection(values);
 	const hasPaidCreditAccess =
-		generation.creditAccount.data?.hasPaidImageAccess ??
+		balance?.hasPaidImageAccess ??
 		allowedProductKeys.some((key) => !getPlanEntitlement("free").allowedProducts.includes(key));
 	function modelAccessAllowed(productKey: EditorProductKey, skuKey: unknown) {
 		if (
@@ -437,11 +446,10 @@ export function GenerationForm({
 				allowedImageSkuKeys.includes(skuKey as ImageSkuKey)) ||
 			(!paidTemplate &&
 				!passSelected &&
-				generation.creditAccount.data?.adminTestSkuKeys?.includes(skuKey as ImageSkuKey)) ||
+				balance?.adminTestSkuKeys?.includes(skuKey as ImageSkuKey)) ||
 			(passSelected &&
 				(passAccessUnknown ||
-					((passAvailable ?? 0) >= 1 &&
-						imagePassIncludesSkuAccess(generation.imagePass?.data, skuKey))))
+					((passAvailable ?? 0) >= 1 && imagePassIncludesSkuAccess(passBalance, skuKey))))
 		);
 	}
 	const upgradeRequired = Boolean(product && !modelAccessAllowed(values.productKey, values.skuKey));
@@ -449,9 +457,7 @@ export function GenerationForm({
 	const effectSelectionUnavailable = Boolean(
 		ready &&
 		(effectEditor || paidTemplate) &&
-		(!paidSelectionValid ||
-			generation.catalog.isError ||
-			(generation.catalog.data && !isEffectSelectionAvailable(values, products))),
+		(!paidSelectionValid || !isEffectSelectionAvailable(values, products)),
 	);
 	const supportedAspectRatios = useMemo(
 		() =>
@@ -478,16 +484,19 @@ export function GenerationForm({
 			values.frameDurationMs,
 		],
 	);
+	const validSelection = Boolean(
+		product &&
+		selectedCell &&
+		!effectSelectionUnavailable &&
+		supportedAspectRatios.includes(values.aspectRatio) &&
+		values.prompt.trim(),
+	);
 	const input = useMemo(() => {
 		if (
-			!product ||
-			!selectedCell ||
-			effectSelectionUnavailable ||
+			!validSelection ||
 			sourcePending ||
-			!supportedAspectRatios.includes(values.aspectRatio) ||
 			(!referenceSuspended && Boolean(values.sourceAssetId) && !sourceReady) ||
-			(requireReference && !values.sourceAssetId) ||
-			!values.prompt.trim()
+			(requireReference && !values.sourceAssetId)
 		) {
 			return null;
 		}
@@ -506,21 +515,18 @@ export function GenerationForm({
 			return null;
 		}
 	}, [
-		product,
-		selectedCell,
-		effectSelectionUnavailable,
+		validSelection,
 		controlValues,
 		sourceReady,
 		sourcePending,
 		requireReference,
 		referenceSuspended,
-		supportedAspectRatios,
 		values.aspectRatio,
 		values.prompt,
 		values.skuKey,
 		values.sourceAssetId,
 	]);
-	const error = generation.createGeneration.error ?? generation.createQuote.error;
+	const error = generation.createGeneration.error;
 	const needsReferenceUpload = requireReference && !values.sourceAssetId && !sourcePending;
 	const errorKey = getEditorErrorKey(error);
 	useGenerationAnalytics(
@@ -535,13 +541,21 @@ export function GenerationForm({
 		active,
 	);
 	const safetyOutcome = getPromptSafetyOutcome(error);
-	const selectionCredits = selectedCell
+	const displayedCredits = selectedCell
 		? getImageGenerationCredits({ skuKey: values.skuKey, ...controlValues })
 		: product?.credits;
-	const displayedCredits = generation.quote?.credits ?? selectionCredits;
-	const paidCreditBalance = generation.creditAccount.isError
-		? undefined
-		: generation.creditAccount.data?.spendableCredits;
+	const uploading =
+		sourceUpload && sourceUpload !== "blocked" && !sourceUpload.aborted ? sourceUpload : null;
+	const canWaitForUpload = Boolean(
+		uploading &&
+		validSelection &&
+		!referenceSuspended &&
+		!upgradeRequired &&
+		paidSelectionValid &&
+		displayedCredits !== undefined &&
+		(!passSelected || passReady),
+	);
+	const paidCreditBalance = balanceFailed ? undefined : balance?.spendableCredits;
 	const paidCreditsInsufficient =
 		displayedCredits !== undefined &&
 		paidCreditBalance !== undefined &&
@@ -549,26 +563,49 @@ export function GenerationForm({
 	const ownedPassCanFund =
 		passSkuAllowed &&
 		(passAvailable ?? 0) > 0 &&
-		(!upgradeRequired || imagePassIncludesSkuAccess(generation.imagePass?.data, values.skuKey));
+		(!upgradeRequired || imagePassIncludesSkuAccess(passBalance, values.skuKey));
 	const balanceNeedsPass = !passSelected && paidCreditsInsufficient && !passAccessUnknown;
+	const pageVisible = usePageVisible();
 	const preparationActions = useRef(generation);
 	preparationActions.current = generation;
-	const preparationKey = JSON.stringify([
+	// Draft identity must stay stable while a restored image is being reauthorized.
+	// Only the server can approve, price or replay an explicit submission.
+	const draftKey = JSON.stringify([
 		ownerId,
 		paidTemplate,
-		values.productKey,
-		input,
+		values,
 		fundingSource,
-		referenceSuspended ? undefined : temporaryReference?.token,
-		referenceSuspended ? null : parentJobId,
-		displayedCredits,
+		referenceSuspended,
+		temporaryReference?.token,
+		parentJobId,
 	]);
+	const submittedKey = useRef(initialDraft?.submitted ? draftKey : null);
+	const submitted = submittedKey.current === draftKey;
+	// Submitted prompts are already part of the job. Only capture drafts.
+	useReferencePromptCapture({
+		ownerId,
+		assetId: values.sourceAssetId,
+		productKey: values.productKey,
+		prompt: values.prompt,
+		enabled:
+			active &&
+			pageVisible &&
+			ready &&
+			!referenceSuspended &&
+			!sourcePending &&
+			!waiting &&
+			!generation.createGeneration.isPending &&
+			!submitted,
+	});
 	useEffect(() => {
 		if (
 			!active ||
+			!pageVisible ||
 			!ready ||
 			!ownerId ||
 			!input ||
+			submitted ||
+			waiting ||
 			sourcePending ||
 			upgradeRequired ||
 			!paidSelectionValid ||
@@ -579,14 +616,8 @@ export function GenerationForm({
 		// One quiet-period preparation for a complete draft. No visible review stage,
 		// no reservation, and no repeated timer after it completes.
 		const timer = setTimeout(() => {
-			if (
-				submittingRef.current ||
-				acceptedJob.current?.draftKey === preparationKey ||
-				!activeRef.current
-			)
-				return;
+			if (submittingRef.current || submittedKey.current === draftKey || !activeRef.current) return;
 			const current = preparationActions.current;
-			void current.checkDuplicatePrompt(input.prompt).catch(() => undefined);
 			void current
 				.prepareGeneration?.({
 					productKey: values.productKey,
@@ -601,9 +632,11 @@ export function GenerationForm({
 		return () => clearTimeout(timer);
 	}, [
 		active,
+		pageVisible,
 		ready,
 		ownerId,
 		input,
+		waiting,
 		sourcePending,
 		upgradeRequired,
 		paidSelectionValid,
@@ -616,7 +649,8 @@ export function GenerationForm({
 		fundingSource,
 		temporaryReference?.token,
 		referenceSuspended,
-		preparationKey,
+		draftKey,
+		submitted,
 	]);
 	// Use an owned eligible pass when credits cannot access the model, including GIF/SVG pages.
 	// The selected pass and one-pass cost remain visible; never replace an explicit choice.
@@ -624,15 +658,15 @@ export function GenerationForm({
 		if (
 			ownerId &&
 			ownedFunding?.ownerId !== ownerId &&
-			!generation.imagePass?.isError &&
+			!balanceFailed &&
 			(passAvailable ?? 0) > 0 &&
-			imagePassIncludesSkuAccess(generation.imagePass?.data, values.skuKey) &&
+			imagePassIncludesSkuAccess(passBalance, values.skuKey) &&
 			((paidTemplate && (paidCreditsInsufficient || !hasPaidCreditAccess)) ||
 				!(
 					hasPaidCreditAccess ||
 					(allowedProductKeys.includes(values.productKey) &&
 						allowedImageSkuKeys.includes(values.skuKey)) ||
-					generation.creditAccount.data?.adminTestSkuKeys?.includes(values.skuKey)
+					balance?.adminTestSkuKeys?.includes(values.skuKey)
 				))
 		) {
 			setOwnedFunding({ ownerId, source: "IMAGE_PASS" });
@@ -642,15 +676,15 @@ export function GenerationForm({
 		hasPaidCreditAccess,
 		ownerId,
 		ownedFunding,
-		generation.imagePass?.isError,
-		generation.imagePass?.data,
+		balanceFailed,
+		passBalance,
 		passAvailable,
 		values.productKey,
 		values.skuKey,
 		allowedProductKeys,
 		allowedImageSkuKeys,
 		paidCreditsInsufficient,
-		generation.creditAccount.data?.adminTestSkuKeys,
+		balance?.adminTestSkuKeys,
 	]);
 	const isImageEdit =
 		!referenceSuspended && (requireReference || sourcePending || Boolean(values.sourceAssetId));
@@ -669,6 +703,7 @@ export function GenerationForm({
 	const beginNewAction = useCallback(() => {
 		submittedPreset.current = null;
 		actionVersion.current += 1;
+		setWaiting(null);
 		setDuplicateWarning(null);
 		invalidateGenerationAction();
 	}, [invalidateGenerationAction]);
@@ -693,11 +728,12 @@ export function GenerationForm({
 		},
 	});
 	const updateSourcePending = useCallback(
-		(pending: boolean) => {
-			if (sourcePendingRef.current === pending) return;
-			sourcePendingRef.current = pending;
-			setSourcePending(pending);
-			if (pending) beginNewAction();
+		(next: PendingUpload) => {
+			const previous = sourcePendingRef.current;
+			if (previous === next) return;
+			sourcePendingRef.current = next;
+			setSourceUpload(next);
+			if (next && previous !== "blocked") beginNewAction();
 		},
 		[beginNewAction],
 	);
@@ -711,17 +747,22 @@ export function GenerationForm({
 	);
 
 	const updateSourceAsset = useCallback(
-		(sourceAssetId: string, reference?: TemporaryReferenceReceipt) => {
+		(sourceAssetId: string, reference?: TemporaryReferenceReceipt, request?: AbortSignal) => {
 			if (sourceAssetId === form.getValues("sourceAssetId")) return;
 			setTemporaryReference(reference);
-			setSourceReady(false);
+			setSourceReady(reference ? null : false);
 			setHasSource(Boolean(sourceAssetId));
 			onSourceChanged?.();
 			form.setValue("sourceAssetId", sourceAssetId, {
 				shouldDirty: true,
 				shouldValidate: true,
 			});
-			beginNewAction();
+			if (reference && request && request === sourcePendingRef.current && !request.aborted) {
+				// Only the active upload can complete its click. A retry has a new signal.
+				setWaiting((current) =>
+					current?.request === request ? { ...current, receipt: reference } : null,
+				);
+			} else beginNewAction();
 		},
 		[form, beginNewAction, onSourceChanged],
 	);
@@ -731,7 +772,7 @@ export function GenerationForm({
 			!ready ||
 			generation.createGeneration.isPending ||
 			sourcePending ||
-			(presetOnly && (checkingDuplicate || submittedPreset.current?.ownerId === ownerId)),
+			(presetOnly && submittedPreset.current?.ownerId === ownerId),
 		applyPrompt: (prompt, options) => {
 			if (presetOnly) return false;
 			if (
@@ -823,13 +864,10 @@ export function GenerationForm({
 	}, [applyEditorPrompt, updateSourceAsset, ready, active, paidTemplate, toolPrompt, effectEditor]);
 
 	useEffect(() => {
-		if (!onDraftChange) return;
-		onDraftChange(form.getValues(), temporaryReference, fundingSource);
-		const subscription = form.watch(() =>
-			onDraftChange(form.getValues(), temporaryReference, fundingSource),
-		);
-		return () => subscription.unsubscribe();
-	}, [form, onDraftChange, temporaryReference, fundingSource]);
+		// form.watch() already renders the complete selection. Persist one coherent
+		// draft, including multi-field model changes, instead of every partial update.
+		onDraftChange?.(form.getValues(), temporaryReference, fundingSource, submitted || undefined);
+	}, [form, onDraftChange, temporaryReference, fundingSource, draftKey, submitted]);
 
 	function replaceControlValues(cell: PublicImageSpecCell) {
 		const next = resolveImageSpecControlValues(cell, form.getValues());
@@ -884,11 +922,7 @@ export function GenerationForm({
 	const modelNavigation = useModelNavigation({
 		products,
 		value: values.productKey,
-		ready:
-			ready &&
-			!effectEditor &&
-			Boolean(generation.catalog.data) &&
-			!generation.createGeneration.isPending,
+		ready: ready && !effectEditor && !generation.createGeneration.isPending,
 		onSelect: updateProduct,
 	});
 
@@ -957,7 +991,7 @@ export function GenerationForm({
 				},
 				parentJobId: current.sourceAssetId && !temporaryReference ? (parentJobId ?? null) : null,
 				temporaryReference,
-				sourceReady,
+				sourceReady: sourceReady === true,
 			},
 			Date.now(),
 			ownerId && toolPrompt?.returnPath
@@ -1022,7 +1056,10 @@ export function GenerationForm({
 		return true;
 	}, [saveDraftForPurchase, values.productKey, router, effectEditor, toolPrompt]);
 
-	async function confirmGeneration(confirmedWarning?: typeof duplicateWarning) {
+	async function confirmGeneration(
+		click: GenerationClick,
+		confirmedWarning?: typeof duplicateWarning,
+	) {
 		if (
 			!mounted.current ||
 			!activeRef.current ||
@@ -1045,43 +1082,25 @@ export function GenerationForm({
 			return;
 		const operation = {};
 		const version = actionVersion.current;
-		const actionRef = journeyActionRef.current;
-		const startedAt = journeyStartedAt.current;
+		const { actionRef, startedAt } = click;
+		const submission = {
+			productKey: values.productKey,
+			...(paidTemplate ? { generationAccess: "paid" as const } : {}),
+			input,
+			expectedCredits: String(displayedCredits),
+			fundingSource,
+			temporaryReferenceToken: referenceSuspended ? undefined : temporaryReference?.token,
+			...(actionRef ? { journey: { actionRef } } : {}),
+		};
 		submittingRef.current = operation;
 		try {
-			if (!confirmedWarning) {
-				setCheckingDuplicate(true);
-				let match: { jobId: string } | null = null;
-				let unavailable = false;
-				try {
-					({ match } = await generation.checkDuplicatePrompt(input.prompt));
-				} catch {
-					unavailable = true;
-				}
-				if (
-					!mounted.current ||
-					!activeRef.current ||
-					currentOwner.current !== ownerId ||
-					actionVersion.current !== version
-				)
-					return;
-				if (match || unavailable) {
-					setDuplicateWarning({ ownerId, version, jobId: match?.jobId ?? null });
-					return;
-				}
-			}
+			if (!waiting) onGenerationStart?.();
 			setDuplicateWarning(null);
 			// A lost response must retry the submitted look under the original request identity.
 			if (presetOnly) submittedPreset.current = { ownerId, prompt: input.prompt };
-			const result = await generation.createGeneration.mutateAsync({
-				productKey: values.productKey,
-				...(paidTemplate ? { generationAccess: "paid" as const } : {}),
-				input,
-				expectedCredits: String(displayedCredits),
-				fundingSource,
-				temporaryReferenceToken: referenceSuspended ? undefined : temporaryReference?.token,
-				...(actionRef ? { journey: { actionRef } } : {}),
-			});
+			const result = confirmedWarning
+				? await generation.createGeneration.mutateAsync(submission, true)
+				: await generation.createGeneration.mutateAsync(submission);
 			if (
 				!result ||
 				!mounted.current ||
@@ -1089,9 +1108,15 @@ export function GenerationForm({
 				actionVersion.current !== version
 			)
 				return;
-			acceptedJob.current = { id: result.job.id, ownerId, draftKey: preparationKey };
-			if (startedAt !== undefined)
-				rememberJourneyJob({ jobKey: result.job.id, actionRef, startedAt });
+			if ("confirmation" in result) {
+				submittedPreset.current = null;
+				if (activeRef.current)
+					setDuplicateWarning({ ownerId, version, jobId: result.confirmation.jobId, click });
+				return;
+			}
+			acceptedJob.current = { id: result.job.id, ownerId };
+			submittedKey.current = draftKey;
+			rememberJourneyJob({ jobKey: result.job.id, actionRef, startedAt });
 			void trackGenerationJourney(
 				{ stage: "job_admitted_observed", actionRef, publicModel: values.productKey },
 				{ jobKey: result.job.id },
@@ -1099,20 +1124,69 @@ export function GenerationForm({
 			onCreated(result.job.id);
 			beginNewAction();
 		} catch (error) {
+			observeGenerationNsfwRejection(actionRef, values.productKey, error);
 			if (
 				presetOnly &&
 				currentOwner.current === ownerId &&
-				getEditorErrorKey(error) !== "safeError"
+				!["safeError", "serviceUnavailable"].includes(getEditorErrorKey(error))
 			)
 				submittedPreset.current = null;
 			// The mutation exposes only a stable, translated public error below.
 		} finally {
-			if (submittingRef.current === operation) {
-				submittingRef.current = null;
-				setCheckingDuplicate(false);
-			}
+			if (submittingRef.current === operation) submittingRef.current = null;
 		}
 	}
+	// The receipt supplies only the new source. Every other choice must still
+	// match the click, including the owner, funding source and displayed price.
+	function uploadSelection() {
+		const { sourceAssetId: _, ...choices } = values;
+		return JSON.stringify([
+			ownerId,
+			jobId,
+			actionVersion.current,
+			paidTemplate,
+			choices,
+			fundingSource,
+			displayedCredits,
+		]);
+	}
+	const currentSelection = waiting && uploadSelection();
+	const resumeUpload = useEffectEvent((click: GenerationClick) => void confirmGeneration(click));
+	useEffect(() => {
+		if (!waiting) return;
+		if (
+			!active ||
+			!ready ||
+			referenceSuspended ||
+			upgradeRequired ||
+			waiting.request.aborted ||
+			waiting.selection !== currentSelection
+		) {
+			setWaiting(null);
+			return;
+		}
+		if (sourceUpload === waiting.request || (waiting.receipt && sourceReady === null)) return;
+		setWaiting(null);
+		if (
+			waiting.receipt &&
+			waiting.receipt === temporaryReference &&
+			Date.parse(waiting.receipt.expiresAt) > Date.now() &&
+			input?.kind === "image-to-image" &&
+			input.sourceAssetId === waiting.receipt.assetId
+		)
+			resumeUpload(waiting.click);
+	}, [
+		waiting,
+		active,
+		ready,
+		referenceSuspended,
+		upgradeRequired,
+		currentSelection,
+		sourceUpload,
+		sourceReady,
+		temporaryReference,
+		input,
+	]);
 	useEffect(() => {
 		if (
 			!paidTemplate ||
@@ -1133,14 +1207,14 @@ export function GenerationForm({
 			});
 			if (!pending) return;
 			// Sign-in may reveal an existing purchase. Let that owner continue in the editor.
-			if (!generation.imagePass?.isError && passAvailable === undefined) return;
+			if (!balanceFailed && passAvailable === undefined) return;
 			const subscriptionEligible = hasPaidCreditAccess;
 			if (subscriptionEligible && paidCreditBalance === undefined) return;
 			if (
 				(subscriptionEligible && !paidCreditsInsufficient) ||
-				(!generation.imagePass?.isError &&
+				(!balanceFailed &&
 					(passAvailable ?? 0) > 0 &&
-					imagePassIncludesSkuAccess(generation.imagePass?.data, values.skuKey))
+					imagePassIncludesSkuAccess(passBalance, values.skuKey))
 			) {
 				clearPaidTemplatePurchase(window.sessionStorage);
 				return;
@@ -1165,8 +1239,8 @@ export function GenerationForm({
 		paidSelectionValid,
 		continueToImagePass,
 		continueToUpgrade,
-		generation.imagePass?.isError,
-		generation.imagePass?.data,
+		balanceFailed,
+		passBalance,
 		passAvailable,
 		allowedProductKeys,
 		allowedImageSkuKeys,
@@ -1189,11 +1263,17 @@ export function GenerationForm({
 			inert={!ready}
 			id="registered-generator"
 			onSubmit={form.handleSubmit((validated) => {
-				journeyActionRef.current = createJourneyReference();
-				journeyStartedAt.current = performance.now();
+				if (
+					waiting ||
+					submittingRef.current ||
+					currentOwner.current !== ownerId ||
+					!mounted.current
+				)
+					return;
+				const click = { actionRef: createJourneyReference(), startedAt: performance.now() };
 				void trackGenerationJourney({
 					stage: "generate_clicked",
-					actionRef: journeyActionRef.current,
+					actionRef: click.actionRef,
 					publicModel: validated.productKey,
 				});
 				trackGenerationAction({
@@ -1201,7 +1281,7 @@ export function GenerationForm({
 					phase: "confirm",
 					publicModel: validated.productKey,
 					textLength: textLengthBucket(validated.prompt.trim().length),
-					inputCount: validated.sourceAssetId ? 1 : 0,
+					inputCount: validated.sourceAssetId || uploading ? 1 : 0,
 				});
 				if (
 					!modelAccessAllowed(validated.productKey, validated.skuKey) ||
@@ -1210,10 +1290,15 @@ export function GenerationForm({
 					setUpgradeOpen(true);
 					return;
 				}
-				void confirmGeneration();
+				if (uploading && canWaitForUpload && sourcePendingRef.current === uploading) {
+					onGenerationStart?.();
+					setWaiting({ request: uploading, selection: uploadSelection(), click });
+					return;
+				}
+				void confirmGeneration(click);
 			})}
 		>
-			{(!ready || (effectEditor && !generation.catalog.data && !generation.catalog.isError)) && (
+			{!ready && (
 				<output className="mb-3 text-sm block text-muted-foreground">{t("checking")}</output>
 			)}
 			{effectSelectionUnavailable && (
@@ -1223,15 +1308,11 @@ export function GenerationForm({
 			<ImageFundingSelector
 				value={fundingSource}
 				available={passAvailable}
-				creditsAvailable={
-					generation.creditAccount.isError
-						? undefined
-						: generation.creditAccount.data?.spendableCredits
-				}
-				reserved={generation.imagePass?.data?.reserved}
-				failed={generation.imagePass?.isError}
+				creditsAvailable={balanceFailed ? undefined : balance?.spendableCredits}
+				reserved={passBalance?.reserved}
+				failed={balanceFailed}
 				onRefresh={() => {
-					void generation.imagePass?.refetch();
+					void generation.creditAccount.refetch({ cancelRefetch: false });
 				}}
 				disabled={generation.createGeneration.isPending}
 				onChange={(source) => {
@@ -1270,6 +1351,7 @@ export function GenerationForm({
 						toolPrompt?.allowReference !== false && (
 							<ImageSourcePanel
 								pickerRef={photoPicker}
+								jobId={jobId}
 								onStartPortrait={
 									active && ready && !effectEditor && !toolPrompt
 										? () => {
@@ -1291,8 +1373,7 @@ export function GenerationForm({
 								temporaryReference={temporaryReference}
 								initialReferenceFile={initialReferenceFile}
 								maximumImageBytes={Math.min(
-									generation.creditAccount.data?.maximumInputBytes ??
-										getPlanEntitlement("free").maximumInputBytes,
+									balance?.maximumInputBytes ?? getPlanEntitlement("free").maximumInputBytes,
 									getImageProductSelectionContract(values.productKey)?.maximumInputBytes ??
 										Number.MAX_SAFE_INTEGER,
 								)}
@@ -1438,13 +1519,12 @@ export function GenerationForm({
 						variant="primary"
 						className="studio-submit"
 						disabled={
-							checkingDuplicate ||
-							(!input && !needsReferenceUpload) ||
+							(!input && !needsReferenceUpload && !canWaitForUpload) ||
+							Boolean(waiting) ||
 							(!paidTemplate && passSelected && !passReady) ||
-							generation.createQuote.isPending ||
 							generation.createGeneration.isPending
 						}
-						loading={generation.createGeneration.isPending}
+						loading={Boolean(waiting) || generation.createGeneration.isPending}
 						onClick={
 							needsReferenceUpload
 								? (event) => {
@@ -1455,9 +1535,7 @@ export function GenerationForm({
 								: undefined
 						}
 					>
-						{checkingDuplicate || generation.createQuote.isPending ? (
-							t("checking")
-						) : generation.createGeneration.isPending ? (
+						{waiting || generation.createGeneration.isPending ? (
 							t("starting")
 						) : needsReferenceUpload ? (
 							composer("addReference")
@@ -1517,7 +1595,7 @@ export function GenerationForm({
 								<Button
 									type="button"
 									data-testid="duplicate-prompt-confirm"
-									onClick={() => void confirmGeneration(duplicateWarning)}
+									onClick={() => void confirmGeneration(duplicateWarning.click, duplicateWarning)}
 								>
 									{t("duplicatePrompt.continue")}
 								</Button>
@@ -1526,8 +1604,17 @@ export function GenerationForm({
 					</Alert>
 				)}
 			{sourcePending && (
-				<output className="mt-3 text-xs text-amber-200 block">
-					{studio("generation.referencePending")}
+				<output className="mt-3 text-xs block text-muted-foreground">
+					{waiting ? (
+						<>
+							{studio("generation.referenceQueued")}{" "}
+							<button type="button" className="underline" onClick={() => setWaiting(null)}>
+								{studio("generation.cancelQueued")}
+							</button>
+						</>
+					) : (
+						studio(uploading ? "generation.referenceUploading" : "generation.referencePending")
+					)}
 				</output>
 			)}
 			{upgradeRequired && product && !paidTemplate && (
@@ -1603,7 +1690,7 @@ export function GenerationForm({
 						)}
 						{errorKey === "insufficientCredits" && product && (
 							<CreditBalanceSummary
-								requiredCredits={selectionCredits ?? product.credits}
+								requiredCredits={displayedCredits ?? product.credits}
 								availableCredits={paidCreditBalance}
 								onUpgrade={continueToUpgrade}
 							/>

@@ -3,6 +3,9 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { getVideoModelOptions, VIDEO_MODEL_CATALOG } from "@repo/config/video-models";
 
+import { disabledExcept } from "./fixtures/image-availability";
+import { addSessionCookieHint } from "./helpers/session-cookie";
+
 const evidence = path.resolve(__dirname, "../../../output/playwright");
 type State = {
 	signedIn: boolean;
@@ -25,6 +28,7 @@ type State = {
 	jobPatch?: Record<string, unknown>;
 };
 async function setup(page: Page, signedIn = true) {
+	if (signedIn) await addSessionCookieHint(page);
 	const state: State = {
 		signedIn,
 		ownerId: "ui-owner",
@@ -40,30 +44,6 @@ async function setup(page: Page, signedIn = true) {
 		loseFirst: false,
 		createError: null,
 		submitError: null,
-	};
-	const product = {
-		key: "image-nano-banana-2-lite",
-		label: "Nano Banana 2 Lite",
-		description: "Fast private image editing",
-		credits: "5",
-		accessHint: "guest-trial",
-		aspectRatios: ["auto", "1:1"],
-		skuMatrix: {
-			defaultSkuKey: "nano-banana-2-lite-1k",
-			dimensions: [
-				{ key: "resolution", label: "Resolution", options: [{ key: "1k", label: "1K" }] },
-			],
-			cells: [
-				{
-					skuKey: "nano-banana-2-lite-1k",
-					label: "1K",
-					parameterValues: { resolution: "1k" },
-					credits: 5,
-					aspectRatios: ["auto", "1:1"],
-					controls: [],
-				},
-			],
-		},
 	};
 	await page.context().route("**/*", async (route) => {
 		const url = new URL(route.request().url());
@@ -98,16 +78,8 @@ async function setup(page: Page, signedIn = true) {
 					version: "ui-only",
 					enabled: true,
 					reason: null,
-					upload: { mimeTypes: ["image/jpeg", "image/png", "image/webp"], maximumBytes: 10485760 },
-					products: [product],
-					queueEstimate: { kind: "capacity" },
+					disabledProducts: disabledExcept("image-nano-banana-2-lite"),
 				},
-			});
-		if (url.pathname === "/api/rpc/media/getPublicCatalog")
-			return reply({
-				catalogVersion: "ui-only",
-				pricingVersion: "ui-only",
-				products: [{ ...product, inputKinds: ["text-to-image", "image-to-image"] }],
 			});
 		if (url.pathname === "/__video-ui-upload") return route.fulfill({ status: 200 });
 		const endpoint = url.pathname.split("/api/rpc/videoV1/")[1];

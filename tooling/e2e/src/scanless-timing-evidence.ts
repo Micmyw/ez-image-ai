@@ -144,7 +144,12 @@ export function parseRuntimeEvidence(log: string): EvidenceRow[] {
 			// Closed stderr diagnostics are data, never executable code or retry authorization.
 		}
 	}
-	return parsed.sort((a, b) => a.index - b.index).map(({ row }) => row);
+	return parsed
+		.sort((a, b) => a.index - b.index)
+		.flatMap(({ row }) => {
+			if (row.tag !== "media.upload.verification" || !Array.isArray(row.stages)) return [row];
+			return rows(row.stages).map((stage) => ({ ...stage, tag: row.tag, assetId: row.assetId }));
+		});
 }
 
 function firstTimestamp(records: EvidenceRow[], predicate: (row: EvidenceRow) => boolean) {
@@ -440,14 +445,24 @@ export function analyzeScanlessTiming(report: EvidenceRow, log: string | readonl
 	}
 	const readyAt = reviews.find((review) => review.role === "output")?.verdictCommittedAt ?? null;
 	const browserNotifications = rows(browserTimes.notifications);
+	const readyEvent = rows(record(report.notifications).events).find((event) => {
+		const payload = record(event.payload);
+		return (
+			event.status === "PROCESSED" &&
+			event.id === payload.eventId &&
+			payload.jobId === job.id &&
+			outputAssetId !== null &&
+			typeof payload.version === "string" &&
+			payload.version.startsWith(`asset:${outputAssetId}:`) &&
+			payload.version.endsWith(":ready")
+		);
+	});
 	const readyNotifications = browserNotifications.filter(
 		(row) =>
 			row.type === "job-updated" &&
 			row.jobId === job.id &&
-			typeof row.version === "string" &&
-			outputAssetId !== null &&
-			row.version.startsWith(`asset:${outputAssetId}:`) &&
-			row.version.endsWith(":ready"),
+			typeof row.eventId === "string" &&
+			row.eventId === readyEvent?.id,
 	);
 	const notificationAt = readyNotifications.length
 		? Math.min(...readyNotifications.map((row) => number(row.receivedAt) ?? Infinity))
@@ -761,7 +776,7 @@ export function attributeConcurrentRuntime(report: EvidenceRow, runtime: readonl
 	);
 	const prepareRuns = new Set(
 		runtime
-			.filter((row) => row.tag === "media.task.started" && row.taskId === "media-prepare-event")
+			.filter((row) => row.tag === "media.task.started" && row.taskId === "media-execute-event")
 			.map((row) => string(row.runId))
 			.filter((id): id is string => id !== null),
 	);

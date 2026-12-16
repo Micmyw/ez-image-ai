@@ -128,10 +128,6 @@ describe("editor upgrade navigation", () => {
 			"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
 			"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
 		],
-		[
-			"/effects/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
-			"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
-		],
 	])("accepts the local editor/session path %s", (input, expected) => {
 		expect(sanitizeEditorReturnPath(input)).toBe(expected);
 	});
@@ -145,7 +141,7 @@ describe("editor upgrade navigation", () => {
 		"/create\\@attacker.example",
 		"/gta-6-wallpaper?sourceAssetId=private",
 		"/gta-loading-screen-generator?upgrade=complete&prompt=private",
-		"/effects/1980s-ai-photo?preset=studio-portrait&sourceAssetId=private",
+		"/effects/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
 		"/blog/1980s-ai-photo?preset=studio-portrait&sourceAssetId=private",
 		"/blog/1980s-ai-photo?preset=studio-portrait&preset=neon-street",
 		"/blog/1980s-ai-photo?preset=studio-portrait#private",
@@ -154,21 +150,17 @@ describe("editor upgrade navigation", () => {
 	])("rejects a non-editor return path: %s", (input) => {
 		expect(sanitizeEditorReturnPath(input)).toBe("/create");
 	});
-	it.each(["/blog/1980s-ai-photo", "/effects/1980s-ai-photo"])(
-		"preserves the canonical article preset throughout checkout from %s",
-		(pathname) => {
-			const returnTo = `${pathname}?preset=studio-portrait&upgrade=complete`;
-			const canonical = "/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete";
-			const choosePlanUrl = new URL(createChoosePlanPath(returnTo), "https://app.example.com");
-			const checkoutReturnUrl = new URL(
-				buildCheckoutReturnUrl({ origin: "https://app.example.com", planId: "creator", returnTo }),
-			);
-			expect(choosePlanUrl.searchParams.get("returnTo")).toBe(canonical);
-			expect(checkoutReturnUrl.searchParams.get("returnTo")).toBe(canonical);
-			expect(checkoutReturnDestination("ACTIVE", returnTo)).toBe(canonical);
-			expect(activePlanChoosePlanDestination("creator", returnTo)).toBe(canonical);
-		},
-	);
+	it("preserves the canonical article preset throughout checkout", () => {
+		const returnTo = "/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete";
+		const choosePlanUrl = new URL(createChoosePlanPath(returnTo), "https://app.example.com");
+		const checkoutReturnUrl = new URL(
+			buildCheckoutReturnUrl({ origin: "https://app.example.com", planId: "creator", returnTo }),
+		);
+		expect(choosePlanUrl.searchParams.get("returnTo")).toBe(returnTo);
+		expect(checkoutReturnUrl.searchParams.get("returnTo")).toBe(returnTo);
+		expect(checkoutReturnDestination("ACTIVE", returnTo)).toBe(returnTo);
+		expect(activePlanChoosePlanDestination("creator", returnTo)).toBe(returnTo);
+	});
 
 	it("keeps the editor draft out of checkout URLs", () => {
 		const choosePlanPath = createChoosePlanPath("/create?upgrade=complete");
@@ -331,48 +323,37 @@ describe("editor upgrade draft storage", () => {
 		expect(invalidRatio.values.size).toBe(0);
 	});
 
-	it.each([
-		["image-fast", "16:9", "image-nano-banana-2-lite", "nano-banana-2-lite-1k", "16:9"],
-		["image-quality", "auto", "image-gpt-image-2", "gpt-image-2-2k", "1:1"],
-	] as const)(
-		"normalizes a legacy %s upgrade draft onto a legal Kie-era SKU",
-		(legacyProductKey, legacyAspectRatio, productKey, skuKey, aspectRatio) => {
+	it.each(["image-fast", "image-quality"])(
+		"discards retired %s without changing a user's model or price",
+		(productKey) => {
 			const storage = memoryStorage();
 			storage.setItem(
 				"ezpic.editor-upgrade.v1",
 				JSON.stringify({
 					version: 1,
-					savedAt: 1_800_000_000_000,
-					draft: {
-						productKey: legacyProductKey,
-						input: {
-							kind: "image-to-image",
-							prompt: draft.draft.input.prompt,
-							sourceAssetId: draft.draft.input.sourceAssetId,
-							aspectRatio: legacyAspectRatio,
-						},
-					},
-					parentJobId: draft.parentJobId,
-					sourceReady: true,
+					savedAt: 1000,
+					...draft,
+					draft: { ...draft.draft, productKey },
 				}),
 			);
-
-			expect(readEditorUpgradeDraft(storage, 1_800_000_030_000)).toEqual({
-				draft: {
-					productKey,
-					input: {
-						kind: "image-to-image",
-						prompt: draft.draft.input.prompt,
-						sourceAssetId: draft.draft.input.sourceAssetId,
-						skuKey,
-						aspectRatio,
-					},
-				},
-				parentJobId: draft.parentJobId,
-				sourceReady: true,
-			});
+			expect(readEditorUpgradeDraft(storage, 2000)).toBeNull();
+			expect(storage.values.size).toBe(0);
 		},
 	);
+	it("rejects an unsupported combination even when both controls are valid on other models", () => {
+		const storage = memoryStorage();
+		expect(
+			writeEditorUpgradeDraft(
+				storage,
+				{
+					...draft,
+					draft: { ...draft.draft, input: { ...draft.draft.input, outputFormat: "gif" } },
+				},
+				1000,
+			),
+		).toBe(false);
+		expect(storage.values.size).toBe(0);
+	});
 
 	it("fails closed for expired or malformed browser state", () => {
 		const expired = memoryStorage();

@@ -157,6 +157,13 @@ describe("GuestTrialWorkspace", () => {
 	it.each([
 		{
 			outcome: "blocked",
+			reason: "restrictedContent",
+			providerRejection: true,
+			title: english.media.safety.titles.providerBlocked,
+			detail: english.media.safety.summary.providerBlocked,
+		},
+		{
+			outcome: "blocked",
 			reason: "sexualContent",
 			title: english.media.safety.titles.output,
 			detail: "The generated result was flagged for adult content (NSFW).",
@@ -175,16 +182,16 @@ describe("GuestTrialWorkspace", () => {
 		},
 	])(
 		"uses one specific output-safety status for $outcome/$reason",
-		({ outcome, reason, title, detail }) => {
+		({ outcome, reason, title, detail, providerRejection }) => {
 			const current = mocks.useGuestTrial();
 			mocks.useGuestTrial.mockReturnValue({
 				...current,
 				trialAllowance: { remaining: 0, limit: 1 },
 				view: {
-					state: "failed",
+					state: providerRejection ? "rejected" : "failed",
 					jobId: "guest-reference",
 					trialConsumed: true,
-					safety: { outcome, reason },
+					safety: { outcome, reason, providerRejection },
 				},
 			});
 			for (const embedded of [false, true]) {

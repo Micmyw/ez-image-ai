@@ -14,7 +14,7 @@ vi.mock("@repo/database", () => ({
 	getSubscriptionCompensationOffer: mocks.get,
 	dismissSubscriptionCompensationOffer: mocks.dismiss,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({ readOnly: true }) }));
 vi.mock("../../media/lib/rate-limit", () => ({ enforceMediaRateLimit: mocks.limit }));
 import {
 	claimSubscriptionCompensation,
@@ -37,7 +37,7 @@ describe("private subscription compensation API", () => {
 		});
 		expect(mocks.claim).toHaveBeenCalledWith({ assetId, ownerId: "owner-a" }, {});
 		await call(getSubscriptionCompensation, {}, { context });
-		expect(mocks.get).toHaveBeenCalledWith("owner-a", {});
+		expect(mocks.get).toHaveBeenCalledWith("owner-a", { readOnly: true });
 		await call(dismissSubscriptionCompensation, {}, { context });
 		expect(mocks.dismiss).toHaveBeenCalledWith("owner-a", {});
 	});

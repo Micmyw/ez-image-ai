@@ -63,6 +63,7 @@ const snapshotModules = [
 	"apps/saas/modules/media/components/editor/EditorResultPanel.tsx",
 	"apps/saas/modules/media/components/editor/BeforeAfterSlider.tsx",
 	"apps/saas/modules/media/lib/preview-timing.ts",
+	"apps/saas/modules/media/lib/editor-result.ts",
 	...(mode === "after"
 		? ["apps/saas/modules/media/components/editor/use-private-asset-preview.ts"]
 		: []),
@@ -78,7 +79,7 @@ const mocks = {
     const subscribe = (listener) => { window.addEventListener("preview-owner-changed", listener); return () => window.removeEventListener("preview-owner-changed", listener); };
     export const useSession = () => {
       const owner = useSyncExternalStore(subscribe, () => window.__previewOwner ?? null, () => null);
-      return { user: owner ? { id: owner, isAnonymous: true } : null, session: null, loaded: true };
+      return { user: owner ? { id: owner, isAnonymous: false } : null, session: null, loaded: true };
     };`,
 	"@shared/lib/orpc-client": `
     async function request(path, options) {
@@ -89,7 +90,6 @@ const mocks = {
     export const orpcClient = { media: {
       getJob: (input, options) => request("/api/job", options),
       getAssetAccessUrl: (input, options) => request("/api/access?asset=" + encodeURIComponent(input.assetId), options),
-      getGenerationDuration: () => Promise.resolve(null),
       cancelGeneration: () => Promise.resolve({}),
     }};`,
 	"@shared/lib/growth-analytics": `export const saasGrowthFunnel = new Proxy({}, { get: () => () => Promise.resolve() });`,
@@ -133,13 +133,13 @@ async function bundle() {
         import { EditorResultPanel } from "./modules/media/components/editor/EditorResultPanel";
         import { recordOutputReceived, recordOutputLoaded } from "./modules/media/lib/preview-timing";
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        window.__previewOwner = "benchmark-owner";
         const queryKey = () => ${mode === "after" ? '["media-job", "benchmark-job", window.__previewOwner ?? null]' : '["media-job", "benchmark-job"]'};
         window.__benchmark = {
           refresh: () => client.refetchQueries({ queryKey: queryKey(), exact: true }),
           invalidate: () => client.invalidateQueries({ queryKey: queryKey(), exact: true }),
           read: () => client.getQueryData(queryKey()),
           refreshOriginal: () => client.refetchQueries({ queryKey: ["media-asset-preview", "asset-input"], type: "active" }),
-          refreshOutput: () => client.refetchQueries({ queryKey: ["media-asset-preview", "asset-output"], type: "active" }),
           readOriginalStatus: () => client.getQueryCache().findAll({ queryKey: ["media-asset-preview", "asset-input"] }).find((query) => query.getObserversCount() > 0)?.state.status,
           setOwner: (owner) => { window.__previewOwner = owner; window.dispatchEvent(new Event("preview-owner-changed")); },
           probeTimingVisibility: (kind) => new Promise((resolve) => {
@@ -283,7 +283,6 @@ function jobResponse(state) {
 		version: 5,
 		requestId: `request-${state.revision}`,
 		observedAt,
-		displayVersion: visible ? "display-visible" : "display-revoked",
 		productKey: "image-gpt-image-2",
 		skuKey: "gpt-image-2-4k",
 		aspectRatio: "16:9",
@@ -297,9 +296,20 @@ function jobResponse(state) {
 		failureReason: null,
 		canCancel: false,
 		canRetry: false,
-		input: { kind: state.textOnly ? "text-to-image" : "image-to-image" },
-		inputReferenceState: "READY",
-		inputAssets: state.textOnly ? [] : [{ id: "asset-input", mimeType: "image/png" }],
+		input: state.textOnly
+			? { kind: "text-to-image" }
+			: { kind: "image-to-image", sourceAssetId: "asset-input" },
+		inputReferenceState: state.textOnly ? null : "READY",
+		inputAssets: state.textOnly
+			? []
+			: [
+					{
+						id: "asset-input",
+						kind: "INPUT",
+						mimeType: "image/png",
+						visibleUntil: state.epoch + state.visibleForMs,
+					},
+				],
 		assets: visible
 			? [
 					{
@@ -307,7 +317,7 @@ function jobResponse(state) {
 						mimeType: "image/png",
 						contentVersion: state.contentVersion,
 						visibleUntil: new Date(state.epoch + state.visibleForMs).toISOString(),
-						...(mode === "after" && !state.legacyResponse
+						...(mode === "after"
 							? {
 									preview: {
 										url: `${origin}/image/${outputAssetId}?credential=${state.generation}`,
@@ -342,6 +352,12 @@ async function serve(request, response) {
 		await serveDownstreamFixture(url, state, response);
 		return;
 	}
+	if (url.pathname === "/api/rpc/media/getGenerationDuration" && request.method === "POST") {
+		state.operations.push({ operation: "duration" });
+		response.setHeader("content-type", "application/json");
+		response.end(JSON.stringify({ json: { kind: "processing" } }));
+		return;
+	}
 	const event = {
 		operation:
 			url.pathname === "/api/job" ? "status" : url.pathname === "/api/access" ? "access" : "image",
@@ -373,10 +389,7 @@ async function serve(request, response) {
 		}
 	} else if (url.pathname === "/api/access") {
 		await sleep(event.assetId === "asset-input" ? delays.accessInput : delays.accessOutput);
-		if (
-			(state.originalAccessDenied && event.assetId === "asset-input") ||
-			(state.outputAccessDenied && event.assetId === "asset-output")
-		) {
+		if (state.originalAccessDenied && event.assetId === "asset-input") {
 			response.writeHead(403).end("Denied fixture asset");
 		} else {
 			response.setHeader("content-type", "application/json");
@@ -604,6 +617,10 @@ async function measure(name, overrides = {}) {
 			);
 			assert.equal(scenario.auditQueries, scenario.auditSequence.length);
 			assert.equal(
+				scenario.operations.filter((op) => op.operation === "duration").length,
+				mode === "after" ? 1 : 0,
+			);
+			assert.equal(
 				result.requestCounts.status,
 				scenario.auditSequence.length + 1,
 				"Use the actual two-second hook interval; no accelerated polling",
@@ -802,16 +819,8 @@ async function comparisonStability() {
 }
 
 async function originalAuthorizationRegressions() {
-	for (const [legacyResponse, changeOwner] of [
-		[false, false],
-		[false, true],
-		[true, false],
-		[true, true],
-	]) {
-		scenario = freshScenario(
-			`${legacyResponse ? "legacy-" : ""}${changeOwner ? "original-owner-switch" : "original-access-revoked"}`,
-			{ legacyResponse },
-		);
+	for (const changeOwner of [false, true]) {
+		scenario = freshScenario(changeOwner ? "original-owner-switch" : "original-access-revoked");
 		const { page, context } = await newPage();
 		try {
 			await page.getByRole("button", { name: "compare.slider", exact: true }).click();
@@ -838,7 +847,13 @@ async function originalAuthorizationRegressions() {
 			);
 			assert.equal(await page.getByAltText("compare.beforeAlt").count(), 0);
 			assert.equal(await outputImage(page).getAttribute("src"), firstSrc);
-			if (!changeOwner) {
+			if (changeOwner) {
+				const reads = scenario.operations.length;
+				await page.evaluate(() => window.__benchmark.setOwner(null));
+				await outputImage(page).waitFor({ state: "detached" });
+				assert.equal(await page.evaluate(() => window.__benchmark.read()), undefined);
+				assert.equal(scenario.operations.length, reads, "Signing out must not start another read");
+			} else {
 				assert.equal(
 					await outputImage(page).evaluate((current, first) => current === first, firstOutput),
 					true,
@@ -855,19 +870,15 @@ async function originalAuthorizationRegressions() {
 				passed: true,
 				operations: scenario.operations,
 			});
-			console.log(`${scenario.name}: cached original removed; authorized output retained`);
+			console.log(`${scenario.name}: removed the cached original and checked output access`);
 		} finally {
 			await context.close();
 		}
 	}
 	for (const textOnly of [false, true]) {
-		scenario = freshScenario(
-			textOnly ? "legacy-output-only-revoked" : "legacy-comparison-output-revoked",
-			{
-				legacyResponse: true,
-				textOnly,
-			},
-		);
+		scenario = freshScenario(textOnly ? "output-only-revoked" : "comparison-output-revoked", {
+			textOnly,
+		});
 		const { page, context } = await newPage();
 		try {
 			await visibleOutput(page);
@@ -875,8 +886,10 @@ async function originalAuthorizationRegressions() {
 				await page.getByRole("button", { name: "compare.slider", exact: true }).click();
 				await page.getByRole("slider", { name: "compare.control" }).waitFor({ state: "visible" });
 			}
-			scenario.outputAccessDenied = true;
-			await page.evaluate(() => window.__benchmark.refreshOutput());
+			scenario.status = "SUCCEEDED";
+			scenario.revoked = true;
+			scenario.revision++;
+			await page.evaluate(() => window.__benchmark.refresh());
 			await outputImage(page).waitFor({ state: "detached" });
 			assert.equal(await page.getByAltText("compare.beforeAlt").count(), 0);
 			await page.getByText("comparisonUnavailable").waitFor({ state: "visible" });
@@ -935,6 +948,10 @@ async function regressions() {
 			"An older visible response must not restore a revoked output",
 		);
 		assert.equal((await page.evaluate(() => window.__benchmark.read())).assets.length, 0);
+		assert.equal(
+			scenario.operations.some((op) => op.operation === "duration"),
+			false,
+		);
 		report.regressions.push({ name: "older response cannot restore revoked output", passed: true });
 	} finally {
 		await context.close();

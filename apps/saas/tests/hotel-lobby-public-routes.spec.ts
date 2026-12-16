@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import de from "../../../packages/i18n/translations/de/saas.json";
 import en from "../../../packages/i18n/translations/en/saas.json";
+import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const path = "/video-effects/hotel-lobby-ai";
 const t = en.videoEffects;
@@ -72,6 +73,7 @@ function effectPricing(duration: 5 | 10, annual = false) {
 	};
 }
 async function setup(page: Page, state: Scenario) {
+	if (state.signedIn) await addSessionCookieHint(page);
 	await page.route("**/api/auth/organization/list**", (route) => route.fulfill({ json: [] }));
 	await page
 		.context()
@@ -126,7 +128,6 @@ async function setup(page: Page, state: Scenario) {
 			});
 		if (endpoint === "media/getCreditAccount")
 			return reply({ spendableCredits: "240", reservedCredits: "0" });
-		if (endpoint === "media/getPublicCatalog") return reply({ products: [] });
 		if (endpoint === "payments/listPurchases") return reply([]);
 		if (endpoint === "payments/getPendingSubscriptionCheckout") return reply(null);
 		if (

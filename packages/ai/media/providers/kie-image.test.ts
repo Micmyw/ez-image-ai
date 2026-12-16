@@ -852,6 +852,48 @@ describe("Kie image jobs", () => {
 	});
 
 	it.each([
+		[
+			"422",
+			"The input or output was flagged as sensitive. Please try again with different inputs.",
+			true,
+		],
+		["400", "Sorry, but the image we created may violate OpenAI's content policies.", true],
+		["422", "Sorry, but the image we created may violate OpenAI's content policies.", false],
+		["400", "Some other content policy error", false],
+	])(
+		"recognizes only verified GPT Image 2 rejection pairs (%s, %s)",
+		async (failCode, failMsg, supported) => {
+			const data = {
+				taskId: "kie-image-1",
+				model: "gpt-image-2-image-to-image",
+				state: "fail",
+				failCode,
+				failMsg,
+				creditsConsumed: 0,
+				resultJson: null,
+			};
+			const adapter = new KieProviderAdapter({
+				apiKey: "key",
+				fetch: capturingFetch({ code: 200, data }, []),
+			});
+			const snapshot = await adapter.retrieve({
+				providerTaskId: data.taskId,
+				statusUrl: "https://api.kie.ai/api/v1/jobs/recordInfo?taskId=kie-image-1",
+			});
+			const result = await adapter.normalizeResult(snapshot);
+			if (supported)
+				expect(result.confirmedZeroCostRejection).toMatchObject({
+					source: "record-info",
+					failCode,
+					failMsg,
+					consumedCredits: 0,
+					outputCount: 0,
+				});
+			else expect(result.confirmedZeroCostRejection).toBeUndefined();
+		},
+	);
+
+	it.each([
 		{ creditsConsumed: undefined },
 		{ creditsConsumed: null },
 		{ creditsConsumed: 1 },
@@ -862,6 +904,16 @@ describe("Kie image jobs", () => {
 		{ resultJson: '{"output":"https://cdn.test/result.png"}' },
 		{ resultJson: '{"task_id":"other-task","code":400}' },
 		{ resultUrls: ["https://cdn.test/result.png"] },
+		{
+			model: "gpt-image-2-image-to-image",
+			failCode: "422",
+			result_urls: ["https://cdn.test/unrecognized.png"],
+		},
+		{ model: "gpt-image-2-image-to-image", failCode: "422", errorCode: "400" },
+		{ model: "gpt-image-2-image-to-image", failCode: "422", errorMessage: "Other error" },
+		{ model: "other", failCode: "422" },
+		{ model: "gpt-image-2-image-to-image", failCode: "422", resultJson: '{"code":400}' },
+		{ model: "gpt-image-2-image-to-image", failCode: "422", successFlag: 1 },
 	])("keeps unproven moderation consumption or outputs ambiguous: %j", async (overrides) => {
 		const adapter = new KieProviderAdapter({
 			apiKey: "key",

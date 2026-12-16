@@ -1,9 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("#prisma-runtime-client", async () => {
-	const { join } = await import("@prisma/client/runtime/client");
-	return { Prisma: { join } };
-});
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");

@@ -1,15 +1,19 @@
+import { randomUUID } from "node:crypto";
+
 import { Prisma } from "#prisma-runtime-client";
 
+import type { CreditReservation } from "../../generated/client";
 import {
 	assertCreditLedgerReplay,
 	createCreditLedgerMetadata,
 	type CreditCommand,
+	type LedgerReplayRow,
 	IdempotencyConflictError,
 	readCreditDeltas,
 	resolveCreditLedgerUniqueRace,
 	throwReservationReplayConflict,
 } from "./idempotency";
-import { allocationUsesPurchasedCredits, findPaidFundedCreditLotIds } from "./paid-credit-funding";
+import { debitedPurchaseSql, findPaidFundedCreditLotIds } from "./paid-credit-funding";
 import type {
 	CreditGrantInput,
 	CreditMutationInput,
@@ -19,13 +23,18 @@ import type {
 	ReserveCreditsInput,
 	SerializableExecutionOptions,
 } from "./types";
-import { getMediaDatabaseClient, isDatabaseUniqueConflict, runSerializable } from "./types";
+import {
+	getMediaDatabaseClient,
+	isDatabaseUniqueConflict,
+	runSerializable,
+	ModelTransactionRequired,
+	type MediaMutation,
+} from "./types";
 
 interface LockedLot {
 	id: string;
 	remainingAmount: bigint;
 	expiredUnrefundedAmount: bigint;
-	reservedAmount: bigint;
 	grantReferenceKey: string;
 	expiresAt: Date | null;
 }
@@ -51,11 +60,14 @@ async function lockAccount(tx: Prisma.TransactionClient, accountId: string) {
 	return account;
 }
 
-async function lockAllLots(tx: Prisma.TransactionClient, accountId: string) {
+// The account row serializes all changes. Closed lots cannot expire or be
+// allocated again. A refund also needs the exact grant even if fully spent.
+async function lockOpenLots(tx: MediaMutation, accountId: string, refundedGrant?: string) {
 	return tx.$queryRaw<LockedLot[]>`
-		SELECT "id", "remainingAmount", "expiredUnrefundedAmount", "reservedAmount", "grantReferenceKey", "expiresAt"
+		SELECT "id", "remainingAmount", "expiredUnrefundedAmount", "grantReferenceKey", "expiresAt"
 		FROM "credit_lot"
-		WHERE "accountId" = ${accountId}
+		WHERE "accountId" = ${accountId} AND
+			("remainingAmount" <> 0 OR "reservedAmount" <> 0 OR "grantReferenceKey" = ${refundedGrant ?? null}::text)
 		ORDER BY "expiresAt" ASC NULLS LAST, "createdAt" ASC, "id" ASC
 		FOR UPDATE`;
 }
@@ -101,14 +113,19 @@ export async function hasMatchingCreditGrant(
 		where: { referenceKey: input.referenceKey },
 		include: { account: { select: { ownerType: true, ownerId: true } } },
 	});
-	if (
-		!entry ||
-		entry.account.ownerType !== input.ownerType ||
-		entry.account.ownerId !== input.ownerId ||
-		!entry.metadata ||
-		typeof entry.metadata !== "object" ||
-		Array.isArray(entry.metadata)
-	)
+	return (
+		!!entry &&
+		entry.account.ownerType === input.ownerType &&
+		entry.account.ownerId === input.ownerId &&
+		matchesCreditGrantReceipt(entry, input)
+	);
+}
+
+export function matchesCreditGrantReceipt(
+	entry: LedgerReplayRow,
+	input: Omit<CreditGrantInput, "accountId">,
+): boolean {
+	if (!entry.metadata || typeof entry.metadata !== "object" || Array.isArray(entry.metadata))
 		return false;
 	try {
 		assertCreditLedgerReplay(entry, {
@@ -182,13 +199,19 @@ function readExpiredReleased(metadata: Prisma.JsonValue): bigint {
 	return BigInt(value);
 }
 
+function requiresExpiry(lot: LockedLot, now: Date) {
+	return lot.expiresAt !== null && lot.expiresAt <= now && lot.remainingAmount !== 0n;
+}
+
 async function materializeExpiredLots(
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 	input: { accountId: string; lots: LockedLot[]; now: Date },
 ) {
+	if (!input.lots.some((lot) => requiresExpiry(lot, input.now))) return 0n;
+	if (!("creditLedgerEntry" in tx)) throw new ModelTransactionRequired();
 	let expired = 0n;
 	for (const lot of input.lots) {
-		if (!lot.expiresAt || lot.expiresAt > input.now || lot.remainingAmount === 0n) continue;
+		if (!requiresExpiry(lot, input.now)) continue;
 		const referenceKey = `credit-lot:${lot.id}:expiry`;
 		const command = createExpireCommand({
 			accountId: input.accountId,
@@ -205,6 +228,7 @@ async function materializeExpiredLots(
 			throw new IdempotencyConflictError("expired lot retains spendable credits");
 		}
 		await tx.creditLot.update({
+			select: { id: true },
 			where: { id: lot.id },
 			data: {
 				remainingAmount: 0n,
@@ -212,6 +236,7 @@ async function materializeExpiredLots(
 			},
 		});
 		await tx.creditLedgerEntry.create({
+			select: { id: true },
 			data: {
 				accountId: input.accountId,
 				lotId: lot.id,
@@ -231,11 +256,85 @@ async function materializeExpiredLots(
 	}
 	if (expired > 0n) {
 		await tx.creditAccount.update({
+			select: { id: true },
 			where: { id: input.accountId },
 			data: { spendableCredits: { decrement: expired }, version: { increment: 1 } },
 		});
 	}
 	return expired;
+}
+
+/** A new trial account can only contain the single sponsored lot. Grant and
+ * reserve it atomically, writing the same two immutable ledger commands as
+ * regular accounts. No account with pre-existing funds or debt enters this path. */
+export async function reserveSponsoredGuestCredits(
+	input: {
+		ownerId: string;
+		trialId: string;
+		jobId: string;
+		promotionPeriod: string;
+		amount: bigint;
+		expiresAt: Date;
+	},
+	tx: MediaMutation,
+) {
+	const { ownerId, trialId, jobId, promotionPeriod, amount, expiresAt } = input;
+	if (amount <= 0n) throw new Error("GUEST_PRICE_CHANGED");
+	const accountId = randomUUID();
+	const lotId = randomUUID();
+	const grant = {
+		amount,
+		referenceKey: `guest-trial:${trialId}:grant`,
+		expiresAt,
+		metadata: { guestTrialId: trialId, promotionPeriod },
+	};
+	const reserve = { amount, jobId, referenceKey: `job:${jobId}:reserve` };
+	const grantMetadata = createCreditLedgerMetadata(
+		createGrantCommand({ ...grant, accountId }),
+		{ ledgerAmount: amount, lotId },
+		{ spendable: amount },
+	);
+	const reserveMetadata = createCreditLedgerMetadata(
+		createReserveCommand({ ...reserve, accountId }),
+		{ ledgerAmount: amount },
+		{ spendable: -amount, reserved: amount },
+	);
+	const [written] = await tx.$queryRaw<Array<{ now: Date }>>`
+		WITH account AS (
+			INSERT INTO credit_account (id,"ownerType","ownerId","reservedCredits",version,"updatedAt")
+			SELECT ${accountId},'USER',${ownerId},${amount},2,clock_timestamp()
+			WHERE ${expiresAt}::timestamptz>clock_timestamp()
+			ON CONFLICT ("ownerType","ownerId") DO NOTHING RETURNING id
+		), lot AS (
+			INSERT INTO credit_lot (id,"accountId","grantReferenceKey","grantedAmount","remainingAmount","reservedAmount","expiresAt")
+			SELECT ${lotId},id,${grant.referenceKey},${amount},0,${amount},${expiresAt} FROM account RETURNING id,"accountId"
+		), reservation AS (
+			INSERT INTO credit_reservation (id,"accountId","jobId",amount,"updatedAt")
+			SELECT gen_random_uuid()::text,id,${jobId},${amount},clock_timestamp() FROM account RETURNING id,"accountId"
+		), allocation AS (
+			INSERT INTO credit_reservation_allocation (id,"reservationId","lotId",amount)
+			SELECT gen_random_uuid()::text,r.id,l.id,${amount} FROM reservation r JOIN lot l USING ("accountId")
+			RETURNING "reservationId","lotId"
+		), granted AS (
+			INSERT INTO credit_ledger_entry (id,"accountId","lotId",type,amount,"referenceKey",metadata)
+			SELECT gen_random_uuid()::text,${accountId},"lotId",'GRANT',${amount},${grant.referenceKey},${JSON.stringify(grantMetadata)}::jsonb
+			FROM allocation RETURNING "lotId"
+		)
+		INSERT INTO credit_ledger_entry (id,"accountId","reservationId",type,amount,"referenceKey",metadata)
+		SELECT gen_random_uuid()::text,${accountId},"reservationId",'RESERVE',${amount},${reserve.referenceKey},${JSON.stringify(reserveMetadata)}::jsonb
+		FROM allocation JOIN granted USING ("lotId") RETURNING clock_timestamp() AS now`;
+	if (written) return written.now;
+	if (!("creditAccount" in tx)) throw new ModelTransactionRequired();
+	// A separately funded account must follow normal debt, expiry, lot ordering
+	// and row locks. The unique insert above waits for any concurrent creator.
+	const [account] = await tx.$queryRaw<Array<{ id: string }>>`
+		SELECT id FROM credit_account WHERE "ownerType"='USER' AND "ownerId"=${ownerId} AND ${expiresAt}::timestamptz>clock_timestamp()`;
+	if (!account) throw new Error("GUEST_INPUT_UNAVAILABLE");
+	await createCreditGrant({ ...grant, accountId: account.id }, tx);
+	await reserveCreditsInTransaction({ ...reserve, accountId: account.id }, tx);
+	const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
+	if (!clock) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
+	return clock.now;
 }
 
 export async function reserveCreditsInTransaction(
@@ -265,9 +364,58 @@ export async function reserveCreditsInTransaction(
 		throwReservationReplayConflict("reference key was already used by a different command");
 	}
 
-	const account = await lockAccount(tx, input.accountId);
+	return (await reserveLockedCredits(input, await lockAccount(tx, input.accountId), tx))
+		.reservation;
+}
+
+/** Only called after inserting the job in this transaction. The owner and amount
+ * come from that row. A duplicate job or ledger key aborts the entire admission. */
+export async function reserveNewImageJobCredits(
+	jobId: string,
+	tx: MediaMutation,
+	subscribed: boolean,
+) {
+	// Locate by the new job's primary key. Filtering on RESERVED can make
+	// PostgreSQL read the shared status index and conflict with unrelated jobs.
+	const [account] = await tx.$queryRaw<
+		Array<{
+			id: string;
+			spendableCredits: bigint;
+			creditDebt: bigint;
+			amount: bigint;
+			eligible: boolean;
+		}>
+	>`
+		SELECT a.id, a."spendableCredits", a."creditDebt", j."creditsReserved" AS amount,
+			j."fundingSource"='CREDITS' AND j."executionEngine"='legacy'
+			AND j.status='RESERVED' AND j.version=0 AND j."creditsReserved">0 AS eligible
+		FROM generation_job j JOIN credit_account a USING ("ownerType","ownerId")
+		WHERE j.id=${jobId} FOR UPDATE OF a`;
+	if (!account) throw new Error("Credit account not found");
+	if (!account.eligible) throw new Error("GENERATION_FUNDING_CONFLICT");
+	const { reservation, free, balance } = await reserveLockedCredits(
+		{
+			accountId: account.id,
+			jobId,
+			amount: account.amount,
+			referenceKey: `job:${jobId}:reserve`,
+			paceFreeGeneration: true,
+		},
+		account,
+		tx,
+	);
+	// Spending a purchased lot without a subscription may remove paid model
+	// access. In that case the editor must reload the full eligibility view.
+	return { ...reservation, creditUpdate: free || subscribed ? balance : undefined };
+}
+
+async function reserveLockedCredits(
+	input: ReserveCreditsInput,
+	account: { spendableCredits: bigint; creditDebt: bigint },
+	tx: MediaMutation,
+) {
 	if (account.creditDebt > 0n) throw new Error("CREDIT_DEBT_OUTSTANDING");
-	const lots = await lockAllLots(tx, input.accountId);
+	const lots = await lockOpenLots(tx, input.accountId);
 	const now = new Date();
 	const expired = await materializeExpiredLots(tx, { accountId: input.accountId, lots, now });
 	if (account.spendableCredits - expired < input.amount) throw new Error("INSUFFICIENT_CREDITS");
@@ -295,65 +443,76 @@ export async function reserveCreditsInTransaction(
 		if (eligibleLots && !eligibleLots.has(lot.id)) continue;
 		const amount = lot.remainingAmount < unallocated ? lot.remainingAmount : unallocated;
 		if (amount === 0n) continue;
-		await tx.creditLot.update({
-			where: { id: lot.id },
-			data: { remainingAmount: { decrement: amount }, reservedAmount: { increment: amount } },
-		});
 		allocations.push({ lotId: lot.id, amount });
 		unallocated -= amount;
 	}
 	if (unallocated !== 0n) throw new Error("INSUFFICIENT_CREDITS");
-	const allFree =
-		input.paceFreeGeneration &&
-		!eligibleLots &&
-		!(await allocationUsesPurchasedCredits(
-			input.accountId,
-			allocations.map(({ lotId }) => lotId),
-			tx,
-		));
-
-	const reservation = await tx.creditReservation.create({
-		data: { accountId: input.accountId, jobId: input.jobId, amount: input.amount },
-	});
-	await tx.creditReservationAllocation.createMany({
-		data: allocations.map((allocation) => ({
-			reservationId: reservation.id,
-			...allocation,
-		})),
-	});
-	const updatedAccount = await tx.creditAccount.update({
-		where: { id: input.accountId },
-		data: {
-			spendableCredits: { decrement: input.amount },
-			reservedCredits: { increment: input.amount },
-			version: { increment: 1 },
-			...(allFree ? { freeGenerationCount: { increment: 1 } } : {}),
-		},
-		select: { freeGenerationCount: true },
-	});
-	if (allFree && updatedAccount.freeGenerationCount > 1) {
-		const waitSeconds = (updatedAccount.freeGenerationCount - 1) * 10;
-		await tx.$executeRaw`
-			UPDATE "generation_job"
-			SET "dispatchEligibleAt" = clock_timestamp() + ${waitSeconds} * interval '1 second'
-			WHERE "id" = ${input.jobId}`;
-	}
-	await tx.creditLedgerEntry.create({
-		data: {
-			accountId: input.accountId,
-			reservationId: reservation.id,
-			type: "RESERVE",
-			amount: input.amount,
-			referenceKey: input.referenceKey,
-			metadata: createCreditLedgerMetadata(
-				createReserveCommand(input),
-				{ ledgerAmount: input.amount },
-				{ spendable: -input.amount, reserved: input.amount },
-				allFree ? { freeGenerationNumber: updatedAccount.freeGenerationCount } : {},
-			),
-		},
-	});
-	return reservation;
+	const lotIds = allocations.map(({ lotId }) => lotId);
+	const pace = input.paceFreeGeneration === true && !eligibleLots;
+	const metadata = createCreditLedgerMetadata(
+		createReserveCommand(input),
+		{ ledgerAmount: input.amount },
+		{ spendable: -input.amount, reserved: input.amount },
+	);
+	// The account and its lots are already locked in expiry order. Post all
+	// allocations together, verifying that their sum backs the entire reservation.
+	const [result] = await tx.$queryRaw<
+		Array<
+			CreditReservation & {
+				free: boolean;
+				spendableCredits: bigint;
+				reservedCredits: bigint;
+				version: number;
+			}
+		>
+	>`
+		WITH debited AS (
+			UPDATE credit_lot l SET "remainingAmount"=l."remainingAmount"-p.amount,
+				"reservedAmount"=l."reservedAmount"+p.amount
+			FROM unnest(${lotIds}::text[],${allocations.map(({ amount }) => amount)}::bigint[]) p(id,amount)
+			WHERE l.id=p.id AND l."accountId"=${input.accountId} AND l."remainingAmount">=p.amount
+			RETURNING l.id,l."accountId",l."grantReferenceKey",p.amount
+		), balance AS (
+			UPDATE credit_account SET "spendableCredits"="spendableCredits"-${input.amount},
+				"reservedCredits"="reservedCredits"+${input.amount},version=version+1,"updatedAt"=clock_timestamp(),
+				"freeGenerationCount"="freeGenerationCount"+funding.free::int
+			FROM (SELECT ${pace ? Prisma.sql`NOT ${debitedPurchaseSql}` : Prisma.sql`false`} AS free) funding
+			WHERE id=${input.accountId} AND "creditDebt"=0 AND "spendableCredits">=${input.amount}
+				AND (SELECT sum(amount) FROM debited)=${input.amount}
+			RETURNING id,"freeGenerationCount",funding.free,"spendableCredits","reservedCredits",version
+		), reservation AS (
+			INSERT INTO credit_reservation (id,"accountId","jobId",amount,"updatedAt")
+			SELECT gen_random_uuid()::text,id,${input.jobId},${input.amount},clock_timestamp() FROM balance
+			RETURNING *
+		), allocated AS (
+			INSERT INTO credit_reservation_allocation (id,"reservationId","lotId",amount)
+			SELECT gen_random_uuid()::text,r.id,d.id,d.amount FROM reservation r CROSS JOIN debited d
+			RETURNING amount
+		), ledger AS (
+			INSERT INTO credit_ledger_entry (id,"accountId","reservationId",type,amount,"referenceKey",metadata)
+			SELECT gen_random_uuid()::text,b.id,r.id,'RESERVE',r.amount,${input.referenceKey},
+				${JSON.stringify(metadata)}::jsonb || CASE WHEN b.free
+					THEN jsonb_build_object('freeGenerationNumber',b."freeGenerationCount") ELSE '{}'::jsonb END
+			FROM reservation r JOIN balance b ON b.id=r."accountId"
+			WHERE (SELECT sum(amount) FROM allocated)=r.amount
+			RETURNING "reservationId"
+		)
+		${
+			pace
+				? Prisma.sql`, delayed AS (
+			UPDATE generation_job SET "dispatchEligibleAt"=clock_timestamp() +
+				(b."freeGenerationCount"-1) * interval '10 seconds'
+			FROM balance b WHERE generation_job.id=${input.jobId} AND b.free AND b."freeGenerationCount">1
+		)`
+				: Prisma.empty
+		}
+		SELECT r.id,r."accountId",r."jobId",r.amount,r."settledAmount",r."releasedAmount",
+			r.status::text,r."createdAt",r."updatedAt",b.free,b."spendableCredits",b."reservedCredits",b.version
+		FROM reservation r JOIN ledger l ON l."reservationId"=r.id
+		JOIN balance b ON b.id=r."accountId"`;
+	if (!result) throw new Error("RESERVATION_WRITE_INCOMPLETE");
+	const { free, spendableCredits, reservedCredits, version, ...reservation } = result;
+	return { reservation, free, balance: { spendableCredits, reservedCredits, version } };
 }
 
 export async function reserveCredits(input: ReserveCreditsInput, client: MediaTransactionClient) {
@@ -410,7 +569,7 @@ export async function expireCreditLotsInTransaction(
 	tx: Prisma.TransactionClient,
 ) {
 	await lockAccount(tx, input.accountId);
-	const lots = await lockAllLots(tx, input.accountId);
+	const lots = await lockOpenLots(tx, input.accountId);
 	return materializeExpiredLots(tx, {
 		accountId: input.accountId,
 		lots,
@@ -421,64 +580,46 @@ export async function expireCreditLotsInTransaction(
 async function finalizeReservation(
 	mode: "settle" | "release",
 	input: CreditMutationInput,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ) {
 	if (input.amount < 0n) throw new Error("Credit amount cannot be negative");
-	const replay = await tx.creditLedgerEntry.findUnique({
-		where: { referenceKey: input.referenceKey },
-	});
-	if (replay) {
-		const replayReservation = await tx.creditReservation.findUniqueOrThrow({
-			where: { id: input.reservationId },
-		});
-		assertCreditLedgerReplay(replay, {
-			type: mode === "settle" ? "SETTLE" : "RELEASE",
-			accountId: replayReservation.accountId,
-			reservationId: input.reservationId,
-			command: createFinalizeCommand(
-				mode === "settle" ? "SETTLE" : "RELEASE",
-				input,
-				replayReservation.accountId,
-			),
-		});
-		return tx.creditReservation.findUniqueOrThrow({ where: { id: input.reservationId } });
-	}
-	const snapshot = await tx.creditReservation.findUnique({ where: { id: input.reservationId } });
+	const type = mode === "settle" ? "SETTLE" : "RELEASE";
+	// Lock account before lots, then the reservation and its allocations.
+	const [snapshot] = await tx.$queryRaw<Array<{ accountId: string }>>`
+		SELECT account."id" AS "accountId" FROM "credit_account" account
+		JOIN "credit_reservation" reservation ON reservation."accountId" = account."id"
+		WHERE reservation."id" = ${input.reservationId}
+		FOR UPDATE OF account`;
 	if (!snapshot) throw new Error("Credit reservation not found");
-	await lockAccount(tx, snapshot.accountId);
-	const lots = await lockAllLots(tx, snapshot.accountId);
+	const lots = await lockOpenLots(tx, snapshot.accountId);
+	const [locked] = await tx.$queryRaw<CreditReservation[]>`
+		SELECT id,"accountId","jobId",amount,"settledAmount","releasedAmount",status::text,"createdAt","updatedAt"
+		FROM credit_reservation WHERE id=${input.reservationId} FOR UPDATE`;
+	if (!locked || locked.accountId !== snapshot.accountId)
+		throw new Error("Credit reservation not found");
+	const command = createFinalizeCommand(type, input, locked.accountId);
+	// A posted finalization also closes its reservation in that transaction.
+	// Validate replays here. For ACTIVE rows a duplicate key aborts the whole
+	// write at the unique index, without a speculative read of an absent key.
+	if (locked.status !== "ACTIVE") {
+		const [entry] = await tx.$queryRaw<LedgerReplayRow[]>`
+			SELECT id,"referenceKey",type::text,"accountId","reservationId","lotId",amount,metadata
+			FROM credit_ledger_entry WHERE "referenceKey"=${input.referenceKey}`;
+		if (!entry)
+			throw new IdempotencyConflictError("reservation was already finalized by another command");
+		assertCreditLedgerReplay(entry, {
+			type,
+			accountId: locked.accountId,
+			reservationId: locked.id,
+			command,
+		});
+		return locked;
+	}
 	const now = new Date();
 	await materializeExpiredLots(tx, { accountId: snapshot.accountId, lots, now });
-	const locked = (
-		await tx.$queryRaw<
-			Array<{
-				id: string;
-				accountId: string;
-				amount: bigint;
-				settledAmount: bigint;
-				releasedAmount: bigint;
-				status: "ACTIVE" | "SETTLED" | "RELEASED";
-			}>
-		>`SELECT "id", "accountId", "amount", "settledAmount", "releasedAmount", "status"
-		  FROM "credit_reservation" WHERE "id" = ${input.reservationId} FOR UPDATE`
-	)[0];
-	if (!locked) throw new Error("Credit reservation not found");
-	if (locked.status !== "ACTIVE") {
-		throw new IdempotencyConflictError("reservation was already finalized by another command");
-	}
 
 	const allocations = await tx.$queryRaw<
-		Array<{
-			id: string;
-			lotId: string;
-			amount: bigint;
-			settledAmount: bigint;
-			releasedAmount: bigint;
-			expiresAt: Date | null;
-			revokedAmount: bigint;
-			revokedSettledAmount: bigint;
-			revokedReleasedAmount: bigint;
-		}>
+		Array<LockedAllocation & { expiresAt: Date | null }>
 	>`SELECT allocation."id", allocation."lotId", allocation."amount",
 		          allocation."settledAmount", allocation."releasedAmount", allocation."revokedAmount",
 		          lot."expiresAt" AS "expiresAt", allocation."revokedSettledAmount", allocation."revokedReleasedAmount"
@@ -497,11 +638,14 @@ async function finalizeReservation(
 	let revokedReleased = 0n;
 	let expiredReleased = 0n;
 
+	const changes = [];
 	for (const allocation of allocations) {
 		const unresolved = allocation.amount - allocation.settledAmount - allocation.releasedAmount;
 		const unresolvedRevoked =
 			allocation.revokedAmount - allocation.revokedSettledAmount - allocation.revokedReleasedAmount;
 		const unrevokedUnresolved = unresolved - unresolvedRevoked;
+		if (unresolvedRevoked < 0n || unrevokedUnresolved < 0n)
+			throw new Error("Settlement allocation is inconsistent");
 		const settledUnrevoked =
 			unrevokedUnresolved < settleRemaining ? unrevokedUnresolved : settleRemaining;
 		settleRemaining -= settledUnrevoked;
@@ -514,22 +658,14 @@ async function finalizeReservation(
 		const refundableRelease = released - releasedRevoked;
 		const restorable = allocation.expiresAt && allocation.expiresAt <= now ? 0n : refundableRelease;
 		const expiredUnrefunded = refundableRelease - restorable;
-		await tx.creditReservationAllocation.update({
-			where: { id: allocation.id },
-			data: {
-				settledAmount: { increment: settled },
-				releasedAmount: { increment: released },
-				revokedSettledAmount: { increment: settledRevoked },
-				revokedReleasedAmount: { increment: releasedRevoked },
-			},
-		});
-		await tx.creditLot.update({
-			where: { id: allocation.lotId },
-			data: {
-				reservedAmount: { decrement: unresolved },
-				remainingAmount: { increment: restorable },
-				expiredUnrefundedAmount: { increment: expiredUnrefunded },
-			},
+		changes.push({
+			id: allocation.id,
+			settled: settled.toString(),
+			released: released.toString(),
+			settledRevoked: settledRevoked.toString(),
+			releasedRevoked: releasedRevoked.toString(),
+			restorable: restorable.toString(),
+			expired: expiredUnrefunded.toString(),
 		});
 		spendableReleased += restorable;
 		revokedSettled += settledRevoked;
@@ -538,99 +674,96 @@ async function finalizeReservation(
 	}
 	if (settleRemaining !== 0n) throw new Error("Settlement allocation is inconsistent");
 
-	const status = mode === "settle" ? "SETTLED" : "RELEASED";
-	const reservation = await tx.creditReservation.update({
-		where: { id: locked.id },
-		data: {
-			status,
-			settledAmount: { increment: settleAmount },
-			releasedAmount: { increment: releaseAmount },
-		},
-	});
-	await tx.creditAccount.update({
-		where: { id: locked.accountId },
-		data: {
-			reservedCredits: { decrement: available },
-			spendableCredits: { increment: spendableReleased },
-			creditDebt: { increment: revokedSettled },
-			version: { increment: 1 },
-		},
-	});
+	const entries: Array<{
+		referenceKey: string;
+		type: "SETTLE" | "RELEASE" | "DEBT_INCURRED";
+		amount: string;
+		metadata: Prisma.InputJsonObject;
+	}> = [];
 	if (mode === "settle") {
-		const settleCommand = createFinalizeCommand("SETTLE", input, locked.accountId);
-		await tx.creditLedgerEntry.create({
-			data: {
-				accountId: locked.accountId,
-				reservationId: locked.id,
-				type: "SETTLE",
-				amount: settleAmount,
-				referenceKey: input.referenceKey,
-				metadata: createCreditLedgerMetadata(
-					settleCommand,
-					{ ledgerAmount: settleAmount },
-					{ reserved: -settleAmount },
-					{ revokedAmount: revokedSettled.toString() },
-				),
-			},
+		entries.push({
+			type: "SETTLE",
+			referenceKey: input.referenceKey,
+			amount: settleAmount.toString(),
+			metadata: createCreditLedgerMetadata(
+				command,
+				{ ledgerAmount: settleAmount },
+				{ reserved: -settleAmount },
+				{ revokedAmount: revokedSettled.toString() },
+			),
 		});
-		if (revokedSettled > 0n) {
-			await tx.creditLedgerEntry.create({
-				data: {
-					accountId: locked.accountId,
-					reservationId: locked.id,
-					type: "DEBT_INCURRED",
-					amount: revokedSettled,
-					referenceKey: `${input.referenceKey}:debt-incurred`,
-					metadata: createCreditLedgerMetadata(
-						settleCommand,
-						{ ledgerAmount: revokedSettled },
-						{ debt: revokedSettled },
-						{ revokedSettledAmount: revokedSettled.toString() },
-					),
-				},
-			});
-		}
-		if (releaseAmount > 0n) {
-			await tx.creditLedgerEntry.create({
-				data: {
-					accountId: locked.accountId,
-					reservationId: locked.id,
-					type: "RELEASE",
-					amount: releaseAmount,
-					referenceKey: `${input.referenceKey}:release`,
-					metadata: createCreditLedgerMetadata(
-						settleCommand,
-						{ ledgerAmount: releaseAmount },
-						{ spendable: spendableReleased, reserved: -releaseAmount },
-						{
-							revokedAmount: revokedReleased.toString(),
-							expiredAmount: expiredReleased.toString(),
-						},
-					),
-				},
-			});
-		}
-	} else {
-		const releaseCommand = createFinalizeCommand("RELEASE", input, locked.accountId);
-		await tx.creditLedgerEntry.create({
-			data: {
-				accountId: locked.accountId,
-				reservationId: locked.id,
-				type: "RELEASE",
-				amount: releaseAmount,
-				referenceKey: input.referenceKey,
+		if (revokedSettled > 0n)
+			entries.push({
+				type: "DEBT_INCURRED",
+				referenceKey: `${input.referenceKey}:debt-incurred`,
+				amount: revokedSettled.toString(),
 				metadata: createCreditLedgerMetadata(
-					releaseCommand,
-					{ ledgerAmount: releaseAmount },
-					{ spendable: spendableReleased, reserved: -releaseAmount },
-					{
-						revokedAmount: revokedReleased.toString(),
-						expiredAmount: expiredReleased.toString(),
-					},
+					command,
+					{ ledgerAmount: revokedSettled },
+					{ debt: revokedSettled },
+					{ revokedSettledAmount: revokedSettled.toString() },
 				),
-			},
-		});
+			});
 	}
+	if (mode === "release" || releaseAmount > 0n)
+		entries.push({
+			type: "RELEASE",
+			referenceKey: mode === "release" ? input.referenceKey : `${input.referenceKey}:release`,
+			amount: releaseAmount.toString(),
+			metadata: createCreditLedgerMetadata(
+				command,
+				{ ledgerAmount: releaseAmount },
+				{ spendable: spendableReleased, reserved: -releaseAmount },
+				{
+					revokedAmount: revokedReleased.toString(),
+					expiredAmount: expiredReleased.toString(),
+				},
+			),
+		});
+	// One allocation per (reservation, lot). Use the locked rows' lot IDs, never
+	// caller-supplied IDs. All decimal strings are cast directly to bigint.
+	const [reservation] = await tx.$queryRaw<CreditReservation[]>`
+		WITH adjusted AS (
+			UPDATE credit_reservation_allocation a SET
+				"settledAmount"=a."settledAmount"+d.settled,
+				"releasedAmount"=a."releasedAmount"+d.released,
+				"revokedSettledAmount"=a."revokedSettledAmount"+d."settledRevoked",
+				"revokedReleasedAmount"=a."revokedReleasedAmount"+d."releasedRevoked"
+			FROM jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS d(
+				id text, settled bigint, released bigint, "settledRevoked" bigint,
+				"releasedRevoked" bigint, restorable bigint, expired bigint)
+			WHERE a.id=d.id AND a."reservationId"=${locked.id}
+				AND a.amount=a."settledAmount"+a."releasedAmount"+d.settled+d.released
+			RETURNING a."lotId",d.settled+d.released AS used,d.restorable,d.expired
+		), lots AS (
+			UPDATE credit_lot l SET "reservedAmount"=l."reservedAmount"-d.used,
+				"remainingAmount"=l."remainingAmount"+d.restorable,
+				"expiredUnrefundedAmount"=l."expiredUnrefundedAmount"+d.expired
+			FROM adjusted d WHERE l.id=d."lotId" AND l."accountId"=${locked.accountId}
+				AND l."reservedAmount">=d.used
+			RETURNING d.used
+		), finalized AS (
+			UPDATE credit_reservation SET status=${mode === "settle" ? Prisma.sql`'SETTLED'` : Prisma.sql`'RELEASED'`},
+				"settledAmount"="settledAmount"+${settleAmount},"releasedAmount"="releasedAmount"+${releaseAmount},
+				"updatedAt"=clock_timestamp()
+			WHERE id=${locked.id} AND status='ACTIVE'
+				AND (SELECT count(*)=${changes.length} AND sum(used)=${available} FROM lots)
+			RETURNING *
+		), balance AS (
+			UPDATE credit_account c SET "reservedCredits"=c."reservedCredits"-${available},
+				"spendableCredits"=c."spendableCredits"+${spendableReleased},"creditDebt"=c."creditDebt"+${revokedSettled},
+				version=c.version+1,"updatedAt"=clock_timestamp()
+			FROM finalized r WHERE c.id=r."accountId" AND c."reservedCredits">=${available}
+			RETURNING c.id,r.id AS "reservationId"
+		), posted AS (
+			INSERT INTO credit_ledger_entry (id,"accountId","reservationId",type,amount,"referenceKey",metadata)
+			SELECT gen_random_uuid()::text,b.id,b."reservationId",e.type,e.amount,e."referenceKey",e.metadata
+			FROM balance b CROSS JOIN jsonb_populate_recordset(NULL::credit_ledger_entry,${JSON.stringify(entries)}::jsonb) e
+			RETURNING id
+		)
+		SELECT id,"accountId","jobId",amount,"settledAmount","releasedAmount",status::text,"createdAt","updatedAt"
+		FROM finalized WHERE (SELECT count(*) FROM posted)=${entries.length}`;
+	if (!reservation) throw new Error("SETTLEMENT_WRITE_INCOMPLETE");
 	return reservation;
 }
 
@@ -646,10 +779,7 @@ export async function settleCredits(input: CreditMutationInput, client: MediaTra
  * generation job terminal). The surrounding transaction owns serialization
  * retries and replay handling.
  */
-export async function settleCreditsInTransaction(
-	input: CreditMutationInput,
-	tx: Prisma.TransactionClient,
-) {
+export async function settleCreditsInTransaction(input: CreditMutationInput, tx: MediaMutation) {
 	return finalizeReservation("settle", input, tx);
 }
 
@@ -724,7 +854,7 @@ export async function createCreditGrant(
 				return replay;
 			}
 			const account = await lockAccount(tx, input.accountId);
-			const lots = await lockAllLots(tx, input.accountId);
+			const lots = await lockOpenLots(tx, input.accountId);
 			await materializeExpiredLots(tx, { accountId: input.accountId, lots, now: new Date() });
 			const debtRepaid = account.creditDebt < input.amount ? account.creditDebt : input.amount;
 			const spendable = input.amount - debtRepaid;
@@ -828,7 +958,7 @@ export async function refundCreditGrant(
 			) {
 				throw new Error("Credit grant not found for account");
 			}
-			const lots = await lockAllLots(tx, input.accountId);
+			const lots = await lockOpenLots(tx, input.accountId, input.grantReferenceKey);
 			const matching = lots.filter((lot) => lot.grantReferenceKey === input.grantReferenceKey);
 			let remaining = input.amount;
 			let consumedUnused = 0n;

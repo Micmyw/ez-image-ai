@@ -55,6 +55,11 @@ describe("audited zero-cost rejection recovery", () => {
 		{ consumedCredits: 5 },
 		{ outputCount: 1 },
 		{ failMsg: "Unknown failure" },
+		{ model: "gpt-image-2-image-to-image", failCode: "422" },
+		{
+			model: "gpt-image-2-image-to-image",
+			failMsg: "Sorry, but the image we created may violate OpenAI's content policies.",
+		},
 		{ source: "record-info" },
 		{ model: undefined },
 	])("rejects incomplete or nonzero evidence: %j", async (overrides) => {

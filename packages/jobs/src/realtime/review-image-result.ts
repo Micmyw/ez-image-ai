@@ -17,7 +17,7 @@ import {
 import { prepareProviderImageModeration } from "@repo/storage/lib/image-moderation-input";
 
 import { providerCdnAllowlist } from "../provider-output-policy";
-import { imageResultAssetId, writeImageResult } from "./image-result";
+import { imageResultAssetId, claimImageResultQuery, writeImageResult } from "./image-result";
 
 type Options = {
 	environment?: NodeJS.ProcessEnv;
@@ -45,7 +45,7 @@ export async function submitImageResult(
 	context: ImageResultContext,
 	completion: ImageResultReceipt["completion"],
 	options: Options & { technicalRetry?: ImageResultReceipt } = {},
-): Promise<ImageResultReceipt> {
+) {
 	const retry = options.technicalRetry;
 	const environment = options.environment ?? process.env;
 	const now = options.now ?? Date.now;
@@ -75,7 +75,7 @@ export async function submitImageResult(
 			prepared.bytes !== retry.preparedIdentity?.bytes ||
 			context.expiresAt <= now())
 	)
-		return retry;
+		return { receipt: retry, created: false };
 	// SeeAPI owns the idempotency fence. Identical callback retries send the same body/key.
 	// This is explicitly a request key, NOT an image checksum.
 	const reviewInput = prepared ? ("thumbnail" as const) : ("provider-url" as const);
@@ -121,12 +121,9 @@ export async function submitImageResult(
 /** Query-only recovery is shared by the short request and the durable image Workflow. */
 export async function pollImageResult(
 	receipt: ImageResultReceipt,
-	options: Options & { maximumQueries?: number } = {},
+	options: Options & { maximumQueries?: number; claim?: typeof claimImageResultQuery } = {},
 ): Promise<ImageResultReceipt> {
 	const now = options.now ?? Date.now;
-	const safety =
-		options.safety ?? createConfiguredImageSafetyAdapter(options.environment ?? process.env);
-	if (!safety.retrieveImage) throw new Error("IMAGE_REVIEW_UNAVAILABLE");
 	const wait =
 		options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 	if (receipt.policyVersion !== MEDIA_VERIFICATION_POLICY_VERSION)
@@ -153,22 +150,40 @@ export async function pollImageResult(
 				decision: failed.decision!,
 			},
 		});
-	const recover = (current: ImageResultReceipt) =>
-		current.context.expiresAt <= now()
-			? current
-			: isInvalidImageResultMedia(current)
-				? convert(current)
-				: !current.priorReview && isGuestImageResultTechnicalFailure(current)
-					? retryTechnicalFailure(current)
-					: current;
+	const recover = async (current: ImageResultReceipt) => {
+		if (current.context.expiresAt <= now()) return current;
+		if (isInvalidImageResultMedia(current)) return (await convert(current)).receipt;
+		if (!current.priorReview && isGuestImageResultTechnicalFailure(current))
+			return (await retryTechnicalFailure(current)).receipt;
+		return current;
+	};
 	receipt = await recover(receipt);
+	if (isTerminalImageResult(receipt)) return receipt;
+	const safety =
+		options.safety ?? createConfiguredImageSafetyAdapter(options.environment ?? process.env);
+	if (!safety.retrieveImage) throw new Error("IMAGE_REVIEW_UNAVAILABLE");
+	const claim = options.claim ?? claimImageResultQuery;
 	for (let query = 0; query < (options.maximumQueries ?? 15); query++) {
 		if (isTerminalImageResult(receipt)) break;
 		if (receipt.context.expiresAt <= now()) break;
 		const delay = Math.max(0, receipt.nextQueryAt - now());
 		if (now() + delay > deadline) break;
 		if (delay) await wait(delay);
-		if (receipt.context.expiresAt <= now()) break;
+		if (receipt.context.expiresAt <= now() || now() > deadline) break;
+		// A retrieval-only result already has a single database verification lease.
+		// A callback result can also have a separate, live callback polling it.
+		if (receipt.completion.source === "kie-image-success-callback") {
+			const requestedAt = now();
+			const current = await claim(receipt);
+			if (current) {
+				receipt = await recover(current);
+				if (!isTerminalImageResult(receipt) && receipt.nextQueryAt <= now()) await wait(1_000);
+				continue;
+			}
+			// Honour a grant acquired at the end of this polling window only
+			// while its 16s lease can still cover the entire 15s provider timeout.
+			if (receipt.context.expiresAt <= now() || now() - requestedAt >= 1_000) break;
+		}
 		const decision = await safety.retrieveImage({
 			moderationTaskId: receipt.submission.moderationTaskId,
 			ruleVersion: receipt.submission.ruleVersion,
@@ -183,7 +198,7 @@ export async function pollImageResult(
 		// Complete, authenticated ALLOW is the only publishing authority.
 		if (decision.decision === "ALLOW" && !isApprovedImageResult(receipt, now()))
 			throw new Error("IMAGE_REVIEW_INVALID_APPROVAL");
-		receipt = await (options.write ?? writeImageResult)(receipt);
+		receipt = (await (options.write ?? writeImageResult)(receipt)).receipt;
 		receipt = await recover(receipt);
 	}
 	return receipt;

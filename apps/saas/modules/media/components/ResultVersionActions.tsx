@@ -3,13 +3,12 @@
 import { Button } from "@repo/ui/components/button";
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { orpcClient } from "@shared/lib/orpc-client";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useRef, useState } from "react";
 
 import type { GenerationFormValues } from "../lib/form-schema";
-import { publicCatalogQueryOptions } from "../lib/public-catalog-query";
+import { imageCatalog } from "../lib/image-catalog";
 import { resultVersionSelection } from "../lib/result-version";
 
 export function ResultVersionActions({
@@ -29,16 +28,14 @@ export function ResultVersionActions({
 	guest?: { registered: boolean; onSignIn: (draftId: string) => Promise<void> };
 }) {
 	const t = useTranslations("studio.photoStyles");
-	const catalog = useQuery(publicCatalogQueryOptions);
 	const busy = useRef(false);
 	const [preparing, setPreparing] = useState(false);
 	const [failed, setFailed] = useState(false);
-	if (!catalog.data) return null;
 	return (
 		<div className="mt-3 gap-2 flex flex-wrap items-center">
 			{(["variation", "print"] as const).map((version) => {
 				const selection = resultVersionSelection(
-					catalog.data.products,
+					imageCatalog.products,
 					input.productKey,
 					input,
 					version,
@@ -82,13 +79,11 @@ export function ResultVersionActions({
 							import("@auth/lib/auth-draft-storage"),
 							import("../../coloring/lib/source-image"),
 						]);
-						const access = guest.registered
-							? await orpcClient.media.getAssetAccessUrl({ assetId, jobId, disposition: "inline" })
-							: await orpcClient.media.getGuestAssetAccessUrl({
-									assetId,
-									jobId,
-									disposition: "inline",
-								});
+						const access = await orpcClient.media.getGuestAssetAccessUrl({
+							assetId,
+							jobId,
+							disposition: "inline",
+						});
 						const file = await readColoringSourceImage(access.url, {
 							signal: AbortSignal.timeout(20_000),
 						});

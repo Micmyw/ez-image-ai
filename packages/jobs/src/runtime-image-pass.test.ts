@@ -5,14 +5,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createOutputTransferEnvelope } from "./output-transfer-envelope";
 
 const funding = vi.hoisted(() => ({
+	discover: vi.fn(),
+	read: vi.fn(),
+	write: vi.fn(),
 	lookup: vi.fn(),
 	finalize: vi.fn(),
 	creditSettle: vi.fn(),
 	grace: vi.fn(),
+	queue: vi.fn(),
 }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@repo/database")>()),
+	discoverImageSettlement: funding.discover,
+	readImageSettlement: funding.read,
+	writeImageSettlement: funding.write,
 	getImagePhaseOwner: async () => undefined,
 	getProviderEventDeliveryWait: async () => 0,
+	queueSuccessfulGeneration: funding.queue,
 	getGenerationFundingReservation: funding.lookup,
 	finalizeImagePassReservationInTransaction: funding.finalize,
 	settleCreditsInTransaction: funding.creditSettle,
@@ -25,7 +34,10 @@ vi.mock("@repo/database", () => ({
 	) => database.$transaction(operation),
 	hasCurrentApprovedMediaAssetEvidence: (asset: { approved?: boolean }) => asset.approved === true,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", async (original) => ({
+	...(await original<typeof import("@repo/database/client")>()),
+	db: {},
+}));
 
 import { SettlementTransactionConflictError } from "./contracts";
 import { createDatabaseFinalizingGenerationRecoveryStore } from "./handlers/finalization-recovery-store";
@@ -47,6 +59,7 @@ const payload = { jobId: "job", version: 1 };
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	funding.write.mockResolvedValue(1);
 	funding.lookup.mockResolvedValue(reservation);
 	funding.finalize.mockResolvedValue({ status: "SETTLED", replayed: false });
 });
@@ -75,31 +88,18 @@ function fixture(output: "ready" | "blocked" | "pending" | "none" = "ready") {
 		assets: output === "none" ? [] : [{ assetId: "output", assetChecksum: "checksum", asset }],
 		attempts: [{ providerCostMicros: 20_000n }],
 	};
+	funding.discover.mockImplementation(async () => job);
+	funding.read.mockImplementation(async () => job);
 	const tx = {
 		$executeRaw: vi.fn(async () => 1),
 		$queryRaw: vi.fn(async () => job.assets.map(({ assetId }) => ({ id: assetId }))),
-		generationJob: {
-			findFirst: vi.fn(async () => job),
-			updateMany: vi.fn(async () => ({ count: 1 })),
-		},
+		generationJob: {},
 	};
 	const database = {
 		...tx,
 		$transaction: async (operation: (client: typeof tx) => Promise<unknown>) => operation(tx),
 	};
 	return { job, tx, database, store: createDatabaseSettlementStore(database as never) };
-}
-
-function passClaim() {
-	return {
-		jobId: "job",
-		reservationId: reservation.id,
-		fundingSource: "IMAGE_PASS" as const,
-		reservedCredits: 0n,
-		chargeCredits: 0n,
-		readyOutputCount: 1,
-		providerCostMicros: 20_000n,
-	};
 }
 
 const gptPassFormats = [
@@ -136,21 +136,15 @@ describe.each(gptPassFormats)("GPT 2.6 $format pass consumers", ({ format, mimeT
 	it("settles one successful file once and preserves the accepted pricing snapshot on replay", async () => {
 		const f = gptFixture();
 		const acceptedPricing = structuredClone(f.job.pricingSnapshot);
-		const claim = await f.store.claimSettlement(payload);
-		expect(claim).toMatchObject({
-			fundingSource: "IMAGE_PASS",
-			reservedCredits: 0n,
-			chargeCredits: 0n,
-			readyOutputCount: 1,
-			providerCostMicros: 490_000n,
-		});
-		await f.store.settle(claim!);
+		expect(await f.store.settleForJob(payload.jobId)).toEqual({ outcome: "SETTLED" });
+		expect(f.job.creditsReserved).toBe(0n);
+		expect(f.job.attempts[0]!.providerCostMicros).toBe(490_000n);
 		expect(funding.finalize).toHaveBeenCalledExactlyOnceWith(
 			{ jobId: "job", ownerId: "owner", hasUsableOutput: true },
 			f.tx,
 		);
 		funding.lookup.mockResolvedValue({ ...reservation, status: "SETTLED" });
-		await f.store.settle(claim!);
+		await f.store.settleForJob(payload.jobId);
 		expect(funding.finalize).toHaveBeenCalledOnce();
 		expect(funding.creditSettle).not.toHaveBeenCalled();
 		expect(funding.grace).not.toHaveBeenCalled();
@@ -161,9 +155,7 @@ describe.each(gptPassFormats)("GPT 2.6 $format pass consumers", ({ format, mimeT
 		"releases a confirmed %s result without consuming a pass or charging credits",
 		async (output) => {
 			const f = gptFixture(output);
-			const claim = await f.store.claimSettlement(payload);
-			expect(claim).toMatchObject({ chargeCredits: 0n, readyOutputCount: 0 });
-			await f.store.settle(claim!);
+			expect(await f.store.settleForJob(payload.jobId)).toEqual({ outcome: "SETTLED" });
 			expect(funding.finalize).toHaveBeenCalledExactlyOnceWith(
 				{ jobId: "job", ownerId: "owner", hasUsableOutput: false },
 				f.tx,
@@ -175,12 +167,10 @@ describe.each(gptPassFormats)("GPT 2.6 $format pass consumers", ({ format, mimeT
 
 	it("holds the same unit through asynchronous review and only consumes it after approval", async () => {
 		const f = gptFixture("pending");
-		await expect(f.store.claimSettlement(payload)).resolves.toBeNull();
-		await f.store.settle(passClaim());
+		await expect(f.store.settleForJob(payload.jobId)).resolves.toEqual({ outcome: "SKIPPED" });
 		expect(funding.finalize).not.toHaveBeenCalled();
 		Object.assign(f.job.assets[0]!.asset, { status: "READY", approved: true });
-		const claim = await f.store.claimSettlement(payload);
-		await f.store.settle(claim!);
+		await f.store.settleForJob(payload.jobId);
 		expect(funding.finalize).toHaveBeenCalledExactlyOnceWith(
 			{ jobId: "job", ownerId: "owner", hasUsableOutput: true },
 			f.tx,
@@ -241,26 +231,29 @@ describe("image pass job consumers", () => {
 		const credit = { id: "credit", amount: 5n, status: "ACTIVE", accountId: "account" };
 		Object.assign(f.job, { fundingSource: "CREDITS", creditsReserved: 5n, reservation: credit });
 		funding.lookup.mockResolvedValue({ ...credit, fundingSource: "CREDITS" });
-		f.tx.generationJob.findFirst.mockImplementation(async (query?: unknown) => {
-			operations.push(
-				query && typeof query === "object" && "select" in query ? "keys" : "evidence",
-			);
+		funding.discover.mockImplementationOnce(async () => {
+			operations.push("keys");
 			return f.job;
 		});
-		f.tx.$executeRaw.mockImplementation(async (...arguments_: unknown[]) => {
-			operations.push(String(arguments_[1]));
+		funding.read.mockImplementationOnce(async () => {
+			operations.push("evidence");
+			return f.job;
+		});
+		f.tx.$executeRaw.mockImplementation(async (...args: unknown[]) => {
+			expect((args[0] as string[]).join("?")).toContain("ORDER BY position");
+			operations.push(...(args[1] as string[]));
 			return 1;
 		});
 		funding.creditSettle.mockImplementationOnce(async () => operations.push("settle"));
-		f.tx.generationJob.updateMany.mockImplementationOnce(async () => {
+		funding.write.mockImplementationOnce(async () => {
 			operations.push("terminal");
-			return { count: 1 };
+			return 1;
 		});
 		f.tx.$queryRaw.mockImplementationOnce(async () => {
 			operations.push("version-fence");
 			return [{ id: "output-a" }, { id: "output-b" }];
 		});
-		await f.store.settle({ ...passClaim(), fundingSource: "CREDITS", reservedCredits: 5n });
+		await f.store.settleForJob(payload.jobId);
 		expect(operations).toEqual([
 			"keys",
 			"media-verification:output-a",
@@ -270,16 +263,12 @@ describe("image pass job consumers", () => {
 			"terminal",
 			"version-fence",
 		]);
-		expect(f.tx.generationJob.findFirst).toHaveBeenNthCalledWith(1, {
-			where: { executionEngine: "legacy", id: "job", status: { in: ["FINALIZING", "CANCELED"] } },
-			select: {
-				id: true,
-				assets: { where: { role: "OUTPUT" }, select: { assetId: true } },
-			},
-		});
+		expect(funding.discover).toHaveBeenCalledExactlyOnceWith("job", f.tx);
+		expect(funding.read).toHaveBeenCalledExactlyOnceWith("job", f.tx);
 		expect(funding.lookup).toHaveBeenCalledExactlyOnceWith("job", f.tx, credit);
-		expect(f.tx.generationJob.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED" }) }),
+		expect(funding.write).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "job", status: "SUCCEEDED" }),
+			f.tx,
 		);
 	});
 
@@ -293,14 +282,14 @@ describe("image pass job consumers", () => {
 				funding.lookup.mockResolvedValue({ ...credit, fundingSource });
 			}
 			f.tx.$queryRaw.mockResolvedValueOnce([]);
-			await expect(f.store.settle({ ...passClaim(), fundingSource })).rejects.toThrow(
+			await expect(f.store.settleForJob(payload.jobId)).rejects.toThrow(
 				"SETTLEMENT_OUTPUT_FENCE_LOST",
 			);
-			expect(f.tx.generationJob.updateMany).toHaveBeenCalledOnce();
+			expect(funding.write).toHaveBeenCalledOnce();
 			const finalize = fundingSource === "CREDITS" ? funding.creditSettle : funding.finalize;
 			expect(finalize).toHaveBeenCalledOnce();
 			expect(f.tx.$queryRaw.mock.invocationCallOrder[0]).toBeGreaterThan(
-				f.tx.generationJob.updateMany.mock.invocationCallOrder[0]!,
+				funding.write.mock.invocationCallOrder[0]!,
 			);
 		},
 	);
@@ -308,46 +297,53 @@ describe("image pass job consumers", () => {
 	it.each(["P2034", "55P03"])("marks only a confirmed %s rollback as retryable", async (code) => {
 		const f = fixture();
 		const cause = { code };
-		vi.spyOn(f.database, "$transaction").mockRejectedValueOnce(cause);
-		await expect(f.store.settle(passClaim())).rejects.toMatchObject({
+		const transaction = vi.spyOn(f.database, "$transaction").mockRejectedValue(cause);
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toMatchObject({
 			name: "SettlementTransactionConflictError",
 			code: "SETTLEMENT_TRANSACTION_CONFLICT",
 			phase: "TRANSACTION_ROLLED_BACK",
 			cause,
 		});
+		expect(transaction).toHaveBeenCalledTimes(4);
 	});
 
 	it("rejects a different asset even when the fence returns the expected row count", async () => {
 		const f = fixture();
 		f.tx.$queryRaw.mockResolvedValueOnce([{ id: "another-output" }]);
-		await expect(f.store.settle(passClaim())).rejects.toThrow("SETTLEMENT_OUTPUT_FENCE_LOST");
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toThrow(
+			"SETTLEMENT_OUTPUT_FENCE_LOST",
+		);
 	});
 
 	it("preserves an unknown commit outcome without a retryable rollback marker", async () => {
 		const f = fixture();
 		const cause = new Error("connection lost during commit");
 		vi.spyOn(f.database, "$transaction").mockRejectedValueOnce(cause);
-		await expect(f.store.settle(passClaim())).rejects.toBe(cause);
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toBe(cause);
 		expect(cause).not.toBeInstanceOf(SettlementTransactionConflictError);
 	});
 
-	it("claims an independent pass reservation with zero ordinary credits", async () => {
+	it("reads the pass only under transaction locks and never loads an outer claim", async () => {
 		const f = fixture();
-		await expect(f.store.claimSettlement(payload)).resolves.toMatchObject(passClaim());
-		expect(funding.lookup).toHaveBeenCalledWith("job", f.database, null);
+		await expect(f.store.settleForJob(payload.jobId)).resolves.toEqual({ outcome: "SETTLED" });
+		expect(funding.lookup).toHaveBeenCalledExactlyOnceWith("job", f.tx, null);
+		expect(funding.discover).toHaveBeenCalledOnce();
+		expect(funding.read).toHaveBeenCalledOnce();
+		expect(funding.creditSettle).not.toHaveBeenCalled();
 	});
 
 	it("consumes one usable approved output using the pass finalizer without a credit charge or grace claim", async () => {
 		const f = fixture();
-		await f.store.settle(passClaim());
+		await f.store.settleForJob(payload.jobId);
 		expect(funding.finalize).toHaveBeenCalledWith(
 			{ jobId: "job", ownerId: "owner", hasUsableOutput: true },
 			f.tx,
 		);
 		expect(funding.creditSettle).not.toHaveBeenCalled();
 		expect(funding.grace).not.toHaveBeenCalled();
-		expect(f.tx.generationJob.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED" }) }),
+		expect(funding.write).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "job", status: "SUCCEEDED" }),
+			f.tx,
 		);
 	});
 
@@ -355,7 +351,7 @@ describe("image pass job consumers", () => {
 		"releases a confirmed %s outcome without ordinary moderation billing",
 		async (output) => {
 			const f = fixture(output);
-			await f.store.settle(passClaim());
+			await f.store.settleForJob(payload.jobId);
 			expect(funding.finalize).toHaveBeenCalledWith(
 				{ jobId: "job", ownerId: "owner", hasUsableOutput: false },
 				f.tx,
@@ -366,40 +362,39 @@ describe("image pass job consumers", () => {
 
 	it("retains the held unit until output moderation finishes", async () => {
 		const f = fixture("pending");
-		await expect(f.store.claimSettlement(payload)).resolves.toBeNull();
-		await f.store.settle(passClaim());
+		await expect(f.store.settleForJob(payload.jobId)).resolves.toEqual({ outcome: "SKIPPED" });
 		expect(funding.finalize).not.toHaveBeenCalled();
 	});
 
-	it("rechecks moderation after the settlement claim and retains the unit if approval changed", async () => {
+	it("rechecks moderation after discovering the lock set and retains the unit if approval changed", async () => {
 		const f = fixture();
-		const claim = await f.store.claimSettlement(payload);
-		expect(claim).not.toBeNull();
-		f.job.assets[0]!.asset.status = "VERIFYING";
-		await f.store.settle(claim!);
+		f.tx.$executeRaw.mockImplementationOnce(async () => {
+			f.job.assets[0]!.asset.status = "VERIFYING";
+			return 1;
+		});
+		await expect(f.store.settleForJob(payload.jobId)).resolves.toEqual({ outcome: "SKIPPED" });
 		expect(funding.finalize).not.toHaveBeenCalled();
 	});
 
 	it("releases confirmed cancellation but does not swallow an uncertain outcome refusal", async () => {
 		const f = fixture("none");
 		f.job.status = "CANCELED";
-		await f.store.settle(passClaim());
+		await f.store.settleForJob(payload.jobId);
 		expect(funding.finalize).toHaveBeenCalledWith(
 			expect.objectContaining({ hasUsableOutput: false }),
 			f.tx,
 		);
 		funding.finalize.mockRejectedValueOnce(new Error("IMAGE_PASS_OUTCOME_UNCERTAIN"));
-		await expect(f.store.settle(passClaim())).rejects.toThrow("IMAGE_PASS_OUTCOME_UNCERTAIN");
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toThrow(
+			"IMAGE_PASS_OUTCOME_UNCERTAIN",
+		);
 		expect(funding.creditSettle).not.toHaveBeenCalled();
 	});
 
 	it("holds unexpected multiple persisted usable outputs for reconciliation", async () => {
 		const f = fixture();
 		f.job.assets.push({ ...f.job.assets[0]!, assetId: "extra" });
-		await expect(f.store.claimSettlement(payload)).rejects.toThrow(
-			"IMAGE_PASS_OUTPUT_CARDINALITY_INVALID",
-		);
-		await expect(f.store.settle(passClaim())).rejects.toThrow(
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toThrow(
 			"IMAGE_PASS_OUTPUT_CARDINALITY_INVALID",
 		);
 		expect(funding.finalize).not.toHaveBeenCalled();
@@ -408,8 +403,7 @@ describe("image pass job consumers", () => {
 	it("replays a settled pass without touching either ledger", async () => {
 		const f = fixture();
 		funding.lookup.mockResolvedValue({ ...reservation, status: "SETTLED" });
-		await expect(f.store.claimSettlement(payload)).resolves.toBeNull();
-		await f.store.settle(passClaim());
+		await expect(f.store.settleForJob(payload.jobId)).resolves.toEqual({ outcome: "SKIPPED" });
 		expect(funding.finalize).not.toHaveBeenCalled();
 		expect(funding.creditSettle).not.toHaveBeenCalled();
 	});
@@ -422,8 +416,9 @@ describe("image pass job consumers", () => {
 			status: "ACTIVE",
 			fundingSource: "CREDITS",
 		});
-		await expect(f.store.claimSettlement(payload)).rejects.toThrow("GENERATION_FUNDING_CONFLICT");
-		await expect(f.store.settle(passClaim())).rejects.toThrow("GENERATION_FUNDING_CONFLICT");
+		await expect(f.store.settleForJob(payload.jobId)).rejects.toThrow(
+			"GENERATION_FUNDING_CONFLICT",
+		);
 		expect(funding.creditSettle).not.toHaveBeenCalled();
 		expect(funding.finalize).not.toHaveBeenCalled();
 	});
@@ -433,12 +428,7 @@ describe("image pass job consumers", () => {
 		const credit = { id: "credit", amount: 5n, status: "ACTIVE", accountId: "account" };
 		Object.assign(f.job, { fundingSource: "CREDITS", creditsReserved: 5n, reservation: credit });
 		funding.lookup.mockResolvedValue({ ...credit, fundingSource: "CREDITS" });
-		await f.store.settle({
-			...passClaim(),
-			fundingSource: "CREDITS",
-			reservedCredits: 5n,
-			chargeCredits: 5n,
-		});
+		await f.store.settleForJob(payload.jobId);
 		expect(funding.creditSettle).toHaveBeenCalledWith(
 			{ reservationId: "credit", amount: 5n, referenceKey: "settle:job" },
 			f.tx,
@@ -538,12 +528,9 @@ describe("image pass job consumers", () => {
 					productKey: "image-nano-banana-2-lite",
 					status: "NEEDS_RECONCILIATION",
 				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
 			},
 			generationAttempt: { updateMany: vi.fn(async () => ({ count: 1 })) },
-			generationAttemptTransferEnvelope: { upsert: vi.fn() },
 			providerWebhookEvent: { updateMany: vi.fn() },
-			outboxEvent: { upsert: vi.fn() },
 			auditLog: { create: vi.fn() },
 		};
 		const database = {
@@ -574,13 +561,17 @@ describe("image pass job consumers", () => {
 			},
 		);
 		expect(funding.lookup).toHaveBeenCalledWith("job", tx);
-		expect(tx.generationJob.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "FINALIZING" }) }),
-		);
-		expect(tx.outboxEvent.upsert).toHaveBeenCalledWith(
-			expect.objectContaining({
-				create: expect.objectContaining({ eventType: "GENERATION_FINALIZE" }),
-			}),
+		expect(funding.queue).toHaveBeenCalledWith(
+			{
+				jobId: "job",
+				attemptId: "attempt",
+				source: "manual",
+				transfer: {
+					version: 1,
+					outputs: [{ kind: "remote-url", url: "https://provider.example/output.png" }],
+				},
+			},
+			tx,
 		);
 		expect(funding.finalize).not.toHaveBeenCalled();
 		expect(funding.creditSettle).not.toHaveBeenCalled();
@@ -789,7 +780,7 @@ describe("image pass job consumers", () => {
 				updateMany: vi.fn(async () => ({ count: 1 })),
 			},
 			generationAttempt: { updateMany: vi.fn(async () => ({ count: 1 })) },
-			outboxEvent: { upsert: vi.fn() },
+			outboxEvent: { createMany: vi.fn() },
 			auditLog: { create: vi.fn(async (_input: unknown) => undefined) },
 		};
 		const database = {
@@ -803,32 +794,29 @@ describe("image pass job consumers", () => {
 				data: expect.objectContaining({ failureCode: "IMAGE_PASS_OUTPUT_CARDINALITY_INVALID" }),
 			}),
 		);
-		expect(tx.outboxEvent.upsert).toHaveBeenCalledWith(
-			expect.objectContaining({
-				create: expect.objectContaining({ eventType: "GENERATION_SETTLE" }),
-			}),
-		);
+		expect(tx.outboxEvent.createMany).toHaveBeenCalledExactlyOnceWith({
+			skipDuplicates: true,
+			data: {
+				eventType: "GENERATION_SETTLE",
+				aggregateType: "GENERATION_JOB",
+				aggregateId: "job",
+				dedupeKey: "generation-settle:job",
+				payload: { jobId: "job", version: 2 },
+			},
+		});
 	});
 
 	it("recovers settlement for a canceled job with only an active pass reservation", async () => {
 		const now = new Date();
 		const tx = {
-			$queryRaw: vi.fn(async () => [{ id: "job" }]),
-			generationJob: {
-				findUnique: vi.fn(async () => ({
-					id: "job",
-					status: "CANCELED",
-					reservation: null,
-					attempts: [],
-					finalizationRetryCount: 0,
-					finalizationErrorCode: null,
-					nextFinalizeAt: null,
-					updatedAt: new Date(0),
-					version: 1,
-				})),
-				update: vi.fn(),
-			},
-			outboxEvent: { findMany: vi.fn(async () => []), create: vi.fn() },
+			$queryRaw: vi
+				.fn()
+				.mockResolvedValueOnce([{ exhausted: false }])
+				.mockResolvedValueOnce([
+					{ id: "job", status: "CANCELED", route: "SETTLE", version: 1, finalizationRetryCount: 0 },
+				]),
+			generationJob: { update: vi.fn() },
+			outboxEvent: { create: vi.fn() },
 		};
 		const database = {
 			$transaction: async (operation: (client: typeof tx) => Promise<unknown>) => operation(tx),
@@ -869,7 +857,20 @@ function reconciliationFixture() {
 		},
 	};
 	const tx = {
-		$queryRaw: vi.fn(async () => [{ id: "attempt" }]),
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+			sql.join("?").includes('AS "callbackPending"')
+				? [
+						{
+							...structuredClone(attempt),
+							productKey: attempt.job.productKey,
+							fundingSource: attempt.job.fundingSource,
+							jobStatus: attempt.job.status,
+							callbackPending: false,
+							phaseOwner: null,
+						},
+					]
+				: [{ id: "attempt" }],
+		),
 		generationAttempt: {
 			findFirst: vi.fn(async () => structuredClone(attempt)),
 			update: vi.fn(

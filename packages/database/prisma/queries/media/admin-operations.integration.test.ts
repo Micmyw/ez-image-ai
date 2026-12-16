@@ -16,6 +16,7 @@ import {
 	setAdminMediaRuntimeOverride,
 } from ".";
 import { PrismaClient, type Prisma } from "../../generated/client";
+import { claimOutboxBatch, completeOutboxEvent } from "./outbox";
 
 const ADMIN_TEST_IMAGE_PRODUCTS = [
 	{
@@ -627,18 +628,21 @@ describe("admin media database operations", () => {
 				});
 			});
 
-			await expect(
-				retryAdminMediaJobStage(
-					{
-						jobId: fixture.jobId,
-						stage: "DISPATCH",
-						actorUserId: fixture.actorUserId,
-						idempotencyKey: `retry-no-submit-${failureCode}-${crypto.randomUUID()}`,
-						reason: "Provider configuration is available again and no submission occurred",
-					},
-					client,
-				),
-			).resolves.toMatchObject({ jobId: fixture.jobId, stage: "DISPATCH", replayed: false });
+			const retry = {
+				jobId: fixture.jobId,
+				stage: "DISPATCH" as const,
+				actorUserId: fixture.actorUserId,
+				idempotencyKey: `retry-no-submit-${failureCode}-${crypto.randomUUID()}`,
+				reason: "Provider configuration is available again and no submission occurred",
+			};
+			await expect(retryAdminMediaJobStage(retry, client)).resolves.toMatchObject({
+				jobId: fixture.jobId,
+				stage: "DISPATCH",
+				replayed: false,
+			});
+			await expect(retryAdminMediaJobStage(retry, client)).resolves.toMatchObject({
+				replayed: true,
+			});
 
 			const [job, attempt, reservation, dispatchEvents] = await Promise.all([
 				client.generationJob.findUniqueOrThrow({ where: { id: fixture.jobId } }),
@@ -661,9 +665,14 @@ describe("admin media database operations", () => {
 				settledAmount: 0n,
 				releasedAmount: 0n,
 			});
-			expect(dispatchEvents).toHaveLength(1);
-			expect(dispatchEvents[0]).toMatchObject({
+			expect(dispatchEvents).toHaveLength(2);
+			expect(dispatchEvents.find((event) => event.id === fixture.dispatchId)).toMatchObject({
+				status: "PROCESSED",
+				attempts: 1,
+			});
+			expect(dispatchEvents.find((event) => event.id !== fixture.dispatchId)).toMatchObject({
 				status: "PENDING",
+				attempts: 0,
 				payload: { jobId: fixture.jobId, version: job.version },
 			});
 		},
@@ -1376,6 +1385,20 @@ async function seedUncertainAttempt(
 	);
 	fixtureIds.jobIds.add(created.job.id);
 	fixtureIds.reservationIds.add(created.reservation.id);
+	// The first committed event is the dispatch itself. The attempt below
+	// represents its outcome, so claim and acknowledge that exact receipt.
+	const workerId = `dispatch-${suffix}`;
+	const [dispatch] = await claimOutboxBatch(
+		{
+			eventIds: created.continuationEventIds,
+			workerId,
+			limit: 1,
+			leaseSeconds: 60,
+			now: created.notBefore === undefined ? undefined : new Date(created.notBefore),
+		},
+		client,
+	);
+	if (dispatch?.eventType !== "GENERATION_DISPATCH") throw new Error("EXPECTED_INITIAL_DISPATCH");
 	const attempt = await client.$transaction(async (tx) => {
 		await tx.generationJob.update({
 			where: { id: created.job.id },
@@ -1396,9 +1419,13 @@ async function seedUncertainAttempt(
 			},
 		});
 	});
+	expect(await completeOutboxEvent(dispatch.id, workerId, dispatch.leaseToken, client)).toEqual({
+		count: 1,
+	});
 	return {
 		actorUserId,
 		attemptId: attempt.id,
+		dispatchId: dispatch.id,
 		jobId: created.job.id,
 		reservationId: created.reservation.id,
 	};

@@ -1,15 +1,21 @@
 import { call } from "@orpc/server";
 import { auth } from "@repo/auth";
-import { claimDailyCheckIn as grant, getDailyCheckIn as read } from "@repo/database";
 import { db } from "@repo/database/client";
+import {
+	claimDailyCheckIn as grant,
+	getDailyCheckIn as read,
+} from "@repo/database/media-daily-check-in";
 import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { claimDailyCheckIn, getDailyCheckIn } from "./daily-check-in";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({ claimDailyCheckIn: vi.fn(), getDailyCheckIn: vi.fn() }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/media-daily-check-in", () => ({
+	claimDailyCheckIn: vi.fn(),
+	getDailyCheckIn: vi.fn(),
+}));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({ readOnly: true }) }));
 
 const owner = { expectedOwnerId: "owner" };
 const today = { day: "2026-11-29", checkedIn: false, streakDays: 2, rewardCredits: 4 as const };
@@ -30,7 +36,7 @@ describe("registered daily check-in", () => {
 		const ctx = request();
 		await runWithCloudflareFreeEligibility("US", async () => {
 			expect(await call(getDailyCheckIn, owner, ctx)).toEqual(today);
-			expect(read).toHaveBeenCalledWith("owner", db);
+			expect(read).toHaveBeenCalledWith("owner", { readOnly: true });
 			expect(grant).not.toHaveBeenCalled();
 			expect(await call(claimDailyCheckIn, input, ctx)).toMatchObject({
 				checkedIn: true,

@@ -722,6 +722,9 @@ describe("Hotel Lobby template real SQL and mocked external lifecycle", () => {
 			async waitForEvent() {
 				throw new Error("SYNCHRONOUS_FIXTURE_MUST_NOT_SLEEP");
 			},
+			async sleepUntil() {
+				throw new Error("Unexpected absolute wait");
+			},
 			async sleep() {
 				throw new Error("SYNCHRONOUS_FIXTURE_MUST_NOT_SLEEP");
 			},

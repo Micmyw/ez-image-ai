@@ -43,6 +43,9 @@ function fixture(template?: boolean) {
 		},
 		waitForEvent: vi.fn(async () => ({})),
 		sleep: vi.fn(async () => {}),
+		sleepUntil: vi.fn(async () => {
+			throw new Error("Unexpected absolute wait");
+		}),
 	};
 	const services: VideoWorkflowServices = {
 		checkpoint: vi.fn<VideoWorkflowServices["checkpoint"]>(async () => ({

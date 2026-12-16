@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 
 import { useJobHistory } from "../hooks/use-job-history";
+import { useNearViewport } from "../hooks/use-near-viewport";
 import { isEditorProductKey, type EditorProductKey } from "../lib/editor-recovery";
 import { isPublicImageSkuKey } from "../lib/image-sku-selection";
 import { getJobPresentation } from "../lib/job-status";
@@ -21,15 +22,16 @@ export function RecentJobQueue({
 	const products = useTranslations("media.create.products");
 	const skus = useTranslations("media.create.skus");
 	const outputSettings = useTranslations("media.create.outputSettings");
-	const history = useJobHistory({});
+	const { ref, nearViewport } = useNearViewport();
+	const history = useJobHistory({ recent: true }, nearViewport);
 	const jobs =
 		history.data?.pages
 			.flatMap((page) => page.items)
 			.filter(hasEditorProductKey)
 			.slice(0, 3) ?? [];
-	if (!jobs.length) return null;
+	if (!jobs.length) return <div ref={ref} />;
 	return (
-		<div className="studio-recent text-foreground" aria-label={t("recent")}>
+		<div ref={ref} className="studio-recent text-foreground" aria-label={t("recent")}>
 			<div className="min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-4 grid">
 				{jobs.map((job) => {
 					const stage = getJobPresentation({ ...job, hasReadyOutput: job.outputCount > 0 }).stage;
@@ -38,6 +40,7 @@ export function RecentJobQueue({
 					return (
 						<button
 							key={job.id}
+							aria-current={selectedJobId === job.id ? "true" : undefined}
 							type="button"
 							onClick={() => onSelect(job.id)}
 							className={`min-h-20 min-w-0 p-3 focus-visible:ring-violet-300 rounded-xl border text-left focus-visible:ring-2 focus-visible:outline-none ${selectedJobId === job.id ? "border-violet-400 bg-violet-400/10" : "bg-background"}`}
@@ -59,6 +62,7 @@ export function RecentJobQueue({
 					);
 				})}
 				<Link
+					prefetch={false}
 					href="/history"
 					className="min-h-14 px-4 text-sm flex items-center justify-center rounded-xl border"
 				>

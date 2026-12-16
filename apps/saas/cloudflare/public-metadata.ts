@@ -1,6 +1,11 @@
 import { setPublicDataSecurityHeaders } from "./public-data-headers";
 import { hasSessionCookie } from "./public-edge";
-import { prerenderedMetadata, publicIcons, webManifestPaths } from "./public-metadata-paths.mjs";
+import {
+	editorDocumentPrefix,
+	prerenderedMetadata,
+	publicIcons,
+	webManifestPaths,
+} from "./public-metadata-paths.mjs";
 
 export interface PublicMetadataAssets {
 	fetch(request: Request): Promise<Response>;
@@ -30,9 +35,11 @@ const aliasVary = [
 export function servePublicMetadata(
 	request: Request,
 	assets?: PublicMetadataAssets,
+	url = new URL(request.url),
 ): Response | Promise<Response | null> | null {
+	if (url.pathname.startsWith(editorDocumentPrefix))
+		return notFound(request, url.protocol === "https:");
 	if (request.method !== "GET" && request.method !== "HEAD") return null;
-	const url = new URL(request.url);
 	const pathname = url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
 	const staged = Object.hasOwn(prerenderedMetadata, pathname);
 	const icon = iconAssets.get(pathname);
@@ -54,8 +61,10 @@ export function servePublicMetadata(
 	if (absentSoftware || (!assets && alias)) return notFound(request, https);
 	if (!assets) return null;
 
-	if (icon) url.pathname = icon;
-	return readAsset(icon ? new Request(url, request) : request, assets, alias, https);
+	if (!icon) return readAsset(request, assets, alias, https);
+	const iconUrl = new URL(url);
+	iconUrl.pathname = icon;
+	return readAsset(new Request(iconUrl, request), assets, alias, https);
 }
 
 function authenticatedNavigation(request: Request, url: URL) {

@@ -11,12 +11,14 @@ const databaseMocks = vi.hoisted(() => ({
 vi.mock("@repo/auth", () => ({
 	auth: { api: { getSession: vi.fn() } },
 }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-guest-runtime", () => ({
+	readGuestRuntimeSwitches: vi.fn(async () => ({ override: true, disabledKeys: [] })),
+}));
+vi.mock("@repo/database/media-editor", () => ({
 	beginGuestLinkIntentTransaction: databaseMocks.begin,
 	completeGuestLinkIntentTransaction: databaseMocks.complete,
-	resolveGuestRuntimeConfigOverride: vi.fn(async () => true),
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({}) }));
 vi.mock("../lib/guest-capability", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/guest-capability")>()),
 	assertGuestCapabilityVersion: vi.fn(),

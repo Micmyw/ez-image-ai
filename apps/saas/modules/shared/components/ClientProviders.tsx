@@ -2,8 +2,9 @@
 
 import { ProgressProvider } from "@bprogress/next/app";
 import { UpgradeProvider } from "@payments/components/UpgradeProvider";
-import { Suspense, type PropsWithChildren } from "react";
+import { Suspense, type PropsWithChildren, useEffect, useState } from "react";
 
+import { AggregateTrafficTracking } from "./AggregateTrafficTracking";
 import { ConversionTracking } from "./ConversionTracking";
 import { PurchaseAttribution } from "./PurchaseAttribution";
 
@@ -17,12 +18,26 @@ export function ClientProviders({ children }: PropsWithChildren) {
 			delay={250}
 		>
 			<PurchaseAttribution />
-			<Suspense fallback={null}>
-				<ConversionTracking />
-			</Suspense>
-			<AggregateTrafficTracking />
 			<UpgradeProvider>{children}</UpgradeProvider>
+			<SessionTracking />
 		</ProgressProvider>
 	);
 }
-import { AggregateTrafficTracking } from "./AggregateTrafficTracking";
+
+// A session observer created while the server is still streaming an account
+// page can mask its authorized snapshot with an empty query. Analytics has no
+// markup and can subscribe after the first client commit.
+function SessionTracking() {
+	const [mounted, setMounted] = useState(false);
+	useEffect(() => setMounted(true), []);
+	return (
+		mounted && (
+			<>
+				<Suspense fallback={null}>
+					<ConversionTracking />
+				</Suspense>
+				<AggregateTrafficTracking />
+			</>
+		)
+	);
+}

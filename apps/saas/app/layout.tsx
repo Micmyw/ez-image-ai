@@ -1,3 +1,4 @@
+import { isCredentialFreePublicDocument } from "@auth/lib/auth-cookie";
 import { config } from "@config";
 import type { UnifiedAppMessages } from "@repo/i18n";
 import { Toaster } from "@repo/ui/components/toast";
@@ -15,7 +16,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getMessages } from "next-intl/server";
 import { ThemeProvider } from "next-themes";
 import localFont from "next/font/local";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 
 import "./globals.css";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
@@ -53,12 +54,18 @@ export const metadata: Metadata = {
 	},
 };
 
-export default async function RootLayout({ children }: PropsWithChildren) {
-	const locale = await getLocale();
+function pick<T, K extends keyof T>(source: T, keys: K[]) {
+	const selected = {} as Pick<T, K>;
+	for (const key of keys) selected[key] = source[key];
+	return selected;
+}
+
+function selectClientMessages(source: UnifiedAppMessages) {
 	// The admin layout supplies its namespace, including on client navigation.
 	// FAQ and contact copy is rendered only by Server Components from the full messages.
 	const {
 		admin: _admin,
+		auth,
 		blog: _blog,
 		changelog: _changelog,
 		contact: _contact,
@@ -71,6 +78,7 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		newsletter: _newsletter,
 		nanoBanana3: _nanoBanana3,
 		videoEffects,
+		videoV1: _videoV1,
 		videoTemplates: _videoTemplates,
 		imageToImage,
 		imagePass,
@@ -81,41 +89,36 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		settings,
 		organizations,
 		...messages
-	} = await getMessages();
-	const { items: showcaseItems, ...showcaseCopy } =
-		home.showcase as UnifiedAppMessages["home"]["showcase"];
-	// Video workspaces supply their detailed copy locally; public navigation needs only its labels.
-	const clientMessages = {
-		...Object.fromEntries(Object.entries(messages).filter(([key]) => key !== "videoV1")),
-		...(figurine
-			? { figurine: { name: figurine.name, navigationDescription: figurine.navigationDescription } }
-			: {}),
+	} = source;
+	const { items: showcaseItems, ...showcaseCopy } = home.showcase;
+	return {
+		...messages,
+		...(figurine ? { figurine: pick(figurine, ["name", "navigationDescription"]) } : {}),
 		// Image-to-image marketing, examples and FAQs render on the server. Keep only
 		// the shared composer and navigation copy in every page's hydration payload.
 		...(imageToImage
 			? {
-					imageToImage: {
-						name: imageToImage.name,
-						navigationDescription: imageToImage.navigationDescription,
-						referenceLabel: imageToImage.referenceLabel,
-						referenceNotice: imageToImage.referenceNotice,
-						loading: imageToImage.loading,
-						composer: imageToImage.composer,
-					},
+					imageToImage: pick(imageToImage, [
+						"name",
+						"navigationDescription",
+						"referenceLabel",
+						"referenceNotice",
+						"loading",
+						"composer",
+					]),
 				}
 			: {}),
 		// Account panels and routes restore their forms locally; public menus need only labels.
 		...(settings
 			? { settings: { menu: settings.menu, billing: { title: settings.billing.title } } }
 			: {}),
+		// Sign-in routes supply the full auth namespace. Only the invitation modal shares this error.
+		...(auth ? { auth: { errors: { unknown: auth.errors.unknown } } } : {}),
 		// Sign-in invitations and shared navigation use these labels without a workspace.
 		// Organization settings/forms are restored by RegisteredWorkspaceBoundary.
 		...(organizations
 			? {
-					organizations: {
-						invitationAlert: organizations.invitationAlert,
-						organizationSelect: organizations.organizationSelect,
-					},
+					organizations: pick(organizations, ["invitationAlert", "organizationSelect"]),
 				}
 			: {}),
 		// Full return-page copy is restored inside RegisteredWorkspaceBoundary.
@@ -125,21 +128,46 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 			: {}),
 		...(creditPackCheckoutReturn
 			? {
-					creditPackCheckoutReturn: {
-						completed: creditPackCheckoutReturn.completed,
-						error: creditPackCheckoutReturn.error,
-						review: creditPackCheckoutReturn.review,
-						notCompleted: creditPackCheckoutReturn.notCompleted,
-						pending: creditPackCheckoutReturn.pending,
-						viewStatus: creditPackCheckoutReturn.viewStatus,
-					},
+					creditPackCheckoutReturn: pick(creditPackCheckoutReturn, [
+						"completed",
+						"error",
+						"review",
+						"notCompleted",
+						"pending",
+						"viewStatus",
+					]),
 				}
 			: {}),
 		// LandingPage renders the remaining home copy on the server; its interactive
 		// sections need only these namespaces during hydration and navigation.
 		// The retired creator-workflows section has no routed client consumer.
 		home: {
-			generator: home.generator,
+			generator: {
+				...pick(home.generator, [
+					"reference",
+					"uploadLabel",
+					"fileHint",
+					"fileErrors",
+					"previewAlt",
+					"replaceImage",
+					"removeImage",
+					"prompt",
+					"placeholder",
+					"characterCount",
+					"freeQueue",
+					"freeAccountAccess",
+					"qualityAccess",
+					"temporaryResult",
+					"settings",
+					"states",
+					"guidance",
+					"actions",
+					"errors",
+					"floating",
+					"help",
+				]),
+				modes: pick(home.generator.modes, ["credits", "selectionPending"]),
+			},
 			beforeAfter: home.beforeAfter,
 			showcase: {
 				...showcaseCopy,
@@ -150,31 +178,25 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 			},
 			quickStartPrompts: home.quickStartPrompts,
 		},
-		// Guide pages render editorial copy on the server. PromptBlock owns the interactive labels.
-		guides: {
-			promptLabel: guides.promptLabel,
-			copied: guides.copied,
-			copyPrompt: guides.copyPrompt,
-			copyFailed: guides.copyFailed,
-			selectPrompt: guides.selectPrompt,
-		},
-		videoEffects: {
-			name: videoEffects.name,
-			navigationDescription: videoEffects.navigationDescription,
-			raindanceName: videoEffects.raindanceName,
-			raindanceNavigationDescription: videoEffects.raindanceNavigationDescription,
-		},
+		// The blog directory supplies its filters locally. PromptBlock is shared.
+		guides: pick(guides, ["promptLabel", "copied", "copyPrompt", "copyFailed", "selectPrompt"]),
+		videoEffects: pick(videoEffects, [
+			"name",
+			"navigationDescription",
+			"raindanceName",
+			"raindanceNavigationDescription",
+		]),
 		// RegisteredWorkspaceBoundary supplies the full purchase and editor copy.
 		...(imagePass
 			? {
-					imagePass: {
-						bannerLabel: imagePass.bannerLabel,
-						dismissBanner: imagePass.dismissBanner,
-						bannerTitle: imagePass.bannerTitle,
-						bannerDetail: imagePass.bannerDetail,
-						buy: imagePass.buy,
-						paidTemplate: imagePass.paidTemplate,
-					},
+					imagePass: pick(imagePass, [
+						"bannerLabel",
+						"dismissBanner",
+						"bannerTitle",
+						"bannerDetail",
+						"buy",
+						"paidTemplate",
+					]),
 				}
 			: {}),
 		// Account forms and opened history panels supply their own detailed job copy.
@@ -184,16 +206,16 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 						guest: media.guest,
 						safety: media.safety,
 						uploader: media.uploader,
-						create: {
-							eyebrow: media.create.eyebrow,
-							products: media.create.products,
-							skus: media.create.skus,
-							fields: media.create.fields,
-							suggestions: media.create.suggestions,
-							modelMenu: media.create.modelMenu,
-							outputSettings: media.create.outputSettings,
-							errors: media.create.errors,
-						},
+						create: pick(media.create, [
+							"eyebrow",
+							"products",
+							"skus",
+							"fields",
+							"suggestions",
+							"modelMenu",
+							"outputSettings",
+							"errors",
+						]),
 						history: { title: media.history.title },
 						status: { queueWait: media.status.queueWait },
 					},
@@ -202,18 +224,43 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 		// The existing lazy feedback dialog restores its detailed copy when requested.
 		...(feedback
 			? {
-					feedback: {
-						entry: feedback.entry,
-						footer: feedback.footer,
-						report: feedback.report,
-						rewardTitle: feedback.rewardTitle,
-						rewardDescription: feedback.rewardDescription,
-						dismissReward: feedback.dismissReward,
-					},
+					feedback: pick(feedback, [
+						"entry",
+						"footer",
+						"report",
+						"rewardTitle",
+						"rewardDescription",
+						"dismissReward",
+					]),
 				}
 			: {}),
 	};
-	const cookieStore = await cookies();
+}
+
+// Only the frozen, build-owned locale bundle can be shared. Session and consent stay request-local.
+const clientBundles = new WeakMap<UnifiedAppMessages, ReturnType<typeof selectClientMessages>>();
+
+function clientMessagesFor(source: UnifiedAppMessages) {
+	if (!Object.isFrozen(source)) return selectClientMessages(source);
+	let bundle = clientBundles.get(source);
+	if (!bundle) {
+		bundle = selectClientMessages(source);
+		clientBundles.set(source, bundle);
+	}
+	return bundle;
+}
+
+export default async function RootLayout({ children }: PropsWithChildren) {
+	const [locale, source, cookieStore, requestHeaders] = await Promise.all([
+		getLocale(),
+		getMessages(),
+		cookies(),
+		headers(),
+	]);
+	const clientMessages = clientMessagesFor(source as UnifiedAppMessages);
+	// The public proxy sets the locale header. Seed only an empty session on an
+	// initial public document. Any auth cookie (even expired) needs Better Auth.
+	const initialNoSession = isCredentialFreePublicDocument(requestHeaders);
 	const choice = cookieStore.get("consent")?.value;
 	const consentStatus = parseConsentStatus(
 		choice === "true" && cookieStore.get("consent_version")?.value !== "2" ? undefined : choice,
@@ -233,7 +280,7 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 								defaultTheme={config.defaultTheme}
 								themes={Array.from(config.enabledThemes)}
 							>
-								<ApiClientProvider>
+								<ApiClientProvider initialNoSession={initialNoSession}>
 									<ClientProviders>
 										{children}
 										<div className="px-4 py-3 text-center text-muted-foreground">

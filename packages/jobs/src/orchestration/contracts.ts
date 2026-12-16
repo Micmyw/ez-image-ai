@@ -89,7 +89,7 @@ export interface PollingTickResult {
 	queryOnly?: boolean;
 	done: boolean;
 	waitSeconds: number;
-	/** Absent on old executors. False means no committed forwardable event. */
+	/** Diagnostic only. Only explicit continuation identities can schedule work. */
 	outboxCommitted?: boolean;
 }
 
@@ -101,7 +101,7 @@ export interface TaskContinuation {
 	notBefore?: number;
 }
 
-/** A present empty continuation deliberately suppresses legacy global scanning. */
+/** An empty event list completes this branch without scheduling further work. */
 export function parseTaskContinuation(value: unknown): TaskContinuation | undefined {
 	if (value === undefined) return undefined;
 	const next = value as Partial<TaskContinuation> | null;
@@ -134,33 +134,6 @@ export function parseTaskContinuations(value: unknown): TaskContinuation[] | und
 	});
 }
 
-export interface OutputReviewContinuation {
-	waiting: boolean;
-	eventIds: string[];
-}
-
-/** Only committed event identities cross the executor boundary, never provider data. */
-export function parseOutputReviewContinuation(
-	value: unknown,
-): OutputReviewContinuation | undefined {
-	const result = value as { outcome?: unknown; outputReviewEventIds?: unknown } | null;
-	if (!result || result.outputReviewEventIds === undefined) return undefined;
-	if (
-		!Array.isArray(result.outputReviewEventIds) ||
-		result.outputReviewEventIds.length > 100 ||
-		result.outputReviewEventIds.some(
-			(id) => typeof id !== "string" || !/^[a-zA-Z0-9_:-]{1,256}$/.test(id),
-		) ||
-		!["WAITING_MODERATION", "RETRY_SCHEDULED"].includes(String(result.outcome))
-	)
-		throw new Error("INVALID_OUTPUT_REVIEW_CONTINUATION");
-	return {
-		waiting: result.outcome === "WAITING_MODERATION",
-		eventIds: [...new Set(result.outputReviewEventIds)],
-	};
-}
-
-/** Only bounded control state may cross the private executor boundary. */
 export function parsePollingTickResult(value: unknown): PollingTickResult {
 	const result = value as Partial<PollingTickResult> | null;
 	if (
@@ -195,17 +168,4 @@ export function parsePollingTickResult(value: unknown): PollingTickResult {
 			: { continuation: parseTaskContinuation(result.continuation) }),
 		...(result.outboxCommitted === undefined ? {} : { outboxCommitted: result.outboxCommitted }),
 	};
-}
-
-/** Old Workflow instances cannot consume a pending response with zero delay. */
-export function serializePollingTickResult(
-	value: unknown,
-	supportsImmediatePolling: boolean,
-	legacyWaitSeconds: 1 | 5,
-): PollingTickResult {
-	const result = parsePollingTickResult(value);
-	if (supportsImmediatePolling || result.retryImmediately !== true) return result;
-	const compatible = { ...result, waitSeconds: legacyWaitSeconds };
-	delete compatible.retryImmediately;
-	return compatible;
 }

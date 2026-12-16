@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database", () => ({ consumeGuestTurnstileTokenHash: vi.fn() }));
+vi.mock("@repo/database/media-editor", () => ({ consumeGuestTurnstileTokenHash: vi.fn() }));
 vi.mock("@repo/database/client", () => ({ db: {} }));
 
 import {

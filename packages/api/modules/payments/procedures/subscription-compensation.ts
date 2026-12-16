@@ -3,7 +3,7 @@ import {
 	dismissSubscriptionCompensationOffer,
 	getSubscriptionCompensationOffer,
 } from "@repo/database";
-import { db } from "@repo/database/client";
+import { db, getSnapshotReader } from "@repo/database/client";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
@@ -27,7 +27,7 @@ export const getSubscriptionCompensation = protectedProcedure
 	.output(result)
 	.handler(async ({ context }) => {
 		context.responseHeaders?.set("Cache-Control", "private, no-store");
-		return { offer: await getSubscriptionCompensationOffer(context.user.id, db) };
+		return { offer: await getSubscriptionCompensationOffer(context.user.id, getSnapshotReader()) };
 	});
 
 export const claimSubscriptionCompensation = protectedProcedure

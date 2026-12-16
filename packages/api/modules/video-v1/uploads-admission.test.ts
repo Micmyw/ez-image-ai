@@ -37,8 +37,8 @@ vi.mock("@repo/storage", () => ({
 	inspectPrivateImage: vi.fn(),
 	normalizeVideoReferenceToPng: vi.fn(),
 }));
-vi.mock("../media/procedures/complete-upload-session", () => ({
-	completeOwnedUploadSession: vi.fn(),
+vi.mock("./seal-upload", () => ({
+	sealVideoUpload: vi.fn(),
 }));
 vi.mock("../media/lib/plan-entitlement", () => ({
 	loadUserPlanEntitlement: vi.fn(async () => ({ maximumInputBytes: 8_000_000 })),

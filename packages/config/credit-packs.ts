@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 export const CREDIT_PACK_KEYS = [
 	"credits-1500",
 	"credits-3000",
@@ -7,9 +5,7 @@ export const CREDIT_PACK_KEYS = [
 	"credits-8000",
 ] as const;
 
-export const creditPackKeySchema = z.enum(CREDIT_PACK_KEYS);
-
-export type CreditPackKey = z.infer<typeof creditPackKeySchema>;
+export type CreditPackKey = (typeof CREDIT_PACK_KEYS)[number];
 
 export interface PublicCreditPack {
 	readonly packKey: CreditPackKey;

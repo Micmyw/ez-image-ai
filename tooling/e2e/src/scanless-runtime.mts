@@ -23,10 +23,10 @@ import { summarizeConcurrentCases } from "./scanless-concurrency";
 import { resolveScanlessDatabasePool } from "./scanless-database-pool";
 import { withinScanlessDeadline } from "./scanless-deadline";
 import { observeDatabaseTransactions } from "./scanless-error-evidence";
-import { createScanlessImageModerationWake } from "./scanless-image-callback";
 import { createScanlessOutputFixture } from "./scanless-image-fixture";
 import {
 	createScanlessRequestDefer,
+	drainScanlessWork,
 	resolveScanlessMeasurementModes,
 	scanlessMeasurementTimeline,
 } from "./scanless-measurement-modes";
@@ -61,6 +61,8 @@ const origin = "http://127.0.0.1:9560";
 const delay = Number(process.env.SCANLESS_REVIEW_DELAY_MS ?? 3500);
 const promptReviewDelay = 100;
 const generationDelay = Number(process.env.SCANLESS_KIE_DELAY_MS ?? 1500);
+const callbackDelay = Number(process.env.SCANLESS_KIE_CALLBACK_DELAY_MS ?? 0);
+assert(Number.isSafeInteger(callbackDelay) && callbackDelay >= 0 && callbackDelay <= 15_000);
 const generationResponseDelay = Number(process.env.SCANLESS_KIE_RESPONSE_DELAY_MS ?? 0);
 assert(Number.isSafeInteger(generationDelay) && generationDelay >= 0 && generationDelay <= 15_000);
 assert(
@@ -68,7 +70,7 @@ assert(
 		generationResponseDelay >= 0 &&
 		generationResponseDelay <= 5_000,
 );
-const label = process.env.SCANLESS_LABEL ?? "new-idle-delayed";
+const label = process.env.SCANLESS_LABEL ?? "poll-idle-delayed-rpc";
 const concurrency = Number(process.env.SCANLESS_CONCURRENCY ?? 1);
 assert(Number.isSafeInteger(concurrency) && concurrency >= 1 && concurrency <= 50);
 const caseTimeoutMs = Number(
@@ -76,6 +78,12 @@ const caseTimeoutMs = Number(
 );
 assert(Number.isSafeInteger(caseTimeoutMs) && caseTimeoutMs >= 5_000 && caseTimeoutMs <= 600_000);
 const maintenanceBusy = process.env.SCANLESS_MAINTENANCE_BUSY === "true";
+const maintenanceHoldMs = maintenanceBusy ? 3500 : 0;
+const signedOriginal = process.env.SCANLESS_SIGNED_ORIGINAL === "true";
+// An explicit late delivery models a completed result retrieved before the callback.
+if (callbackDelay)
+	assert(signedOriginal && generationDelay < 9000 && generationDelay + callbackDelay > 10_000);
+const signedDeliveries = signedOriginal && process.env.SCANLESS_REPEAT_CALLBACK === "true" ? 3 : 1;
 const imageCallbacks = process.env.SCANLESS_IMAGE_CALLBACKS === "true";
 const storageFreshReadEnabled = process.env.SCANLESS_STORAGE_FRESH_READ === "true";
 const loginBonusReadCommittedEnabled = process.env.SCANLESS_LOGIN_BONUS_READ_COMMITTED === "true";
@@ -120,7 +128,6 @@ const harnessSourceFiles = [
 	"tooling/e2e/src/scanless-sql-metrics.ts",
 	"tooling/e2e/src/scanless-measurement-modes.ts",
 	"tooling/e2e/src/scanless-upload-pre-review.ts",
-	"tooling/e2e/src/scanless-image-callback.ts",
 	"tooling/e2e/src/scanless-subscription-bridge.ts",
 	"tooling/e2e/src/scanless-browser-modules.ts",
 	"tooling/e2e/src/scanless-browser-notifications.ts",
@@ -163,6 +170,8 @@ const env = {
 	MEDIA_ENABLED_PROVIDERS: "kie",
 	MEDIA_RECOVERY_PROVIDERS: "kie",
 	KIE_API_KEY: "isolated-fixture",
+	KIE_WEBHOOK_SECRET: signedOriginal ? secret : "",
+	MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED: String(signedOriginal),
 	SEEAPI_API_KEY: "isolated-fixture",
 	SEEAPI_WEBHOOK_SIGNING_KEYS: imageCallbacks
 		? JSON.stringify({ whkey_scanless: reviewSigningKey })
@@ -227,6 +236,7 @@ const mark = (stage: string, data: Record<string, unknown> = {}) => {
 	)
 		journal.write(JSON.stringify(observation) + "\n");
 };
+const reviewKeys = new Map<string, { id: string; url: string }>();
 const reviews = new Map<
 	string,
 	{ readyAt: number; role: string; caseIndex: number; model: string }
@@ -237,7 +247,8 @@ let reviewAssetForToken: (
 const generations = new Map<string, { readyAt: number; caseIndex: number }>();
 // Current moderation decodes the source through Images; the historical one-pixel
 // fixture has an invalid IDAT stream and cannot exercise that real path.
-const png = createScanlessOutputFixture({ profile: "png-512k" }).bytes;
+const referenceFixture = createScanlessOutputFixture({ profile: "png-512k" });
+const png = referenceFixture.bytes;
 let callbackHandler: (request: Request) => Promise<Response>;
 let imageCallbackHandler: (request: Request) => Promise<Response>;
 const outputFixture = createScanlessOutputFixture({
@@ -248,10 +259,16 @@ const outputFixture = createScanlessOutputFixture({
 });
 const outputPng = outputFixture.bytes;
 const outputBytes = outputPng.length;
+const outputChecksum = createHash("sha256").update(outputPng).digest("hex");
 let occupyMaintenance: () => Promise<void> = async () => undefined;
-const timers = new Set<ReturnType<typeof setTimeout>>();
+const timers = new Map<ReturnType<typeof setTimeout>, (() => void) | undefined>();
 const pending = new Set<Promise<void>>();
 const backgroundErrors: unknown[] = [];
+const deferFixture = createScanlessRequestDefer({
+	mode: "deferred",
+	pending,
+	onError: (error) => backgroundErrors.push(error),
+})!;
 journal.on("error", (error) => backgroundErrors.push(error));
 const stage = (phase: string) => {
 	lifecyclePhase = phase;
@@ -261,18 +278,26 @@ const stage = (phase: string) => {
 		JSON.stringify({ phase, at: Date.now(), pendingCount: pending.size }),
 	);
 };
-function schedule(operation: () => Promise<void>, milliseconds: number) {
-	const timer = setTimeout(() => {
-		timers.delete(timer);
-		const task = operation()
-			.catch((error) => {
-				backgroundErrors.push(error);
-				console.error(error);
-			})
-			.finally(() => pending.delete(task));
-		pending.add(task);
-	}, milliseconds);
-	timers.add(timer);
+function scheduleAt(operation: () => Promise<void>, dueAt: number) {
+	// Track the timer immediately. Retrieval can win before the callback starts.
+	deferFixture(
+		new Promise<void>((resolve) => {
+			// A VM clock adjustment can make a timer wake before the supplier's
+			// wall-clock deadline. Queries and callbacks must see the same readiness.
+			const arm = () => {
+				const timer = setTimeout(
+					() => {
+						timers.delete(timer);
+						if (Date.now() < dueAt) arm();
+						else resolve(Promise.resolve().then(operation));
+					},
+					Math.max(0, dueAt - Date.now()),
+				);
+				timers.set(timer, resolve);
+			};
+			arm();
+		}),
+	);
 }
 async function deliverReviewCallback(url: string, id: string, attempt = 1): Promise<void> {
 	const timestamp = String(Math.floor(Date.now() / 1000));
@@ -293,10 +318,15 @@ async function deliverReviewCallback(url: string, id: string, attempt = 1): Prom
 	);
 	mark("seeapi.callback.returned", { id, attempt, status: response.status });
 	if (response.status === 503 && attempt < 20) {
-		schedule(() => deliverReviewCallback(url, id, attempt + 1), 250);
+		scheduleAt(() => deliverReviewCallback(url, id, attempt + 1), Date.now() + 250);
 		return;
 	}
 	assert.equal(response.status, 202, "IMAGE_CALLBACK_NOT_ACCEPTED");
+}
+const outputUrl = (id: string) => `https://tempfile.aiquickdraw.com/scanless/${id}.png`;
+function localInput(url: string) {
+	assert.equal(new URL(url).origin, env.S3_ENDPOINT);
+	return nativeFetch(url);
 }
 async function supplier(request: Request): Promise<Response> {
 	const url = new URL(request.url);
@@ -351,64 +381,73 @@ async function supplier(request: Request): Promise<Response> {
 				input: { image_url: string };
 				callback_url?: string;
 			};
-			id = randomUUID();
-			const prepared = body.model === "nsfw-filter-2";
-			const reviewedAsset = prepared
-				? await reviewAssetForToken(request.headers.get("Idempotency-Key") ?? "")
-				: null;
-			if (prepared) assert(reviewedAsset, "UNBOUND_PREPARED_REVIEW");
-			const role = prepared
-				? reviewedAsset!.kind === "INPUT"
-					? "input"
-					: "output"
-				: body.input.image_url.includes("temporary")
-					? "input"
-					: "output";
-			const caseIndex = prepared
-				? identityCases.get(reviewedAsset!.ownerId)
+			assert.equal(body.model, "nsfw-filter-2");
+			const key = request.headers.get("Idempotency-Key");
+			assert(key);
+			const direct = signedOriginal && key.startsWith("output-url-");
+			const reviewedAsset = direct ? null : await reviewAssetForToken(key);
+			if (!direct) assert(reviewedAsset, "UNBOUND_PREPARED_REVIEW");
+			const role = reviewedAsset?.kind === "INPUT" ? "input" : "output";
+			const caseIndex = reviewedAsset
+				? identityCases.get(reviewedAsset.ownerId)
 				: caseFromUrl(body.input.image_url);
 			assert.notEqual(caseIndex, undefined, "UNATTRIBUTED_IMAGE_REVIEW");
+			const existing = reviewKeys.get(key);
+			id = existing?.id ?? randomUUID();
 			identityCases.set(id, caseIndex!);
-			mark("seeapi.request", { id, role, at: requestStartedAt });
-			// Historical URL reviews read the private object. Current reviews receive
-			// a JPEG prepared by the real local Images binding after the source hash check.
-			const asset = await nativeFetch(body.input.image_url);
-			assert(asset.ok);
-			const reviewedBytes = Buffer.from(await asset.arrayBuffer());
-			if (prepared) {
-				assert(body.input.image_url.startsWith("data:image/jpeg;base64,"));
-				assert.equal(
-					reviewedAsset!.checksum,
-					createHash("sha256")
-						.update(role === "input" ? png : outputPng)
-						.digest("hex"),
-				);
-				const sharp = createRequire(path.join(root, "packages/storage/package.json"))("sharp");
-				const metadata = await sharp(reviewedBytes).metadata();
-				assert.equal(metadata.format, "jpeg");
-				assert.equal(metadata.width, 1568);
-				assert.equal(metadata.height, 1568);
-			} else assert.deepEqual(reviewedBytes, role === "input" ? png : outputPng);
-			mark("supplier.review.asset_download", { id, role, responseBytes: reviewedBytes.length });
-			const acceptedAt = Date.now();
-			reviews.set(id, {
-				role,
-				caseIndex: caseIndex!,
-				readyAt: acceptedAt + delay,
-				model: body.model,
-			});
-			mark("seeapi.submit", {
-				id,
-				role,
-				at: acceptedAt,
-				readyAt: reviews.get(id)!.readyAt,
-				processingDelayMs: delay,
-			});
-			if (imageCallbacks) {
-				assert(body.callback_url, "IMAGE_CALLBACK_URL_MISSING");
-				const callbackUrl = body.callback_url;
-				schedule(() => deliverReviewCallback(callbackUrl, id), delay);
-			} else assert.equal(body.callback_url, undefined);
+			mark("seeapi.request", { id, role, direct, at: requestStartedAt });
+			if (existing) {
+				assert.equal(body.input.image_url, existing.url);
+			} else {
+				reviewKeys.set(key, { id, url: body.input.image_url });
+				let reviewedBytes: Buffer;
+				if (direct) {
+					const task = [...generations].find(([, value]) => value.caseIndex === caseIndex);
+					assert(task);
+					assert.equal(body.input.image_url, outputUrl(task[0]));
+					// The supplier reads the URL internally. Do not count that as a Worker download.
+					reviewedBytes = outputPng;
+				} else {
+					const prefix = "data:image/jpeg;base64,";
+					assert(body.input.image_url.startsWith(prefix));
+					const data = body.input.image_url.slice(prefix.length);
+					reviewedBytes = Buffer.from(data, "base64");
+					assert.equal(reviewedBytes.toString("base64"), data);
+					assert.equal(
+						reviewedAsset!.checksum,
+						createHash("sha256")
+							.update(role === "input" ? png : outputPng)
+							.digest("hex"),
+					);
+					const sharp = createRequire(path.join(root, "packages/storage/package.json"))("sharp");
+					const metadata = await sharp(reviewedBytes).metadata();
+					assert.equal(metadata.format, "jpeg");
+					const original = role === "input" ? referenceFixture.metadata : outputFixture.metadata;
+					const side = Math.min(1568, Math.max(280, original.width, original.height));
+					assert.equal(metadata.width, side);
+					assert.equal(metadata.height, side);
+				}
+				mark("supplier.review.asset_download", { id, role, responseBytes: reviewedBytes.length });
+				const acceptedAt = Date.now();
+				reviews.set(id, {
+					role,
+					caseIndex: caseIndex!,
+					readyAt: acceptedAt + delay,
+					model: body.model,
+				});
+				mark("seeapi.submit", {
+					id,
+					role,
+					at: acceptedAt,
+					readyAt: reviews.get(id)!.readyAt,
+					processingDelayMs: delay,
+				});
+				if (imageCallbacks && !direct) {
+					assert(body.callback_url, "IMAGE_CALLBACK_URL_MISSING");
+					const callbackUrl = body.callback_url;
+					scheduleAt(() => deliverReviewCallback(callbackUrl, id), acceptedAt + delay);
+				} else assert.equal(body.callback_url, undefined);
+			}
 		} else id = url.pathname.split("/").at(-1)!;
 		const task = reviews.get(id)!;
 		assert(task);
@@ -432,6 +471,7 @@ async function supplier(request: Request): Promise<Response> {
 		if (request.method === "POST") {
 			const body = (await request.json()) as {
 				callBackUrl?: string;
+				model: string;
 				input?: { image_urls?: string[] };
 			};
 			const caseIndex = body.input?.image_urls?.length
@@ -439,7 +479,7 @@ async function supplier(request: Request): Promise<Response> {
 				: undefined;
 			assert.notEqual(caseIndex, undefined, "UNATTRIBUTED_MODEL_SUBMISSION");
 			for (const imageUrl of body.input?.image_urls ?? []) {
-				const asset = await nativeFetch(imageUrl);
+				const asset = await localInput(imageUrl);
 				assert(asset.ok);
 				assert.deepEqual(Buffer.from(await asset.arrayBuffer()), png);
 				mark("supplier.generation.asset_download", { caseIndex, responseBytes: png.length });
@@ -450,21 +490,49 @@ async function supplier(request: Request): Promise<Response> {
 			const readyAt = acceptedAt + generationDelay;
 			generations.set(id, { readyAt, caseIndex: caseIndex! });
 			mark("kie.accepted", { id, at: acceptedAt, readyAt, processingDelayMs: generationDelay });
-			if (maintenanceBusy) schedule(occupyMaintenance, 1200);
+			if (maintenanceBusy) scheduleAt(occupyMaintenance, acceptedAt + 1200);
+			if (signedOriginal)
+				assert(
+					body.callBackUrl && new URL(body.callBackUrl).searchParams.has("context"),
+					"SIGNED_CONTEXT_MISSING",
+				);
 			if (body.callBackUrl) {
-				schedule(
-					async () => {
-						mark("kie.completed", { id });
+				scheduleAt(async () => {
+					mark("kie.completed", { id });
+					const timestamp = String(Math.floor(Date.now() / 1000));
+					const deliver = async () => {
 						const response = await callbackHandler(
 							new Request(body.callBackUrl!, {
 								method: "POST",
-								body: JSON.stringify({ data: { taskId: id } }),
+								...(signedOriginal
+									? {
+											headers: {
+												"x-webhook-timestamp": timestamp,
+												"x-webhook-signature": createHmac("sha256", secret)
+													.update(`${id}.${timestamp}`)
+													.digest("base64"),
+											},
+										}
+									: {}),
+								body: JSON.stringify(
+									signedOriginal
+										? {
+												code: 200,
+												data: {
+													taskId: id,
+													model: body.model,
+													state: "success",
+													resultJson: JSON.stringify({ resultUrls: [outputUrl(id)] }),
+												},
+											}
+										: { data: { taskId: id } },
+								),
 							}),
 						);
 						mark("kie.callback.returned", { id, status: response.status });
-					},
-					Math.max(0, readyAt - Date.now()),
-				);
+					};
+					await Promise.all(Array.from({ length: signedDeliveries }, deliver));
+				}, readyAt + callbackDelay);
 			}
 			if (generationResponseDelay > 0) {
 				const startedAt = Date.now();
@@ -484,9 +552,7 @@ async function supplier(request: Request): Promise<Response> {
 			data: {
 				taskId: id,
 				state: done ? "success" : "waiting",
-				resultJson: done
-					? JSON.stringify({ resultUrls: [`https://tempfile.aiquickdraw.com/scanless/${id}.png`] })
-					: null,
+				resultJson: done ? JSON.stringify({ resultUrls: [outputUrl(id)] }) : null,
 			},
 		});
 	}
@@ -655,17 +721,52 @@ try {
 		await import("../../../packages/api/modules/media/procedures/get-temporary-reference-status");
 	const { getJob } = await import("../../../packages/api/modules/media/procedures/get-job");
 	const { serveMediaJobEvents } = await import("../../../packages/api/modules/media/job-events");
-	const { runWithMediaJobEvents } = await import("@repo/jobs/realtime/context");
 	const { call } = createRequire(path.join(root, "packages/api/package.json"))("@orpc/server");
 	const { createKieCallbackHandler } =
 		await import("../../../packages/api/modules/media/webhooks/kie-callback");
-	callbackHandler = createKieCallbackHandler();
+	const { runWithRequestDefer } = await import("../../../packages/utils/request-lifecycle");
+	const { runWithRemoteMediaTransport } =
+		await import("../../../packages/storage/lib/remote-media-runtime");
+	const { serveProviderOriginal } =
+		await import("../../../packages/api/modules/media/provider-original");
+	const { verifyImageResultReadUrl } =
+		await import("../../../packages/api/modules/media/lib/image-result");
+	const { mediaJobNotification } = await import("@repo/database/media-job-notifications");
+	const { imageResultNotification, readImageResult } =
+		await import("@repo/jobs/realtime/image-result");
+	function withFixtureSource<T>(purpose: string, operation: () => T) {
+		return runWithRemoteMediaTransport(
+			{
+				exactHostsOnly: true,
+				resolve: async () => [{ family: 4, address: "1.1.1.1" }],
+				async request({ url }) {
+					assert.equal(url.hostname, "tempfile.aiquickdraw.com");
+					mark("original.source", { caseIndex: caseFromUrl(url.href), purpose });
+					const response = await supplier(new Request(url));
+					return {
+						status: response.status,
+						headers: Object.fromEntries(response.headers),
+						stream: Readable.fromWeb(response.body! as Parameters<typeof Readable.fromWeb>[0]),
+					};
+				},
+			},
+			operation,
+		);
+	}
+	const kieHandler = createKieCallbackHandler();
+	const defer = createScanlessRequestDefer({
+		mode: "deferred",
+		pending,
+		onError: (error) => backgroundErrors.push(error),
+	})!;
+	callbackHandler = (request) =>
+		withFixtureSource("callback", () => runWithRequestDefer(defer, () => kieHandler(request)));
 	const { createImageModerationCallbackHandler } =
 		await import("../../../packages/api/modules/media/webhooks/image-moderation-callback");
 	const { wakeJob, dispatchJob } = await import("@repo/jobs/orchestration/client");
 	imageCallbackHandler = createImageModerationCallbackHandler({
 		environment: () => ({ ...env, NEXT_PUBLIC_SAAS_URL: "https://isolated.invalid" }),
-		wake: createScanlessImageModerationWake(database, db),
+		wake: (input) => database.wakeImageModeration(input, db),
 		dispatch: wakeJob,
 	});
 	const { S3Client, CreateBucketCommand, ListObjectsV2Command } = createRequire(
@@ -687,11 +788,12 @@ try {
 	if (maintenanceBusy) {
 		// Real unrelated maintenance work waits on one deliberately held PostgreSQL row.
 		// No scheduler sleeps/results or global tables are mocked or locked.
+		const ownerId = randomUUID();
 		const quote = await db.generationQuote.create({
 			data: {
 				ownerType: "USER",
-				ownerId: "contention-fixture",
-				submittedByUserId: "contention-fixture",
+				ownerId,
+				submittedByUserId: ownerId,
 				productKey: "image-nano-banana-2-lite",
 				catalogVersion: "fixture",
 				pricingVersion: "fixture",
@@ -705,8 +807,8 @@ try {
 		const job = await db.generationJob.create({
 			data: {
 				ownerType: "USER",
-				ownerId: "contention-fixture",
-				submittedByUserId: "contention-fixture",
+				ownerId,
+				submittedByUserId: ownerId,
 				quoteId: quote.id,
 				productKey: quote.productKey,
 				catalogVersion: quote.catalogVersion,
@@ -720,7 +822,7 @@ try {
 			},
 		});
 		const account = await db.creditAccount.create({
-			data: { ownerType: "USER", ownerId: "contention-fixture" },
+			data: { ownerType: "USER", ownerId },
 		});
 		await db.creditReservation.create({
 			data: { accountId: account.id, jobId: job.id, amount: 1n },
@@ -746,7 +848,7 @@ try {
 					body,
 					headers: { "x-jobs-timestamp": timestamp, "x-jobs-signature": signature },
 				});
-				await new Promise((r) => setTimeout(r, 3500));
+				await new Promise((r) => setTimeout(r, maintenanceHoldMs));
 				await lock.query("ROLLBACK");
 				const response = await execution;
 				mark("maintenance.released", { status: response.status });
@@ -863,18 +965,19 @@ try {
 				body: new Response(png).body!,
 			});
 			reference.checksum = written.sha256;
-			if (measurementModes.inputReviewMode === "pre-reviewed") {
-				const verification = temporaryReferenceVerificationProfile(env);
-				assert(verification, "PRE_REVIEW_PROFILE_UNAVAILABLE");
-				const committed = await database.commitTemporaryReferenceVerificationTransaction(
-					{ ownerId, reservationId: reservation.id, reference, verification },
-					db,
-				);
-				preparationEventIds = committed.continuationEventIds;
-				assert.equal(preparationEventIds.length, 1, "PRE_REVIEW_INTENT_MISSING");
-			} else {
-				await database.finalizeStorageUsageReservation(reservation.id, "COMMITTED", db);
-			}
+			const preReview = measurementModes.inputReviewMode === "pre-reviewed";
+			const verification = preReview ? temporaryReferenceVerificationProfile(env) : null;
+			if (preReview) assert(verification, "PRE_REVIEW_PROFILE_UNAVAILABLE");
+			const committed = await database.commitTemporaryReferenceVerificationTransaction(
+				{ ownerId, reservationId: reservation.id, reference, verification },
+				db,
+			);
+			preparationEventIds = committed.continuationEventIds;
+			assert.equal(
+				preparationEventIds.length,
+				preReview ? 1 : 0,
+				"UNEXPECTED_PRE_REVIEW_INTENT_COUNT",
+			);
 		}
 		const preparationPersistedAt = Date.now();
 		if (!uploadReviewMode)
@@ -1017,11 +1120,59 @@ try {
 		);
 	};
 	await checkpoint("seeded");
+	// Preview URLs don't contain the harness case number. Attribute each request
+	// to the exact URL issued by its owner-authorized status read.
+	const issuedPreviews = new Map<string, { caseIndex: number; assetId: string }>();
 	server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", origin);
-		const caseIndex = Number(url.searchParams.get("case") ?? "0");
+		const original = signedOriginal && url.pathname === "/api/media/original";
+		const issued = original ? issuedPreviews.get(url.href) : undefined;
+		const caseIndex = original
+			? (issued?.caseIndex ?? -1)
+			: Number(url.searchParams.get("case") ?? "0");
 		const fixture = cases[caseIndex];
 		try {
+			if (original) {
+				assert.equal(req.method, "GET");
+				assert(issued && fixture?.jobId, "UNISSUED_PREVIEW");
+				// Import can commit before the browser receives its wake. In that
+				// case getJob issues the stored original's own signed capability.
+				const early = url.searchParams.has("result");
+				if (early) {
+					const grant = verifyImageResultReadUrl(url);
+					assert(grant && grant.disposition === "inline", "UNSIGNED_RESULT");
+					assert.equal(grant.jobId, fixture.jobId);
+					assert.equal(grant.ownerId, fixture.ownerId);
+					assert.equal(grant.assetId, issued.assetId);
+				} else {
+					const grant = storage.verifyProviderOriginalReadUrl(url);
+					assert(
+						grant && grant.disposition === "inline" && grant.scope === "approved",
+						"UNSIGNED_ORIGINAL",
+					);
+					assert.equal(
+						grant.key,
+						`provider-original-v1/users/${fixture.ownerId}/assets/${issued.assetId}/original.png`,
+					);
+				}
+				const response = await withFixtureSource("preview", () =>
+					serveProviderOriginal(new Request(url)),
+				);
+				mark("original.preview", {
+					caseIndex,
+					jobId: fixture.jobId,
+					assetId: issued.assetId,
+					early,
+					status: response.status,
+				});
+				assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+				if (!early) assert.equal(response.headers.get("ETag"), `"${outputChecksum}"`);
+				res.writeHead(response.status, Object.fromEntries(response.headers));
+				if (response.body)
+					Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+				else res.end();
+				return;
+			}
 			const browserModule = browserModules.get(url.pathname);
 			if (browserModule !== undefined) {
 				res.setHeader("Content-Type", "text/javascript; charset=utf-8");
@@ -1124,11 +1275,29 @@ try {
 				body = result;
 			} else if (url.pathname === "/status") {
 				mark("browser.status.request", { caseIndex, jobId: fixture.jobId });
-				body = await call(
+				const state = await call(
 					getJob,
 					{ jobId: fixture.jobId },
 					{ context: { headers, requestId: randomUUID() } },
 				);
+				const asset = state.assets?.[0];
+				if (signedOriginal && asset?.preview?.url) {
+					issuedPreviews.set(asset.preview.url, { caseIndex, assetId: asset.id });
+				}
+				// Only these first-generation fixtures have a known READY revision.
+				// Match the expected identity to the independent Outbox/receipt after the run.
+				body =
+					asset && browserMode === "notifications"
+						? {
+								...state,
+								expectedEventId: asset.contentVersion?.startsWith("mju_")
+									? asset.contentVersion
+									: mediaJobNotification({
+											jobId: state.id,
+											revision: `asset:${asset.id}:g1:ready`,
+										}).eventId,
+							}
+						: state;
 			} else if (url.pathname === "/visible" || url.pathname === "/failed") {
 				const chunks: Buffer[] = [];
 				for await (const chunk of req) chunks.push(chunk);
@@ -1185,6 +1354,7 @@ document.getElementById('start').onclick=async()=>{
  if(useNotifications){
   stopNotifications=connectScanlessJobNotifications({
    connect:connectMediaJobEvents,
+   hasInitialSnapshot:true,
    jobId:submitted.job.id,
    url:location.origin.replace('http','ws')+'/api/media/jobs/'+submitted.job.id+'/events',
    onNotification:message=>notificationObservation.record(message),
@@ -1213,7 +1383,8 @@ document.getElementById('start').onclick=async()=>{
    if(!intersectsViewport) throw new Error('DECODED_IMAGE_NOT_VISIBLE_IN_VIEWPORT');
    const resource=performance.getEntriesByName(asset.preview.url,'resource').at(-1);
    const observed=useNotifications?notificationObservation.waitForReady({
-    jobId:submitted.job.id,assetId:asset.id,visibleAt:visible,visibleMonotonic
+    jobId:submitted.job.id,assetId:asset.id,visibleAt:visible,visibleMonotonic,
+    eventId:state.expectedEventId
    }).then(result=>{
     if(stopNotifications) stopNotifications();
     return {...result,notificationConnections:[...notificationConnections],notificationProtocolFrames:[...notificationProtocolFrames],notificationHealth:[...notificationHealth],disconnectRequestedAt:Date.now(),disconnectRequestedMonotonic:performance.now()};
@@ -1222,7 +1393,11 @@ document.getElementById('start').onclick=async()=>{
     click,received,decoded,visible,notifications:notificationObservation.snapshot(),notificationConnections,notificationProtocolFrames,notificationHealth,apiResources:apiResources(),
     naturalWidth:image.naturalWidth,naturalHeight:image.naturalHeight,intersectsViewport,
     bounds:{x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height},
-    monotonic:{click:clickMonotonic,received:receivedMonotonic,decoded:decodedMonotonic,visible:visibleMonotonic},
+    monotonic:{
+     uploadStarted:performance.getEntriesByName('scanless-upload-start','mark')[0]?.startTime,
+     uploadReturned:performance.getEntriesByName('scanless-upload-end','mark')[0]?.startTime,
+     click:clickMonotonic,received:receivedMonotonic,decoded:decodedMonotonic,visible:visibleMonotonic
+    },
     resource:resource?{duration:resource.duration,startTime:resource.startTime,responseEnd:resource.responseEnd,transferSize:resource.transferSize,encodedBodySize:resource.encodedBodySize}:null
    })});
    if(observed) await fetch('/notification-observation'+query,{method:'POST',body:JSON.stringify(await observed)});
@@ -1251,7 +1426,8 @@ document.getElementById('start').onclick=async()=>{
 			res.end(JSON.stringify(body));
 		} catch (error) {
 			console.error(error);
-			fixture?.complete({ error: String(error), endedAt: Date.now() });
+			if (fixture) fixture.complete({ error: String(error), endedAt: Date.now() });
+			else backgroundErrors.push(error);
 			res.statusCode = 500;
 			res.end(JSON.stringify({ error: String(error) }));
 		}
@@ -1277,8 +1453,9 @@ document.getElementById('start').onclick=async()=>{
 						headers.set(name, Array.isArray(value) ? value.join(", ") : value);
 				// Actual production auth/ownership handler; only the Node-to-workerd
 				// upgrade transport differs from the production website Worker.
-				const response = await runWithMediaJobEvents(namespace, () =>
-					serveMediaJobEvents(new Request(new URL(request.url ?? "/", origin), { headers })),
+				const response = await serveMediaJobEvents(
+					new Request(new URL(request.url ?? "/", origin), { headers }),
+					namespace,
 				);
 				const upstream = (
 					response as Response & {
@@ -1368,7 +1545,7 @@ document.getElementById('start').onclick=async()=>{
 			mark("case.timeout", { caseIndex: fixture.caseIndex, jobId: fixture.jobId });
 			fixture.complete({ timeout: true, endedAt: Date.now() });
 		}, caseTimeoutMs);
-		timers.add(timer);
+		timers.set(timer, undefined);
 		return timer;
 	});
 	// All contexts load before concurrent starts. Real uploads begin together, then
@@ -1391,11 +1568,13 @@ document.getElementById('start').onclick=async()=>{
 						}) => {
 							const bytes = Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0));
 							const startedAt = Date.now();
+							performance.mark("scanless-upload-start");
 							const response = await fetch(`/api/media/temporary-references?case=${caseIndex}`, {
 								method: "POST",
 								headers: {
 									"Content-Type": "image/png",
 									"x-upload-size": String(bytes.length),
+									"x-upload-id": crypto.randomUUID(),
 									"x-scanless-upload-started-at": String(startedAt),
 								},
 								body: bytes,
@@ -1406,6 +1585,7 @@ document.getElementById('start').onclick=async()=>{
 								throw new Error(
 									`TEMPORARY_REFERENCE_UPLOAD_FAILED:${result.code ?? response.status}`,
 								);
+							performance.mark("scanless-upload-end");
 							return { startedAt, returnedAt: Date.now(), assetId: result.assetId };
 						},
 						{ base64: png.toString("base64"), caseIndex, timeoutMs: caseTimeoutMs },
@@ -1482,9 +1662,13 @@ document.getElementById('start').onclick=async()=>{
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
 	stage("draining-fixture-callbacks");
-	await withinScanlessDeadline("pending-fixture-callbacks", Promise.all(pending), 3000).catch(
-		(error) => backgroundErrors.push(error),
-	);
+	// A fast preview can finish before the deliberately locked maintenance row
+	// is released. Wait for that proof after recording the browser deadline.
+	await withinScanlessDeadline(
+		"pending-fixture-callbacks",
+		drainScanlessWork(pending),
+		Math.max(callbackDelay, maintenanceHoldMs) + 3000,
+	).catch((error) => backgroundErrors.push(error));
 	await checkpoint("inspecting-accounting");
 	const artifactSha256 = createHash("sha256")
 		.update(await readFile(path.join(output, "workers.js")))
@@ -1559,12 +1743,38 @@ document.getElementById('start').onclick=async()=>{
 						orderBy: { createdAt: "asc" },
 					})
 				: [];
-			const notificationEvents = jobId
+			const events = jobId
 				? await db.outboxEvent.findMany({
-						where: { eventType: "MEDIA_JOB_UPDATED", aggregateId: jobId },
-						select: { id: true, status: true, payload: true, processedAt: true },
+						where: {
+							OR: [
+								{
+									aggregateType: "GENERATION_JOB",
+									aggregateId: jobId,
+									eventType: "GENERATION_DISPATCH",
+								},
+								{
+									aggregateType: "GenerationJob",
+									aggregateId: jobId,
+									eventType: "MEDIA_JOB_UPDATED",
+								},
+								{
+									aggregateType: "MEDIA_ASSET",
+									aggregateId: reference.assetId,
+									eventType: "MEDIA_ASSET_VERIFY",
+								},
+							],
+						},
+						select: { eventType: true, id: true, status: true, payload: true, processedAt: true },
 					})
 				: [];
+			const notificationEvents = events.filter((event) => event.eventType === "MEDIA_JOB_UPDATED");
+			for (const type of ["GENERATION_DISPATCH", "MEDIA_ASSET_VERIFY"]) {
+				const intents = events.filter((event) => event.eventType === type);
+				check(
+					intents.length === 1 && intents[0]?.status === "PROCESSED",
+					type + "_NOT_COMPLETED_ONCE",
+				);
+			}
 			const ownReviews = [...reviews].filter(([, review]) => review.caseIndex === caseIndex);
 			if (uploadReviewMode) {
 				const inputAsset = await db.mediaAsset.findUnique({
@@ -1616,14 +1826,15 @@ document.getElementById('start').onclick=async()=>{
 			check(ledger.filter((entry) => entry.type === "SETTLE").length === 1, "SETTLEMENT_COUNT");
 			check(job?.reservation?.settledAmount === 5n, "SETTLED_AMOUNT");
 			if (imageCallbacks)
-				for (const [id] of ownReviews) {
-					check(
-						ownObservations.some(
-							(row) =>
-								row.stage === "seeapi.callback.returned" && row.id === id && row.status === 202,
-						),
-						"IMAGE_REVIEW_CALLBACK_NOT_COMPLETED",
-					);
+				for (const [id, review] of ownReviews) {
+					if (!(signedOriginal && review.role === "output"))
+						check(
+							ownObservations.some(
+								(row) =>
+									row.stage === "seeapi.callback.returned" && row.id === id && row.status === 202,
+							),
+							"IMAGE_REVIEW_CALLBACK_NOT_COMPLETED",
+						);
 					if (delay > 0)
 						check(
 							ownObservations.some(
@@ -1652,7 +1863,7 @@ document.getElementById('start').onclick=async()=>{
 								: null,
 					};
 				});
-			if (generationResponseDelay > generationDelay)
+			if (generationResponseDelay > generationDelay + callbackDelay)
 				check(
 					earlyCallbackCases.length === 1 &&
 						earlyCallbackCases.every(
@@ -1675,27 +1886,131 @@ document.getElementById('start').onclick=async()=>{
 					payload.version.endsWith(":ready")
 				);
 			});
-			check(
-				readyEvents.some((event) => event.status === "PROCESSED"),
-				"READY_NOTIFICATION_NOT_CONFIRMED_PERSISTED",
-			);
-			check(readyEvents.length <= 1, "READY_NOTIFICATION_NOT_UNIQUE");
-			if (browserMode === "notifications") {
-				const readyEvent =
-					readyEvents.length === 1 && readyEvents[0]?.status === "PROCESSED"
-						? readyEvents[0]
-						: undefined;
+			if (signedOriginal) {
+				const result = jobId && (await readImageResult(jobId, "recovery"));
+				const seen = (stage: string) => ownObservations.filter((row) => row.stage === stage);
+				const callbacks = seen("kie.callback.returned");
 				check(
-					jobId &&
-						readyEvent &&
-						hasScanlessCommittedReadyReceipt({
-							jobId,
-							eventId: readyEvent.id,
-							version: (readyEvent.payload as { version: string }).version,
-							observation: browserTimes.notificationObservation,
-						}),
-					"BROWSER_DID_NOT_RECEIVE_COMMITTED_READY_NOTIFICATION",
+					callbacks.length === signedDeliveries && callbacks.every((row) => row.status === 202),
+					"SIGNED_CALLBACK_FAILED",
 				);
+				const retrievals = seen("kie.query");
+				const posts = seen("seeapi.request").filter((row) => row.role === "output");
+				const submissions = seen("seeapi.submit").filter((row) => row.role === "output");
+				const accepted = submissions[0];
+				if (callbackDelay) {
+					check(
+						retrievals.length === 1 &&
+							retrievals[0]?.done === true &&
+							Number(retrievals[0]?.at) <= Number(accepted?.at) &&
+							Number(accepted?.at) < Number(seen("kie.completed")[0]?.at),
+						"RETRIEVAL_BEFORE_CALLBACK_NOT_EXERCISED",
+					);
+				} else if (generationDelay < 9000) check(retrievals.length === 0, "SIGNED_TASK_REQUERIED");
+				check(
+					submissions.length === 1 &&
+						posts.length === signedDeliveries + (callbackDelay ? 1 : 0) &&
+						posts.every((row) => row.direct && row.id === accepted?.id),
+					"UNEXPECTED_REVIEW_SUBMISSION",
+				);
+				const queries = seen("seeapi.query").filter((row) => row.role === "output");
+				// Allow for timer granularity, never concurrent loops or polling after completion.
+				let prior = accepted;
+				for (const query of queries) {
+					check(
+						prior &&
+							!prior.done &&
+							query.id === prior.id &&
+							Number(query.at) - Number(prior.at) >= (prior === accepted ? 1980 : 980),
+						"DUPLICATE_OR_EARLY_OUTPUT_QUERY",
+					);
+					prior = query;
+				}
+				const previews = seen("original.preview");
+				check(
+					previews.length === 1 && previews[0]?.status === 200 && previews[0].assetId === asset?.id,
+					"SIGNED_PREVIEW_NOT_SERVED_ONCE",
+				);
+				const previewReads = seen("original.source").filter(
+					(row) => row.purpose === "preview",
+				).length;
+				// Exactly one import read. Only a verified archive hit can skip the
+				// separate streaming preview read.
+				if (previewReads === 0 && asset) {
+					const archive = await db.mediaOutputOrigin.findUnique({
+						where: { assetId: asset.id },
+						select: { archiveState: true, archiveBytes: true, archiveChecksum: true },
+					});
+					check(
+						previews[0]?.early === false &&
+							archive?.archiveState === "ARCHIVED" &&
+							archive.archiveBytes === BigInt(outputBytes) &&
+							archive.archiveChecksum === outputChecksum,
+						"UNVERIFIED_ARCHIVE_PREVIEW",
+					);
+				} else check(previewReads === 1, "SIGNED_PREVIEW_SOURCE_COUNT");
+				check(sourceDownloadRequests === 1 + previewReads, "UNEXPECTED_SIGNED_ORIGINAL_READ_COUNT");
+				check(
+					result &&
+						result.context.ownerId === ownerId &&
+						result.assetId === asset?.id &&
+						result.decision?.decision === "ALLOW" &&
+						result.reviewInput === "provider-url" &&
+						result.completion.source ===
+							(callbackDelay ? "kie-authenticated-retrieval" : "kie-image-success-callback") &&
+						result.submission.moderationTaskId === asset?.verificationProviderTaskId &&
+						asset?.checksum === outputChecksum,
+					"SIGNED_RESULT_IDENTITY",
+				);
+				if (browserMode === "notifications") {
+					const observation = browserTimes.notificationObservation as
+						| { notifications?: Record<string, unknown>[] }
+						| undefined;
+					const hint = result && imageResultNotification(result);
+					const hints = observation?.notifications?.filter(
+						(message) => hint && message.eventId === hint.eventId,
+					);
+					check(
+						hints?.length === 1 &&
+							Object.keys(hints[0]!).every((key) =>
+								["type", "jobId", "eventId", "receivedAt", "receivedMonotonic"].includes(key),
+							),
+						"SIGNED_HINT_DUPLICATED_OR_PRIVATE",
+					);
+					check(
+						hint &&
+							hasScanlessCommittedReadyReceipt({
+								...hint,
+								assetId: result.assetId,
+								observation: browserTimes.notificationObservation,
+							}),
+						"BROWSER_DID_NOT_RECEIVE_SIGNED_RESULT",
+					);
+				}
+			} else {
+				check(
+					readyEvents.some((event) => event.status === "PROCESSED"),
+					"READY_NOTIFICATION_NOT_CONFIRMED_PERSISTED",
+				);
+				check(readyEvents.length <= 1, "READY_NOTIFICATION_NOT_UNIQUE");
+				if (browserMode === "notifications") {
+					const readyEvent =
+						readyEvents.length === 1 && readyEvents[0]?.status === "PROCESSED"
+							? readyEvents[0]
+							: undefined;
+					check(
+						jobId &&
+							readyEvent &&
+							asset &&
+							hasScanlessCommittedReadyReceipt({
+								jobId,
+								eventId: readyEvent.id,
+								assetId: asset.id,
+								observation: browserTimes.notificationObservation,
+							}),
+						"BROWSER_DID_NOT_RECEIVE_COMMITTED_READY_NOTIFICATION",
+					);
+				}
 			}
 			const objects = await s3.send(
 				new ListObjectsV2Command({ Bucket: env.MEDIA_BUCKET_NAME, Prefix: `users/${ownerId}/` }),
@@ -1806,6 +2121,8 @@ document.getElementById('start').onclick=async()=>{
 		lifecyclePhase,
 		browser: browserConfiguration,
 		maintenanceBusy,
+		signedOriginal,
+		signedDeliveries,
 		imageCallbacks,
 		storageFreshReadEnabled,
 		loginBonusReadCommittedEnabled,
@@ -1816,6 +2133,7 @@ document.getElementById('start').onclick=async()=>{
 			promptReviewDelayMs: promptReviewDelay,
 			reviewDelayMs: delay,
 			generationDelayMs: generationDelay,
+			callbackDelayMs: callbackDelay,
 			generationResponseDelayMs: generationResponseDelay,
 		},
 		environment:
@@ -1894,7 +2212,10 @@ document.getElementById('start').onclick=async()=>{
 	throw error;
 } finally {
 	stage("cleanup");
-	for (const timer of timers) clearTimeout(timer);
+	for (const [timer, cancel] of timers) {
+		clearTimeout(timer);
+		cancel?.();
+	}
 	const boundedCleanup = async (name: string, operation: PromiseLike<unknown>) => {
 		await withinScanlessDeadline(name, operation, 3000).catch((error) => {
 			console.error(String(error));

@@ -45,6 +45,11 @@ export function createScanlessRequestDefer(input: {
 	};
 }
 
+/** Callbacks can register their own waitUntil work after the browser is done. */
+export async function drainScanlessWork(pending: Set<Promise<void>>) {
+	while (pending.size) await Promise.all(pending);
+}
+
 /** Preparation stays in the report even when it is moved before the click. */
 export function scanlessMeasurementTimeline(input: {
 	preparationStartedAt: number;

@@ -18,31 +18,10 @@ export async function claimImagePhaseOwnerInTransaction(
 	input: Parameters<typeof acquireImagePhaseOwnership>[0],
 	tx: Client,
 ) {
-	return acquireImagePhaseOwnership(input, {
-		async read(identity) {
-			const result = await tx.execute(sql`
-				SELECT clock_timestamp() AS "now", owner."phaseKey", owner."workflowId", owner."epoch", owner."leasedUntil"
-				FROM (SELECT 1) anchor LEFT JOIN "media_workflow_phase_owner" owner
-				  ON owner."phaseKind" = ${identity.phaseKind} AND owner."subjectId" = ${identity.subjectId}
-				 AND owner."generation" = ${identity.generation}`);
-			const row = result.rows[0] as (Partial<ImagePhaseLease> & { now: Date }) | undefined;
-			if (!row) throw new Error("IMAGE_PHASE_CLOCK_UNAVAILABLE");
-			return { lease: row.phaseKey ? (row as ImagePhaseLease) : null, now: row.now };
-		},
-		async write(identity, lease, previous) {
-			const result = previous
-				? await tx.execute(sql`
-					UPDATE "media_workflow_phase_owner" SET "workflowId" = ${lease.workflowId}, "epoch" = ${lease.epoch},
-					 "leasedUntil" = ${lease.leasedUntil}, "updatedAt" = clock_timestamp()
-					WHERE "phaseKey" = ${previous.phaseKey} AND "workflowId" = ${previous.workflowId}
-					 AND "epoch" = ${previous.epoch} AND "leasedUntil" = ${previous.leasedUntil} RETURNING "phaseKey"`)
-				: await tx.execute(sql`
-					INSERT INTO "media_workflow_phase_owner" ("phaseKey", "phaseKind", "subjectId", "generation", "workflowId", "epoch", "leasedUntil", "createdAt", "updatedAt")
-					VALUES (${lease.phaseKey}, ${identity.phaseKind}, ${identity.subjectId}, ${identity.generation}, ${lease.workflowId}, ${lease.epoch}, ${lease.leasedUntil}, clock_timestamp(), clock_timestamp())
-					ON CONFLICT ("phaseKind", "subjectId", "generation") DO NOTHING RETURNING "phaseKey"`);
-			return result.rows.length === 1;
-		},
-	});
+	return acquireImagePhaseOwnership(
+		input,
+		async (strings, ...values) => (await tx.execute(sql(strings, ...values))).rows,
+	);
 }
 
 export async function getImagePhaseOwner(

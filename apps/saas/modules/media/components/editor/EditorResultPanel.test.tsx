@@ -49,7 +49,8 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("next-intl", () => ({
-	useTranslations: () => (key: string) => {
+	useTranslations: () => (key: string, values?: { credits?: string }) => {
+		if (key === "creditAmount") return `${values?.credits} credits`;
 		const translations: Record<string, string> = {
 			unavailableTitle: "This edit is unavailable",
 			unavailableDescription: "The selected creation cannot be opened in this editor.",
@@ -64,12 +65,32 @@ vi.mock("next-intl", () => ({
 	},
 }));
 vi.mock("../../hooks/use-job", () => ({ useJob: () => mocks.jobQuery }));
-vi.mock("../GenerationDurationEstimate", () => ({ GenerationDurationEstimate: () => null }));
+vi.mock("../GenerationDurationEstimate", () => ({
+	GenerationDurationEstimate: () => <div data-testid="generation-duration-estimate" />,
+}));
 
 import { ToolPromptProvider } from "../../lib/tool-prompt-context";
 import { EditorResultPanel } from "./EditorResultPanel";
+import { LocalReferencePreview } from "./local-reference-preview";
 
 describe("EditorResultPanel", () => {
+	it.each([
+		["RESERVED", false],
+		["DISPATCH_QUEUED", false],
+		["SUBMITTING", false],
+		["PROVIDER_PENDING", true],
+		["PROVIDER_RUNNING", true],
+		["NEEDS_RECONCILIATION", false],
+		["FINALIZING", false],
+		["SUCCEEDED", false],
+	] as const)(
+		"only looks up completed durations during model execution (%s)",
+		(status, visible) => {
+			mocks.jobQuery = { data: { ...imageJob(), status, assets: [] } };
+			const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+			expect(html.includes("generation-duration-estimate")).toBe(visible);
+		},
+	);
 	it("allows another photo for a successful private edit and shares only an exact public look", () => {
 		const markup = (prompt: string) => {
 			mocks.jobQuery = {
@@ -97,9 +118,8 @@ describe("EditorResultPanel", () => {
 				}),
 				isError: false,
 			};
-			mocks.useQuery.mockReturnValue({ data: { url: "https://private.example.test/output" } });
 			const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-			expect(markup).toContain('src="https://private.example.test/output"');
+			expect(markup).toContain('src="https://private.test/inline"');
 			expect(markup).toContain("Download");
 			expect(markup).not.toContain("Edit again");
 			expect(markup).not.toContain("/photo-to-coloring-page?");
@@ -157,7 +177,7 @@ describe("EditorResultPanel", () => {
 		expect(mocks.getAssetAccessUrl).not.toHaveBeenCalled();
 	});
 	it("scopes original URLs to the current account and cancels obsolete access requests", async () => {
-		mocks.jobQuery = { data: inlineImageJob(), isError: false };
+		mocks.jobQuery = { data: imageJob(), isError: false };
 		renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
 		expect(mocks.useQuery).toHaveBeenLastCalledWith(
 			expect.objectContaining({ queryKey: ["media-asset-preview", "asset-input", "owner-1"] }),
@@ -175,10 +195,54 @@ describe("EditorResultPanel", () => {
 			{ signal },
 		);
 	});
-	it.each(["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND"])(
+	it.each(["NOT_FOUND", "UNAUTHORIZED", "PRECONDITION_FAILED", "FORBIDDEN"])(
+		"does not retry or display a previous comparison URL after %s",
+		(code) => {
+			mocks.jobQuery = { data: imageJob(), isError: false };
+			const error = { code };
+			mocks.useQuery.mockReturnValue({ data: { url: "revoked-url" }, isError: true, error });
+			const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+			expect(html).not.toContain("revoked-url");
+			const { retry } = mocks.useQuery.mock.lastCall![0];
+			expect(retry(0, error)).toBe(false);
+			expect(retry(0, new Error("network"))).toBe(true);
+			expect(retry(1, new Error("network"))).toBe(false);
+		},
+	);
+	it.each([
+		"current",
+		"different file",
+		"different account",
+		"expired",
+		"reused output",
+		"revoked",
+	])("limits local before/after comparison to the authorized input: %s", (reason) => {
+		const job = imageJob();
+		if (reason === "expired") job.inputAssets[0]!.visibleUntil = 0;
+		if (reason === "reused output") job.inputAssets[0]!.kind = "OUTPUT";
+		if (reason === "revoked") job.inputAssets = [];
+		mocks.jobQuery = { data: { ...job, inputReferenceState: "READY" }, isError: false };
+		const preview = {
+			ownerId: reason === "different account" ? "owner-2" : "owner-1",
+			assetId: reason === "different file" ? "asset-other" : "asset-input",
+			url: "blob:normalized",
+		};
+		mocks.useQuery.mockReturnValue({ data: { url: "https://private.test/original" } });
+		const html = renderToStaticMarkup(
+			<LocalReferencePreview value={[preview, vi.fn()]}>
+				<EditorResultPanel jobId="job-1" onNew={vi.fn()} />
+			</LocalReferencePreview>,
+		);
+		expect(html.includes("blob:normalized")).toBe(reason === "current");
+		const remote = ["different file", "different account", "reused output"].includes(reason);
+		expect(html.includes("https://private.test/original")).toBe(remote);
+		expect(mocks.useQuery.mock.lastCall![0].enabled).toBe(remote);
+		expect(html).toContain('src="https://private.test/inline"');
+	});
+	it.each(["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND", "PRECONDITION_FAILED"])(
 		"removes cached original comparison on an explicit %s while preserving the authorized output",
 		(code) => {
-			mocks.jobQuery = { data: inlineImageJob(), isError: false };
+			mocks.jobQuery = { data: imageJob(), isError: false };
 			mocks.useQuery.mockReturnValue({
 				data: { url: "https://private.test/original" },
 				isError: true,
@@ -192,7 +256,7 @@ describe("EditorResultPanel", () => {
 		},
 	);
 	it("keeps an already authorized original after a temporary network error or URL expiry", () => {
-		mocks.jobQuery = { data: inlineImageJob(), isError: false };
+		mocks.jobQuery = { data: imageJob(), isError: false };
 		mocks.useQuery.mockReturnValue({
 			data: { url: "https://private.test/original", expiresAt: "2000-01-01T00:00:00Z" },
 			isError: true,
@@ -204,66 +268,25 @@ describe("EditorResultPanel", () => {
 		expect(markup).toContain('data-comparison-view="side-by-side"');
 	});
 	it.each(["text-to-image", "image-to-image"])(
-		"scopes legacy %s preview requests to the account and forwards cancellation",
-		async (kind) => {
+		"never fetches a second output signature for %s",
+		(kind) => {
 			mocks.jobQuery = {
 				data: {
 					...imageJob(),
 					input: { kind },
 					...(kind === "text-to-image" ? { inputAssets: [] } : {}),
 				},
-				isError: false,
 			};
-			const assetIds =
-				kind === "text-to-image" ? ["asset-output"] : ["asset-input", "asset-output"];
-			for (const ownerId of ["owner-1", "owner-2"]) {
-				mocks.ownerId = ownerId;
-				mocks.useQuery.mockClear();
-				renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-				expect(mocks.useQuery.mock.calls.map(([options]) => options.queryKey)).toEqual(
-					assetIds.map((assetId) => ["media-asset-preview", assetId, ownerId]),
-				);
-				const { signal } = new AbortController();
-				for (const [options] of mocks.useQuery.mock.calls) {
-					await options.queryFn({ signal });
-					expect(mocks.getAssetAccessUrl).toHaveBeenCalledWith(
-						{ assetId: options.queryKey[1], disposition: "inline" },
-						{ signal },
-					);
-				}
-			}
-		},
-	);
-	it.each(["asset-input", "asset-output"])(
-		"removes a cached legacy comparison URL when %s access is denied",
-		(deniedAssetId) => {
-			mocks.useQuery.mockImplementation(({ queryKey }) => ({
-				data: { url: `https://private.test/${queryKey[1]}` },
-				isError: queryKey[1] === deniedAssetId,
-				error: queryKey[1] === deniedAssetId ? { code: "FORBIDDEN" } : null,
-			}));
 			const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-			expect(markup).not.toContain(`src="https://private.test/${deniedAssetId}"`);
-			expect(markup).not.toContain('type="range"');
-			if (deniedAssetId === "asset-input") {
-				expect(markup).toContain('src="https://private.test/asset-output"');
-			} else {
-				expect(markup).not.toContain('src="https://private.test/asset-input"');
-				expect(markup).toContain("comparisonUnavailable");
-			}
+			expect(markup).toContain('src="https://private.test/inline"');
+			expect(
+				mocks.useQuery.mock.calls
+					.filter(([options]) => options.queryFn !== skipToken)
+					.map(([options]) => options.queryKey[1]),
+			).toEqual(kind === "text-to-image" ? [] : ["asset-input"]);
+			expect(mocks.getAssetAccessUrl).not.toHaveBeenCalled();
 		},
 	);
-	it("keeps a cached legacy comparison on temporary network failures", () => {
-		mocks.useQuery.mockImplementation(({ queryKey }) => ({
-			data: { url: `https://private.test/${queryKey[1]}`, expiresAt: "2000-01-01T00:00:00Z" },
-			isError: true,
-			error: new TypeError("Network request failed"),
-		}));
-		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-		expect(markup).toContain('src="https://private.test/asset-input"');
-		expect(markup).toContain('src="https://private.test/asset-output"');
-		expect(markup).toContain('data-comparison-view="side-by-side"');
-	});
 	it("offers retry for a settled technical failure and not an unsettled one", () => {
 		const data = {
 			...imageJob(),
@@ -276,14 +299,14 @@ describe("EditorResultPanel", () => {
 		};
 		mocks.jobQuery = { data, isError: false };
 		expect(renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />)).not.toContain(
-			"<button>retry</button>",
+			"<button>retry · 4 credits</button>",
 		);
 		mocks.jobQuery = {
 			data: { ...data, creditsReleased: data.creditsReserved, canRetry: true },
 			isError: false,
 		};
 		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-		expect(markup).toContain("<button>retry</button>");
+		expect(markup).toContain("<button>retry · 4 credits</button>");
 		expect(markup).toContain("creditSummaryReturned");
 		expect(markup).not.toContain("failureHelp");
 	});
@@ -316,7 +339,7 @@ describe("EditorResultPanel", () => {
 					<EditorResultPanel jobId="job-1" onNew={vi.fn()} />
 				</ToolPromptProvider>,
 			);
-			expect(html.includes("<button>retry</button>")).toBe(expected);
+			expect(html.includes("<button>retry · 4 credits</button>")).toBe(expected);
 		},
 	);
 	it("keeps completed outputs available after the temporary input expires", () => {
@@ -324,9 +347,8 @@ describe("EditorResultPanel", () => {
 			data: { ...imageJob(), status: "SUCCEEDED", inputAssets: [], inputReferenceState: "EXPIRED" },
 			isError: false,
 		};
-		mocks.useQuery.mockReturnValue({ data: { url: "https://private.example.test/output" } });
 		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-		expect(markup).toContain('src="https://private.example.test/output"');
+		expect(markup).toContain('src="https://private.test/inline"');
 		expect(markup).toContain("Download");
 		expect(markup).toContain("Edit again");
 		expect(markup).not.toContain("This edit is unavailable");
@@ -344,9 +366,8 @@ describe("EditorResultPanel", () => {
 				},
 				isError: false,
 			};
-			mocks.useQuery.mockReturnValue({ data: { url: "https://private.example.test/output" } });
 			const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
-			expect(markup).toContain('src="https://private.example.test/output"');
+			expect(markup).toContain('src="https://private.test/inline"');
 			expect(markup).toContain("stages.ready");
 			expect(markup).toContain("Download");
 			expect(markup).toContain("creditSummaryFinalizing");
@@ -383,6 +404,25 @@ describe("EditorResultPanel", () => {
 		const settled = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
 		expect(settled).toContain("creditSummaryReturned");
 		expect(settled).not.toContain("creditSummaryReserved");
+	});
+
+	it("shows the provider rejection without describing the edit as still running", () => {
+		mocks.jobQuery = {
+			data: {
+				...imageJob(),
+				status: "FAILED",
+				failureReason: "CONTENT_NOT_ALLOWED",
+				failureCode: "PROVIDER_POLICY_REJECTED_BILLING_PENDING",
+				creditsCharged: "0",
+				creditsReleased: "0",
+				assets: [],
+			},
+			isError: false,
+		};
+		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+		expect(markup).toContain("summary.providerBlocked");
+		expect(markup).toContain("billing.pending");
+		expect(markup).not.toMatch(/creditSummaryReserved|creditSummaryReturned/);
 	});
 
 	it("shows the charged outcome instead of promising all failed-job credits were returned", () => {
@@ -479,33 +519,14 @@ describe("EditorResultPanel", () => {
 			data: { ...imageJob(), input: { kind: "text-to-image" }, inputAssets: [] },
 			isError: false,
 		};
-		mocks.useQuery.mockReturnValue({
-			data: { url: "https://private.example.test/output" },
-			isError: false,
-		});
 		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-text" onNew={vi.fn()} />);
-		expect(markup).toContain('src="https://private.example.test/output"');
+		expect(markup).toContain('src="https://private.test/inline"');
 		expect(markup).toContain('href="/create?asset=asset-output&amp;reuseJob=job-text"');
 		expect(markup).toContain("Download");
 		expect(markup).not.toContain("This edit is unavailable");
 		expect(markup).not.toContain("parentJob=");
 	});
 });
-
-function inlineImageJob() {
-	return {
-		...imageJob(),
-		assets: [
-			{
-				id: "asset-output",
-				mimeType: "image/png",
-				contentVersion: "content-1",
-				visibleUntil: "2099-01-01T00:00:00Z",
-				preview: { url: "https://private.test/inline", expiresAt: "2099-01-01T00:00:00Z" },
-			},
-		],
-	};
-}
 
 function imageJob({
 	productKey = "image-gpt-image-2",
@@ -534,7 +555,22 @@ function imageJob({
 		creditsReleased: "0",
 		failureReason: null,
 		canCancel,
-		inputAssets: [{ id: "asset-input", mimeType: inputMimeType }],
-		assets: [{ id: "asset-output", mimeType: outputMimeType }],
+		inputAssets: [
+			{
+				id: "asset-input",
+				kind: "INPUT",
+				mimeType: inputMimeType,
+				visibleUntil: Date.parse("2099-01-01T00:00:00Z"),
+			},
+		],
+		assets: [
+			{
+				id: "asset-output",
+				mimeType: outputMimeType,
+				contentVersion: "content-1",
+				visibleUntil: "2099-01-01T00:00:00Z",
+				preview: { url: "https://private.test/inline", expiresAt: "2099-01-01T00:00:00Z" },
+			},
+		],
 	};
 }

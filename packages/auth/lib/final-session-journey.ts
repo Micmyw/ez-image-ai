@@ -1,4 +1,4 @@
-import { recordGrowthEvent } from "@repo/database";
+import { recordGrowthEvent } from "@repo/database/auth";
 import { persistGenerationJourneyConfirmation } from "@repo/utils/lib/generation-journey-server";
 import { getRequestDefer } from "@repo/utils/request-lifecycle";
 import type { BetterAuthPlugin } from "better-auth";

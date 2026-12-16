@@ -43,10 +43,10 @@ import {
 	KIE_CHARGED_POLICY_REJECTION_CODE,
 	KIE_POLICY_REJECTION_BILLING_POLICY,
 	MOTION_LAYERS,
+	type KieZeroCostRejectionEvidence,
 	kieZeroCostRejectionEvidenceSchema,
 	isTemporaryReferenceObjectKey,
 	isRetryableModerationError,
-	MODERATION_RETRYABLE_ERROR_CODES,
 	isPermittedModerationEvidence,
 	moderationServiceErrorCode,
 	parseImageSelection,
@@ -77,23 +77,52 @@ import {
 import {
 	recordModerationOutcome,
 	recordLockedAssetModerationOutcome,
-	lockAssetPromptReview,
+	lockAssetAndPromptReviews,
 	hasCurrentApprovedMediaAssetEvidence,
 	hasCurrentImageInputEvidence,
 	isHistoricalImageModerationProvider,
 	imageModerationRetryAt,
-	kieGenerationCallbackRetryAt,
+	lockGenerationReconciliation,
 	readTerminalMediaVerificationObservation,
 	getObservedAssetGenerationContinuation,
+	stopJobForRejectedInput,
 	KIE_IMAGE_COMPLETION_NOTICE_PROVIDER,
-	KIE_IMAGE_COMPLETION_NOTICE_PREFIX,
+	claimGenerationPolls,
+	recordGenerationPoll,
+	runMediaMutation,
+	leaseVerificationAttempt,
+	enqueueImageContinuation,
+	recordVerificationInspection,
+	appendVerificationEvidence,
+	appendVerificationFailure,
+	commitVerificationAttempt,
+	type VerificationEvidence,
+	ModelTransactionRequired,
+	type MediaMutation,
+	getGenerationPollingState,
+	type GenerationPollRow,
 	claimImagePhaseOwnerInTransaction,
 	getImagePhaseOwner,
 	getProviderEventDeliveryWait,
 	isImagePhaseOwnerCurrent,
 	sameImagePhaseOwner,
+	lockGenerationSubmission,
+	readDispatchJob,
+	discoverImageSettlement,
+	readImageSettlement,
+	readSettlementBindings,
+	writeImageSettlement,
+	readDispatchInput,
+	lockDispatchTrial,
+	consumeDispatchTrial,
+	initialImagePhaseOwner,
+	type DispatchTrial,
+	type DispatchJob,
+	getSubmittedGenerationContinuation,
+	queueSuccessfulGeneration,
 	prepareGenerationSubmissionInTransaction,
 	isGenerationSubmissionPreparationCurrentInTransaction,
+	recordAcceptedGeneration,
 	type GenerationSubmissionPreparation,
 } from "@repo/database";
 import {
@@ -105,6 +134,10 @@ import {
 	completeGenerationOutputTransferTransaction,
 	completePersistedImageFinalizationInTransaction,
 	readStreamingImageFinalization,
+	inspectGenerationOutput,
+	bindFinalizationResults,
+	scheduleFinalizationRetry,
+	type StreamingImageFinalizationProjection,
 	completeOutboxEvent,
 	deferOutboxEvent,
 	expireGuestJobBeforeProvider,
@@ -115,7 +148,6 @@ import {
 	finalizeImagePassReservationInTransaction,
 	recordGenerationOutputPromotionMultipartTransaction,
 	releaseOutboxEvent,
-	resolveGuestRuntimeConfigOverride,
 	reserveGenerationOutputStorageTransaction,
 	isDatabaseSerializationConflict,
 	isDatabaseLockNotAvailable,
@@ -131,13 +163,13 @@ import type {
 	ImagePhaseOwner,
 	ImagePhaseContext,
 } from "@repo/database";
-import { createProviderOriginal, commitProviderOriginalIdentity } from "@repo/database";
-import { db } from "@repo/database/client";
-import type {
-	PrismaClient,
-	MediaAssetStatus,
-	ModerationStatus,
-} from "@repo/database/generated-client";
+import {
+	createProviderOriginal,
+	commitProviderOriginalIdentity,
+	readProviderOriginalReview,
+} from "@repo/database";
+import { db, getSnapshotReader } from "@repo/database/client";
+import type { PrismaClient } from "@repo/database/generated-client";
 import {
 	claimAccountInputCopy,
 	registerAccountInputCopyMultipart,
@@ -149,17 +181,17 @@ import {
 	recordAccountInputCopyOrphanPass,
 	reconcileAccountInputCopyTargetInTransaction,
 } from "@repo/database/media-account-input-copy";
-import { remainingDispatchWaitMs } from "@repo/database/media-dispatch-eligibility";
 import {
 	recordMediaJobNotification,
 	type MediaJobNotification,
 } from "@repo/database/media-job-notifications";
 import { recoverImageVerificationPersistence } from "@repo/database/media-verification-persistence-recovery";
 import {
-	MEDIA_VERIFICATION_CLAIM_SELECT,
 	readMediaVerificationQueryProjection,
-	readMediaVerificationVerdictProjection,
+	MEDIA_VERIFICATION_CLAIM_SELECT,
 	type MediaVerificationClaimAsset,
+	readMediaVerificationVerdictProjection,
+	readVerificationJobs,
 } from "@repo/database/media-verification-projections";
 import {
 	abortMultipartUpload,
@@ -188,7 +220,7 @@ import {
 	GUEST_WATERMARK_VERSION,
 	watermarkStagedGuestImage,
 } from "@repo/storage";
-import type { MediaObjectMetadata } from "@repo/storage";
+import type { MediaObjectMetadata, OpenedRemoteMedia } from "@repo/storage";
 import { getImageProcessor } from "@repo/storage/image-processing/context";
 import {
 	preparePrivateImageModeration,
@@ -198,8 +230,7 @@ import {
 	isProviderOriginalKey,
 	PROVIDER_ORIGINAL_PREFIX,
 } from "@repo/storage/lib/provider-original-access";
-import { readProviderCandidateBytes } from "@repo/storage/lib/provider-original-bytes";
-import { getRequestDefer } from "@repo/utils/request-lifecycle";
+import { deferOrWait } from "@repo/utils/request-lifecycle";
 
 import {
 	DispatchAdmissionBlockedError,
@@ -216,9 +247,7 @@ import {
 	type FinalizationDependencies,
 	type FinalizationClaim,
 	type FinalizationFailure,
-	type FinalizationRetryEvent,
 	type FinalizationStore,
-	type GuestAdmissionDependencies,
 	type GuestMediaExpiryDependencies,
 	type GenerationPollingStore,
 	type OutboxStore,
@@ -236,11 +265,12 @@ import {
 	canReuseApprovedImageEvidence,
 	IMAGE_APPROVAL_NO_TIME_EXPIRY,
 } from "./media-approval-lifetime";
-import { dispatchJob as dispatchOriginalArchive } from "./orchestration/client";
+import type { dispatchJob } from "./orchestration/client";
 import { executionFailureEvidence } from "./orchestration/execution-recovery";
 import { imageModerationCallbackUrl } from "./orchestration/image-moderation-callback-auth";
 import { kieCompletionCallbackUrl } from "./orchestration/kie-callback-auth";
 import { unmanagedLegacyTask } from "./orchestration/legacy-task-ownership";
+import { withVerificationTiming, type VerificationStage } from "./orchestration/task-timing";
 import {
 	createOutputTransferEnvelope,
 	providerOutputsFromTransferEnvelope,
@@ -256,7 +286,9 @@ import {
 } from "./provider-diagnostics";
 import { providerCdnAllowlist } from "./provider-output-policy";
 import { dispatchRouteFor, providerQueueKey } from "./queues";
-import { readImageResult, writeImageResult } from "./realtime/image-result";
+import { guestReviewSignal, mediaJobEventsAvailable } from "./realtime/context";
+import { readImageResult } from "./realtime/image-result";
+import { imageResultIdentity, wakeImageArchive } from "./realtime/import-image-result";
 import { publishCommittedMediaJobNotifications } from "./realtime/publish";
 import { submitImageResult, pollImageResult } from "./realtime/review-image-result";
 
@@ -392,13 +424,6 @@ export interface DispatchRuntimeOptions {
 	environment?: Record<string, string | undefined>;
 }
 
-export interface GuestAdmissionRuntimeOptions {
-	environment?: Record<string, string | undefined>;
-	retryDelayMs?: number;
-	queueCapacity?: number;
-	serviceTimeMs?: number;
-}
-
 const dispatchAdmissionBlocked = Symbol("dispatch-admission-blocked");
 
 export async function resolveDatabaseDispatchRoute(
@@ -406,187 +431,55 @@ export async function resolveDatabaseDispatchRoute(
 	options: DispatchRuntimeOptions = {},
 ) {
 	const database = options.database ?? db;
-	const job = await database.generationJob.findUnique({
-		where: { executionEngine: "legacy", id: jobId },
-		select: {
-			id: true,
-			productKey: true,
-			catalogVersion: true,
-			pricingVersion: true,
-			inputSnapshot: true,
-			pricingSnapshot: true,
-			attempts: {
-				orderBy: { attemptNumber: "desc" },
-				take: 1,
-				select: { provider: true, providerModelId: true },
-			},
-			quote: { select: { costMicros: true } },
-		},
-	});
+	const job = await readDispatchJob(jobId, database, null);
 	if (!job) return null;
 	const environment = options.environment ?? process.env;
 	if (environment.MEDIA_GENERATION_ENABLED !== "true") {
 		throw new Error("MEDIA_GENERATION_DISABLED");
 	}
-	// Routing only chooses the executor. Its guarded claim reads current runtime
-	// switches before any attempt or paid submission; do not read them twice.
-	const resolution = quotedExecutableRoutes(
+	const selection = selectDispatchRoute(
 		job,
 		options.enabledProviders ?? configuredProviderKeysFromEnvironment(environment),
-		environment,
 	);
-	if (resolution.kind === "UNAVAILABLE") {
-		await database.$transaction((tx) =>
-			markQuotedRouteUnavailable(tx, {
-				jobId: job.id,
-				code: resolution.code,
-				diagnosticRoute: resolution.diagnosticRoute,
-			}),
-		);
+	if (selection.kind === "UNAVAILABLE") {
+		await database.$transaction((tx) => markQuotedRouteUnavailable(tx, { jobId, ...selection }));
 		return null;
 	}
-	const existing = job.attempts[0];
+	const { route, entry } = selection;
+	return {
+		...dispatchRouteFor(entry.mediaKind, route.provider, route.providerModelId),
+		provider: route.provider,
+		providerModelId: route.providerModelId,
+	};
+}
+
+function selectDispatchRoute(job: DispatchJob, enabledProviders: ReadonlySet<ProviderKey>) {
+	const resolution = quotedExecutableRoutes(job, enabledProviders);
+	if (resolution.kind === "UNAVAILABLE") return resolution;
+	const { existing } = job;
 	const route = existing
 		? resolution.routes.find(
 				(candidate) =>
 					candidate.provider === existing.provider &&
 					candidate.providerModelId === existing.providerModelId,
 			)
-		: chooseCatalogRoute(resolution.routes, deterministicFraction(job.id));
-	if (!route) {
-		await database.$transaction((tx) =>
-			markQuotedRouteUnavailable(tx, {
-				jobId: job.id,
-				code: resolution.code,
-				diagnosticRoute: existing
-					? {
-							provider: existing.provider as ProviderKey,
-							providerModelId: existing.providerModelId,
-							providerCostMicros: 0,
-							weight: 1,
-						}
-					: resolution.diagnosticRoute,
-			}),
-		);
-		return null;
-	}
+		: resolution.routes.length === 1
+			? resolution.routes[0]
+			: chooseCatalogRoute(resolution.routes, deterministicFraction(job.id));
+	if (route) return { kind: "RESOLVED" as const, entry: resolution.entry, route };
 	return {
-		...dispatchRouteFor(resolution.entry.mediaKind, route.provider, route.providerModelId),
-		provider: route.provider,
-		providerModelId: route.providerModelId,
+		kind: "UNAVAILABLE" as const,
+		code: "QUOTED_ROUTE_UNAVAILABLE" as const,
+		diagnosticRoute: existing
+			? {
+					provider: existing.provider as ProviderKey,
+					providerModelId: existing.providerModelId,
+					providerCostMicros: 0,
+					weight: 1,
+				}
+			: resolution.routes[0],
 	};
 }
-
-export function createDatabaseGuestAdmissionDependencies(
-	database: PrismaClient,
-	options: GuestAdmissionRuntimeOptions = {},
-): GuestAdmissionDependencies {
-	const environment = options.environment ?? process.env;
-	const queueCapacity = options.queueCapacity ?? 1;
-	const serviceTimeMs = options.serviceTimeMs ?? 60_000;
-	return {
-		async admit(input) {
-			return database.$transaction(
-				async (tx) => {
-					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-dispatch:${input.jobId}`}, 0))`;
-					const job = await tx.generationJob.findUnique({
-						where: { executionEngine: "legacy", id: input.jobId },
-						include: {
-							attempts: { select: { id: true }, take: 1 },
-							guestTrial: { include: { linkIntents: { select: { state: true } } } },
-						},
-					});
-					const trial = job?.guestTrial;
-					if (!job || !trial || trial.id !== input.trialId || job.serviceClass !== "GUEST_SLOW") {
-						return { outcome: "SKIPPED" as const, jobId: input.jobId };
-					}
-					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-owner-promotion:${job.ownerId}:${trial.promotionPeriod}`}, 0))`;
-					await tx.$queryRaw`SELECT "id" FROM "guest_media_trial" WHERE "id" = ${trial.id} FOR UPDATE`;
-					if (job.attempts.length !== 0 || job.status !== "RESERVED") {
-						return { outcome: "SKIPPED" as const, jobId: job.id };
-					}
-					if (trial.expiresAt <= input.now) {
-						const expired = await expireGuestJobBeforeProvider(
-							{ jobId: job.id, now: input.now, queueCapacity, serviceTimeMs },
-							tx,
-						);
-						return expired.outcome === "SKIPPED"
-							? { outcome: "SKIPPED" as const, jobId: job.id }
-							: expired;
-					}
-					if (!(await guestRuntimeEnabled(tx, environment, trial.promotionPeriod))) {
-						const expired = await expireGuestJobBeforeProvider(
-							{
-								jobId: job.id,
-								now: input.now,
-								createReplacement: false,
-								queueCapacity,
-								serviceTimeMs,
-							},
-							tx,
-						);
-						return expired.outcome === "SKIPPED"
-							? { outcome: "SKIPPED" as const, jobId: job.id }
-							: expired;
-					}
-					if (
-						trial.currentJobId !== job.id ||
-						trial.consumedJobId !== null ||
-						trial.eligibility !== "IN_FLIGHT" ||
-						trial.riskState !== "HELD"
-					) {
-						const expired = await expireGuestJobBeforeProvider(
-							{
-								jobId: job.id,
-								now: input.now,
-								createReplacement: false,
-								queueCapacity,
-								serviceTimeMs,
-							},
-							tx,
-						);
-						return expired.outcome === "SKIPPED"
-							? { outcome: "SKIPPED" as const, jobId: job.id }
-							: expired;
-					}
-					const changed = await tx.generationJob.updateMany({
-						where: {
-							executionEngine: "legacy",
-							id: job.id,
-							version: job.version,
-							status: "RESERVED",
-							serviceClass: "GUEST_SLOW",
-						},
-						data: {
-							status: "DISPATCH_QUEUED",
-							dispatchEligibleAt: input.now,
-							version: { increment: 1 },
-						},
-					});
-					if (changed.count !== 1) {
-						return { outcome: "BUSY" as const, retryAt: new Date(input.now.getTime() + 1_000) };
-					}
-					const version = job.version + 1;
-					await tx.outboxEvent.upsert({
-						where: { dedupeKey: `generation-dispatch:${job.id}:guest-1` },
-						create: {
-							eventType: "GENERATION_DISPATCH",
-							aggregateType: "GENERATION_JOB",
-							aggregateId: job.id,
-							dedupeKey: `generation-dispatch:${job.id}:guest-1`,
-							payload: { jobId: job.id, version },
-						},
-						update: {},
-					});
-					return { outcome: "ADMITTED" as const, jobId: job.id, version };
-				},
-				{ isolationLevel: "ReadCommitted", maxWait: 5_000, timeout: 20_000 },
-			);
-		},
-	};
-}
-
-export const databaseGuestAdmissionDependencies = createDatabaseGuestAdmissionDependencies(db);
 
 export function createDatabaseGuestMediaExpiryDependencies(
 	database: PrismaClient,
@@ -595,6 +488,150 @@ export function createDatabaseGuestMediaExpiryDependencies(
 }
 
 export const databaseGuestMediaExpiryDependencies = createDatabaseGuestMediaExpiryDependencies(db);
+
+type InspectedInput = { identity: string; width: number; height: number };
+
+// Denials, deferrals and late evidence keep their full business transitions.
+// This signal can only restart a database transaction, never a provider call.
+function requireMediaModels(tx: MediaMutation): asserts tx is Prisma.TransactionClient {
+	if (!("generationJob" in tx)) throw new ModelTransactionRequired();
+}
+function mediaModels(tx: MediaMutation): Prisma.TransactionClient {
+	requireMediaModels(tx);
+	return tx;
+}
+
+async function prepareDispatchInput(
+	job: DispatchJob,
+	tx: MediaMutation,
+	options: DispatchRuntimeOptions,
+	environment: Record<string, string | undefined>,
+	inspectedInput: InspectedInput | undefined,
+) {
+	const rawInput = job.inputSnapshot as unknown as ProviderExecutionInput & {
+		sourceAssetId?: string;
+	};
+	if (!rawInput.sourceAssetId) return { input: rawInput };
+	const binding = await readDispatchInput(job.id, rawInput.sourceAssetId, tx);
+	if (!binding) throw new Error("Input asset is not ready");
+	const { asset, now } = binding;
+	const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
+	const expired = temporary && (!asset.deleteAfter || asset.deleteAfter <= now);
+	const evidence = asset.moderationResults[0];
+	const historicalFailure =
+		evidence?.status === "BYPASSED" &&
+		evidence.verificationGeneration === asset.verificationGeneration &&
+		evidence.attemptNumber === asset.verificationAttemptCount &&
+		evidence.assetChecksum === asset.checksum &&
+		evidence.providerTaskId === asset.verificationProviderTaskId;
+	if (
+		historicalFailure ||
+		(temporary &&
+			(expired ||
+				asset.deletedAt ||
+				["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
+				(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
+	) {
+		await resolveJobsWaitingForMediaVerification(mediaModels(tx), {
+			assetId: asset.id,
+			verificationGeneration: asset.verificationGeneration,
+			approved: false,
+			failureCode: expired ? "TEMPORARY_REFERENCE_EXPIRED" : "ASSET_VERIFICATION_FAILED",
+		});
+		return null;
+	}
+	// The durable verification event wakes this job when its reference is ready.
+	if (temporary && asset.status === "VERIFYING") return null;
+	if (asset.status !== "READY" || (asset.deleteAfter && asset.deleteAfter <= now)) {
+		throw new Error("Input asset is not ready");
+	}
+	if (!asset.checksum || binding.assetChecksum !== asset.checksum) {
+		throw new Error("Input asset checksum no longer matches job binding");
+	}
+	if (
+		!hasCurrentImageInputEvidence(asset, {
+			provider: imageModerationProviderForEnvironment(environment),
+			ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+			policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+			now,
+		})
+	) {
+		throw new Error("Input asset moderation evidence is stale");
+	}
+	const contract = getImageProductSelectionContract(job.productKey);
+	if (
+		job.productKey === "image-seedream-5-5" &&
+		contract?.maximumInputBytes !== undefined &&
+		asset.byteSize > BigInt(contract.maximumInputBytes)
+	)
+		throw new Error("INPUT_TOO_LARGE");
+	if (
+		job.productKey === "image-seedream-5-5" &&
+		!["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType)
+	)
+		throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
+	let dimensions = { width: asset.width, height: asset.height };
+	if (
+		contract?.maximumInputPixels !== undefined &&
+		(dimensions.width == null || dimensions.height == null)
+	) {
+		const identity = JSON.stringify([
+			asset.id,
+			asset.objectKey,
+			asset.checksum,
+			asset.storageEtag,
+			asset.storageVersionId,
+			asset.byteSize.toString(),
+			asset.mimeType,
+		]);
+		if (inspectedInput) {
+			if (inspectedInput.identity !== identity) throw new Error("IMAGE_INPUT_IDENTITY_MISMATCH");
+			dimensions = inspectedInput;
+		} else {
+			const contentType = asset.mimeType;
+			if (
+				contentType !== "image/png" &&
+				contentType !== "image/jpeg" &&
+				contentType !== "image/webp"
+			)
+				throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
+			return {
+				inspectInput: {
+					identity,
+					request: {
+						bucket: "media" as const,
+						key: asset.objectKey,
+						contentType,
+						contentLength: Number(asset.byteSize),
+						...(asset.storageEtag ? { ifMatch: asset.storageEtag } : {}),
+						expectedSha256: asset.checksum,
+						maximumBytes: contract.maximumInputBytes!,
+					} satisfies Parameters<typeof inspectPrivateImageDimensions>[0],
+				},
+			};
+		}
+	}
+	const transferUrl = await (options.createSignedReadUrl ?? createSignedReadUrl)({
+		bucket: "media",
+		key: asset.objectKey,
+		expiresIn: 600,
+	});
+	const { sourceAssetId: _, ...withoutId } = rawInput;
+	const input = {
+		...withoutId,
+		sourceAsset: {
+			assetId: asset.id,
+			transferUrl,
+			...(job.productKey === "image-nano-banana-3" ? { mimeType: asset.mimeType } : {}),
+			...(contract?.maximumInputPixels !== undefined
+				? { width: dimensions.width, height: dimensions.height }
+				: {}),
+		},
+	} as ProviderExecutionInput;
+
+	await options.afterInputAuthorization?.();
+	return { input };
+}
 
 export function createDatabaseDispatchStore(
 	database: PrismaClient,
@@ -610,49 +647,37 @@ export function createDatabaseDispatchStore(
 				throw new DispatchAdmissionBlockedError();
 			}
 			let preparation: GenerationSubmissionPreparation | undefined;
-			let inspectedInput:
-				| {
-						identity: string;
-						width: number;
-						height: number;
-				  }
-				| undefined;
+			let inspectedInput: InspectedInput | undefined;
 			const claimOnce = () =>
-				runReadCommitted(database, async (tx) => {
+				runMediaMutation(database, async (tx) => {
 					// Serialize the same job only. Frozen routes are read after this lock;
 					// unrelated owners do not share a retired provider-capacity lock.
 					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`generation-dispatch:${payload.jobId}`}, 0))`;
-					const job = await tx.generationJob.findFirst({
-						where: {
-							executionEngine: "legacy",
-							id: payload.jobId,
-							version: payload.version,
-							status: { in: ["RESERVED", "DISPATCH_QUEUED"] },
-						},
-						include: {
-							attempts: { orderBy: { attemptNumber: "desc" }, take: 1 },
-							quote: { select: { costMicros: true, moderationDecision: true } },
-							guestTrial: { include: { linkIntents: { select: { state: true } } } },
-						},
-					});
+					const job = await readDispatchJob(payload.jobId, tx, payload.version);
 					if (!job) return null;
 					// Only an approved prompt can begin a new provider submission.
 					if (job.quote.moderationDecision !== "ALLOW") return null;
 					const isGuest = job.serviceClass === "GUEST_SLOW";
-					if (isGuest && job.status !== "DISPATCH_QUEUED") return null;
-					if (await isMediaGenerationDisabled(tx, job.productKey, environment)) {
+					if (
+						isGuest !== Boolean(job.guestTrialId) ||
+						(isGuest && job.status !== "DISPATCH_QUEUED")
+					)
+						return null;
+					if (job.disabled || !isEzPicProductEnvironmentEnabled(job.productKey, environment)) {
 						if (isGuest) {
+							const trial = await lockDispatchTrial(job, tx);
+							if (!trial) return null;
 							await expireGuestJobBeforeProvider(
-								{ jobId: job.id, now: new Date(), createReplacement: false },
-								tx,
+								{ jobId: job.id, now: trial.checkedAt, createReplacement: false },
+								mediaModels(tx),
 							);
 							return null;
 						}
-						const requeued = await requeueDispatchBlockedByKillSwitch(tx, job);
+						const requeued = await requeueDispatchBlockedByKillSwitch(mediaModels(tx), job);
 						if (!requeued) return null;
 						return dispatchAdmissionBlocked;
 					}
-					const existing = job.attempts[0];
+					const { existing } = job;
 					if (existing) {
 						await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${existing.id} FOR UPDATE`;
 						const owner = await getImagePhaseOwner(
@@ -675,53 +700,27 @@ export function createDatabaseDispatchStore(
 					)
 						return null;
 					if (job.dispatchEligibleAt) {
-						const waitMs = await remainingDispatchWaitMs(tx, job.dispatchEligibleAt);
-						if (waitMs > 0) return deferProviderDispatch(tx, job, job.dispatchEligibleAt, waitMs);
+						const waitMs = job.dispatchEligibleAt.getTime() - job.now.getTime();
+						if (waitMs > 0)
+							return deferProviderDispatch(mediaModels(tx), job, job.dispatchEligibleAt, waitMs);
 					}
-					if (isGuest) {
-						const trial = job.guestTrial;
-						if (!trial || trial.ownerId === null) return null;
-						await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-owner-promotion:${job.ownerId}:${trial.promotionPeriod}`}, 0))`;
-						await tx.$queryRaw`SELECT "id" FROM "guest_media_trial" WHERE "id" = ${trial.id} FOR UPDATE`;
-						if (!(await guestDispatchChecksPass(tx, job, trial, environment, new Date()))) {
-							await expireGuestJobBeforeProvider(
-								{ jobId: job.id, now: new Date(), createReplacement: false },
-								tx,
-							);
-							return null;
-						}
+					const trial = isGuest ? await lockDispatchTrial(job, tx) : null;
+					if (isGuest && !trial) return null;
+					const guestConfig =
+						trial && getGuestMediaConfig(environment, trial.override, trial.checkedAt);
+					if (trial && guestConfig && !guestDispatchChecksPass(job, trial, guestConfig)) {
+						await expireGuestJobBeforeProvider(
+							{ jobId: job.id, now: trial.checkedAt, createReplacement: false },
+							mediaModels(tx),
+						);
+						return null;
 					}
-					const resolution = quotedExecutableRoutes(job, enabledProviders, environment);
+					const resolution = selectDispatchRoute(job, enabledProviders);
 					if (resolution.kind === "UNAVAILABLE") {
-						await markQuotedRouteUnavailable(tx, {
-							jobId: job.id,
-							code: resolution.code,
-							diagnosticRoute: resolution.diagnosticRoute,
-						});
+						await markQuotedRouteUnavailable(mediaModels(tx), { jobId: job.id, ...resolution });
 						return null;
 					}
-					const route = existing
-						? resolution.routes.find(
-								(candidate) =>
-									candidate.provider === existing.provider &&
-									candidate.providerModelId === existing.providerModelId,
-							)
-						: chooseCatalogRoute(resolution.routes, deterministicFraction(job.id));
-					if (!route) {
-						await markQuotedRouteUnavailable(tx, {
-							jobId: job.id,
-							code: resolution.code,
-							diagnosticRoute: existing
-								? {
-										provider: existing.provider as ProviderKey,
-										providerModelId: existing.providerModelId,
-										providerCostMicros: 0,
-										weight: 1,
-									}
-								: resolution.diagnosticRoute,
-						});
-						return null;
-					}
+					const { route } = resolution;
 					const hasPinnedRoute =
 						payload.provider !== undefined || payload.providerModelId !== undefined;
 					if (
@@ -729,277 +728,77 @@ export function createDatabaseDispatchStore(
 						(payload.provider !== route.provider ||
 							payload.providerModelId !== route.providerModelId)
 					) {
-						await markQuotedRouteUnavailable(tx, {
+						await markQuotedRouteUnavailable(mediaModels(tx), {
 							jobId: job.id,
 							code: "DISPATCH_ROUTE_MISMATCH",
 							diagnosticRoute: route,
 						});
 						return null;
 					}
-					// The legacy project concurrency setting is not a verified provider quota.
-					// Keep the atomic job claim and pre-send fence without limiting other jobs.
-					const rawInput = job.inputSnapshot as unknown as ProviderExecutionInput & {
-						sourceAssetId?: string;
-					};
-					let input: ProviderExecutionInput = rawInput;
-					if (rawInput.sourceAssetId) {
-						await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${rawInput.sourceAssetId}`}, 0))`;
-						const binding = await tx.generationJobAsset.findFirst({
-							where: {
-								AND: { job: { executionEngine: "legacy" } },
-								jobId: job.id,
-								assetId: rawInput.sourceAssetId,
-								role: "INPUT",
-							},
-							include: {
-								asset: {
-									include: {
-										moderationResults: {
-											orderBy: [
-												{ verificationGeneration: "desc" },
-												{ attemptNumber: "desc" },
-												{ createdAt: "desc" },
-												{ id: "desc" },
-											],
-											take: 1,
-										},
-									},
-								},
-							},
-						});
-						if (binding) {
-							const asset = binding.asset;
-							const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
-							const expired =
-								temporary && (!asset.deleteAfter || asset.deleteAfter.getTime() <= Date.now());
-							const evidence = asset.moderationResults[0];
-							const historicalFailure =
-								evidence?.status === "BYPASSED" &&
-								evidence.verificationGeneration === asset.verificationGeneration &&
-								evidence.attemptNumber === asset.verificationAttemptCount &&
-								evidence.assetChecksum === asset.checksum &&
-								evidence.providerTaskId === asset.verificationProviderTaskId;
-							if (
-								historicalFailure ||
-								(temporary &&
-									(expired ||
-										asset.deletedAt ||
-										["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
-										(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
-							) {
-								await resolveJobsWaitingForMediaVerification(tx, {
-									assetId: asset.id,
-									verificationGeneration: asset.verificationGeneration,
-									approved: false,
-									failureCode: expired
-										? "TEMPORARY_REFERENCE_EXPIRED"
-										: "ASSET_VERIFICATION_FAILED",
-								});
-								return null;
-							}
-							// The durable verification event wakes this job when its reference is ready.
-							if (temporary && asset.status === "VERIFYING") return null;
-						}
-						if (!binding || binding.asset.status !== "READY") {
-							throw new Error("Input asset is not ready");
-						}
-						if (!binding.asset.checksum || binding.assetChecksum !== binding.asset.checksum) {
-							throw new Error("Input asset checksum no longer matches job binding");
-						}
-						const currentProvider = imageModerationProviderForEnvironment(environment);
-						const now = new Date();
-						if (
-							!hasCurrentImageInputEvidence(binding.asset, {
-								provider: currentProvider,
-								ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-								policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-								now,
-							})
-						) {
-							throw new Error("Input asset moderation evidence is stale");
-						}
-						const contract = getImageProductSelectionContract(job.productKey);
-						if (
-							job.productKey === "image-seedream-5-5" &&
-							contract?.maximumInputBytes !== undefined &&
-							binding.asset.byteSize > BigInt(contract.maximumInputBytes)
-						)
-							throw new Error("INPUT_TOO_LARGE");
-						if (
-							job.productKey === "image-seedream-5-5" &&
-							!["image/png", "image/jpeg", "image/webp"].includes(binding.asset.mimeType)
-						)
-							throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
-						let dimensions = { width: binding.asset.width, height: binding.asset.height };
-						if (
-							contract?.maximumInputPixels !== undefined &&
-							(dimensions.width == null || dimensions.height == null)
-						) {
-							const identity = JSON.stringify([
-								binding.asset.id,
-								binding.asset.objectKey,
-								binding.asset.checksum,
-								binding.asset.storageEtag,
-								binding.asset.storageVersionId,
-								binding.asset.byteSize.toString(),
-								binding.asset.mimeType,
-							]);
-							if (inspectedInput) {
-								if (inspectedInput.identity !== identity)
-									throw new Error("IMAGE_INPUT_IDENTITY_MISMATCH");
-								dimensions = inspectedInput;
-							} else {
-								const contentType = binding.asset.mimeType;
-								if (
-									contentType !== "image/png" &&
-									contentType !== "image/jpeg" &&
-									contentType !== "image/webp"
-								)
-									throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
-								return {
-									inspectInput: {
-										identity,
-										request: {
-											bucket: "media" as const,
-											key: binding.asset.objectKey,
-											contentType,
-											contentLength: Number(binding.asset.byteSize),
-											...(binding.asset.storageEtag ? { ifMatch: binding.asset.storageEtag } : {}),
-											expectedSha256: binding.asset.checksum,
-											maximumBytes: contract.maximumInputBytes!,
-										} satisfies Parameters<typeof inspectPrivateImageDimensions>[0],
-									},
-								};
-							}
-						}
-						const transferUrl = await (options.createSignedReadUrl ?? createSignedReadUrl)({
-							bucket: "media",
-							key: binding.asset.objectKey,
-							expiresIn: 600,
-						});
-						const { sourceAssetId: _, ...withoutId } = rawInput;
-						input = {
-							...withoutId,
-							sourceAsset: {
-								assetId: binding.asset.id,
-								transferUrl,
-								...(job.productKey === "image-nano-banana-3"
-									? { mimeType: binding.asset.mimeType }
-									: {}),
-								...(contract?.maximumInputPixels !== undefined
-									? { width: dimensions.width, height: dimensions.height }
-									: {}),
-							},
-						} as ProviderExecutionInput;
-						await options.afterInputAuthorization?.();
-					}
-					const changed = await tx.generationJob.updateMany({
-						where: {
-							executionEngine: "legacy",
-							id: job.id,
-							version: job.version,
-							status: job.status,
-						},
-						data: { status: "SUBMITTING", version: { increment: 1 } },
-					});
-					if (changed.count !== 1) return null;
+					const ready = await prepareDispatchInput(job, tx, options, environment, inspectedInput);
+					if (!ready) return null;
+					if (ready.inspectInput) return { inspectInput: ready.inspectInput };
+					const { input } = ready;
 					const now = new Date();
-					const attempt =
-						existing ??
-						(await tx.generationAttempt.create({
-							data: {
-								jobId: job.id,
-								attemptNumber: 1,
-								provider: route.provider,
-								providerModelId: route.providerModelId,
-								requestSnapshot: { catalogRoute: route.provider } as Prisma.InputJsonValue,
-							},
-						}));
+					const attempt = existing ?? { id: crypto.randomUUID(), attemptNumber: 1 };
 					let phaseOwner: ImagePhaseOwner | undefined;
-					if (options.workflowId) {
+					if (options.workflowId && !existing) {
+						if (options.phaseOwner) throw new ImagePhaseOwnershipLostError();
+						phaseOwner = initialImagePhaseOwner(options.workflowId);
+					} else if (options.workflowId) {
 						const ownership = await claimImagePhaseOwnerInTransaction(
 							{
 								phase: { kind: "generation", attemptId: attempt.id },
 								workflowId: options.workflowId,
 								expectedOwner: options.phaseOwner,
-								businessLeasedUntil: attempt.reconcileLeasedUntil,
+								businessLeasedUntil: job.reconcileLeasedUntil,
 							},
 							tx,
 						);
 						if (!ownership.owned) throw new ImagePhaseOwnershipLostError(ownership.phaseOwner);
 						phaseOwner = ownership.phaseOwner;
 					}
-					const preSend = preSendAttemptState(
-						{
-							attemptId: attempt.id,
-							attemptNumber: attempt.attemptNumber,
-							jobId: job.id,
-							provider: route.provider,
-							providerModelId: route.providerModelId,
-							inputSnapshot: job.inputSnapshot,
-						},
-						now,
-					);
+					const attemptInput = {
+						attemptId: attempt.id,
+						attemptNumber: attempt.attemptNumber,
+						jobId: job.id,
+						provider: route.provider,
+						providerModelId: route.providerModelId,
+						inputSnapshot: job.inputSnapshot,
+					};
+					const kieImage =
+						route.provider === "kie" &&
+						route.providerModelId !== KIE_LAYER_MODEL &&
+						resolution.entry.mediaKind === "image";
+					const directReview =
+						kieImage &&
+						environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED === "true" &&
+						!!environment.KIE_WEBHOOK_SECRET;
+					const selection = directReview
+						? parseImageSelection(job.productKey, job.inputSnapshot)
+						: undefined;
 					preparation = await prepareGenerationSubmissionInTransaction(
 						{
-							attemptId: attempt.id,
-							attemptNumber: attempt.attemptNumber,
-							jobId: job.id,
-							jobVersion: job.version + 1,
-							provider: route.provider,
-							providerModelId: route.providerModelId,
-							inputSnapshot: job.inputSnapshot,
-							pricingSnapshot: job.pricingSnapshot,
+							...attemptInput,
+							job,
+							initialOwner: existing ? undefined : phaseOwner,
 							requestSnapshot: {
-								...(preSend.requestSnapshot as Record<string, Prisma.InputJsonValue>),
-								...(route.provider === "kie" &&
-								route.providerModelId !== KIE_LAYER_MODEL &&
-								resolution.entry.mediaKind === "image" &&
-								environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED === "true" &&
-								environment.KIE_WEBHOOK_SECRET
-									? { directOutputReview: true }
-									: {}),
+								attemptNumber: attempt.attemptNumber,
+								catalogRoute: route.provider,
+								provider: route.provider,
+								providerModelId: route.providerModelId,
+								requestFingerprint: createHash("sha256")
+									.update(canonicalJson({ version: 1, ...attemptInput }))
+									.digest("hex"),
+								submissionPhase: "pre_send",
+								...(directReview ? { directOutputReview: true } : {}),
 							},
 							now,
-							nextReconcileAt: preSend.nextReconcileAt as Date,
 						},
 						tx,
 					);
-					if (isGuest) {
-						const trial = job.guestTrial!;
-						const committedRisk = await tx.guestRiskBudgetBucket.updateMany({
-							where: {
-								promotionPeriod: trial.promotionPeriod,
-								subjectHash: "global",
-								reservedMicros: { gte: trial.frozenQuotedRiskMicros },
-							},
-							data: {
-								reservedMicros: { decrement: trial.frozenQuotedRiskMicros },
-								consumedMicros: { increment: trial.frozenQuotedRiskMicros },
-								version: { increment: 1 },
-							},
-						});
-						if (committedRisk.count !== 1) throw new Error("GUEST_RISK_COMMIT_FAILED");
-						const consumed = await tx.guestMediaTrial.updateMany({
-							where: {
-								id: trial.id,
-								currentJobId: job.id,
-								consumedJobId: null,
-								eligibility: "IN_FLIGHT",
-								riskState: "HELD",
-								providerBoundaryAt: null,
-							},
-							data: {
-								currentJobId: null,
-								consumedJobId: job.id,
-								eligibility: "CONSUMED",
-								riskState: "COMMITTED",
-								providerBoundaryAt: now,
-								consumedAt: now,
-							},
-						});
-						if (consumed.count !== 1) throw new Error("GUEST_TRIAL_CONSUME_FAILED");
-					}
+					if (trial && guestConfig)
+						await consumeDispatchTrial(trial, job.id, guestConfig.riskBudgetMicros, tx);
 					return {
 						...(phaseOwner ? { phaseOwner } : {}),
 						attemptId: attempt.id,
@@ -1013,30 +812,24 @@ export function createDatabaseDispatchStore(
 						webhookUrl:
 							route.provider === "replicate" && process.env.NEXT_PUBLIC_SAAS_URL
 								? `${process.env.NEXT_PUBLIC_SAAS_URL}/api/webhooks/ai/replicate`
-								: route.provider === "kie" &&
-									  route.providerModelId !== KIE_LAYER_MODEL &&
-									  resolution.entry.mediaKind === "image"
+								: kieImage
 									? kieCompletionCallbackUrl(
 											attempt.id,
 											environment,
-											environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED === "true" &&
-												environment.KIE_WEBHOOK_SECRET
+											directReview
 												? {
 														version: 1,
 														jobId: job.id,
 														ownerId: job.ownerId,
 														attemptId: attempt.id,
 														providerModelId: route.providerModelId,
-														format:
-															parseImageSelection(job.productKey, job.inputSnapshot)
-																?.outputFormat ?? "png",
-														frameCount: parseImageSelection(job.productKey, job.inputSnapshot)
-															?.frameCount,
+														format: selection?.outputFormat ?? "png",
+														frameCount: selection?.frameCount,
 														expiresAt: Math.min(
 															Date.now() + 86_400_000,
-															job.guestTrial?.expiresAt.getTime() ?? Infinity,
+															trial?.expiresAt.getTime() ?? Infinity,
 														),
-														guest: Boolean(job.guestTrial),
+														guest: isGuest,
 													}
 												: undefined,
 										)
@@ -1068,172 +861,132 @@ export function createDatabaseDispatchStore(
 			}
 			return claim;
 		},
-		async recordSubmissionStarted(attemptId, phaseOwner, preparedClaim) {
-			if (preparedClaim !== undefined) {
-				const prepared = preSendProofs.consume(preparedClaim, attemptId, phaseOwner);
-				if (!prepared) return false;
-				return runReadCommitted(database, async (tx) => {
-					if (
-						!(await isGenerationSubmissionPreparationCurrentInTransaction(prepared, phaseOwner, tx))
-					)
-						return false as const;
-				});
-			}
-			return database.$transaction(async (tx) => {
-				await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${attemptId} FOR UPDATE`;
-				if (!(await generationPhaseIsCurrent(attemptId, phaseOwner, tx))) return false as const;
-				const attempt = await tx.generationAttempt.findUniqueOrThrow({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-					include: { job: { select: { inputSnapshot: true } } },
-				});
-				await tx.generationAttempt.update({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-					data: preSendAttemptState(
-						{
-							attemptId: attempt.id,
-							attemptNumber: attempt.attemptNumber,
-							jobId: attempt.jobId,
-							provider: attempt.provider,
-							providerModelId: attempt.providerModelId,
-							inputSnapshot: attempt.job.inputSnapshot,
-						},
-						new Date(),
-					),
-				});
-			});
+		async consumeSubmissionPermit(claim) {
+			const prepared = preSendProofs.consume(claim);
+			if (!prepared) return false;
+			return runMediaMutation(database, (tx) =>
+				isGenerationSubmissionPreparationCurrentInTransaction(prepared, claim.phaseOwner, tx),
+			);
 		},
-		async recordSubmission(attemptId, submission, phaseOwner) {
-			return database.$transaction(async (tx) => {
-				// A query/callback can finish while the create request is returning.
-				// Read after the row lock so a late acknowledgement cannot erase it.
-				await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${attemptId} FOR UPDATE`;
-				const attempt = await tx.generationAttempt.findUniqueOrThrow({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-				});
-				if (submission.outcome !== "accepted") {
-					throw new Error("Only accepted provider submissions may be recorded as submitted");
-				}
-				const providerTaskId = boundedString(submission.providerTaskId, 512);
-				if (!providerTaskId) {
-					throw new Error("Accepted provider submission omitted its task ID");
-				}
-				if (!(await generationPhaseIsCurrent(attemptId, phaseOwner, tx))) {
-					await preserveLateAcceptedGeneration(tx, attempt, submission);
-					return lostGenerationPhase(attemptId, tx);
-				}
-				if (
-					readProviderTerminalEvidence(
-						objectRecord(attempt.responseSnapshot)?.providerTerminalEvidence,
-						attempt,
-					)
-				) {
-					if (providerTaskId !== attempt.providerTaskId)
-						throw new Error("PROVIDER_SUBMISSION_TASK_MISMATCH");
-					return;
-				}
-				const terminal = submission.status === "SUCCEEDED";
-				const submissionToken = boundedString(submission.reconciliation.submissionToken, 256);
-				const reconciliationEndpoints = safeReconciliationEndpoints(
-					attempt.provider,
+		async recordSubmission(attemptId, submission, result, phaseOwner) {
+			if (submission.outcome !== "accepted" || (result && submission.status !== "SUCCEEDED"))
+				throw new Error("INVALID_PROVIDER_ACCEPTANCE");
+			const providerTaskId = boundedString(submission.providerTaskId, 512);
+			if (!providerTaskId) throw new Error("ACCEPTED_PROVIDER_TASK_MISSING");
+			// A success ACK without a snapshot needs an immediate read of the same task.
+			const queryNow = submission.status === "SUCCEEDED" && !result;
+			const submissionToken = boundedString(submission.reconciliation.submissionToken, 256);
+			return runMediaMutation(database, async (tx) => {
+				const { attempt, lost } = await lockGenerationSubmission(
+					attemptId,
 					providerTaskId,
-					submission.reconciliation,
+					phaseOwner,
+					tx,
 				);
-				await tx.generationAttempt.update({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attempt.id },
-					data: {
+				if (!canRecordSubmission(attempt, providerTaskId, !!lost, !!result))
+					return lost ?? getSubmittedGenerationContinuation(attempt.jobId, tx);
+
+				const envelope =
+					result &&
+					createOutputTransferEnvelope(mediaKindForJob(attempt.productKey), result.outputs);
+				if (lost) {
+					await preserveLateAcceptedGeneration(
+						mediaModels(tx),
+						attempt,
+						submission,
+						result && envelope ? { envelope, result } : undefined,
+					);
+					return lost;
+				}
+				const now = new Date();
+				const accepted = {
+					providerTaskId,
+					...safeReconciliationEndpoints(
+						attempt.provider,
 						providerTaskId,
-						...reconciliationEndpoints,
-						...(submissionToken ? { submissionToken } : {}),
-						status: terminal
+						submission.reconciliation,
+					),
+					...(submissionToken ? { submissionToken } : {}),
+					...(result ? { providerCostMicros: providerCostForResult(result, attempt) } : {}),
+					submittedAt: now,
+				};
+				if (result && !envelope) {
+					await transitionTerminalSuccessWithoutMedia(mediaModels(tx), {
+						attemptId,
+						jobId: attempt.jobId,
+						errorSnapshot: attempt.errorSnapshot,
+						responseSnapshot: responseSnapshotForResult(result, attempt),
+						attemptData: accepted,
+					});
+					return { eventIds: [] };
+				}
+				const advanced = await recordAcceptedGeneration(
+					{
+						...accepted,
+						attemptId: attempt.id,
+						jobId: attempt.jobId,
+						status: envelope
 							? "SUCCEEDED"
 							: submission.status === "RUNNING"
 								? "RUNNING"
 								: "SUBMITTED",
-						submittedAt: new Date(),
-						completedAt: terminal ? new Date() : undefined,
-						responseSnapshot: submission.snapshot
-							? {
+						response: result
+							? responseSnapshotForResult(result, attempt)
+							: submission.snapshot && {
 									providerTaskId: submission.snapshot.providerTaskId,
 									status: submission.snapshot.status,
-								}
-							: undefined,
-						uncertainSubmission: false,
-						errorSnapshot: {},
-						nextReconcileAt: terminal
+								},
+						nextReconcileAt: envelope
 							? null
-							: await kieGenerationCallbackRetryAt(
-									{ ...attempt, providerTaskId },
-									new Date(Date.now() + 10_000),
-									tx,
-								),
+							: attempt.callbackPending || queryNow
+								? now
+								: new Date(now.getTime() + 10_000),
 					},
-				});
-				const changed = await tx.generationJob.updateMany({
-					where: { executionEngine: "legacy", id: attempt.jobId, status: "SUBMITTING" },
-					data: {
-						status: terminal ? "FINALIZING" : "PROVIDER_PENDING",
-						version: { increment: 1 },
-					},
-				});
-				if (terminal) {
-					const event = await tx.outboxEvent.upsert({
-						where: { dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}` },
-						create: {
-							eventType: "GENERATION_FINALIZE",
-							aggregateType: "GENERATION_JOB",
-							aggregateId: attempt.jobId,
-							dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}`,
-							payload: { jobId: attempt.jobId },
-						},
-						update: {},
-						select: { id: true },
-					});
-					return changed.count === 1 ? { eventIds: [event.id] } : undefined;
+					tx,
+				);
+				if (envelope) {
+					const { eventId } = await queueSuccessfulGeneration(
+						{ jobId: attempt.jobId, attemptId, transfer: envelope, source: "submission" },
+						tx,
+					);
+					await options.beforeSynchronousCommit?.();
+					return { eventIds: [eventId] };
 				}
-				// A concurrent state transition retains the historical compatibility read.
-				return changed.count === 1
-					? { eventIds: [], pollAttemptId: attempt.id, ...(phaseOwner ? { phaseOwner } : {}) }
-					: undefined;
+				if (!advanced) return getSubmittedGenerationContinuation(attempt.jobId, tx);
+				return { eventIds: [], pollAttemptId: attempt.id, ...(phaseOwner ? { phaseOwner } : {}) };
 			});
 		},
 		async recordUncertainSubmission(attemptId, evidence, phaseOwner) {
-			return database.$transaction(async (tx) => {
-				await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${attemptId} FOR UPDATE`;
-				const existing = await tx.generationAttempt.findUniqueOrThrow({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-				});
-				const recovery = safeUncertainRecoveryEvidence(existing, evidence);
-				if (!(await generationPhaseIsCurrent(attemptId, phaseOwner, tx))) {
-					// Preserve only an unbound accepted identity. A stale error cannot
-					// overwrite a newer terminal verdict or clear the uncertainty hold.
-					if (
-						!existing.providerTaskId &&
-						evidence.providerTaskId &&
-						["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"].includes(existing.status)
-					)
+			const providerTaskId = boundedString(evidence.providerTaskId, 512);
+			return runReadCommitted(database, async (tx) => {
+				const { attempt, lost } = await lockGenerationSubmission(
+					attemptId,
+					providerTaskId,
+					phaseOwner,
+					tx,
+				);
+				if (!canRecordSubmission(attempt, providerTaskId, !!lost, false)) return lost;
+				const recovery = safeUncertainRecoveryEvidence(attempt, evidence);
+				if (lost) {
+					// A late identity can still be recovered by the new owner.
+					if (!attempt.providerTaskId && providerTaskId)
 						await tx.generationAttempt.update({
 							where: { id: attemptId },
 							data: { ...recovery, nextReconcileAt: new Date() },
+							select: { id: true },
 						});
-					return lostGenerationPhase(attemptId, tx);
+					return lost;
 				}
-				const attempt = await tx.generationAttempt.update({
+				await tx.generationAttempt.update({
 					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
 					data: {
 						...recovery,
 						status: "SUBMISSION_UNCERTAIN",
 						uncertainSubmission: true,
 						submittedAt: new Date(),
-						nextReconcileAt: await kieGenerationCallbackRetryAt(
-							{
-								...existing,
-								providerTaskId:
-									boundedString(evidence.providerTaskId, 512) ?? existing.providerTaskId,
-							},
-							new Date(Date.now() + 30_000),
-							tx,
-						),
+						nextReconcileAt: attempt.callbackPending ? new Date() : new Date(Date.now() + 30_000),
 					},
+					select: { id: true },
 				});
 				const changed = await tx.generationJob.updateMany({
 					where: { executionEngine: "legacy", id: attempt.jobId, status: "SUBMITTING" },
@@ -1261,103 +1014,6 @@ export function createDatabaseDispatchStore(
 					action: "MEDIA_PROVIDER_ADAPTER_UNAVAILABLE",
 					uncertainSubmission: false,
 				});
-			});
-		},
-		async recordSynchronousCompletion(attemptId, submission, result, phaseOwner) {
-			return database.$transaction(async (tx) => {
-				await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${attemptId} FOR UPDATE`;
-				const attempt = await tx.generationAttempt.findUniqueOrThrow({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-					include: { job: { select: { productKey: true } } },
-				});
-				const currentOwner = await generationPhaseIsCurrent(attemptId, phaseOwner, tx);
-				if (
-					readProviderTerminalEvidence(
-						objectRecord(attempt.responseSnapshot)?.providerTerminalEvidence,
-						attempt,
-					)
-				)
-					return currentOwner ? undefined : lostGenerationPhase(attemptId, tx);
-				if (submission.outcome !== "accepted") {
-					throw new Error("Only accepted provider submissions may complete synchronously");
-				}
-				const providerTaskId = boundedString(submission.providerTaskId, 512);
-				if (!providerTaskId) throw new Error("Synchronous submission omitted task ID");
-				const submissionToken = boundedString(submission.reconciliation.submissionToken, 256);
-				const reconciliationEndpoints = safeReconciliationEndpoints(
-					attempt.provider,
-					providerTaskId,
-					submission.reconciliation,
-				);
-				const envelope = createOutputTransferEnvelope(
-					mediaKindForJob(attempt.job.productKey),
-					result.outputs,
-				);
-				if (!currentOwner) {
-					await preserveLateAcceptedGeneration(
-						tx,
-						attempt,
-						submission,
-						envelope ? { envelope, result } : undefined,
-					);
-					return lostGenerationPhase(attemptId, tx);
-				}
-				if (!envelope) {
-					await transitionTerminalSuccessWithoutMedia(tx, {
-						attemptId,
-						jobId: attempt.jobId,
-						errorSnapshot: attempt.errorSnapshot,
-						responseSnapshot: responseSnapshotForResult(result, attempt),
-						attemptData: {
-							providerTaskId,
-							...reconciliationEndpoints,
-							...(submissionToken ? { submissionToken } : {}),
-							providerCostMicros: providerCostForResult(result, attempt),
-							submittedAt: new Date(),
-						},
-					});
-					return { eventIds: [] };
-				}
-				await tx.generationAttemptTransferEnvelope.upsert({
-					where: { attemptId },
-					create: { attemptId, payload: outputTransferEnvelopeInput(envelope) },
-					update: { payload: outputTransferEnvelopeInput(envelope) },
-				});
-				await tx.generationAttempt.update({
-					where: { AND: { job: { executionEngine: "legacy" } }, id: attemptId },
-					data: {
-						providerTaskId,
-						...reconciliationEndpoints,
-						...(submissionToken ? { submissionToken } : {}),
-						status: "SUCCEEDED",
-						submittedAt: new Date(),
-						completedAt: new Date(),
-						responseSnapshot: responseSnapshotForResult(result, attempt) as Prisma.InputJsonValue,
-						providerCostMicros: providerCostForResult(result, attempt),
-						uncertainSubmission: false,
-						errorSnapshot: {},
-						nextReconcileAt: null,
-					},
-				});
-				const changed = await tx.generationJob.updateMany({
-					where: { executionEngine: "legacy", id: attempt.jobId, status: "SUBMITTING" },
-					data: { status: "FINALIZING", version: { increment: 1 } },
-				});
-				if (changed.count !== 1) throw new Error("Synchronous completion job state changed");
-				const event = await tx.outboxEvent.upsert({
-					where: { dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}` },
-					create: {
-						eventType: "GENERATION_FINALIZE",
-						aggregateType: "GENERATION_JOB",
-						aggregateId: attempt.jobId,
-						dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}`,
-						payload: { jobId: attempt.jobId },
-					},
-					update: {},
-					select: { id: true },
-				});
-				await options.beforeSynchronousCommit?.();
-				return { eventIds: [event.id] };
 			});
 		},
 		async recordRejectedSubmission(attemptId, failure, phaseOwner) {
@@ -1388,18 +1044,20 @@ export function createDatabaseDispatchStore(
 						completedAt: new Date(),
 					},
 				});
-				const resolution = quotedExecutableRoutes(attempt.job, enabledProviders, environment);
-				const attemptedRoutes = new Set(
-					attempt.job.attempts.map((item) => `${item.provider}:${item.providerModelId}`),
-				);
-				const retryRoute =
-					attempt.job.serviceClass !== "GUEST_SLOW" &&
-					failure.retryable &&
-					resolution.kind === "RESOLVED"
-						? resolution.routes.find(
-								(route) => !attemptedRoutes.has(`${route.provider}:${route.providerModelId}`),
-							)
-						: undefined;
+				let retryRoute: CatalogRoute | undefined;
+				if (failure.retryable && attempt.job.serviceClass !== "GUEST_SLOW") {
+					const resolution = quotedExecutableRoutes(attempt.job, enabledProviders);
+					if (resolution.kind === "RESOLVED") {
+						retryRoute = resolution.routes.find(
+							(route) =>
+								!attempt.job.attempts.some(
+									(previous) =>
+										previous.provider === route.provider &&
+										previous.providerModelId === route.providerModelId,
+								),
+						);
+					}
+				}
 				if (retryRoute) {
 					const nextAttemptNumber =
 						Math.max(...attempt.job.attempts.map((item) => item.attemptNumber)) + 1;
@@ -1493,42 +1151,47 @@ async function lostGenerationPhase(
 	return { phaseOwnershipLost: true, ...(phaseOwner ? { phaseOwner } : {}) };
 }
 
+/** Never reset a newer poll or replace terminal evidence. A displaced sender may
+ * still be the only holder of an unbound task ID or a synchronous result. */
+function canRecordSubmission(
+	attempt: Awaited<ReturnType<typeof lockGenerationSubmission>>["attempt"],
+	providerTaskId: string | undefined,
+	lost: boolean,
+	completed: boolean,
+) {
+	const prior = objectRecord(attempt.responseSnapshot);
+	if (prior?.phaseCompletion) {
+		if (providerTaskId && objectRecord(prior.phaseCompletion)?.providerTaskId !== providerTaskId)
+			throw new Error("PROVIDER_SUBMISSION_TASK_MISMATCH");
+		return false;
+	}
+	if (readProviderTerminalEvidence(prior?.providerTerminalEvidence, attempt)) return false;
+	if (lost && ["SUBMITTED", "RUNNING"].includes(attempt.status))
+		return completed || (!attempt.providerTaskId && !!providerTaskId);
+	return attempt.status === "CREATED" || attempt.status === "SUBMISSION_UNCERTAIN";
+}
+
 /** Acceptance remains durable even when its executor's epoch expired during I/O. */
 async function preserveLateAcceptedGeneration(
 	tx: Prisma.TransactionClient,
-	attempt: {
-		id: string;
-		provider: string;
-		providerTaskId: string | null;
-		status: string;
-		responseSnapshot: unknown;
-	},
+	attempt: ProviderAttemptIdentity & { id: string; responseSnapshot: unknown },
 	submission: Extract<ProviderSubmission, { outcome: "accepted" }>,
 	completion?: { envelope: OutputTransferEnvelope; result: NormalizedResult },
 ): Promise<void> {
 	const providerTaskId = boundedString(submission.providerTaskId, 512);
 	if (!providerTaskId) throw new Error("ACCEPTED_PROVIDER_TASK_MISSING");
-	if (attempt.providerTaskId && attempt.providerTaskId !== providerTaskId)
-		throw new Error("PROVIDER_SUBMISSION_TASK_MISMATCH");
-	if (!["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"].includes(attempt.status)) return;
-	// The first authenticated completion and its immutable envelope must stay a
-	// pair. A second stale executor may only observe it, never replace metadata.
-	const priorCompletion = objectRecord(objectRecord(attempt.responseSnapshot)?.phaseCompletion);
-	if (priorCompletion) {
-		if (priorCompletion.providerTaskId !== providerTaskId)
-			throw new Error("PROVIDER_SUBMISSION_TASK_MISMATCH");
-		return;
-	}
 	if (completion) {
 		await tx.generationAttemptTransferEnvelope.upsert({
 			where: { attemptId: attempt.id },
-			create: { attemptId: attempt.id, payload: outputTransferEnvelopeInput(completion.envelope) },
+			create: { attemptId: attempt.id, payload: completion.envelope },
 			update: {},
+			select: { attemptId: true },
 		});
 	}
 	const submissionToken = boundedString(submission.reconciliation.submissionToken, 256);
 	await tx.generationAttempt.update({
 		where: { id: attempt.id },
+		select: { id: true },
 		data: {
 			providerTaskId,
 			...safeReconciliationEndpoints(attempt.provider, providerTaskId, submission.reconciliation),
@@ -1768,6 +1431,7 @@ interface MediaVerificationClaim {
 	byteSize: bigint;
 	kind: "INPUT" | "OUTPUT";
 	retentionClass: MediaVerificationClaimAsset["retentionClass"];
+	sealedImage: boolean;
 	checksum: string | null;
 	storageEtag: string | null;
 	storageVersionId: string | null;
@@ -1782,7 +1446,6 @@ interface MediaVerificationClaim {
 	submissionToken: string | null;
 	submissionUncertain: boolean;
 	callbackReceivedAt?: Date | null;
-	forceObjectInspection: boolean;
 	processingDeadlineExpired: boolean;
 	startedAt: Date;
 	leaseToken: string;
@@ -1797,11 +1460,12 @@ export function createDatabaseVerifyUploadDependencies(
 			this: void,
 			assetId: string,
 			verificationOptions: {
-				allowQuarantinedReverification?: boolean;
 				queryOnly?: boolean;
 				admission?: MediaVerificationAdmission;
 				workflowId?: string;
 				phaseOwner?: ImagePhaseOwner;
+				/** Only the current finalizer may hand off its policy-checked download. */
+				directSource?: { url: string; source: OpenedRemoteMedia };
 			} = {},
 		): Promise<OutboxCommitResult> {
 			// Factories are imported during closed-generation builds. Resolve live
@@ -1812,811 +1476,700 @@ export function createDatabaseVerifyUploadDependencies(
 			if (!options.safety && moderationProvider === "seeapi" && !environment.SEEAPI_API_KEY?.trim())
 				throw new Error("IMAGE_MODERATION_CONFIGURATION_ERROR");
 			const safety = options.safety ?? createSafetyAdapter(environment);
-			const taskStartedAt = Date.now();
-			let lastStageAt = taskStartedAt;
-			const recordStage = (stage: string, details: Record<string, unknown> = {}) => {
-				const now = Date.now();
-				console.info("media.upload.verification", {
-					assetId,
-					stage,
-					at: now,
-					stageMs: now - lastStageAt,
-					elapsedMs: now - taskStartedAt,
-					...details,
-				});
-				lastStageAt = now;
-			};
-			recordStage("verification_started");
-			if (verificationOptions.queryOnly) {
-				const observed = await readTerminalMediaVerificationObservation(
-					{
+			return withVerificationTiming<OutboxCommitResult>(
+				assetId,
+				async (recordStage, taskStartedAt) => {
+					if (verificationOptions.queryOnly) {
+						const observed = await readTerminalMediaVerificationObservation(
+							{
+								assetId,
+								provider: moderationProvider,
+								ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+								policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+							},
+							database,
+							verificationOptions.admission,
+						);
+						const continuation = observed
+							? await getObservedAssetGenerationContinuation(observed, database)
+							: undefined;
+						if (observed && continuation) {
+							const owner = await getImagePhaseOwner(
+								{ kind: "verification", assetId, generation: observed.generation },
+								database,
+							);
+							if (
+								(owner && owner.workflowId !== verificationOptions.workflowId) ||
+								(verificationOptions.phaseOwner &&
+									(!owner || !sameImagePhaseOwner(owner, verificationOptions.phaseOwner)))
+							) {
+								return {
+									outboxCommitted: false,
+									...(owner ? { phaseOwner: owner } : {}),
+									phaseOwnershipLost: true,
+								};
+							}
+							recordStage("terminal_observed", {
+								generation: observed.generation,
+								status: observed.status,
+							});
+							return {
+								outboxCommitted: false,
+								verificationObservation: {
+									assetId: observed.assetId,
+									generation: observed.generation,
+									status: observed.status,
+									eventIds: continuation.eventIds,
+								},
+							};
+						}
+					}
+					const claimed = await claimMediaVerification(database, {
 						assetId,
 						provider: moderationProvider,
 						ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 						policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-					},
-					database,
-					verificationOptions.admission,
-				);
-				const continuation = observed
-					? await getObservedAssetGenerationContinuation(observed, database)
-					: undefined;
-				if (observed && continuation) {
-					const owner = await getImagePhaseOwner(
-						{ kind: "verification", assetId, generation: observed.generation },
-						database,
+						queryOnly: verificationOptions.queryOnly === true,
+						imageRetrievalSupported: typeof safety.retrieveImage === "function",
+						workflowId: verificationOptions.workflowId,
+						phaseOwner: verificationOptions.phaseOwner,
+					});
+					const { claim } = claimed;
+					let outboxCommitted = claimed.outboxCommitted;
+					recordStage(
+						claim ? "claimed" : "not_claimed",
+						claim
+							? {
+									attemptNumber: claim.attemptNumber,
+									generation: claim.generation,
+									finalizedToTaskStartMs: claim.finalizedAt
+										? Math.max(0, taskStartedAt - claim.finalizedAt.getTime())
+										: null,
+								}
+							: { outboxCommitted: claimed.outboxCommitted },
 					);
-					if (
-						(owner && owner.workflowId !== verificationOptions.workflowId) ||
-						(verificationOptions.phaseOwner &&
-							(!owner || !sameImagePhaseOwner(owner, verificationOptions.phaseOwner)))
-					) {
+					if (!claim)
 						return {
-							outboxCommitted: false,
-							...(owner ? { phaseOwner: owner } : {}),
-							phaseOwnershipLost: true,
+							outboxCommitted,
+							...(claimed.phaseOwner ? { phaseOwner: claimed.phaseOwner } : {}),
+							...(claimed.phaseOwnershipLost ? { phaseOwnershipLost: true } : {}),
 						};
-					}
-					recordStage("terminal_observed", {
-						generation: observed.generation,
-						status: observed.status,
-					});
-					return {
-						outboxCommitted: false,
-						verificationObservation: {
-							assetId: observed.assetId,
-							generation: observed.generation,
-							status: observed.status,
-							eventIds: continuation.eventIds,
-						},
-					};
-				}
-			}
-			const claimed = await claimMediaVerification(database, {
-				assetId,
-				provider: moderationProvider,
-				ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-				allowQuarantinedReverification: verificationOptions.allowQuarantinedReverification === true,
-				queryOnly: verificationOptions.queryOnly === true,
-				imageRetrievalSupported: typeof safety.retrieveImage === "function",
-				workflowId: verificationOptions.workflowId,
-				phaseOwner: verificationOptions.phaseOwner,
-			});
-			const { claim } = claimed;
-			let outboxCommitted = claimed.outboxCommitted;
-			recordStage(
-				claim ? "claimed" : "not_claimed",
-				claim
-					? {
-							attemptNumber: claim.attemptNumber,
-							generation: claim.generation,
-							finalizedToTaskStartMs: claim.finalizedAt
-								? Math.max(0, taskStartedAt - claim.finalizedAt.getTime())
-								: null,
-						}
-					: { outboxCommitted: claimed.outboxCommitted },
-			);
-			if (!claim)
-				return {
-					outboxCommitted,
-					...(claimed.phaseOwner ? { phaseOwner: claimed.phaseOwner } : {}),
-					...(claimed.phaseOwnershipLost ? { phaseOwnershipLost: true } : {}),
-				};
-			const withPhase = async (result: OutboxCommitResult): Promise<OutboxCommitResult> => {
-				if (
-					!result.outboxCommitted &&
-					!result.queryOnly &&
-					!result.verificationCommit &&
-					!result.verificationObservation &&
-					!result.phaseOwnershipLost &&
-					!(await verificationPhaseIsCurrent(claim, database))
-				)
-					result = { ...result, phaseOwnershipLost: true };
-				return { ...result, ...(claim.phaseOwner ? { phaseOwner: claim.phaseOwner } : {}) };
-			};
-
-			let checksum = claim.checksum;
-			let storageEtag = claim.storageEtag;
-			let storageVersionId = claim.storageVersionId;
-			let finalizedAt = claim.finalizedAt;
-			let moderationStarted = false;
-			let detectorRequestInFlight = false;
-			let acceptedImageTaskId = claim.providerTaskId;
-			let earlyReview: ImageResultReceipt | null = null;
-			try {
-				const providerOriginal = isProviderOriginalKey(claim.objectKey);
-				let preparedOriginal:
-					| Awaited<ReturnType<typeof prepareProviderImageModeration>>
-					| undefined;
-				if (
-					providerOriginal &&
-					((claim.generation === 1 && claim.provider === "seeapi") ||
-						(!claim.providerTaskId && !claim.submissionUncertain))
-				) {
-					const origin = await database.mediaOutputOrigin.findUniqueOrThrow({
-						where: { assetId: claim.assetId },
-					});
-					// Recovery of new direct-URL outputs adopts the same SeeAPI task. It
-					// must never submit a legacy random-key review alongside the callback.
-					if (claim.generation === 1 && claim.provider === "seeapi") {
-						const binding = await database.generationJobAsset.findFirst({
-							where: { assetId: claim.assetId, role: "OUTPUT" },
-							select: {
-								job: {
-									select: {
-										id: true,
-										ownerId: true,
-										inputSnapshot: true,
-										productKey: true,
-										guestTrial: { select: { expiresAt: true } },
-										attempts: {
-											orderBy: { attemptNumber: "desc" },
-											take: 1,
-											select: {
-												id: true,
-												provider: true,
-												providerTaskId: true,
-												providerModelId: true,
-												requestSnapshot: true,
-											},
-										},
-									},
-								},
-							},
-						});
-						const job = binding?.job;
-						const attempt = job?.attempts[0];
+					const withPhase = async (result: OutboxCommitResult): Promise<OutboxCommitResult> => {
 						if (
-							job &&
-							attempt?.provider === "kie" &&
-							attempt.providerTaskId &&
-							(attempt.requestSnapshot as Record<string, unknown>)?.directOutputReview === true
+							!result.outboxCommitted &&
+							!result.queryOnly &&
+							!result.verificationCommit &&
+							!result.verificationObservation &&
+							!result.phaseOwnershipLost &&
+							!(await verificationPhaseIsCurrent(claim, database))
+						)
+							result = { ...result, phaseOwnershipLost: true };
+						return { ...result, ...(claim.phaseOwner ? { phaseOwner: claim.phaseOwner } : {}) };
+					};
+
+					let checksum = claim.checksum;
+					let storageEtag = claim.storageEtag;
+					let storageVersionId = claim.storageVersionId;
+					let finalizedAt = claim.finalizedAt;
+					let moderationStarted = false;
+					let detectorRequestInFlight = false;
+					let acceptedImageTaskId = claim.providerTaskId;
+					let earlyReview: ImageResultReceipt | null = null;
+					try {
+						const providerOriginal = isProviderOriginalKey(claim.objectKey);
+						let preparedOriginal:
+							| Awaited<ReturnType<typeof prepareProviderImageModeration>>
+							| undefined;
+						if (
+							providerOriginal &&
+							((claim.generation === 1 && claim.provider === "seeapi") ||
+								(!claim.providerTaskId && !claim.submissionUncertain))
 						) {
-							earlyReview = await readImageResult(job.id);
-							if (!earlyReview) {
-								const selection = parseImageSelection(job.productKey, job.inputSnapshot);
-								earlyReview = await submitImageResult(
-									{
-										version: 1,
-										jobId: job.id,
-										ownerId: job.ownerId,
-										attemptId: attempt.id,
-										providerModelId: attempt.providerModelId,
-										format: selection?.outputFormat ?? "png",
-										frameCount: selection?.frameCount,
-										expiresAt: Math.min(
-											Date.now() + 86_400_000,
-											job.guestTrial?.expiresAt.getTime() ?? Infinity,
-										),
-										guest: Boolean(job.guestTrial),
-									},
-									{
-										version: 1,
-										source: "kie-authenticated-retrieval",
-										authentication: "kie-api-key",
-										providerTaskId: attempt.providerTaskId,
-										providerModelId: attempt.providerModelId,
-										outputUrl: origin.url,
-										receivedAt: new Date().toISOString(),
-									},
-									{ environment, safety },
-								);
+							const origin = await readProviderOriginalReview(claim.assetId, database);
+							const selection = parseImageSelection(origin.productKey, origin.inputSnapshot);
+							// Callback and retrieval share one attempt and deterministic review.
+							if (claim.generation === 1 && claim.provider === "seeapi" && origin.direct) {
+								if (
+									!origin.attemptId ||
+									!origin.providerTaskId ||
+									!origin.providerModelId ||
+									Boolean(origin.guestExpiresAt) !== (claim.retentionClass === "GUEST_TRIAL")
+								)
+									throw new Error("IMAGE_RESULT_IDENTITY_CONFLICT");
+								earlyReview = await readImageResult(origin.jobId, "recovery");
+								if (!earlyReview) {
+									const submitted = await submitImageResult(
+										{
+											version: 1,
+											jobId: origin.jobId,
+											ownerId: origin.ownerId,
+											attemptId: origin.attemptId,
+											providerModelId: origin.providerModelId,
+											format: selection?.outputFormat ?? "png",
+											frameCount: selection?.frameCount,
+											expiresAt: Math.min(
+												Date.now() + 86_400_000,
+												origin.guestExpiresAt?.getTime() ?? Infinity,
+											),
+											guest: Boolean(origin.guestExpiresAt),
+										},
+										{
+											version: 1,
+											source: "kie-authenticated-retrieval",
+											authentication: "kie-api-key",
+											providerTaskId: origin.providerTaskId,
+											providerModelId: origin.providerModelId,
+											outputUrl: origin.url,
+											receivedAt: new Date().toISOString(),
+										},
+										{ environment, safety },
+									);
+									earlyReview = submitted.receipt;
+								}
+								if (
+									earlyReview.assetId !== claim.assetId ||
+									earlyReview.completion.outputUrl !== origin.url ||
+									earlyReview.context.attemptId !== origin.attemptId ||
+									earlyReview.context.ownerId !== origin.ownerId ||
+									earlyReview.context.jobId !== origin.jobId ||
+									earlyReview.context.guest !== Boolean(origin.guestExpiresAt) ||
+									earlyReview.completion.providerTaskId !== origin.providerTaskId ||
+									earlyReview.completion.providerModelId !== origin.providerModelId
+								)
+									throw new Error("IMAGE_RESULT_IDENTITY_CONFLICT");
+								earlyReview = await pollImageResult(earlyReview, {
+									environment,
+									safety,
+								});
 							}
 							if (
-								earlyReview.assetId !== claim.assetId ||
-								earlyReview.completion.outputUrl !== origin.url ||
-								earlyReview.context.attemptId !== attempt.id
-							)
-								throw new Error("IMAGE_RESULT_IDENTITY_CONFLICT");
-							earlyReview = await pollImageResult(earlyReview, { environment, safety });
-						}
-					}
-					if ((!claim.providerTaskId && !claim.submissionUncertain) || (earlyReview && !checksum)) {
-						// This immutable asset classification was read under the existing claim lock.
-						const guestOriginal = claim.retentionClass === "GUEST_TRIAL";
-						let expectedGifFrameCount: number | undefined;
-						if (claim.mimeType === "image/gif") {
-							// The old archive-first path checked the frozen generation contract
-							// during promotion. Direct review must enforce it before approval too.
-							const binding = await database.generationJobAsset.findFirst({
-								where: { assetId: claim.assetId, role: "OUTPUT" },
-								select: { job: { select: { productKey: true, inputSnapshot: true } } },
-							});
-							const selection =
-								binding && parseImageSelection(binding.job.productKey, binding.job.inputSnapshot);
-							if (!selection || selection.outputFormat !== "gif" || !selection.frameCount)
-								throw new MediaValidationError(
-									"OUTPUT_MEDIA_TYPE_MISMATCH",
-									"Generated GIF selection is invalid",
-								);
-							expectedGifFrameCount = selection.frameCount;
-						}
-						preparedOriginal = earlyReview
-							? await (async () => {
-									const identity = !guestOriginal && earlyReview!.preparedIdentity;
-									if (identity) return { ...identity, assetUrl: origin.url };
-									const bytes = await readProviderCandidateBytes({
-										url: origin.url,
-										mimeType: claim.mimeType,
-										allowedHosts: providerCdnAllowlist(environment),
-										...(guestOriginal ? { watermark: true } : {}),
-									});
-									return {
-										assetUrl: origin.url,
-										checksum: createHash("sha256").update(bytes).digest("hex"),
-										bytes: bytes.length,
-									};
-								})()
-							: await (options.prepareProviderImageModeration ?? prepareProviderImageModeration)({
+								(!claim.providerTaskId && !claim.submissionUncertain) ||
+								(earlyReview && !checksum)
+							) {
+								// This immutable asset classification was read under the existing claim lock.
+								const guestOriginal = claim.retentionClass === "GUEST_TRIAL";
+								let expectedGifFrameCount: number | undefined;
+								if (claim.mimeType === "image/gif") {
+									if (!selection || selection.outputFormat !== "gif" || !selection.frameCount)
+										throw new MediaValidationError(
+											"OUTPUT_MEDIA_TYPE_MISMATCH",
+											"Generated GIF selection is invalid",
+										);
+									expectedGifFrameCount = selection.frameCount;
+								}
+								const direct = verificationOptions.directSource;
+								const candidate = {
 									url: origin.url,
 									mimeType: claim.mimeType,
-									checksum,
 									allowedHosts: providerCdnAllowlist(environment),
-									...(expectedGifFrameCount !== undefined ? { expectedGifFrameCount } : {}),
-									...(checksum &&
-									origin.archiveState === "ARCHIVED" &&
-									origin.archiveChecksum === checksum &&
-									origin.archiveBytes === claim.byteSize
-										? { archiveKey: claim.objectKey }
-										: {}),
 									...(guestOriginal ? { watermark: true } : {}),
-								});
-						checksum = preparedOriginal.checksum;
-						finalizedAt ??= new Date();
-						const identityCommitted = await commitProviderOriginalIdentity(
-							{
-								assetId: claim.assetId,
-								leaseToken: claim.leaseToken,
-								generation: claim.generation,
-								checksum,
-								bytes: preparedOriginal.bytes,
-								guest: guestOriginal,
-							},
-							database,
-						);
-						if (!identityCommitted) return withPhase({ outboxCommitted: false });
-					}
-					if (earlyReview) {
-						// Acceptance is already durable in the delivery hub. Adopt it in one
-						// guarded write, including recovery after an interrupted legacy bind.
-						if (!(await adoptImageResultSubmission(database, claim, earlyReview)))
-							return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
-						claim.providerTaskId = earlyReview.submission.moderationTaskId;
-						claim.submissionToken = earlyReview.submission.idempotency.key;
-						claim.submissionUncertain = false;
-						acceptedImageTaskId = claim.providerTaskId;
-					}
-				}
-				if (!providerOriginal && (claim.forceObjectInspection || !checksum || !finalizedAt)) {
-					const inspected = await (options.inspectPrivateMediaObject ?? inspectPrivateMediaObject)({
-						bucket: "media",
-						key: claim.objectKey,
-						contentType: claim.mimeType as
-							| "image/jpeg"
-							| "image/png"
-							| "image/webp"
-							| "video/mp4"
-							| "video/webm"
-							| "video/quicktime",
-						contentLength: Number(claim.byteSize),
-					});
-					if (claim.forceObjectInspection && checksum && inspected.sha256 !== checksum) {
-						return withPhase(
-							await completeMediaVerification(database, claim, {
-								decision: "REJECT",
-								reasonCode: "LEGACY_UPLOAD_CHECKSUM_MISMATCH",
-								ruleVersion: claim.ruleVersion,
-								checksum,
-								storageEtag,
-								storageVersionId,
-								finalizedAt,
-							}),
-						);
-					}
-					checksum = inspected.sha256;
-					storageEtag = inspected.etag;
-					storageVersionId = inspected.versionId;
-					finalizedAt = new Date();
-				}
-
-				const location = { bucket: "media" as const, key: claim.objectKey };
-				const verifiedImmutableObject =
-					providerOriginal ||
-					((claim.kind === "OUTPUT" ||
-						(claim.kind === "INPUT" && isTemporaryReferenceObjectKey(claim.objectKey))) &&
-						Boolean(claim.checksum && claim.finalizedAt) &&
-						!claim.forceObjectInspection);
-				if (!verifiedImmutableObject) {
-					const [metadata, header] = await Promise.all([
-						(options.headObject ?? headObject)(location),
-						(options.readMediaHeader ?? readMediaHeader)(location),
-					]);
-					const detectedType = detectMediaType(header);
-					recordStage("storage_inspected");
-					if (
-						metadata.contentLength !== Number(claim.byteSize) ||
-						metadata.contentType !== claim.mimeType ||
-						detectedType !== claim.mimeType
-					) {
-						return withPhase(
-							await completeMediaVerification(database, claim, {
-								decision: "REJECT",
-								reasonCode: "UPLOAD_METADATA_MISMATCH",
-								ruleVersion: claim.ruleVersion,
-								checksum,
-								storageEtag,
-								storageVersionId,
-								finalizedAt,
-							}),
-						);
-					}
-				}
-
-				// SeeAPI's existing-task GET ignores the adapter interface's assetUrl.
-				// Fresh 2.0 submissions prepare a bounded image before recording uncertainty.
-				const retrieveExistingSeeapiTask =
-					claim.provider === "seeapi" &&
-					claim.mimeType.startsWith("image/") &&
-					claim.providerTaskId !== null &&
-					(verificationOptions.queryOnly === true || typeof safety.submitImage === "function") &&
-					typeof safety.retrieveImage === "function";
-				let assetUrl = "";
-				if (
-					!retrieveExistingSeeapiTask &&
-					!(
-						claim.mimeType.startsWith("image/") &&
-						claim.submissionUncertain &&
-						!claim.providerTaskId
-					)
-				) {
-					assetUrl =
-						preparedOriginal?.assetUrl ??
-						(safety.imageInputProfile === "seeapi-nsfw-filter-2" &&
-						!claim.providerTaskId &&
-						claim.mimeType.startsWith("image/")
-							? await (options.prepareImageModeration ?? preparePrivateImageModeration)({
-									objectKey: claim.objectKey,
-									checksum: checksum!,
-									storageEtag,
-								})
-							: await (options.createSignedReadUrl ?? createSignedReadUrl)({
-									...location,
-									expiresIn: 300,
-								}));
-				}
-				if (!verifiedImmutableObject) {
-					const persistedInspection = await database.mediaAsset.updateMany({
-						where: {
-							verificationEngine: "legacy",
-							id: claim.assetId,
-							status: "VERIFYING",
-							verificationLeaseToken: claim.leaseToken,
-							verificationGeneration: claim.generation,
-							verificationLeasedUntil: { gt: new Date() },
-						},
-						data: { checksum, storageEtag, storageVersionId, finalizedAt },
-					});
-					if (persistedInspection.count !== 1) return withPhase({ outboxCommitted });
-				}
-				recordStage("prepared");
-				moderationStarted = true;
-				if (claim.processingDeadlineExpired) {
-					outboxCommitted = await failMediaVerification(
-						database,
-						claim,
-						"MODERATION_TIMEOUT",
-						"ERROR",
-						checksum,
-					);
-					return withPhase({ outboxCommitted });
-				}
-				// Poll/recover an uncertain detector submission without sending another paid inference.
-				if (
-					claim.mimeType.startsWith("image/") &&
-					claim.submissionUncertain &&
-					!claim.providerTaskId
-				) {
-					outboxCommitted = await failMediaVerification(
-						database,
-						claim,
-						"MODERATION_SUBMISSION_UNCERTAIN",
-						"ERROR",
-						checksum,
-					);
-					return withPhase({ outboxCommitted });
-				}
-				let decision: ModerationDecision;
-				const asyncImage =
-					claim.mimeType.startsWith("image/") &&
-					(verificationOptions.queryOnly === true || typeof safety.submitImage === "function") &&
-					typeof safety.retrieveImage === "function";
-				if (claim.mimeType.startsWith("image/") && !asyncImage) {
-					if (!(await verificationPhaseMayCallProvider(claim, database)))
-						return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
-					detectorRequestInFlight = true;
-					decision = await safety.moderateImage({ assetUrl, ruleVersion: claim.ruleVersion });
-					detectorRequestInFlight = false;
-					recordStage("moderation_result", { decision: decision.decision });
-				} else {
-					let providerTaskId = claim.providerTaskId;
-					let completedDecision: ModerationDecision | undefined = earlyReview
-						? (earlyReview.decision ?? {
-								decision: "REVIEW",
-								reasonCode: "IMAGE_PROCESSING",
-								ruleVersion: claim.ruleVersion,
-								retryAfterMs: Math.max(1_000, earlyReview.nextQueryAt - Date.now()),
-							})
-						: undefined;
-					let submittedPending = false;
-					let submissionRetryAfterMs: number | undefined;
-					if (!providerTaskId) {
-						if (verificationOptions.queryOnly)
-							throw new Error("MODERATION_QUERY_ONLY_IDENTITY_MISSING");
-						const submissionToken = await beginMediaVerificationSubmission(
-							database,
-							claim,
-							earlyReview?.submission.idempotency.key,
-						);
-						if (!submissionToken) return withPhase({ outboxCommitted, phaseOwnershipLost: true });
-						recordStage("submission_recorded");
-						const callbackUrl =
-							asyncImage && claim.provider === "seeapi"
-								? imageModerationCallbackUrl(
-										{ assetId: claim.assetId, generation: claim.generation, submissionToken },
-										environment,
-									)
-								: undefined;
-						detectorRequestInFlight = true;
-						const submitted =
-							earlyReview?.submission ??
-							(await (
-								asyncImage ? safety.submitImage!.bind(safety) : safety.submitVideo.bind(safety)
-							)({
-								assetUrl,
-								ruleVersion: claim.ruleVersion,
-								idempotencyKey: submissionToken,
-								...(asyncImage && claim.provider === "seeapi" ? { callbackUrl } : {}),
-							}));
-						detectorRequestInFlight = false;
-						recordStage("moderation_submitted");
-						await options.afterVideoSubmission?.(submitted);
-						if (submitted.idempotency.key !== submissionToken) {
-							outboxCommitted = await failUncertainMediaVerification(
-								database,
-								claim,
-								"VIDEO_SUBMISSION_IDEMPOTENCY_MISMATCH",
-								checksum,
-								submitted.moderationTaskId,
-							);
-							return withPhase({ outboxCommitted });
-						}
-						providerTaskId = submitted.moderationTaskId;
-						submissionRetryAfterMs = submitted.retryAfterMs;
-						if (asyncImage) acceptedImageTaskId = providerTaskId;
-						const binding = await bindMediaVerificationProviderTask(
-							database,
-							claim,
-							providerTaskId,
-							submissionToken,
-						);
-						if (binding === "LOST") {
-							outboxCommitted = await failUncertainMediaVerification(
-								database,
-								claim,
-								"VIDEO_SUBMISSION_RESULT_NOT_BOUND",
-								checksum,
-								providerTaskId,
-							);
-							return withPhase({ outboxCommitted });
-						}
-						if (binding === "BOUND_LEASE_EXPIRED") {
-							return withPhase({ outboxCommitted, phaseOwnershipLost: true });
-						}
-						// An authenticated POST can already contain the complete verdict. Only
-						// consume it after binding that exact task under the existing lease.
-						if (earlyReview) {
-							completedDecision = earlyReview.decision ?? {
-								decision: "REVIEW",
-								reasonCode: "IMAGE_PROCESSING",
-								ruleVersion: claim.ruleVersion,
-								retryAfterMs: Math.max(1_000, earlyReview.nextQueryAt - Date.now()),
-							};
-						} else if (asyncImage && submitted.completedDecision) {
-							const verdict = submitted.completedDecision;
-							completedDecision =
-								verdict.ruleVersion === claim.ruleVersion &&
-								(claim.provider !== "seeapi" ||
-									(verdict.evidence?.seeapi?.taskId === providerTaskId &&
-										verdict.evidence.requestId === providerTaskId))
-									? verdict
-									: {
-											decision: "ERROR",
-											reasonCode: "MODERATION_INVALID_RESPONSE",
-											ruleVersion: claim.ruleVersion,
-										};
-						} else if (
-							asyncImage &&
-							claim.provider === "seeapi" &&
-							callbackUrl &&
-							submitted.ruleVersion === claim.ruleVersion &&
-							(submitted.nonterminalState === "queued" ||
-								submitted.nonterminalState === "processing")
-						) {
-							// The authenticated POST already proves PENDING. Persist it and
-							// release this lease so an early callback can wake the same task.
-							// Without callbacks/this explicit opt-in, retain immediate retrieval.
-							submittedPending = true;
-						}
-					}
-					if (completedDecision) {
-						decision = completedDecision;
-					} else if (submittedPending) {
-						decision = {
-							decision: "REVIEW",
-							reasonCode: "IMAGE_PROCESSING",
-							ruleVersion: claim.ruleVersion,
-							...(submissionRetryAfterMs !== undefined
-								? { retryAfterMs: submissionRetryAfterMs }
-								: {}),
-						};
-					} else {
-						const retrieval = { moderationTaskId: providerTaskId, ruleVersion: claim.ruleVersion };
-						if (!(await verificationPhaseMayCallProvider(claim, database)))
-							return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
-						recordStage("retrieval_prepared", {
-							nextAllowedQueryAt: claim.nextAllowedQueryAt?.getTime() ?? null,
-							queryStartedAt: Date.now(),
-							allowedQueryToStartMs: claim.nextAllowedQueryAt
-								? Math.max(0, Date.now() - claim.nextAllowedQueryAt.getTime())
-								: null,
-						});
-						detectorRequestInFlight = true;
-						decision = asyncImage
-							? await safety.retrieveImage!({ ...retrieval, assetUrl })
-							: await safety.retrieveVideo(retrieval);
-						detectorRequestInFlight = false;
-					}
-					recordStage("moderation_result", {
-						decision: decision.decision,
-						source: completedDecision || submittedPending ? "submission" : "retrieval",
-					});
-					if (
-						decision.decision === "REVIEW" &&
-						["VIDEO_PROCESSING", "IMAGE_PROCESSING"].includes(decision.reasonCode)
-					) {
-						// The task binding is already durable. Keep this short normal review in
-						// its existing lease; only long-running work needs PENDING/reclaim.
-						const continuous = options.continuousOutputReview;
-						if (
-							continuous &&
-							providerOriginal &&
-							claim.kind === "OUTPUT" &&
-							claim.provider === "seeapi"
-						) {
-							const queries = Math.min(15, Math.max(1, continuous.maximumQueries ?? 15));
-							const shortPollDeadline =
-								Date.now() + MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingWindowMs;
-							for (
-								let query = 0;
-								query < queries &&
-								decision.decision === "REVIEW" &&
-								decision.reasonCode === "IMAGE_PROCESSING";
-								query++
-							) {
-								const waitMs = Math.max(
-									MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingPollMs,
-									decision.retryAfterMs ?? 0,
+									...(direct?.url === origin.url ? { source: direct.source } : {}),
+								};
+								preparedOriginal = earlyReview
+									? { assetUrl: origin.url, ...(await imageResultIdentity(earlyReview, candidate)) }
+									: await (
+											options.prepareProviderImageModeration ?? prepareProviderImageModeration
+										)({
+											...candidate,
+											checksum,
+											...(expectedGifFrameCount !== undefined ? { expectedGifFrameCount } : {}),
+											...(checksum &&
+											origin.archiveState === "ARCHIVED" &&
+											origin.archiveChecksum === checksum &&
+											origin.archiveBytes === claim.byteSize
+												? { archiveKey: claim.objectKey }
+												: {}),
+										});
+								checksum = preparedOriginal.checksum;
+								finalizedAt ??= new Date();
+								const identityCommitted = await commitProviderOriginalIdentity(
+									{
+										assetId: claim.assetId,
+										leaseToken: claim.leaseToken,
+										generation: claim.generation,
+										checksum,
+										bytes: preparedOriginal.bytes,
+										guest: guestOriginal,
+									},
+									database,
 								);
-								if (
-									Date.now() + waitMs > shortPollDeadline ||
-									Date.now() + waitMs + 10_000 >=
-										Math.min(
-											claim.deadlineAt.getTime(),
-											claim.startedAt.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.leaseMs,
-										)
-								)
-									break;
-								await continuous.wait(waitMs);
-								if (Date.now() > shortPollDeadline) break;
-								if (!(await verificationPhaseMayCallProvider(claim, database)))
+								if (!identityCommitted) return withPhase({ outboxCommitted: false });
+							}
+							if (earlyReview) {
+								// Acceptance is already durable in the delivery hub. Adopt it in one
+								// guarded write, including recovery after an interrupted legacy bind.
+								if (!(await adoptImageResultSubmission(database, claim, earlyReview)))
 									return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
-								detectorRequestInFlight = true;
-								decision = await safety.retrieveImage!({
-									moderationTaskId: providerTaskId,
-									ruleVersion: claim.ruleVersion,
-									assetUrl,
-								});
-								detectorRequestInFlight = false;
-								recordStage("continuous_moderation_result", {
-									decision: decision.decision,
-									query: query + 1,
-								});
+								claim.providerTaskId = earlyReview.submission.moderationTaskId;
+								claim.submissionToken = earlyReview.submission.idempotency.key;
+								claim.submissionUncertain = false;
+								acceptedImageTaskId = claim.providerTaskId;
 							}
 						}
-					}
-					if (
-						decision.decision === "REVIEW" &&
-						["VIDEO_PROCESSING", "IMAGE_PROCESSING"].includes(decision.reasonCode)
-					) {
-						const pending = await recordMediaVerificationWaitOrFailure(
+						if (!providerOriginal && (!checksum || !finalizedAt)) {
+							const inspected = await (
+								options.inspectPrivateMediaObject ?? inspectPrivateMediaObject
+							)({
+								bucket: "media",
+								key: claim.objectKey,
+								contentType: claim.mimeType as
+									| "image/jpeg"
+									| "image/png"
+									| "image/webp"
+									| "video/mp4"
+									| "video/webm"
+									| "video/quicktime",
+								contentLength: Number(claim.byteSize),
+							});
+							if (checksum && inspected.sha256 !== checksum) {
+								return withPhase(
+									await completeMediaVerification(database, claim, recordStage, {
+										decision: "REJECT",
+										reasonCode: "UPLOAD_CHECKSUM_MISMATCH",
+										ruleVersion: claim.ruleVersion,
+										checksum,
+										storageEtag,
+										storageVersionId,
+										finalizedAt,
+									}),
+								);
+							}
+							checksum = inspected.sha256;
+							storageEtag = inspected.etag;
+							storageVersionId = inspected.versionId;
+							finalizedAt = new Date();
+						}
+
+						const location = { bucket: "media" as const, key: claim.objectKey };
+						const verifiedImmutableObject =
+							providerOriginal ||
+							((claim.kind === "OUTPUT" ||
+								(claim.kind === "INPUT" &&
+									(claim.sealedImage || isTemporaryReferenceObjectKey(claim.objectKey)))) &&
+								Boolean(claim.checksum && claim.finalizedAt));
+						if (!verifiedImmutableObject) {
+							const [metadata, header] = await Promise.all([
+								(options.headObject ?? headObject)(location),
+								(options.readMediaHeader ?? readMediaHeader)(location),
+							]);
+							const detectedType = detectMediaType(header);
+							recordStage("storage_inspected");
+							if (
+								metadata.contentLength !== Number(claim.byteSize) ||
+								metadata.contentType !== claim.mimeType ||
+								detectedType !== claim.mimeType
+							) {
+								return withPhase(
+									await completeMediaVerification(database, claim, recordStage, {
+										decision: "REJECT",
+										reasonCode: "UPLOAD_METADATA_MISMATCH",
+										ruleVersion: claim.ruleVersion,
+										checksum,
+										storageEtag,
+										storageVersionId,
+										finalizedAt,
+									}),
+								);
+							}
+						}
+
+						// SeeAPI's existing-task GET ignores the adapter interface's assetUrl.
+						// Fresh 2.0 submissions prepare a bounded image before recording uncertainty.
+						const retrieveExistingSeeapiTask =
+							claim.provider === "seeapi" &&
+							claim.mimeType.startsWith("image/") &&
+							claim.providerTaskId !== null &&
+							(verificationOptions.queryOnly === true ||
+								typeof safety.submitImage === "function") &&
+							typeof safety.retrieveImage === "function";
+						let assetUrl = "";
+						if (
+							!retrieveExistingSeeapiTask &&
+							!(
+								claim.mimeType.startsWith("image/") &&
+								claim.submissionUncertain &&
+								!claim.providerTaskId
+							)
+						) {
+							assetUrl =
+								preparedOriginal?.assetUrl ??
+								(safety.imageInputProfile === "seeapi-nsfw-filter-2" &&
+								!claim.providerTaskId &&
+								claim.mimeType.startsWith("image/")
+									? await (options.prepareImageModeration ?? preparePrivateImageModeration)({
+											objectKey: claim.objectKey,
+											checksum: checksum!,
+											storageEtag,
+										})
+									: await (options.createSignedReadUrl ?? createSignedReadUrl)({
+											...location,
+											expiresIn: 300,
+										}));
+						}
+						if (!verifiedImmutableObject) {
+							const persisted = await recordVerificationInspection(database, claim, {
+								checksum,
+								storageEtag,
+								storageVersionId,
+								finalizedAt,
+							});
+							if (!persisted) return withPhase({ outboxCommitted });
+						}
+						recordStage("prepared");
+						moderationStarted = true;
+						if (claim.processingDeadlineExpired) {
+							outboxCommitted = await failMediaVerification(
+								database,
+								claim,
+								"MODERATION_TIMEOUT",
+								"ERROR",
+								checksum,
+							);
+							return withPhase({ outboxCommitted });
+						}
+						// Poll/recover an uncertain detector submission without sending another paid inference.
+						if (
+							claim.mimeType.startsWith("image/") &&
+							claim.submissionUncertain &&
+							!claim.providerTaskId
+						) {
+							outboxCommitted = await failMediaVerification(
+								database,
+								claim,
+								"MODERATION_SUBMISSION_UNCERTAIN",
+								"ERROR",
+								checksum,
+							);
+							return withPhase({ outboxCommitted });
+						}
+						let decision: ModerationDecision;
+						const asyncImage =
+							claim.mimeType.startsWith("image/") &&
+							(verificationOptions.queryOnly === true ||
+								typeof safety.submitImage === "function") &&
+							typeof safety.retrieveImage === "function";
+						if (claim.mimeType.startsWith("image/") && !asyncImage && !earlyReview) {
+							if (!(await verificationPhaseMayCallProvider(claim, database)))
+								return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
+							detectorRequestInFlight = true;
+							decision = await safety.moderateImage({ assetUrl, ruleVersion: claim.ruleVersion });
+							detectorRequestInFlight = false;
+							recordStage("moderation_result", { decision: decision.decision });
+						} else {
+							let providerTaskId = claim.providerTaskId;
+							let completedDecision: ModerationDecision | undefined = earlyReview
+								? (earlyReview.decision ?? {
+										decision: "REVIEW",
+										reasonCode: "IMAGE_PROCESSING",
+										ruleVersion: claim.ruleVersion,
+										retryAfterMs: Math.max(1_000, earlyReview.nextQueryAt - Date.now()),
+									})
+								: undefined;
+							let submittedPending = false;
+							let submissionRetryAfterMs: number | undefined;
+							if (!providerTaskId) {
+								if (verificationOptions.queryOnly)
+									throw new Error("MODERATION_QUERY_ONLY_IDENTITY_MISSING");
+								const submissionToken = await beginMediaVerificationSubmission(database, claim);
+								if (!submissionToken)
+									return withPhase({ outboxCommitted, phaseOwnershipLost: true });
+								recordStage("submission_recorded");
+								const callbackUrl =
+									asyncImage && claim.provider === "seeapi"
+										? imageModerationCallbackUrl(
+												{ assetId: claim.assetId, generation: claim.generation, submissionToken },
+												environment,
+											)
+										: undefined;
+								detectorRequestInFlight = true;
+								const submitted = await (
+									asyncImage ? safety.submitImage!.bind(safety) : safety.submitVideo.bind(safety)
+								)({
+									assetUrl,
+									ruleVersion: claim.ruleVersion,
+									idempotencyKey: submissionToken,
+									...(asyncImage && claim.provider === "seeapi" ? { callbackUrl } : {}),
+								});
+								detectorRequestInFlight = false;
+								recordStage("moderation_submitted");
+								await options.afterVideoSubmission?.(submitted);
+								if (submitted.idempotency.key !== submissionToken) {
+									outboxCommitted = await failUncertainMediaVerification(
+										database,
+										claim,
+										"VIDEO_SUBMISSION_IDEMPOTENCY_MISMATCH",
+										checksum,
+										submitted.moderationTaskId,
+									);
+									return withPhase({ outboxCommitted });
+								}
+								providerTaskId = submitted.moderationTaskId;
+								submissionRetryAfterMs = submitted.retryAfterMs;
+								if (asyncImage) acceptedImageTaskId = providerTaskId;
+								const binding = await bindMediaVerificationProviderTask(
+									database,
+									claim,
+									providerTaskId,
+									submissionToken,
+								);
+								if (binding === "LOST") {
+									outboxCommitted = await failUncertainMediaVerification(
+										database,
+										claim,
+										"VIDEO_SUBMISSION_RESULT_NOT_BOUND",
+										checksum,
+										providerTaskId,
+									);
+									return withPhase({ outboxCommitted });
+								}
+								if (binding === "BOUND_LEASE_EXPIRED") {
+									return withPhase({ outboxCommitted, phaseOwnershipLost: true });
+								}
+								// An authenticated POST can already contain the complete verdict. Only
+								// consume it after binding that exact task under the existing lease.
+								if (asyncImage && submitted.completedDecision) {
+									const verdict = submitted.completedDecision;
+									completedDecision =
+										verdict.ruleVersion === claim.ruleVersion &&
+										(claim.provider !== "seeapi" ||
+											(verdict.evidence?.seeapi?.taskId === providerTaskId &&
+												verdict.evidence.requestId === providerTaskId))
+											? verdict
+											: {
+													decision: "ERROR",
+													reasonCode: "MODERATION_INVALID_RESPONSE",
+													ruleVersion: claim.ruleVersion,
+												};
+								} else if (
+									asyncImage &&
+									claim.provider === "seeapi" &&
+									callbackUrl &&
+									submitted.ruleVersion === claim.ruleVersion &&
+									(submitted.nonterminalState === "queued" ||
+										submitted.nonterminalState === "processing")
+								) {
+									// The authenticated POST already proves PENDING. Persist it and
+									// release this lease so an early callback can wake the same task.
+									// Without callbacks/this explicit opt-in, retain immediate retrieval.
+									submittedPending = true;
+								}
+							}
+							if (completedDecision) {
+								decision = completedDecision;
+							} else if (submittedPending) {
+								decision = {
+									decision: "REVIEW",
+									reasonCode: "IMAGE_PROCESSING",
+									ruleVersion: claim.ruleVersion,
+									...(submissionRetryAfterMs !== undefined
+										? { retryAfterMs: submissionRetryAfterMs }
+										: {}),
+								};
+							} else {
+								const retrieval = {
+									moderationTaskId: providerTaskId,
+									ruleVersion: claim.ruleVersion,
+								};
+								if (!(await verificationPhaseMayCallProvider(claim, database)))
+									return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
+								recordStage("retrieval_prepared", {
+									nextAllowedQueryAt: claim.nextAllowedQueryAt?.getTime() ?? null,
+									queryStartedAt: Date.now(),
+									allowedQueryToStartMs: claim.nextAllowedQueryAt
+										? Math.max(0, Date.now() - claim.nextAllowedQueryAt.getTime())
+										: null,
+								});
+								detectorRequestInFlight = true;
+								decision = asyncImage
+									? await safety.retrieveImage!({ ...retrieval, assetUrl })
+									: await safety.retrieveVideo(retrieval);
+								detectorRequestInFlight = false;
+							}
+							recordStage("moderation_result", {
+								decision: decision.decision,
+								source: completedDecision || submittedPending ? "submission" : "retrieval",
+							});
+							if (
+								decision.decision === "REVIEW" &&
+								["VIDEO_PROCESSING", "IMAGE_PROCESSING"].includes(decision.reasonCode)
+							) {
+								// The task binding is already durable. Keep this short normal review in
+								// its existing lease; only long-running work needs PENDING/reclaim.
+								const continuous = options.continuousOutputReview;
+								if (
+									continuous &&
+									!earlyReview &&
+									providerOriginal &&
+									claim.kind === "OUTPUT" &&
+									claim.provider === "seeapi"
+								) {
+									const queries = Math.min(15, Math.max(1, continuous.maximumQueries ?? 15));
+									const shortPollDeadline =
+										Date.now() + MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingWindowMs;
+									for (
+										let query = 0;
+										query < queries &&
+										decision.decision === "REVIEW" &&
+										decision.reasonCode === "IMAGE_PROCESSING";
+										query++
+									) {
+										const waitMs = Math.max(
+											MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingPollMs,
+											decision.retryAfterMs ?? 0,
+										);
+										if (
+											Date.now() + waitMs > shortPollDeadline ||
+											Date.now() + waitMs + 10_000 >=
+												Math.min(
+													claim.deadlineAt.getTime(),
+													claim.startedAt.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.leaseMs,
+												)
+										)
+											break;
+										await continuous.wait(waitMs);
+										if (Date.now() > shortPollDeadline) break;
+										if (!(await verificationPhaseMayCallProvider(claim, database)))
+											return withPhase({ outboxCommitted: false, phaseOwnershipLost: true });
+										detectorRequestInFlight = true;
+										decision = await safety.retrieveImage!({
+											moderationTaskId: providerTaskId,
+											ruleVersion: claim.ruleVersion,
+											assetUrl,
+										});
+										detectorRequestInFlight = false;
+										recordStage("continuous_moderation_result", {
+											decision: decision.decision,
+											query: query + 1,
+										});
+									}
+								}
+							}
+							if (
+								decision.decision === "REVIEW" &&
+								["VIDEO_PROCESSING", "IMAGE_PROCESSING"].includes(decision.reasonCode)
+							) {
+								const pending = await recordMediaVerificationWaitOrFailure(
+									database,
+									claim,
+									decision.reasonCode,
+									"PENDING",
+									checksum,
+									{ decision },
+								);
+								recordStage("pending_committed");
+								return withPhase(pending);
+							}
+						}
+						if (decision.decision === "ERROR") {
+							const failure = await recordMediaVerificationWaitOrFailure(
+								database,
+								claim,
+								decision.reasonCode,
+								"ERROR",
+								checksum,
+								{
+									decision,
+								},
+							);
+							return withPhase(failure);
+						}
+						// Direct results are already published by submitImageResult or pollImageResult.
+						const completed = await completeMediaVerification(database, claim, recordStage, {
+							...decision,
+							...(earlyReview ? { imageResult: earlyReview } : {}),
+							detectorCompleted: true,
+							checksum,
+							storageEtag,
+							storageVersionId,
+							finalizedAt,
+						});
+						recordStage("verdict_transaction_completed", { decision: decision.decision });
+						return withPhase(completed);
+					} catch (error) {
+						options.onVerificationError?.(error);
+						if (isDeterministicLegacyInspectionFailure(error)) {
+							const inspected = await completeMediaVerification(database, claim, recordStage, {
+								decision: "REJECT",
+								reasonCode: "UPLOAD_INSPECTION_FAILED",
+								ruleVersion: claim.ruleVersion,
+								checksum,
+								storageEtag,
+								storageVersionId,
+								finalizedAt,
+							});
+							return withPhase(inspected);
+						}
+						if (detectorRequestInFlight && claim.mimeType.startsWith("image/")) {
+							const message = moderationServiceErrorCode(error);
+							const state = await database.mediaAsset.findUnique({
+								where: { verificationEngine: "legacy", id: claim.assetId },
+								select: { verificationSubmissionUncertain: true, verificationProviderTaskId: true },
+							});
+							outboxCommitted = await failMediaVerification(
+								database,
+								claim,
+								["MODERATION_CONFIGURATION_ERROR", "MODERATION_INVALID_INPUT"].includes(message)
+									? message
+									: state?.verificationSubmissionUncertain && !state.verificationProviderTaskId
+										? "MODERATION_SUBMISSION_UNCERTAIN"
+										: isRetryableModerationError(message)
+											? message
+											: "MODERATION_UNAVAILABLE",
+								"ERROR",
+								checksum,
+							);
+							return withPhase({ outboxCommitted });
+						}
+						// Persistence failures are not detector outages and cannot consume the permission budget.
+						if (moderationStarted && claim.mimeType.startsWith("image/")) {
+							const { errorCode } = executionFailureEvidence(error);
+							if (
+								claim.provider === "seeapi" &&
+								acceptedImageTaskId &&
+								[
+									"P1001",
+									"P1002",
+									"P1017",
+									"P2028",
+									"P2034",
+									"40001",
+									"40P01",
+									"55P03",
+									"57014",
+									"ECONNRESET",
+									"ETIMEDOUT",
+								].includes(errorCode)
+							) {
+								const recovered = await recoverImageVerificationPersistence(
+									{
+										...claim,
+										providerTaskId: acceptedImageTaskId,
+									},
+									database,
+								);
+								recordStage("persistence_recovery", { errorCode, recovered });
+								if (recovered) return withPhase({ outboxCommitted: true, queryOnly: true });
+							}
+							throw error;
+						}
+						outboxCommitted = await failMediaVerificationFromError(
 							database,
 							claim,
-							decision.reasonCode,
-							"PENDING",
+							verificationErrorCode(error),
 							checksum,
-							{ decision },
 						);
-						recordStage("pending_committed");
-						return withPhase(pending);
+					} finally {
+						recordStage("attempt_finished");
 					}
-				}
-				if (decision.decision === "ERROR") {
-					const failure = await recordMediaVerificationWaitOrFailure(
-						database,
-						claim,
-						decision.reasonCode,
-						"ERROR",
-						checksum,
-						{
-							decision,
-						},
-					);
-					return withPhase(failure);
-				}
-				if (earlyReview) {
-					// Publish first. The verdict transaction, notifications ACK, financial
-					// settlement and independent archive must not hold customer visibility.
-					earlyReview = await writeImageResult({
-						...earlyReview,
-						decision,
-						...(decision.decision === "ALLOW"
-							? { approvedAt: earlyReview.approvedAt ?? Date.now() }
-							: {}),
-					});
-				}
-				const completed = await completeMediaVerification(database, claim, {
-					...decision,
-					...(earlyReview ? { imageResult: earlyReview } : {}),
-					detectorCompleted: true,
-					checksum,
-					storageEtag,
-					storageVersionId,
-					finalizedAt,
-				});
-				recordStage("verdict_transaction_completed", { decision: decision.decision });
-				return withPhase(completed);
-			} catch (error) {
-				options.onVerificationError?.(error);
-				if (isDeterministicLegacyInspectionFailure(error)) {
-					const inspected = await completeMediaVerification(database, claim, {
-						decision: "REJECT",
-						reasonCode: "UPLOAD_INSPECTION_FAILED",
-						ruleVersion: claim.ruleVersion,
-						checksum,
-						storageEtag,
-						storageVersionId,
-						finalizedAt,
-					});
-					return withPhase(inspected);
-				}
-				if (detectorRequestInFlight && claim.mimeType.startsWith("image/")) {
-					const message = moderationServiceErrorCode(error);
-					const state = await database.mediaAsset.findUnique({
-						where: { verificationEngine: "legacy", id: claim.assetId },
-						select: { verificationSubmissionUncertain: true, verificationProviderTaskId: true },
-					});
-					outboxCommitted = await failMediaVerification(
-						database,
-						claim,
-						["MODERATION_CONFIGURATION_ERROR", "MODERATION_INVALID_INPUT"].includes(message)
-							? message
-							: state?.verificationSubmissionUncertain && !state.verificationProviderTaskId
-								? "MODERATION_SUBMISSION_UNCERTAIN"
-								: isRetryableModerationError(message)
-									? message
-									: "MODERATION_UNAVAILABLE",
-						"ERROR",
-						checksum,
-					);
 					return withPhase({ outboxCommitted });
-				}
-				// Persistence failures are not detector outages and cannot consume the permission budget.
-				if (moderationStarted && claim.mimeType.startsWith("image/")) {
-					const { errorCode } = executionFailureEvidence(error);
-					if (
-						claim.provider === "seeapi" &&
-						acceptedImageTaskId &&
-						[
-							"P1001",
-							"P1002",
-							"P1017",
-							"P2028",
-							"P2034",
-							"40001",
-							"40P01",
-							"55P03",
-							"57014",
-							"ECONNRESET",
-							"ETIMEDOUT",
-						].includes(errorCode)
-					) {
-						const recovered = await recoverImageVerificationPersistence(
-							{
-								...claim,
-								providerTaskId: acceptedImageTaskId,
-							},
-							database,
-						);
-						recordStage("persistence_recovery", { errorCode, recovered });
-						if (recovered) return withPhase({ outboxCommitted: true, queryOnly: true });
-					}
-					throw error;
-				}
-				outboxCommitted = await failMediaVerificationFromError(
-					database,
-					claim,
-					verificationErrorCode(error),
-					checksum,
-				);
-			} finally {
-				recordStage("attempt_finished");
-			}
-			return withPhase({ outboxCommitted });
+				},
+			);
 		},
 	};
 }
 
-export async function appendVerificationEvidence(
-	tx: Prisma.TransactionClient,
-	input: {
-		assetId: string;
-		assetChecksum: string | null;
-		verificationGeneration: number;
-		attemptNumber: number;
-		evidenceKind: "INPUT" | "OUTPUT";
-		provider: string;
-		providerTaskId: string | null;
-		ruleVersion: string;
-		policyVersion: string;
-		status: "PENDING" | "APPROVED" | "REJECTED" | "REVIEW" | "ERROR";
-		reasonCode: string;
-		rawEnvelope: Prisma.InputJsonValue;
-		scores?: Record<string, number>;
-		validUntil?: Date | null;
-	},
-): Promise<void> {
-	// The immutable (asset, generation, attempt) key arbitrates duplicates atomically.
-	// A different proof for the same attempt must never replace the first row.
-	await tx.assetModerationResult.createMany({
-		skipDuplicates: true,
-		data: {
-			assetId: input.assetId,
-			assetChecksum:
-				input.assetChecksum && /^[a-f0-9]{64}$/i.test(input.assetChecksum)
-					? input.assetChecksum
-					: null,
-			verificationGeneration: input.verificationGeneration,
-			attemptNumber: input.attemptNumber,
-			evidenceKind: input.evidenceKind,
-			provider: input.provider,
-			providerTaskId: input.providerTaskId,
-			ruleVersion: input.ruleVersion,
-			policyVersion: input.policyVersion,
-			status: input.status,
-			reasonCode: input.reasonCode,
-			categories: {
-				reasonCode: input.reasonCode,
-				...(input.scores ? { scores: input.scores } : {}),
-			},
-			rawEnvelope: input.rawEnvelope,
-			validUntil: input.validUntil ?? null,
-		},
-	});
-}
-
 async function resolveJobsWaitingForMediaVerification(
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 	input: {
 		assetId: string;
 		verificationGeneration: number;
@@ -2632,76 +2185,52 @@ async function resolveJobsWaitingForMediaVerification(
 	},
 ): Promise<boolean> {
 	let outboxCommitted = false;
-	const enqueue = async (data: Prisma.OutboxEventCreateManyInput) => {
-		const collector = input.continuationEvents;
-		if (!collector) return tx.outboxEvent.createMany({ skipDuplicates: true, data });
-		// Immediate events use PostgreSQL's clock default. Return that committed
-		// time with the ID instead of replacing it with a possibly skewed host clock.
-		const inserted = await tx.outboxEvent.createManyAndReturn({
-			skipDuplicates: true,
-			data: { ...data, id: crypto.randomUUID() },
-			select: { id: true, availableAt: true },
-		});
-		if (inserted.length) collector.push(...inserted);
-		else {
-			// A dedupe conflict must return the actual durable row, not our unused ID.
-			const existing = await tx.outboxEvent.findFirst({
-				where: { dedupeKey: data.dedupeKey, status: { in: ["PENDING", "LEASED"] } },
-				select: { id: true, availableAt: true },
-			});
-			if (existing) collector.push(existing);
-		}
-		return { count: inserted.length };
+	const enqueue = async (intent: Parameters<typeof enqueueImageContinuation>[1]) => {
+		if (await enqueueImageContinuation(tx, intent, input.continuationEvents))
+			outboxCommitted = true;
 	};
-	const bindings = await tx.generationJobAsset.findMany({
-		where: {
-			AND: { job: { executionEngine: "legacy" } },
-			assetId: input.assetId,
-			OR: [
-				{
-					role: "INPUT",
-					job: { status: { in: ["RESERVED", "DISPATCH_QUEUED"] } },
-				},
-				{
-					role: "OUTPUT",
-					job: input.outputReady
-						? { ownerType: input.outputReady.ownerType, ownerId: input.outputReady.ownerId }
-						: { status: "FINALIZING" },
-				},
-			],
-		},
-		include: { job: true },
-		orderBy: [{ jobId: "asc" }, { role: "asc" }],
-	});
-	for (const binding of bindings) {
-		if (binding.role === "OUTPUT") {
-			if (input.outputReady) {
-				input.outputReady.notifications.push(
-					await recordMediaJobNotification(tx, {
-						jobId: binding.jobId,
-						revision: `asset:${input.assetId}:g${input.verificationGeneration}:ready`,
-					}),
-				);
-				outboxCommitted = true;
-			}
-			if (binding.job.status !== "FINALIZING") continue;
-			const completedFinalizationScan = await tx.outboxEvent.findUnique({
-				where: { dedupeKey: `generation-settle:${binding.jobId}` },
-				select: { id: true, status: true, availableAt: true },
+	const jobs = await readVerificationJobs(input.assetId, input.outputReady, tx);
+	for (const job of jobs) {
+		if (job.role === "OUTPUT" && input.outputReady) {
+			input.outputReady.notifications.push(
+				await recordMediaJobNotification(tx, {
+					jobId: job.id,
+					revision: `asset:${input.assetId}:g${input.verificationGeneration}:ready`,
+				}),
+			);
+			outboxCommitted = true;
+		}
+		if (
+			job.unusedEventId &&
+			job.unusedEventAvailableAt &&
+			(job.role === "OUTPUT" || input.approved)
+		) {
+			input.continuationEvents?.push({
+				id: job.unusedEventId,
+				availableAt: job.unusedEventAvailableAt,
 			});
+			outboxCommitted = true;
+			continue;
+		}
+		if (job.role === "OUTPUT") {
+			if (job.status !== "FINALIZING") continue;
 			if (
-				completedFinalizationScan &&
-				["PENDING", "LEASED"].includes(completedFinalizationScan.status)
+				job.settlementId &&
+				job.settlementAvailableAt &&
+				(job.settlementStatus === "PENDING" || job.settlementStatus === "LEASED")
 			)
-				input.continuationEvents?.push(completedFinalizationScan);
-			if (!completedFinalizationScan) {
+				input.continuationEvents?.push({
+					id: job.settlementId,
+					availableAt: job.settlementAvailableAt,
+				});
+			if (!job.settlementId) {
 				if (
 					input.approved &&
 					!input.deferOutputFinalization &&
-					getCatalogEntry(binding.job.productKey as ProductModelKey)?.mediaKind === "image" &&
+					getCatalogEntry(job.productKey as ProductModelKey)?.mediaKind === "image" &&
 					(await completePersistedImageFinalizationInTransaction(
 						{
-							job: binding.job,
+							job: job,
 							verification: {
 								provider: imageModerationProviderForEnvironment(process.env),
 								ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
@@ -2718,62 +2247,91 @@ async function resolveJobsWaitingForMediaVerification(
 				}
 				// Async moderation can finish before the finalization retry is due.
 				// Incomplete or historical outputs still need the full heavy scan.
-				const dedupeKey = `generation-finalize-after-output-verification:${binding.jobId}:${input.assetId}:g${input.verificationGeneration}`;
-				const inserted = await enqueue({
+				const dedupeKey = `generation-finalize-after-output-verification:${job.id}:${input.assetId}:g${input.verificationGeneration}`;
+				await enqueue({
 					eventType: "GENERATION_FINALIZE_RETRY",
-					aggregateType: "GENERATION_JOB",
-					aggregateId: binding.jobId,
 					dedupeKey,
-					payload: { jobId: binding.jobId, version: binding.job.version },
+					jobId: job.id,
+					version: job.version,
 				});
-				outboxCommitted ||= inserted.count > 0;
 				continue;
 			}
-			const inserted = await enqueue({
+			await enqueue({
 				eventType: "GENERATION_SETTLE",
-				aggregateType: "GENERATION_JOB",
-				aggregateId: binding.jobId,
-				dedupeKey: `generation-settle-after-output-verification:${binding.jobId}:${input.assetId}:g${input.verificationGeneration}`,
-				payload: { jobId: binding.jobId, version: binding.job.version },
+				dedupeKey: `generation-settle-after-output-verification:${job.id}:${input.assetId}:g${input.verificationGeneration}`,
+				jobId: job.id,
+				version: job.version,
 			});
-			outboxCommitted ||= inserted.count > 0;
 			continue;
 		}
 		if (input.approved) {
-			const inserted = await enqueue({
+			await enqueue({
 				eventType: "GENERATION_DISPATCH",
-				aggregateType: "GENERATION_JOB",
-				aggregateId: binding.jobId,
-				dedupeKey: `generation-dispatch-after-verification:${binding.jobId}:${input.assetId}:g${input.verificationGeneration}`,
-				payload: { jobId: binding.jobId, version: binding.job.version },
+				dedupeKey: `generation-dispatch-after-verification:${job.id}:${input.assetId}:g${input.verificationGeneration}`,
+				jobId: job.id,
+				version: job.version,
 			});
-			outboxCommitted ||= inserted.count > 0;
 			continue;
 		}
-		const changed = await tx.generationJob.updateMany({
-			where: {
-				executionEngine: "legacy",
-				id: binding.jobId,
-				version: binding.job.version,
-				status: { in: ["RESERVED", "DISPATCH_QUEUED"] },
-			},
-			data: {
-				status: "FINALIZING",
-				failureCode: input.failureCode ?? "INPUT_REVERIFICATION_FAILED",
-				version: { increment: 1 },
-			},
-		});
-		if (changed.count !== 1) continue;
-		const inserted = await enqueue({
+		if (!(await stopJobForRejectedInput(tx, job, job.unusedEventId, input.failureCode))) continue;
+		await enqueue({
 			eventType: "GENERATION_SETTLE",
-			aggregateType: "GENERATION_JOB",
-			aggregateId: binding.jobId,
-			dedupeKey: `generation-settle-after-input-verification:${binding.jobId}:${input.assetId}:g${input.verificationGeneration}`,
-			payload: { jobId: binding.jobId, version: binding.job.version + 1 },
+			dedupeKey: `generation-settle-after-input-verification:${job.id}:${input.assetId}:g${input.verificationGeneration}`,
+			jobId: job.id,
+			version: job.version + 1,
 		});
-		outboxCommitted ||= inserted.count > 0;
 	}
 	return outboxCommitted;
+}
+
+async function renewVerificationPolicy(
+	tx: Prisma.TransactionClient,
+	asset: MediaVerificationClaimAsset,
+	now: Date,
+) {
+	const generation = Math.max(asset.verificationGeneration + 1, 1);
+	const renewed = await tx.mediaAsset.update({
+		select: MEDIA_VERIFICATION_CLAIM_SELECT,
+		where: { verificationEngine: "legacy", id: asset.id },
+		data: {
+			status: "VERIFYING",
+			verificationGeneration: generation,
+			verificationAttemptCount: 0,
+			verificationProvider: null,
+			verificationRuleVersion: null,
+			verificationPolicyVersion: null,
+			verificationProviderTaskId: null,
+			verificationLeaseToken: null,
+			verificationLeasedUntil: null,
+			verificationNextAttemptAt: null,
+			verificationDeadlineAt: new Date(
+				now.getTime() +
+					(asset.mimeType.startsWith("image/")
+						? MEDIA_VERIFICATION_RETRY_POLICY.imageDeadlineMs
+						: MEDIA_VERIFICATION_RETRY_POLICY.deadlineMs),
+			),
+			verificationExhaustedAt: null,
+			verificationValidUntil: null,
+			verificationSubmissionToken: null,
+			verificationCallbackReceivedAt: null,
+			verificationSubmissionUncertain: false,
+			verificationSubmittedAt: null,
+			verificationLastErrorCode: null,
+		},
+	});
+	if (asset.status === "READY") {
+		await tx.auditLog.create({
+			data: {
+				action: "MEDIA_ASSET_STALE_REVERIFICATION_STARTED",
+				targetType: "MEDIA_ASSET",
+				targetId: asset.id,
+				before: { status: asset.status, generation: asset.verificationGeneration },
+				after: { status: "VERIFYING", generation },
+				metadata: { source: "verification-recovery" },
+			},
+		});
+	}
+	return renewed;
 }
 
 async function claimMediaVerification(
@@ -2783,7 +2341,6 @@ async function claimMediaVerification(
 		provider: string;
 		ruleVersion: string;
 		policyVersion: string;
-		allowQuarantinedReverification: boolean;
 		queryOnly?: boolean;
 		imageRetrievalSupported?: boolean;
 		workflowId?: string;
@@ -2798,550 +2355,443 @@ async function claimMediaVerification(
 	let outboxCommitted = false;
 	let phaseOwner: ImagePhaseOwner | undefined;
 	let phaseOwnershipLost: true | undefined;
-	const claim = await database.$transaction<MediaVerificationClaim | null>(async (tx) => {
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${input.assetId}`}, 0))`;
-		// The same locked snapshot covers first submission and later queries.
-		// Owner acquisition/renewal still reads the full row and fresh DB time;
-		// identity changes below invalidate these generation-specific facts.
-		let queryProjection = input.workflowId
-			? await readMediaVerificationQueryProjection(input.assetId, tx)
-			: undefined;
-		let asset: MediaVerificationClaimAsset | null =
-			queryProjection !== undefined
-				? (queryProjection?.asset ?? null)
-				: await tx.mediaAsset.findUnique({
-						where: { verificationEngine: "legacy", id: input.assetId },
-					});
-		if (!asset) return null;
-		phaseOwner = queryProjection
-			? queryProjection.phaseOwner
-			: await getImagePhaseOwner(
-					{
-						kind: "verification",
-						assetId: asset.id,
-						generation: Math.max(1, asset.verificationGeneration),
-					},
-					tx,
-				);
-		if (
-			(phaseOwner && phaseOwner.workflowId !== input.workflowId) ||
-			(input.phaseOwner &&
-				(!phaseOwner ||
-					!sameImagePhaseOwner(phaseOwner, input.phaseOwner) ||
-					(asset.verificationProvider && asset.verificationProvider !== input.provider) ||
-					(asset.verificationRuleVersion && asset.verificationRuleVersion !== input.ruleVersion) ||
-					(asset.verificationPolicyVersion &&
-						asset.verificationPolicyVersion !== input.policyVersion)))
-		) {
-			phaseOwnershipLost = true;
-			return null;
-		}
-		// A result-only execution may never reset an old identity or claim a new
-		// paid submission after its callback became stale. Recheck inside the lease lock.
-		if (
-			input.queryOnly &&
-			(asset.status !== "VERIFYING" ||
-				!asset.mimeType.startsWith("image/") ||
-				!asset.verificationProviderTaskId ||
-				asset.verificationSubmissionUncertain ||
-				asset.verificationGeneration < 1 ||
-				asset.verificationProvider !== input.provider ||
-				asset.verificationRuleVersion !== input.ruleVersion ||
-				asset.verificationPolicyVersion !== input.policyVersion ||
-				!input.imageRetrievalSupported)
-		)
-			return null;
-		if (asset.deletedAt !== null || asset.status === "DELETED") return null;
-		if (asset.kind === "INPUT" && queryProjection?.hasAccountInputCopy !== false) {
-			const copy = await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx);
-			if (copy.terminal) {
-				outboxCommitted = true;
+	const claim = await runMediaMutation<MediaVerificationClaim | null>(
+		database,
+		async (tx) => {
+			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${input.assetId}`}, 0))`;
+			// The same locked snapshot covers first submission and later queries.
+			// Ownership is decided separately with the locked lease and fresh DB time;
+			// identity changes below invalidate these generation-specific facts.
+			const queryProjection = await readMediaVerificationQueryProjection(input.assetId, tx);
+			if (!queryProjection) return null;
+			let asset = queryProjection.asset;
+			let priorFailures: number | undefined = queryProjection.failureCount;
+			phaseOwner = queryProjection.phaseOwner;
+			if (
+				(phaseOwner && phaseOwner.workflowId !== input.workflowId) ||
+				(input.phaseOwner &&
+					(!phaseOwner ||
+						!sameImagePhaseOwner(phaseOwner, input.phaseOwner) ||
+						(asset.verificationProvider && asset.verificationProvider !== input.provider) ||
+						(asset.verificationRuleVersion &&
+							asset.verificationRuleVersion !== input.ruleVersion) ||
+						(asset.verificationPolicyVersion &&
+							asset.verificationPolicyVersion !== input.policyVersion)))
+			) {
+				phaseOwnershipLost = true;
 				return null;
 			}
-		}
-		// Retired provider attempts never become a fresh paid SeeAPI submission.
-		// Preserve completed evidence as written; unfinished attempts stay held for review.
-		if (asset.verificationProvider?.split("+").includes("sightengine")) {
-			if (asset.status === "VERIFYING") {
+			// A result-only execution may never reset an old identity or claim a new
+			// paid submission after its callback became stale. Recheck inside the lease lock.
+			if (
+				input.queryOnly &&
+				(asset.status !== "VERIFYING" ||
+					!asset.mimeType.startsWith("image/") ||
+					!asset.verificationProviderTaskId ||
+					asset.verificationSubmissionUncertain ||
+					asset.verificationGeneration < 1 ||
+					asset.verificationProvider !== input.provider ||
+					asset.verificationRuleVersion !== input.ruleVersion ||
+					asset.verificationPolicyVersion !== input.policyVersion ||
+					!input.imageRetrievalSupported)
+			)
+				return null;
+			if (asset.deletedAt !== null || asset.status === "DELETED") return null;
+			if (asset.kind === "INPUT" && queryProjection.hasAccountInputCopy) {
+				requireMediaModels(tx);
+				const copy = await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx);
+				if (copy.terminal) {
+					outboxCommitted = true;
+					return null;
+				}
+			}
+			// Retired provider attempts never become a fresh paid SeeAPI submission.
+			// Preserve completed evidence as written; unfinished attempts stay held for review.
+			if (asset.verificationProvider?.split("+").includes("sightengine")) {
+				if (asset.status === "VERIFYING") {
+					requireMediaModels(tx);
+					await tx.mediaAsset.updateMany({
+						where: { verificationEngine: "legacy", id: asset.id, status: "VERIFYING" },
+						data: {
+							verificationLastErrorCode: "MODERATION_PROVIDER_RETIRED",
+							verificationLeaseToken: null,
+							verificationLeasedUntil: null,
+							verificationNextAttemptAt: null,
+						},
+					});
+				}
+				return null;
+			}
+			// Transfer recovery owns incomplete outputs. Moderation must not consume its
+			// retry budget or terminalize a placeholder while storage still owns it.
+			if (
+				asset.kind === "OUTPUT" &&
+				!isProviderOriginalKey(asset.objectKey) &&
+				(asset.outputTransferToken || !asset.finalizedAt || !asset.checksum || asset.byteSize <= 0n)
+			) {
+				return null;
+			}
+			const now = new Date();
+			if (
+				isTemporaryReferenceObjectKey(asset.objectKey) &&
+				(!asset.deleteAfter || asset.deleteAfter <= now)
+			) {
+				requireMediaModels(tx);
+				// Preserve historical approvals/rejections when a late wake-up sees expiry.
 				await tx.mediaAsset.updateMany({
 					where: { verificationEngine: "legacy", id: asset.id, status: "VERIFYING" },
 					data: {
-						verificationLastErrorCode: "MODERATION_PROVIDER_RETIRED",
+						status: "VERIFICATION_FAILED",
+						verificationLastErrorCode: "TEMPORARY_REFERENCE_EXPIRED",
+						verificationNextAttemptAt: null,
 						verificationLeaseToken: null,
 						verificationLeasedUntil: null,
-						verificationNextAttemptAt: null,
-					},
-				});
-			}
-			return null;
-		}
-		// Transfer recovery owns incomplete outputs. Moderation must not consume its
-		// retry budget or terminalize a placeholder while storage still owns it.
-		if (
-			asset.kind === "OUTPUT" &&
-			!isProviderOriginalKey(asset.objectKey) &&
-			(asset.outputTransferToken || !asset.finalizedAt || !asset.checksum || asset.byteSize <= 0n)
-		) {
-			return null;
-		}
-		const now = new Date();
-		if (
-			isTemporaryReferenceObjectKey(asset.objectKey) &&
-			(!asset.deleteAfter || asset.deleteAfter <= now)
-		) {
-			// Preserve historical approvals/rejections when a late wake-up sees expiry.
-			await tx.mediaAsset.updateMany({
-				where: { verificationEngine: "legacy", id: asset.id, status: "VERIFYING" },
-				data: {
-					status: "VERIFICATION_FAILED",
-					verificationLastErrorCode: "TEMPORARY_REFERENCE_EXPIRED",
-					verificationNextAttemptAt: null,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-				},
-			});
-			outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-				assetId: asset.id,
-				verificationGeneration: asset.verificationGeneration,
-				approved: false,
-				failureCode: "TEMPORARY_REFERENCE_EXPIRED",
-			});
-			return null;
-		}
-		if (
-			asset.status === "READY" &&
-			asset.deletedAt === null &&
-			(asset.verificationPolicyVersion !== input.policyVersion ||
-				asset.verificationValidUntil?.toISOString() !== IMAGE_APPROVAL_NO_TIME_EXPIRY)
-		) {
-			const evidence = await tx.assetModerationResult.findFirst({
-				where: { assetId: asset.id },
-				orderBy: [
-					{ verificationGeneration: "desc" },
-					{ attemptNumber: "desc" },
-					{ createdAt: "desc" },
-					{ id: "desc" },
-				],
-			});
-			if (evidence && canReuseApprovedImageEvidence(asset, evidence, input)) {
-				const generation = asset.verificationGeneration + 1;
-				const validUntil = new Date(IMAGE_APPROVAL_NO_TIME_EXPIRY);
-				await appendVerificationEvidence(tx, {
-					assetId: asset.id,
-					assetChecksum: asset.checksum,
-					verificationGeneration: generation,
-					attemptNumber: 1,
-					evidenceKind: asset.kind,
-					provider: input.provider,
-					providerTaskId: asset.verificationProviderTaskId,
-					ruleVersion: input.ruleVersion,
-					policyVersion: input.policyVersion,
-					status: "APPROVED",
-					reasonCode: "CONTENT_AND_RULE_UNCHANGED",
-					validUntil,
-					rawEnvelope: {
-						decision: "ALLOW",
-						reusedEvidenceId: evidence.id,
-						sourceRuleVersion: evidence.ruleVersion,
-						sourcePolicyVersion: evidence.policyVersion,
-					},
-				});
-				await tx.mediaAsset.update({
-					where: { verificationEngine: "legacy", id: asset.id },
-					data: {
-						verificationGeneration: generation,
-						verificationAttemptCount: 1,
-						verificationPolicyVersion: input.policyVersion,
-						verificationValidUntil: validUntil,
-						verificationNextAttemptAt: null,
-						verificationDeadlineAt: null,
-					},
-				});
-				await tx.auditLog.create({
-					data: {
-						action: "MEDIA_ASSET_APPROVAL_REUSED",
-						targetType: "MEDIA_ASSET",
-						targetId: asset.id,
-						before: {
-							generation: asset.verificationGeneration,
-							policyVersion: asset.verificationPolicyVersion,
-						},
-						after: { generation, policyVersion: input.policyVersion },
-						metadata: { sourceEvidenceId: evidence.id, reason: "CONTENT_AND_RULE_UNCHANGED" },
 					},
 				});
 				outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
 					assetId: asset.id,
-					verificationGeneration: generation,
-					approved: true,
+					verificationGeneration: asset.verificationGeneration,
+					approved: false,
+					failureCode: "TEMPORARY_REFERENCE_EXPIRED",
 				});
 				return null;
 			}
-		}
-		const hasLegacyReverificationMarker =
-			!isTemporaryReferenceObjectKey(asset.objectKey) &&
-			asset.status === "VERIFYING" &&
-			(queryProjection?.hasLegacyReverificationMarker ??
-				Boolean(
-					await tx.auditLog.findFirst({
-						where: {
-							action: "MEDIA_ASSET_LEGACY_REVERIFICATION_STARTED",
+			if (
+				asset.status === "READY" &&
+				asset.deletedAt === null &&
+				(asset.verificationPolicyVersion !== input.policyVersion ||
+					asset.verificationValidUntil?.toISOString() !== IMAGE_APPROVAL_NO_TIME_EXPIRY)
+			) {
+				requireMediaModels(tx);
+				const evidence = await tx.assetModerationResult.findFirst({
+					where: { assetId: asset.id },
+					orderBy: [
+						{ verificationGeneration: "desc" },
+						{ attemptNumber: "desc" },
+						{ createdAt: "desc" },
+						{ id: "desc" },
+					],
+				});
+				if (evidence && canReuseApprovedImageEvidence(asset, evidence, input)) {
+					const generation = asset.verificationGeneration + 1;
+					const validUntil = new Date(IMAGE_APPROVAL_NO_TIME_EXPIRY);
+					await appendVerificationEvidence(tx, {
+						assetId: asset.id,
+						assetChecksum: asset.checksum,
+						verificationGeneration: generation,
+						attemptNumber: 1,
+						evidenceKind: asset.kind,
+						provider: input.provider,
+						providerTaskId: asset.verificationProviderTaskId,
+						ruleVersion: input.ruleVersion,
+						policyVersion: input.policyVersion,
+						status: "APPROVED",
+						reasonCode: "CONTENT_AND_RULE_UNCHANGED",
+						validUntil,
+						rawEnvelope: {
+							decision: "ALLOW",
+							reusedEvidenceId: evidence.id,
+							sourceRuleVersion: evidence.ruleVersion,
+							sourcePolicyVersion: evidence.policyVersion,
+						},
+					});
+					await tx.mediaAsset.update({
+						where: { verificationEngine: "legacy", id: asset.id },
+						data: {
+							verificationGeneration: generation,
+							verificationAttemptCount: 1,
+							verificationPolicyVersion: input.policyVersion,
+							verificationValidUntil: validUntil,
+							verificationNextAttemptAt: null,
+							verificationDeadlineAt: null,
+						},
+					});
+					await tx.auditLog.create({
+						data: {
+							action: "MEDIA_ASSET_APPROVAL_REUSED",
 							targetType: "MEDIA_ASSET",
 							targetId: asset.id,
+							before: {
+								generation: asset.verificationGeneration,
+								policyVersion: asset.verificationPolicyVersion,
+							},
+							after: { generation, policyVersion: input.policyVersion },
+							metadata: { sourceEvidenceId: evidence.id, reason: "CONTENT_AND_RULE_UNCHANGED" },
 						},
-						select: { id: true },
-					}),
-				));
-		const isAuthorizedLegacyReverification =
-			asset.status === "QUARANTINED" &&
-			input.allowQuarantinedReverification &&
-			asset.verificationLastErrorCode === "LEGACY_EVIDENCE_UNTRUSTED" &&
-			asset.deletedAt === null;
-		const isStaleReady =
-			asset.status === "READY" &&
-			asset.deletedAt === null &&
-			(!asset.verificationValidUntil ||
-				asset.verificationValidUntil <= now ||
-				asset.verificationProvider !== input.provider ||
-				asset.verificationRuleVersion !== input.ruleVersion ||
-				asset.verificationPolicyVersion !== input.policyVersion);
-		if (isAuthorizedLegacyReverification || isStaleReady) {
-			const generation = Math.max(asset.verificationGeneration + 1, 1);
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					status: "VERIFYING",
-					verificationGeneration: generation,
-					verificationAttemptCount: 0,
-					verificationProvider: null,
-					verificationRuleVersion: null,
-					verificationPolicyVersion: null,
-					verificationProviderTaskId: null,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationNextAttemptAt: null,
-					verificationDeadlineAt: new Date(
-						now.getTime() +
-							(asset.mimeType.startsWith("image/")
-								? MEDIA_VERIFICATION_RETRY_POLICY.imageDeadlineMs
-								: MEDIA_VERIFICATION_RETRY_POLICY.deadlineMs),
-					),
-					verificationExhaustedAt: null,
-					verificationValidUntil: null,
-					verificationSubmissionToken: null,
-					verificationCallbackReceivedAt: null,
-					verificationSubmissionUncertain: false,
-					verificationSubmittedAt: null,
-					verificationLastErrorCode: null,
-				},
-			});
-			await tx.auditLog.create({
-				data: {
-					action: isAuthorizedLegacyReverification
-						? "MEDIA_ASSET_LEGACY_REVERIFICATION_STARTED"
-						: "MEDIA_ASSET_STALE_REVERIFICATION_STARTED",
-					targetType: "MEDIA_ASSET",
-					targetId: asset.id,
-					before: { status: asset.status, generation: asset.verificationGeneration },
-					after: { status: "VERIFYING", generation },
-					metadata: {
-						source: isAuthorizedLegacyReverification
-							? "immutable-upload-migration"
-							: "verification-recovery",
+					});
+					outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
+						assetId: asset.id,
+						verificationGeneration: generation,
+						approved: true,
+					});
+					return null;
+				}
+			}
+			const isStaleReady =
+				asset.status === "READY" &&
+				asset.deletedAt === null &&
+				(!asset.verificationValidUntil ||
+					asset.verificationValidUntil <= now ||
+					asset.verificationProvider !== input.provider ||
+					asset.verificationRuleVersion !== input.ruleVersion ||
+					asset.verificationPolicyVersion !== input.policyVersion);
+			if (isStaleReady) {
+				asset = await renewVerificationPolicy(mediaModels(tx), asset, now);
+				priorFailures = undefined;
+			}
+			if (asset.status !== "VERIFYING" || asset.deletedAt !== null) return null;
+			if (asset.verificationLeasedUntil && asset.verificationLeasedUntil > now) return null;
+
+			if (
+				!asset.mimeType.startsWith("image/") &&
+				asset.verificationSubmissionUncertain &&
+				!asset.verificationProviderTaskId
+			) {
+				requireMediaModels(tx);
+				const attemptNumber = Math.max(asset.verificationAttemptCount, 1);
+				await appendVerificationEvidence(tx, {
+					assetId: asset.id,
+					assetChecksum: asset.checksum,
+					verificationGeneration: Math.max(asset.verificationGeneration, 1),
+					attemptNumber,
+					evidenceKind: asset.kind,
+					provider: asset.verificationProvider ?? input.provider,
+					providerTaskId: null,
+					ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
+					policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
+					status: "ERROR",
+					reasonCode: "VIDEO_SUBMISSION_UNCERTAIN_REQUIRES_REVIEW",
+					rawEnvelope: { decision: "ERROR", submissionUncertain: true },
+				});
+				await tx.mediaAsset.update({
+					where: { verificationEngine: "legacy", id: asset.id },
+					data: {
+						status: "VERIFICATION_FAILED",
+						verificationAttemptCount: attemptNumber,
+						verificationLeaseToken: null,
+						verificationLeasedUntil: null,
+						verificationNextAttemptAt: null,
+						verificationExhaustedAt: now,
+						verificationLastErrorCode: "VIDEO_SUBMISSION_UNCERTAIN_REQUIRES_REVIEW",
 					},
-				},
-			});
-			queryProjection = undefined;
-			asset = await tx.mediaAsset.findUniqueOrThrow({
-				where: { verificationEngine: "legacy", id: asset.id },
-			});
-		}
-		if (asset.status !== "VERIFYING" || asset.deletedAt !== null) return null;
-		if (asset.verificationLeasedUntil && asset.verificationLeasedUntil > now) return null;
-
-		if (
-			!asset.mimeType.startsWith("image/") &&
-			asset.verificationSubmissionUncertain &&
-			!asset.verificationProviderTaskId
-		) {
-			const attemptNumber = Math.max(asset.verificationAttemptCount, 1);
-			await appendVerificationEvidence(tx, {
-				assetId: asset.id,
-				assetChecksum: asset.checksum,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				attemptNumber,
-				evidenceKind: asset.kind,
-				provider: asset.verificationProvider ?? input.provider,
-				providerTaskId: null,
-				ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
-				policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
-				status: "ERROR",
-				reasonCode: "VIDEO_SUBMISSION_UNCERTAIN_REQUIRES_REVIEW",
-				rawEnvelope: { decision: "ERROR", submissionUncertain: true },
-			});
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					status: "VERIFICATION_FAILED",
-					verificationAttemptCount: attemptNumber,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationNextAttemptAt: null,
-					verificationExhaustedAt: now,
-					verificationLastErrorCode: "VIDEO_SUBMISSION_UNCERTAIN_REQUIRES_REVIEW",
-				},
-			});
-			outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-				assetId: asset.id,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				approved: false,
-				failureCode: "ASSET_VERIFICATION_SUBMISSION_UNCERTAIN",
-			});
-			return null;
-		}
-
-		if (asset.verificationLeaseToken) {
-			const attemptNumber = Math.max(asset.verificationAttemptCount, 1);
-			await appendVerificationEvidence(tx, {
-				assetId: asset.id,
-				assetChecksum: asset.checksum,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				attemptNumber,
-				evidenceKind: asset.kind,
-				provider: asset.verificationProvider ?? input.provider,
-				providerTaskId: asset.verificationProviderTaskId,
-				ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
-				policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
-				status: "ERROR",
-				reasonCode: "VERIFICATION_LEASE_EXPIRED",
-				rawEnvelope: { decision: "ERROR", leaseExpired: true },
-			});
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					verificationAttemptCount: attemptNumber,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationLastErrorCode: "VERIFICATION_LEASE_EXPIRED",
-				},
-			});
-			// The transaction appended ERROR evidence; its earlier count is obsolete.
-			queryProjection = undefined;
-			asset = await tx.mediaAsset.findUniqueOrThrow({
-				where: { verificationEngine: "legacy", id: asset.id },
-			});
-		}
-		if (asset.verificationNextAttemptAt && asset.verificationNextAttemptAt > now) return null;
-
-		if (
-			(asset.verificationProvider && asset.verificationProvider !== input.provider) ||
-			(asset.verificationRuleVersion && asset.verificationRuleVersion !== input.ruleVersion) ||
-			(asset.verificationPolicyVersion && asset.verificationPolicyVersion !== input.policyVersion)
-		) {
-			const generation = Math.max(asset.verificationGeneration + 1, 1);
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					verificationGeneration: generation,
-					verificationAttemptCount: 0,
-					verificationProvider: null,
-					verificationRuleVersion: null,
-					verificationPolicyVersion: null,
-					verificationProviderTaskId: null,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationNextAttemptAt: null,
-					verificationDeadlineAt: new Date(
-						now.getTime() +
-							(asset.mimeType.startsWith("image/")
-								? MEDIA_VERIFICATION_RETRY_POLICY.imageDeadlineMs
-								: MEDIA_VERIFICATION_RETRY_POLICY.deadlineMs),
-					),
-					verificationExhaustedAt: null,
-					verificationValidUntil: null,
-					verificationSubmissionToken: null,
-					verificationCallbackReceivedAt: null,
-					verificationSubmissionUncertain: false,
-					verificationSubmittedAt: null,
-					verificationLastErrorCode: null,
-				},
-			});
-			queryProjection = undefined;
-			asset = await tx.mediaAsset.findUniqueOrThrow({
-				where: { verificationEngine: "legacy", id: asset.id },
-			});
-		}
-
-		const deadlineAt =
-			asset.verificationDeadlineAt ??
-			new Date(
-				now.getTime() +
-					(asset.mimeType.startsWith("image/")
-						? MEDIA_VERIFICATION_RETRY_POLICY.imageDeadlineMs
-						: MEDIA_VERIFICATION_RETRY_POLICY.deadlineMs),
-			);
-		const processingDeadlineExpired =
-			asset.mimeType.startsWith("image/") &&
-			asset.verificationLastErrorCode === "IMAGE_PROCESSING" &&
-			asset.verificationAttemptCount >= 3 &&
-			deadlineAt <= now;
-		const boundedImageRecovery =
-			asset.mimeType.startsWith("image/") &&
-			(asset.verificationLastErrorCode === "IMAGE_PROCESSING" ||
-				isRetryableModerationError(asset.verificationLastErrorCode ?? "") ||
-				// A verdict transaction can roll back after retrieval. The expired
-				// lease is not a detector rejection: recover only its existing task.
-				// The failure budget below and temporary-reference deadline still apply.
-				(asset.verificationLastErrorCode === "VERIFICATION_LEASE_EXPIRED" &&
-					Boolean(asset.verificationProviderTaskId) &&
-					!asset.verificationSubmissionUncertain &&
-					input.imageRetrievalSupported === true));
-		if (
-			deadlineAt <= now &&
-			(!boundedImageRecovery || isTemporaryReferenceObjectKey(asset.objectKey))
-		) {
-			const attemptNumber = asset.verificationAttemptCount + 1;
-			await appendVerificationEvidence(tx, {
-				assetId: asset.id,
-				assetChecksum: asset.checksum,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				attemptNumber,
-				evidenceKind: asset.kind,
-				provider: asset.verificationProvider ?? input.provider,
-				providerTaskId: asset.verificationProviderTaskId,
-				ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
-				policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
-				status: "ERROR",
-				reasonCode: "VERIFICATION_DEADLINE_EXCEEDED",
-				rawEnvelope: { decision: "ERROR", deadlineExceeded: true },
-			});
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					status: "VERIFICATION_FAILED",
-					verificationAttemptCount: attemptNumber,
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationNextAttemptAt: null,
-					verificationDeadlineAt: deadlineAt,
-					verificationExhaustedAt: now,
-					verificationLastErrorCode: "VERIFICATION_DEADLINE_EXCEEDED",
-				},
-			});
-			outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-				assetId: asset.id,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				approved: false,
-				failureCode: "ASSET_VERIFICATION_DEADLINE_EXCEEDED",
-			});
-			if (asset.kind === "INPUT")
-				outboxCommitted =
-					(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx))
-						.terminal || outboxCommitted;
-			return null;
-		}
-
-		const failureCount =
-			queryProjection?.failureCount ??
-			(await tx.assetModerationResult.count({
-				where: {
+				});
+				outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
 					assetId: asset.id,
 					verificationGeneration: Math.max(asset.verificationGeneration, 1),
-					status: "ERROR",
-				},
-			}));
-		if (failureCount >= MEDIA_VERIFICATION_RETRY_POLICY.maxTransientFailures) {
-			await tx.mediaAsset.update({
-				where: { verificationEngine: "legacy", id: asset.id },
-				data: {
-					status: "VERIFICATION_FAILED",
-					verificationLeaseToken: null,
-					verificationLeasedUntil: null,
-					verificationNextAttemptAt: null,
-					verificationDeadlineAt: deadlineAt,
-					verificationExhaustedAt: now,
-					verificationLastErrorCode:
-						asset.verificationLastErrorCode ?? "VERIFICATION_FAILURE_BUDGET_EXHAUSTED",
-				},
-			});
-			outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-				assetId: asset.id,
-				verificationGeneration: Math.max(asset.verificationGeneration, 1),
-				approved: false,
-				failureCode: "ASSET_VERIFICATION_FAILED",
-			});
-			if (asset.kind === "INPUT")
-				outboxCommitted =
-					(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx))
-						.terminal || outboxCommitted;
-			return null;
-		}
-		const generation = Math.max(asset.verificationGeneration, 1);
-		const attemptNumber = asset.verificationAttemptCount + 1;
-		const nextAllowedQueryAt = asset.verificationNextAttemptAt;
-		if (input.workflowId) {
-			const ownership = await claimImagePhaseOwnerInTransaction(
-				{
-					phase: { kind: "verification", assetId: asset.id, generation },
-					workflowId: input.workflowId,
-					expectedOwner: input.phaseOwner,
-					businessLeasedUntil: asset.verificationLeasedUntil,
-				},
-				tx,
-			);
-			phaseOwner = ownership.phaseOwner;
-			if (!ownership.owned) {
-				phaseOwnershipLost = true;
+					approved: false,
+					failureCode: "ASSET_VERIFICATION_SUBMISSION_UNCERTAIN",
+				});
 				return null;
 			}
-		}
-		const leaseToken = crypto.randomUUID();
-		const claimed = await tx.mediaAsset.update({
-			where: { verificationEngine: "legacy", id: asset.id },
-			select: MEDIA_VERIFICATION_CLAIM_SELECT,
-			data: {
-				verificationGeneration: generation,
-				verificationAttemptCount: attemptNumber,
-				verificationProvider: input.provider,
-				verificationRuleVersion: input.ruleVersion,
-				verificationPolicyVersion: input.policyVersion,
-				verificationLeaseToken: leaseToken,
-				verificationLeasedUntil: new Date(now.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.leaseMs),
-				verificationNextAttemptAt: null,
-				verificationDeadlineAt: deadlineAt,
-				verificationExhaustedAt: null,
-				verificationLastErrorCode: null,
-			},
-		});
-		return {
-			processingDeadlineExpired,
-			...(phaseOwner ? { phaseOwner } : {}),
-			nextAllowedQueryAt,
-			startedAt: now,
-			assetId: claimed.id,
-			objectKey: claimed.objectKey,
-			mimeType: claimed.mimeType,
-			byteSize: claimed.byteSize,
-			kind: claimed.kind,
-			retentionClass: claimed.retentionClass,
-			checksum: claimed.checksum,
-			storageEtag: claimed.storageEtag,
-			storageVersionId: claimed.storageVersionId,
-			finalizedAt: claimed.finalizedAt,
-			generation,
-			attemptNumber,
-			provider: input.provider,
-			ruleVersion: input.ruleVersion,
-			policyVersion: input.policyVersion,
-			providerTaskId: claimed.verificationProviderTaskId,
-			deadlineAt,
-			submissionToken: claimed.verificationSubmissionToken,
-			submissionUncertain: claimed.verificationSubmissionUncertain,
-			callbackReceivedAt: claimed.verificationCallbackReceivedAt,
-			forceObjectInspection: isAuthorizedLegacyReverification || hasLegacyReverificationMarker,
-			leaseToken,
-		};
-	});
+
+			if (asset.verificationLeaseToken) {
+				requireMediaModels(tx);
+				const attemptNumber = Math.max(asset.verificationAttemptCount, 1);
+				await appendVerificationEvidence(tx, {
+					assetId: asset.id,
+					assetChecksum: asset.checksum,
+					verificationGeneration: Math.max(asset.verificationGeneration, 1),
+					attemptNumber,
+					evidenceKind: asset.kind,
+					provider: asset.verificationProvider ?? input.provider,
+					providerTaskId: asset.verificationProviderTaskId,
+					ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
+					policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
+					status: "ERROR",
+					reasonCode: "VERIFICATION_LEASE_EXPIRED",
+					rawEnvelope: { decision: "ERROR", leaseExpired: true },
+				});
+				asset = await tx.mediaAsset.update({
+					select: MEDIA_VERIFICATION_CLAIM_SELECT,
+					where: { verificationEngine: "legacy", id: asset.id },
+					data: {
+						verificationAttemptCount: attemptNumber,
+						verificationLeaseToken: null,
+						verificationLeasedUntil: null,
+						verificationLastErrorCode: "VERIFICATION_LEASE_EXPIRED",
+					},
+				});
+				// The transaction appended ERROR evidence; its earlier count is obsolete.
+				priorFailures = undefined;
+			}
+			if (asset.verificationNextAttemptAt && asset.verificationNextAttemptAt > now) return null;
+
+			if (
+				(asset.verificationProvider && asset.verificationProvider !== input.provider) ||
+				(asset.verificationRuleVersion && asset.verificationRuleVersion !== input.ruleVersion) ||
+				(asset.verificationPolicyVersion && asset.verificationPolicyVersion !== input.policyVersion)
+			) {
+				asset = await renewVerificationPolicy(mediaModels(tx), asset, now);
+				priorFailures = undefined;
+			}
+
+			const deadlineAt =
+				asset.verificationDeadlineAt ??
+				new Date(
+					now.getTime() +
+						(asset.mimeType.startsWith("image/")
+							? MEDIA_VERIFICATION_RETRY_POLICY.imageDeadlineMs
+							: MEDIA_VERIFICATION_RETRY_POLICY.deadlineMs),
+				);
+			const processingDeadlineExpired =
+				asset.mimeType.startsWith("image/") &&
+				asset.verificationLastErrorCode === "IMAGE_PROCESSING" &&
+				asset.verificationAttemptCount >= 3 &&
+				deadlineAt <= now;
+			const boundedImageRecovery =
+				asset.mimeType.startsWith("image/") &&
+				(asset.verificationLastErrorCode === "IMAGE_PROCESSING" ||
+					isRetryableModerationError(asset.verificationLastErrorCode ?? "") ||
+					// A verdict transaction can roll back after retrieval. The expired
+					// lease is not a detector rejection: recover only its existing task.
+					// The failure budget below and temporary-reference deadline still apply.
+					(asset.verificationLastErrorCode === "VERIFICATION_LEASE_EXPIRED" &&
+						Boolean(asset.verificationProviderTaskId) &&
+						!asset.verificationSubmissionUncertain &&
+						input.imageRetrievalSupported === true));
+			if (
+				deadlineAt <= now &&
+				(!boundedImageRecovery || isTemporaryReferenceObjectKey(asset.objectKey))
+			) {
+				requireMediaModels(tx);
+				const attemptNumber = asset.verificationAttemptCount + 1;
+				await appendVerificationEvidence(tx, {
+					assetId: asset.id,
+					assetChecksum: asset.checksum,
+					verificationGeneration: Math.max(asset.verificationGeneration, 1),
+					attemptNumber,
+					evidenceKind: asset.kind,
+					provider: asset.verificationProvider ?? input.provider,
+					providerTaskId: asset.verificationProviderTaskId,
+					ruleVersion: asset.verificationRuleVersion ?? input.ruleVersion,
+					policyVersion: asset.verificationPolicyVersion ?? input.policyVersion,
+					status: "ERROR",
+					reasonCode: "VERIFICATION_DEADLINE_EXCEEDED",
+					rawEnvelope: { decision: "ERROR", deadlineExceeded: true },
+				});
+				await tx.mediaAsset.update({
+					where: { verificationEngine: "legacy", id: asset.id },
+					data: {
+						status: "VERIFICATION_FAILED",
+						verificationAttemptCount: attemptNumber,
+						verificationLeaseToken: null,
+						verificationLeasedUntil: null,
+						verificationNextAttemptAt: null,
+						verificationDeadlineAt: deadlineAt,
+						verificationExhaustedAt: now,
+						verificationLastErrorCode: "VERIFICATION_DEADLINE_EXCEEDED",
+					},
+				});
+				outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
+					assetId: asset.id,
+					verificationGeneration: Math.max(asset.verificationGeneration, 1),
+					approved: false,
+					failureCode: "ASSET_VERIFICATION_DEADLINE_EXCEEDED",
+				});
+				if (asset.kind === "INPUT")
+					outboxCommitted =
+						(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx))
+							.terminal || outboxCommitted;
+				return null;
+			}
+
+			if (priorFailures === undefined) {
+				requireMediaModels(tx);
+				priorFailures = await tx.assetModerationResult.count({
+					where: {
+						assetId: asset.id,
+						verificationGeneration: Math.max(asset.verificationGeneration, 1),
+						status: "ERROR",
+					},
+				});
+			}
+			const failureCount = priorFailures;
+			if (failureCount >= MEDIA_VERIFICATION_RETRY_POLICY.maxTransientFailures) {
+				requireMediaModels(tx);
+				await tx.mediaAsset.update({
+					where: { verificationEngine: "legacy", id: asset.id },
+					data: {
+						status: "VERIFICATION_FAILED",
+						verificationLeaseToken: null,
+						verificationLeasedUntil: null,
+						verificationNextAttemptAt: null,
+						verificationDeadlineAt: deadlineAt,
+						verificationExhaustedAt: now,
+						verificationLastErrorCode:
+							asset.verificationLastErrorCode ?? "VERIFICATION_FAILURE_BUDGET_EXHAUSTED",
+					},
+				});
+				outboxCommitted = await resolveJobsWaitingForMediaVerification(tx, {
+					assetId: asset.id,
+					verificationGeneration: Math.max(asset.verificationGeneration, 1),
+					approved: false,
+					failureCode: "ASSET_VERIFICATION_FAILED",
+				});
+				if (asset.kind === "INPUT")
+					outboxCommitted =
+						(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx))
+							.terminal || outboxCommitted;
+				return null;
+			}
+			const generation = Math.max(asset.verificationGeneration, 1);
+			const attemptNumber = asset.verificationAttemptCount + 1;
+			const nextAllowedQueryAt = asset.verificationNextAttemptAt;
+			if (input.workflowId) {
+				const ownership = await claimImagePhaseOwnerInTransaction(
+					{
+						phase: { kind: "verification", assetId: asset.id, generation },
+						workflowId: input.workflowId,
+						expectedOwner: input.phaseOwner,
+						businessLeasedUntil: asset.verificationLeasedUntil,
+					},
+					tx,
+				);
+				phaseOwner = ownership.phaseOwner;
+				if (!ownership.owned) {
+					phaseOwnershipLost = true;
+					return null;
+				}
+			}
+			const leaseToken = crypto.randomUUID();
+			const claimed = await leaseVerificationAttempt(tx, asset, {
+				provider: input.provider,
+				ruleVersion: input.ruleVersion,
+				policyVersion: input.policyVersion,
+				leaseToken,
+				leasedUntil: new Date(now.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.leaseMs),
+				deadlineAt,
+			});
+			return {
+				processingDeadlineExpired,
+				...(phaseOwner ? { phaseOwner } : {}),
+				nextAllowedQueryAt,
+				startedAt: now,
+				assetId: claimed.id,
+				objectKey: claimed.objectKey,
+				mimeType: claimed.mimeType,
+				byteSize: claimed.byteSize,
+				kind: claimed.kind,
+				retentionClass: claimed.retentionClass,
+				sealedImage: claimed.sealedImage,
+				checksum: claimed.checksum,
+				storageEtag: claimed.storageEtag,
+				storageVersionId: claimed.storageVersionId,
+				finalizedAt: claimed.finalizedAt,
+				generation,
+				attemptNumber,
+				provider: input.provider,
+				ruleVersion: input.ruleVersion,
+				policyVersion: input.policyVersion,
+				providerTaskId: claimed.verificationProviderTaskId,
+				deadlineAt,
+				submissionToken: claimed.verificationSubmissionToken,
+				submissionUncertain: claimed.verificationSubmissionUncertain,
+				callbackReceivedAt: claimed.verificationCallbackReceivedAt,
+				leaseToken,
+			};
+		},
+		"default",
+	);
 	return {
 		claim,
 		outboxCommitted,
@@ -3352,7 +2802,7 @@ async function claimMediaVerification(
 
 async function verificationPhaseIsCurrent(
 	claim: MediaVerificationClaim,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ): Promise<boolean> {
 	const phase = {
 		kind: "verification" as const,
@@ -3366,9 +2816,9 @@ async function verificationPhaseIsCurrent(
 
 async function verificationPhaseMayCallProvider(
 	claim: MediaVerificationClaim,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ): Promise<boolean> {
-	const [result] = await tx.$queryRaw<Array<{ current: boolean }>>`
+	const [result] = await getSnapshotReader(tx).$queryRaw<Array<{ current: boolean }>>`
 	 SELECT EXISTS (SELECT 1 FROM "media_asset" asset
 	 LEFT JOIN "media_workflow_phase_owner" owner ON owner."phaseKind" = 'verification'
 	  AND owner."subjectId" = asset."id" AND owner."generation" = asset."verificationGeneration" AND owner."leasedUntil" > clock_timestamp()
@@ -3387,9 +2837,11 @@ async function adoptImageResultSubmission(
 	receipt: ImageResultReceipt,
 ): Promise<boolean> {
 	const prior = imageResultPriorReview(receipt);
-	return database.$transaction(async (tx) => {
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
-		const changed = await tx.$executeRaw`
+	return runMediaMutation(
+		database,
+		async (tx) => {
+			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+			const changed = await tx.$executeRaw`
 			UPDATE "media_asset" AS asset SET
 			 "verificationProviderTaskId"=${receipt.submission.moderationTaskId},
 			 "verificationSubmissionToken"=${receipt.submission.idempotency.key},
@@ -3409,23 +2861,26 @@ async function adoptImageResultSubmission(
 			  WHERE ((${claim.phaseOwner?.phaseKey ?? null}::text IS NULL AND owner."phaseKey" IS NULL)
 			   OR (owner."phaseKey"=${claim.phaseOwner?.phaseKey ?? null} AND owner."workflowId"=${claim.phaseOwner?.workflowId ?? null}
 			    AND owner."epoch"=${claim.phaseOwner?.epoch ?? null}::int)))`;
-		return changed === 1;
-	});
+			return changed === 1;
+		},
+		"default",
+	);
 }
 
 async function beginMediaVerificationSubmission(
 	database: PrismaClient,
 	claim: MediaVerificationClaim,
-	acceptedSubmissionToken?: string,
 ): Promise<string | null> {
-	return database.$transaction(async (tx) => {
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
-		// Keep the lock in its own statement so this update sees changes committed
-		// while waiting for it. No provider request starts before this commit.
-		const now = new Date();
-		const [asset] = await tx.$queryRaw<Array<{ verificationSubmissionToken: string }>>`
+	return runMediaMutation(
+		database,
+		async (tx) => {
+			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+			// Keep the lock in its own statement so this update sees changes committed
+			// while waiting for it. No provider request starts before this commit.
+			const now = new Date();
+			const [asset] = await tx.$queryRaw<Array<{ verificationSubmissionToken: string }>>`
 			UPDATE "media_asset" AS asset
-			SET "verificationSubmissionToken" = COALESCE("verificationSubmissionToken", ${acceptedSubmissionToken ?? crypto.randomUUID()}),
+			SET "verificationSubmissionToken" = COALESCE("verificationSubmissionToken", ${crypto.randomUUID()}),
 				"verificationCallbackReceivedAt" = CASE
 					WHEN "verificationSubmissionToken" IS NULL THEN NULL
 					ELSE "verificationCallbackReceivedAt"
@@ -3451,8 +2906,10 @@ async function beginMediaVerificationSubmission(
 					  AND owner."epoch" = ${claim.phaseOwner?.epoch ?? null}::int)))
 			RETURNING "verificationSubmissionToken"
 		`;
-		return asset?.verificationSubmissionToken ?? null;
-	});
+			return asset?.verificationSubmissionToken ?? null;
+		},
+		"default",
+	);
 }
 
 async function bindMediaVerificationProviderTask(
@@ -3461,13 +2918,15 @@ async function bindMediaVerificationProviderTask(
 	providerTaskId: string,
 	submissionToken: string,
 ): Promise<"BOUND_ACTIVE" | "BOUND_LEASE_EXPIRED" | "LOST"> {
-	return database.$transaction(async (tx) => {
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
-		// A successful submission must remain recoverable even when its lease
-		// expired during the external request; only retrieval requires a live lease.
-		const [asset] = await tx.$queryRaw<
-			Array<{ verificationLeasedUntil: Date | null; ownerCurrent: boolean }>
-		>`
+	return runMediaMutation(
+		database,
+		async (tx) => {
+			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+			// A successful submission must remain recoverable even when its lease
+			// expired during the external request; only retrieval requires a live lease.
+			const [asset] = await tx.$queryRaw<
+				Array<{ verificationLeasedUntil: Date | null; ownerCurrent: boolean }>
+			>`
 			UPDATE "media_asset" AS asset
 			SET "verificationProviderTaskId" = ${providerTaskId},
 				"verificationSubmissionUncertain" = FALSE,
@@ -3490,17 +2949,20 @@ async function bindMediaVerificationProviderTask(
 					  AND owner."workflowId" = ${claim.phaseOwner?.workflowId ?? null}
 					  AND owner."epoch" = ${claim.phaseOwner?.epoch ?? null}::int))) AS "ownerCurrent"
 		`;
-		if (!asset) return "LOST";
-		if (!asset.ownerCurrent) return "BOUND_LEASE_EXPIRED";
-		return asset.verificationLeasedUntil && asset.verificationLeasedUntil > new Date()
-			? "BOUND_ACTIVE"
-			: "BOUND_LEASE_EXPIRED";
-	});
+			if (!asset) return "LOST";
+			if (!asset.ownerCurrent) return "BOUND_LEASE_EXPIRED";
+			return asset.verificationLeasedUntil && asset.verificationLeasedUntil > new Date()
+				? "BOUND_ACTIVE"
+				: "BOUND_LEASE_EXPIRED";
+		},
+		"default",
+	);
 }
 
 async function completeMediaVerification(
 	database: PrismaClient,
 	claim: MediaVerificationClaim,
+	recordStage: VerificationStage,
 	input: ModerationDecision & {
 		detectorCompleted?: boolean;
 		imageResult?: ImageResultReceipt;
@@ -3537,14 +2999,10 @@ async function completeMediaVerification(
 	let committedStatus: "READY" | "QUARANTINED" | null = null;
 	let transactionStage = "transaction_start";
 	const transactionStartedAt = Date.now();
-	const commitVerdict = async (tx: Prisma.TransactionClient): Promise<OutboxCommitResult> => {
-		transactionStage = "prompt_review";
-		const promptRejected = await lockAssetPromptReview(claim.assetId, tx);
+	const commitVerdict = async (tx: MediaMutation): Promise<OutboxCommitResult> => {
 		transactionStage = "verification_lock";
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+		const promptRejected = await lockAssetAndPromptReviews(claim.assetId, tx);
 		transactionStage = "phase_owner";
-		if (!claim.phaseOwner && !(await verificationPhaseIsCurrent(claim, tx)))
-			return { outboxCommitted: false, phaseOwnershipLost: true };
 		if (claim.kind === "OUTPUT") {
 			transactionStage = "output_job_lock";
 			// Transfer claim/record take the job row before its output asset/binding.
@@ -3560,60 +3018,42 @@ async function completeMediaVerification(
 		}
 		transactionStage = "verdict_evidence";
 		const now = new Date();
-		const verdictProjection = claim.phaseOwner
-			? await readMediaVerificationVerdictProjection(
-					{
-						assetId: claim.assetId,
-						generation: claim.generation,
-						leaseToken: claim.leaseToken,
-						now,
-						phaseOwner: claim.phaseOwner,
-					},
-					tx,
-				)
-			: undefined;
-		if (verdictProjection?.phaseOwnerCurrent === false)
+		const projection = await readMediaVerificationVerdictProjection(
+			{
+				purpose: "VERDICT",
+				assetId: claim.assetId,
+				generation: claim.generation,
+				leaseToken: claim.leaseToken,
+				now,
+				phaseOwner: claim.phaseOwner,
+			},
+			tx,
+		);
+		if (projection?.phaseOwnerCurrent === false)
 			return { outboxCommitted: false, phaseOwnershipLost: true };
-		const asset =
-			verdictProjection !== undefined
-				? (verdictProjection?.asset ?? null)
-				: await tx.mediaAsset.findFirst({
-						where: {
-							verificationEngine: "legacy",
-							id: claim.assetId,
-							status: "VERIFYING",
-							verificationGeneration: claim.generation,
-							verificationLeaseToken: claim.leaseToken,
-							verificationLeasedUntil: { gt: now },
-						},
-					});
-		if (!asset) return { outboxCommitted: false };
+		if (!projection?.asset) return { outboxCommitted: false };
+		const { asset, previousReview: previous, failureCount: failures } = projection;
 		// Copy targets and their immutable pointer are created in one transaction;
 		// existing ordinary assets never acquire a copy pointer later. Reuse only
 		// this locked transaction's negative fact; positive/legacy paths still reconcile.
-		const needsCopyReconciliation =
-			asset.kind === "INPUT" && verdictProjection?.hasAccountInputCopy !== false;
+		const needsCopyReconciliation = asset.kind === "INPUT" && projection.hasAccountInputCopy;
 		if (
 			needsCopyReconciliation &&
-			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx)).terminal
+			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, mediaModels(tx)))
+				.terminal
 		)
 			return { outboxCommitted: true };
-		if (promptRejected)
-			input = { ...input, decision: "REJECT", reasonCode: "ADMIN_CONTENT_REJECTED" };
+		const verdict = promptRejected
+			? { ...input, decision: "REJECT" as const, reasonCode: "ADMIN_CONTENT_REJECTED" }
+			: input;
 		const status =
-			input.decision === "ALLOW" ? "APPROVED" : input.decision === "REJECT" ? "REJECTED" : "REVIEW";
+			verdict.decision === "ALLOW"
+				? "APPROVED"
+				: verdict.decision === "REJECT"
+					? "REJECTED"
+					: "REVIEW";
 		transactionStage = "moderation_outcome";
-		if (asset.mimeType.startsWith("image/") && input.detectorCompleted) {
-			const failures =
-				verdictProjection?.failureCount ??
-				(await tx.assetModerationResult.count({
-					where: { assetId: asset.id, verificationGeneration: claim.generation, status: "ERROR" },
-				}));
-			const previous = verdictProjection
-				? verdictProjection.previousReview
-				: await tx.moderationReview.findUnique({
-						where: { targetType_targetId: { targetType: "ASSET", targetId: asset.id } },
-					});
+		if (asset.mimeType.startsWith("image/") && verdict.detectorCompleted) {
 			await recordLockedAssetModerationOutcome(
 				{
 					targetType: "ASSET",
@@ -3623,15 +3063,15 @@ async function completeMediaVerification(
 					epoch: String(claim.generation),
 					failures,
 					lastErrorCode:
-						input.decision === "REVIEW"
+						verdict.decision === "REVIEW"
 							? "CONTENT_REVIEW_REQUIRED"
 							: (previous?.lastErrorCode ?? ""),
 					startedAt: claim.startedAt,
 					lastFailureAt: previous?.lastFailureAt ?? now,
 					status:
-						input.decision === "ALLOW"
+						verdict.decision === "ALLOW"
 							? "APPROVED"
-							: input.decision === "REVIEW"
+							: verdict.decision === "REVIEW"
 								? "BLOCKED"
 								: "REJECTED",
 					serviceResponded: true,
@@ -3641,89 +3081,82 @@ async function completeMediaVerification(
 				tx,
 			);
 		} else if (asset.mimeType.startsWith("image/")) {
-			await tx.moderationReview.updateMany({
+			await mediaModels(tx).moderationReview.updateMany({
 				where: { targetType: "ASSET", targetId: asset.id, status: "RECHECKING", resolvedBy: null },
-				data: { status: "BLOCKED", lastErrorCode: input.reasonCode, version: { increment: 1 } },
+				data: { status: "BLOCKED", lastErrorCode: verdict.reasonCode, version: { increment: 1 } },
 			});
 		}
 		const verificationValidUntil =
-			input.decision === "ALLOW"
+			verdict.decision === "ALLOW"
 				? asset.mimeType.startsWith("image/")
 					? new Date(IMAGE_APPROVAL_NO_TIME_EXPIRY)
 					: new Date(now.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.evidenceTtlMs)
 				: null;
 		transactionStage = "evidence_write";
-		await appendVerificationEvidence(tx, {
-			assetId: asset.id,
-			assetChecksum: approvedChecksum,
-			verificationGeneration: claim.generation,
-			attemptNumber: claim.attemptNumber,
-			evidenceKind: asset.kind,
-			provider: claim.provider,
-			providerTaskId: asset.verificationProviderTaskId,
-			ruleVersion: claim.ruleVersion,
-			policyVersion: claim.policyVersion,
-			status,
-			reasonCode: input.reasonCode,
-			rawEnvelope: {
-				decision: input.decision,
-				...(input.evidence ? { evidence: input.evidence } : {}),
-				...(input.imageResult
-					? {
-							reviewInput: input.imageResult.reviewInput,
-							reviewedUrl: input.imageResult.completion.outputUrl,
-							...(input.imageResult.priorReview
-								? { priorReview: input.imageResult.priorReview }
-								: {}),
-						}
-					: {}),
+		await commitVerificationAttempt(
+			tx,
+			{
+				assetId: asset.id,
+				assetChecksum: approvedChecksum,
+				verificationGeneration: claim.generation,
+				attemptNumber: claim.attemptNumber,
+				evidenceKind: asset.kind,
+				provider: claim.provider,
+				providerTaskId: asset.verificationProviderTaskId,
+				ruleVersion: claim.ruleVersion,
+				policyVersion: claim.policyVersion,
+				status,
+				reasonCode: verdict.reasonCode,
+				rawEnvelope: {
+					decision: verdict.decision,
+					...(verdict.evidence ? { evidence: verdict.evidence } : {}),
+					...(verdict.imageResult
+						? {
+								reviewInput: verdict.imageResult.reviewInput,
+								reviewedUrl: verdict.imageResult.completion.outputUrl,
+								...(verdict.imageResult.priorReview
+									? { priorReview: verdict.imageResult.priorReview }
+									: {}),
+							}
+						: {}),
+				},
+				scores: verdict.evidence?.scores,
+				validUntil: verificationValidUntil,
 			},
-			scores: input.evidence?.scores,
-			validUntil: verificationValidUntil,
-		});
-		transactionStage = "asset_write";
-		await tx.mediaAsset.update({
-			where: { verificationEngine: "legacy", id: asset.id },
-			data: {
-				status: input.decision === "ALLOW" ? "READY" : "QUARANTINED",
-				checksum: approvedChecksum,
-				storageEtag: input.storageEtag,
-				storageVersionId: input.storageVersionId,
-				finalizedAt: input.finalizedAt ?? new Date(),
-				verificationLeaseToken: null,
-				verificationLeasedUntil: null,
-				verificationNextAttemptAt: null,
-				verificationExhaustedAt: null,
-				verificationValidUntil,
-				verificationSubmissionUncertain: false,
-				verificationLastErrorCode: input.decision === "ALLOW" ? null : input.reasonCode,
+			claim.leaseToken,
+			{
+				kind: "verdict",
+				storageEtag: verdict.storageEtag,
+				storageVersionId: verdict.storageVersionId,
+				finalizedAt: verdict.finalizedAt ?? new Date(),
 			},
-		});
-		committedStatus = input.decision === "ALLOW" ? "READY" : "QUARANTINED";
+		);
 		transactionStage = "continuation";
 		const copyTerminal =
 			needsCopyReconciliation &&
-			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx)).terminal;
+			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, mediaModels(tx)))
+				.terminal;
 		const continuationEvents: Array<{ id: string; availableAt: Date }> = [];
 		const jobsCommitted = await resolveJobsWaitingForMediaVerification(tx, {
 			assetId: asset.id,
 			verificationGeneration: claim.generation,
 			continuationEvents,
-			approved: input.decision === "ALLOW",
+			approved: verdict.decision === "ALLOW",
 			// READY must not wait for output-cardinality reconciliation and settlement
 			// preparation. The same transaction records their exact durable continuation.
 			deferOutputFinalization: asset.kind === "OUTPUT" && isProviderOriginalKey(claim.objectKey),
 			...(process.env.MEDIA_JOB_EVENTS_ENABLED === "true" &&
 			asset.kind === "OUTPUT" &&
 			asset.mimeType.startsWith("image/") &&
-			input.decision === "ALLOW"
+			verdict.decision === "ALLOW"
 				? { outputReady: { ownerType: asset.ownerType, ownerId: asset.ownerId, notifications } }
 				: {}),
 			failureCode:
-				input.decision === "REJECT"
+				verdict.decision === "REJECT"
 					? "INPUT_REVERIFICATION_REJECTED"
 					: "INPUT_REVERIFICATION_REVIEW_REQUIRED",
 		});
+		committedStatus = verdict.decision === "ALLOW" ? "READY" : "QUARANTINED";
 		const eventIds = [
 			...new Set(
 				continuationEvents
@@ -3753,31 +3186,34 @@ async function completeMediaVerification(
 	// Match the bounded business-transaction budget instead of Prisma's implicit
 	// 5-second default. Keep the existing isolation, locks and atomic continuation;
 	// an unknown outcome never authorizes replaying this transaction or a provider call.
-	const completed = await database
-		.$transaction(commitVerdict, { maxWait: 5_000, timeout: 20_000 })
-		.catch((error: unknown) => {
-			console.warn("media.upload.verification", {
-				assetId: claim.assetId,
-				generation: claim.generation,
-				stage: "verdict_transaction_failed",
-				transactionStage,
-				elapsedMs: Date.now() - transactionStartedAt,
-				timeoutMs: 20_000,
-				errorCode: verificationErrorCode(error),
-			});
-			throw error;
-		});
-	if (committedStatus) {
-		console.info("media.upload.verification", {
+	const completed = await (
+		(input.decision === "ALLOW" || input.decision === "REJECT") && input.detectorCompleted
+			? runMediaMutation(database, commitVerdict)
+			: runReadCommitted(database, commitVerdict)
+	).catch((error: unknown) => {
+		console.warn("media.upload.verification", {
 			assetId: claim.assetId,
 			generation: claim.generation,
-			stage: "verdict_committed",
-			at: Date.now(),
-			status: committedStatus,
+			stage: "verdict_transaction_failed",
+			transactionStage,
+			elapsedMs: Date.now() - transactionStartedAt,
+			timeoutMs: 20_000,
+			errorCode: verificationErrorCode(error),
 		});
-	}
+		throw error;
+	});
+	if (committedStatus)
+		recordStage("verdict_committed", { generation: claim.generation, status: committedStatus });
+	if (completed.verificationCommit) await wakeGuestReview(claim);
 	await publishCommittedMediaJobNotifications(notifications, database);
 	return completed;
+}
+
+// Ephemeral wake only after a terminal verdict has committed. No work to ACK
+// and no new Outbox event if a listener has already gone away.
+function wakeGuestReview(claim: MediaVerificationClaim) {
+	if (claim.kind === "INPUT" && claim.retentionClass === "GUEST_TRIAL" && mediaJobEventsAvailable())
+		return deferOrWait(guestReviewSignal(claim.assetId, "POST"));
 }
 
 async function failMediaVerification(
@@ -3800,30 +3236,36 @@ async function recordMediaVerificationWaitOrFailure(
 	options: { decision?: ModerationDecision } = {},
 ): Promise<OutboxCommitResult> {
 	let transactionStage = "prompt_review";
+	let failed = false;
 	const startedAt = Date.now();
 	const image = claim.mimeType.startsWith("image/");
-	const commitState = async (tx: Prisma.TransactionClient): Promise<OutboxCommitResult> => {
-		if (!image || status !== "PENDING") await lockAssetPromptReview(claim.assetId, tx);
+	const commitState = async (tx: MediaMutation): Promise<OutboxCommitResult> => {
 		transactionStage = "verification_lock";
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+		if (image && status === "PENDING")
+			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${claim.assetId}`}, 0))`;
+		else await lockAssetAndPromptReviews(claim.assetId, tx);
 		transactionStage = "phase_owner";
-		if (!(await verificationPhaseIsCurrent(claim, tx)))
-			return { outboxCommitted: false, phaseOwnershipLost: true };
 		const now = new Date();
-		const asset = await tx.mediaAsset.findFirst({
-			where: {
-				verificationEngine: "legacy",
-				id: claim.assetId,
-				status: "VERIFYING",
-				verificationGeneration: claim.generation,
-				verificationLeaseToken: claim.leaseToken,
-				verificationLeasedUntil: { gt: now },
+		const projection = await readMediaVerificationVerdictProjection(
+			{
+				purpose: status,
+				assetId: claim.assetId,
+				generation: claim.generation,
+				leaseToken: claim.leaseToken,
+				now,
+				phaseOwner: claim.phaseOwner,
 			},
-		});
-		if (!asset) return { outboxCommitted: false };
+			tx,
+		);
+		if (projection?.phaseOwnerCurrent === false)
+			return { outboxCommitted: false, phaseOwnershipLost: true };
+		if (!projection?.asset) return { outboxCommitted: false };
+		const { asset } = projection;
 		if (
 			asset.kind === "INPUT" &&
-			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx)).terminal
+			projection.hasAccountInputCopy &&
+			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, mediaModels(tx)))
+				.terminal
 		)
 			return { outboxCommitted: true };
 		const failure = options.decision?.evidence?.seeapiFailure;
@@ -3836,7 +3278,7 @@ async function recordMediaVerificationWaitOrFailure(
 			options.decision?.evidence?.requestId === asset.verificationProviderTaskId &&
 			["failed", "canceled", "refunded", "expired"].includes(failure?.status ?? "");
 		transactionStage = "evidence";
-		await appendVerificationEvidence(tx, {
+		const proof: VerificationEvidence = {
 			assetId: asset.id,
 			assetChecksum: checksum,
 			verificationGeneration: claim.generation,
@@ -3853,50 +3295,75 @@ async function recordMediaVerificationWaitOrFailure(
 				...(options.decision?.evidence ? { evidence: options.decision.evidence } : {}),
 			},
 			validUntil: null,
-		});
-		const totalFailureCount =
-			status === "ERROR"
-				? await tx.assetModerationResult.count({
-						where: {
-							assetId: asset.id,
-							verificationGeneration: claim.generation,
-							status: "ERROR",
-						},
-					})
-				: 0;
-		let failureCount =
-			status === "ERROR"
-				? await tx.assetModerationResult.count({
-						where: {
-							assetId: asset.id,
-							verificationGeneration: claim.generation,
-							status: "ERROR",
-							reasonCode: { in: [...MODERATION_RETRYABLE_ERROR_CODES] },
-						},
-					})
-				: 0;
-		if (status === "ERROR" && claim.processingDeadlineExpired)
-			failureCount += await tx.assetModerationResult.count({
-				where: {
-					assetId: asset.id,
-					verificationGeneration: claim.generation,
-					status: "PENDING",
-					reasonCode: "IMAGE_PROCESSING",
-				},
-			});
+		};
 		const imageRecovery =
 			asset.mimeType.startsWith("image/") &&
 			(reasonCode === "IMAGE_PROCESSING" || isRetryableModerationError(reasonCode));
+		const deadlineExceeded =
+			claim.deadlineAt <= now && (isTemporaryReferenceObjectKey(asset.objectKey) || !imageRecovery);
+		if (status === "PENDING" && asset.mimeType.startsWith("image/") && !deadlineExceeded) {
+			// The callback sets both timestamps to the same DB instant when it
+			// makes a bound query due. If that GET races provider propagation,
+			// recheck once. The new due time consumes this hint even on replay.
+			const callbackQuery =
+				claim.kind === "INPUT" &&
+				claim.provider === "seeapi" &&
+				claim.providerTaskId &&
+				!claim.submissionUncertain &&
+				claim.callbackReceivedAt &&
+				claim.nextAllowedQueryAt?.getTime() === claim.callbackReceivedAt.getTime();
+			const retryAt = imageModerationRetryAt({
+				retryAt: new Date(
+					now.getTime() +
+						Math.max(
+							callbackQuery
+								? MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingPollMs
+								: MEDIA_VERIFICATION_RETRY_POLICY.imageProcessingPollMs,
+							options.decision?.retryAfterMs ?? 0,
+						),
+				),
+				now,
+				callbackReceivedAt: asset.verificationCallbackReceivedAt,
+				claimedCallbackReceivedAt: claim.callbackReceivedAt,
+				providerTaskId: asset.verificationProviderTaskId,
+				submissionUncertain: asset.verificationSubmissionUncertain,
+				pending: true,
+			});
+			if (!retryAt) throw new Error("VERIFICATION_POLL_DATE_INVALID");
+			transactionStage = "poll_intent";
+			const event = await commitVerificationAttempt(tx, proof, claim.leaseToken, {
+				kind: "poll",
+				retryAt,
+				mimeType: asset.mimeType,
+				now,
+			});
+			return {
+				outboxCommitted: event.inserted,
+				...(asset.verificationProviderTaskId && !asset.verificationSubmissionUncertain
+					? { queryOnly: true as const }
+					: {}),
+				...(asset.kind === "OUTPUT" && asset.verificationProviderTaskId
+					? { outputReviewEventId: event.eventId! }
+					: {}),
+			};
+		}
+		requireMediaModels(tx);
+		let totalFailureCount = 0,
+			failureCount = 0;
+		if (status === "ERROR") {
+			const counts = await appendVerificationFailure(tx, proof, claim.processingDeadlineExpired);
+			totalFailureCount = counts.total;
+			failureCount = counts.retryable;
+		} else await appendVerificationEvidence(tx, proof);
 		const exhausted =
 			terminal ||
-			(isTemporaryReferenceObjectKey(asset.objectKey) && claim.deadlineAt <= now) ||
+			deadlineExceeded ||
 			(status === "ERROR" &&
 				[
 					"MODERATION_CONFIGURATION_ERROR",
 					"MODERATION_INVALID_INPUT",
 					"MODERATION_MEDIA_INVALID",
 				].includes(reasonCode)) ||
-			(!imageRecovery && claim.deadlineAt <= now) ||
 			(status === "ERROR" &&
 				(imageRecovery ? failureCount : totalFailureCount) >=
 					MEDIA_VERIFICATION_RETRY_POLICY.maxTransientFailures);
@@ -3928,33 +3395,17 @@ async function recordMediaVerificationWaitOrFailure(
 				tx,
 			);
 		}
-		const normalRetryAt = exhausted
+		const delay =
+			status === "PENDING"
+				? MEDIA_VERIFICATION_RETRY_POLICY.processingPollMs
+				: Math.min(60_000, 1_000 * 2 ** Math.max(failureCount - 1, 0));
+		const retryAt = exhausted
 			? null
-			: status === "PENDING"
-				? new Date(
-						now.getTime() +
-							(asset.mimeType.startsWith("image/")
-								? MEDIA_VERIFICATION_RETRY_POLICY.imageProcessingPollMs
-								: MEDIA_VERIFICATION_RETRY_POLICY.processingPollMs),
-					)
-				: new Date(now.getTime() + Math.min(60_000, 1_000 * 2 ** Math.max(failureCount - 1, 0)));
-		if (normalRetryAt && options.decision?.retryAfterMs !== undefined) {
-			normalRetryAt.setTime(
-				Math.max(normalRetryAt.getTime(), now.getTime() + options.decision.retryAfterMs),
-			);
-		}
-		const retryAt = imageModerationRetryAt({
-			retryAt: normalRetryAt,
-			now,
-			callbackReceivedAt: asset.verificationCallbackReceivedAt,
-			claimedCallbackReceivedAt: claim.callbackReceivedAt,
-			providerTaskId: asset.verificationProviderTaskId,
-			submissionUncertain: asset.verificationSubmissionUncertain,
-			pending: status === "PENDING" && asset.mimeType.startsWith("image/"),
-		});
+			: new Date(now.getTime() + Math.max(delay, options.decision?.retryAfterMs ?? 0));
 		transactionStage = "asset_update";
 		await tx.mediaAsset.update({
 			where: { verificationEngine: "legacy", id: asset.id },
+			select: { id: true },
 			data: {
 				status: exhausted ? "VERIFICATION_FAILED" : "VERIFYING",
 				...([
@@ -3977,6 +3428,7 @@ async function recordMediaVerificationWaitOrFailure(
 		});
 		let outboxCommitted = false;
 		if (exhausted) {
+			failed = true;
 			if (asset.kind === "INPUT")
 				outboxCommitted = (
 					await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, tx)
@@ -3994,72 +3446,44 @@ async function recordMediaVerificationWaitOrFailure(
 		}
 		if (retryAt) {
 			transactionStage = "poll_intent";
-			const pendingImage = status === "PENDING" && asset.mimeType.startsWith("image/");
-			const queryOnly =
-				pendingImage && asset.verificationProviderTaskId && !asset.verificationSubmissionUncertain
-					? { queryOnly: true as const }
-					: {};
-			// One active polling continuation per verification generation. Scheduled
-			// recovery can retry its delivery without creating a Workflow on every poll.
-			const dedupeKey = pendingImage
-				? `media-asset-verify:${asset.id}:g${claim.generation}:poll`
-				: `media-asset-verify:${asset.id}:g${claim.generation}:a${claim.attemptNumber + 1}`;
-			const eventId = crypto.randomUUID();
-			const inserted = await tx.outboxEvent.createMany({
+			await tx.outboxEvent.createMany({
 				skipDuplicates: true,
 				data: {
-					id: eventId,
 					eventType: "MEDIA_ASSET_VERIFY",
 					aggregateType: "MEDIA_ASSET",
 					aggregateId: asset.id,
-					dedupeKey,
+					dedupeKey: `media-asset-verify:${asset.id}:g${claim.generation}:a${claim.attemptNumber + 1}`,
 					payload: {
 						assetId: asset.id,
 						...(["image/gif", "image/svg+xml"].includes(asset.mimeType)
 							? { requiresGeneratedImageProcessing: true }
 							: {}),
-						...(pendingImage && asset.kind === "OUTPUT" ? { originalDueAt: now.getTime() } : {}),
 					},
-					// The same event supports targeted delivery and scheduled recovery.
-					// The asset's due time/lease throttles reads independently of delivery.
-					// Immediate polling intent uses the DB default; real backoff stays explicit.
-					...(pendingImage ? {} : { availableAt: retryAt }),
+					availableAt: retryAt,
 				},
 			});
-			outboxCommitted ||= pendingImage && inserted.count > 0;
-			if (pendingImage && asset.kind === "OUTPUT" && asset.verificationProviderTaskId) {
-				// The successful insert already proves the committed identity. On dedupe,
-				// use the stored row so targeted delivery and recovery share the same event.
-				const outputReviewEventId =
-					inserted.count > 0
-						? eventId
-						: (
-								await tx.outboxEvent.findUniqueOrThrow({
-									where: { dedupeKey },
-									select: { id: true },
-								})
-							).id;
-				return { outboxCommitted, outputReviewEventId, ...queryOnly };
-			}
-			return { outboxCommitted, ...queryOnly };
 		}
 		return { outboxCommitted };
 	};
-	return database
-		.$transaction(commitState, image ? { maxWait: 5_000, timeout: 20_000 } : undefined)
-		.catch((error: unknown) => {
-			console.warn("media.upload.verification", {
-				assetId: claim.assetId,
-				generation: claim.generation,
-				stage: "verification_state_transaction_failed",
-				transactionStage,
-				status,
-				elapsedMs: Date.now() - startedAt,
-				timeoutMs: image ? 20_000 : 5_000,
-				...executionFailureEvidence(error),
-			});
-			throw error;
+	const completed = await (
+		image && status === "PENDING"
+			? runMediaMutation(database, commitState)
+			: database.$transaction(commitState, image ? { maxWait: 5_000, timeout: 20_000 } : undefined)
+	).catch((error: unknown) => {
+		console.warn("media.upload.verification", {
+			assetId: claim.assetId,
+			generation: claim.generation,
+			stage: "verification_state_transaction_failed",
+			transactionStage,
+			status,
+			elapsedMs: Date.now() - startedAt,
+			timeoutMs: image ? 20_000 : 5_000,
+			...executionFailureEvidence(error),
 		});
+		throw error;
+	});
+	if (failed) await wakeGuestReview(claim);
+	return completed;
 }
 
 async function failMediaVerificationFromError(
@@ -4169,51 +3593,22 @@ function isDeterministicLegacyInspectionFailure(error: unknown): boolean {
 
 export const databaseVerifyUploadDependencies = createDatabaseVerifyUploadDependencies(db);
 
-interface SettlementOutputBindingSnapshot {
-	position: number;
-	assetChecksum: string;
-	asset: {
-		id: string;
-		width: number | null;
-		height: number | null;
-		verificationEngine?: string;
-		mimeType: string;
-		kind: "INPUT" | "OUTPUT";
-		status: MediaAssetStatus;
-		checksum: string | null;
-		deletedAt: Date | null;
-		verificationGeneration: number;
-		verificationAttemptCount: number;
-		verificationProvider: string | null;
-		verificationRuleVersion: string | null;
-		verificationPolicyVersion: string | null;
-		verificationProviderTaskId: string | null;
-		verificationValidUntil: Date | null;
-		verificationLastErrorCode: string | null;
-		moderationResults: Array<{
-			assetChecksum: string | null;
-			verificationGeneration: number;
-			attemptNumber: number;
-			evidenceKind: "INPUT" | "OUTPUT";
-			provider: string;
-			providerTaskId: string | null;
-			ruleVersion: string;
-			policyVersion: string;
-			status: ModerationStatus;
-			reasonCode: string;
-			validUntil: Date | null;
-		}>;
-	};
+// The lock set is discovered first. Load only the fields that can influence
+// settlement, never input prompts, provider outputs or raw moderation envelopes.
+type SettlementJob = NonNullable<Awaited<ReturnType<typeof readImageSettlement>>>;
+
+async function lockSettlementReviews(tx: MediaMutation, bindings: { assetId: string }[]) {
+	const ids = [...new Set(bindings.map(({ assetId }) => assetId))].sort();
+	if (ids.length)
+		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(name, 0))
+		FROM unnest(${ids.map((id) => "media-verification:" + id)}::text[]) WITH ORDINALITY AS keys(name, position)
+		ORDER BY position`;
+	return ids;
 }
 
 async function evaluateSettlementOutputs(
-	db: Pick<Prisma.TransactionClient, "generationAttempt">,
-	job: {
-		id: string;
-		assets: SettlementOutputBindingSnapshot[];
-		pricingSnapshot: unknown;
-		finalizationErrorCode: string | null;
-	},
+	db: MediaMutation,
+	job: SettlementJob,
 	now: Date,
 	moderationProvider: string,
 ): Promise<{
@@ -4231,6 +3626,7 @@ async function evaluateSettlementOutputs(
 			waitingForVerification = true;
 			continue;
 		}
+		// A historical hold cannot be silently released or charged during cutover.
 		if (
 			asset.status === "QUARANTINED" &&
 			asset.verificationLastErrorCode === "LEGACY_EVIDENCE_UNTRUSTED"
@@ -4299,7 +3695,7 @@ async function evaluateSettlementOutputs(
 			) ||
 			// Positions 0–2 can be a complete set or the first three files of four.
 			// Check the authenticated result recorded before transfer, under the settlement locks.
-			!(await db.generationAttempt.findFirst({
+			!(await mediaModels(db).generationAttempt.findFirst({
 				where: {
 					jobId: job.id,
 					provider: "kie",
@@ -4419,25 +3815,6 @@ function calculateSettlementCharge(input: {
 	return unitCharge < policy.maxCharge ? unitCharge : policy.maxCharge;
 }
 
-const settlementOutputInclude = {
-	where: { role: "OUTPUT" as const },
-	include: {
-		asset: {
-			include: {
-				moderationResults: {
-					orderBy: [
-						{ verificationGeneration: "desc" as const },
-						{ attemptNumber: "desc" as const },
-						{ createdAt: "desc" as const },
-						{ id: "desc" as const },
-					],
-					take: 1,
-				},
-			},
-		},
-	},
-};
-
 function assertImagePassSettlementCardinality(
 	reservation: { fundingSource: string; status: string },
 	outputCount: number,
@@ -4453,11 +3830,11 @@ function assertImagePassSettlementCardinality(
 }
 
 function assertGenerationFundingBinding(
-	job: { fundingSource?: string; creditsReserved: bigint },
+	job: { fundingSource: string; creditsReserved: bigint },
 	reservation: { fundingSource: string },
 ): void {
 	if (
-		(job.fundingSource ?? "CREDITS") !== reservation.fundingSource ||
+		job.fundingSource !== reservation.fundingSource ||
 		(reservation.fundingSource === "IMAGE_PASS" && job.creditsReserved !== 0n)
 	) {
 		throw new Error("GENERATION_FUNDING_CONFLICT");
@@ -4482,7 +3859,7 @@ function fundingReservationAuditMetadata(
 			};
 }
 
-async function fenceSettlementOutputVersions(tx: Prisma.TransactionClient, assetIds: string[]) {
+async function fenceSettlementOutputVersions(tx: MediaMutation, assetIds: string[]) {
 	if (assetIds.length === 0) return;
 	// SSI runs this last so a row changed after its snapshot raises 40001. The
 	// fresh-read path instead reads every decision field after taking these locks.
@@ -4496,12 +3873,12 @@ async function fenceSettlementOutputVersions(tx: Prisma.TransactionClient, asset
 		throw new Error("SETTLEMENT_OUTPUT_FENCE_LOST");
 }
 
-class SettlementFreshReadConflictError extends Error {
+class SettlementReadConflictError extends Error {
 	readonly code = "SETTLEMENT_FRESH_READ_CONFLICT" as const;
 
 	constructor(readonly reason: "OUTPUT_BINDINGS_CHANGED" | "FUNDING_CHANGED" | "JOB_CHANGED") {
 		super(`Settlement read set changed: ${reason}`);
-		this.name = "SettlementFreshReadConflictError";
+		this.name = "SettlementReadConflictError";
 	}
 }
 
@@ -4522,21 +3899,9 @@ function sameSettlementBindings(
 	);
 }
 
-type SettlementCreditJob = Pick<
-	Prisma.GenerationJobGetPayload<{ include: { reservation: true } }>,
-	| "id"
-	| "status"
-	| "guestTrialId"
-	| "serviceClass"
-	| "failureCode"
-	| "pricingSnapshot"
-	| "creditsReserved"
-	| "reservation"
->;
-
 async function settleLockedGenerationCredits(
-	tx: Prisma.TransactionClient,
-	job: SettlementCreditJob,
+	tx: MediaMutation,
+	job: SettlementJob,
 	outputState: Awaited<ReturnType<typeof evaluateSettlementOutputs>>,
 ): Promise<string | undefined> {
 	if (!job.reservation) throw new Error("GENERATION_FUNDING_CONFLICT");
@@ -4561,6 +3926,7 @@ async function settleLockedGenerationCredits(
 	) {
 		// Recheck the original authenticated/attested evidence under settlement locks.
 		// A failure code alone never authorizes charging for an unavailable output.
+		requireMediaModels(tx);
 		const attempts = await tx.generationAttempt.findMany({
 			where: { jobId: job.id },
 			select: { id: true, responseSnapshot: true },
@@ -4615,42 +3981,49 @@ async function settleLockedGenerationCredits(
 	return moderationFailureCode;
 }
 
+async function closeGeneration(
+	tx: MediaMutation,
+	job: SettlementJob,
+	readyOutputCount: number,
+	failure: string | undefined,
+	terminalAt: Date,
+	advanceVersion: boolean,
+) {
+	if (job.status !== "FINALIZING") return;
+	const success = readyOutputCount > 0;
+	const updated = await writeImageSettlement(
+		{
+			id: job.id,
+			version: job.version,
+			fundingSource: job.fundingSource,
+			status: success ? "SUCCEEDED" : "FAILED",
+			failureCode: success ? null : (failure ?? settlementFailureCode(job.failureCode)),
+			terminalAt,
+			advanceVersion,
+		},
+		tx,
+	);
+	if (updated !== 1) throw new SettlementReadConflictError("JOB_CHANGED");
+}
+
 async function settleGenerationCreditsWithFreshReads(
 	database: PrismaClient,
 	jobId: string,
 ): Promise<{ outcome: "SKIPPED" | "SETTLED" } | null> {
-	const bindingSelect = {
-		where: { role: "OUTPUT" as const },
-		select: { assetId: true, assetChecksum: true },
-	};
 	for (let attempt = 1; attempt <= SERIALIZABLE_RETRY_LIMIT; attempt += 1) {
 		try {
-			return await runReadCommitted(database, async (tx) => {
+			return await runMediaMutation(database, async (tx) => {
 				// Only discover identities here. No pre-lock result authorizes a charge.
-				const discovered = await tx.generationJob.findFirst({
-					where: {
-						executionEngine: "legacy",
-						id: jobId,
-						status: { in: ["FINALIZING", "CANCELED"] },
-					},
-					select: {
-						id: true,
-						fundingSource: true,
-						reservation: { select: { id: true, accountId: true, amount: true } },
-						assets: bindingSelect,
-					},
-				});
+				const discovered = await discoverImageSettlement(jobId, tx);
 				if (!discovered) return { outcome: "SKIPPED" };
 				if (discovered.fundingSource !== "CREDITS") return null;
-				if (!discovered.reservation) return { outcome: "SKIPPED" };
-				const assetIds = [...new Set(discovered.assets.map(({ assetId }) => assetId))].sort();
-				for (const assetId of assetIds)
-					await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
+				if (discovered.reservationId === null) return { outcome: "SKIPPED" };
+				const assetIds = await lockSettlementReviews(tx, discovered.assets);
 				const accounts = await tx.$queryRaw<
 					Array<{ id: string; ownerType: string; ownerId: string }>
 				>`
 					SELECT "id", "ownerType", "ownerId" FROM "credit_account"
-					WHERE "id" = ${discovered.reservation.accountId} FOR UPDATE
+					WHERE "id" = ${discovered.accountId} FOR UPDATE
 				`;
 				const account = accounts[0];
 				if (!account) throw new Error("GENERATION_FUNDING_CONFLICT");
@@ -4664,33 +4037,23 @@ async function settleGenerationCreditsWithFreshReads(
 				if (jobs.length === 0) return { outcome: "SKIPPED" };
 				// All output-binding writers must first perform the compatible job
 				// write fence. Enable only after those receivers deploy and old writers drain.
-				const lockedBindings = await tx.generationJobAsset.findMany({
-					where: { jobId, role: "OUTPUT" },
-					select: { assetId: true, assetChecksum: true },
-				});
+				const lockedBindings = await readSettlementBindings(jobId, tx);
 				if (!sameSettlementBindings(discovered.assets, lockedBindings))
-					throw new SettlementFreshReadConflictError("OUTPUT_BINDINGS_CHANGED");
+					throw new SettlementReadConflictError("OUTPUT_BINDINGS_CHANGED");
 				await fenceSettlementOutputVersions(tx, assetIds);
-				const job = await tx.generationJob.findFirst({
-					where: {
-						executionEngine: "legacy",
-						id: jobId,
-						fundingSource: "CREDITS",
-						status: { in: ["FINALIZING", "CANCELED"] },
-					},
-					include: { reservation: true, assets: settlementOutputInclude },
-				});
-				if (!job) throw new SettlementFreshReadConflictError("JOB_CHANGED");
+				const job = await readImageSettlement(jobId, tx);
+				if (!job || job.fundingSource !== "CREDITS")
+					throw new SettlementReadConflictError("JOB_CHANGED");
 				if (!sameSettlementBindings(lockedBindings, job.assets))
-					throw new SettlementFreshReadConflictError("OUTPUT_BINDINGS_CHANGED");
+					throw new SettlementReadConflictError("OUTPUT_BINDINGS_CHANGED");
 				const reservation = job.reservation;
 				if (
 					!reservation ||
-					reservation.id !== discovered.reservation.id ||
+					reservation.id !== discovered.reservationId ||
 					reservation.accountId !== account.id ||
-					reservation.amount !== discovered.reservation.amount
+					reservation.amount !== discovered.amount
 				)
-					throw new SettlementFreshReadConflictError("FUNDING_CHANGED");
+					throw new SettlementReadConflictError("FUNDING_CHANGED");
 				if (
 					account.ownerType !== job.ownerType ||
 					account.ownerId !== job.ownerId ||
@@ -4714,32 +4077,19 @@ async function settleGenerationCreditsWithFreshReads(
 				const moderationFailureCode = active
 					? await settleLockedGenerationCredits(tx, job, outputState)
 					: undefined;
-				if (job.status === "FINALIZING") {
-					const terminal = await tx.generationJob.updateMany({
-						where: {
-							executionEngine: "legacy",
-							id: job.id,
-							fundingSource: "CREDITS",
-							status: "FINALIZING",
-							version: job.version,
-						},
-						data: {
-							status: outputState.readyOutputCount > 0 ? "SUCCEEDED" : "FAILED",
-							failureCode:
-								outputState.readyOutputCount > 0
-									? null
-									: (moderationFailureCode ?? settlementFailureCode(job.failureCode)),
-							terminalAt: clock.now,
-							version: { increment: 1 },
-						},
-					});
-					if (terminal.count !== 1) throw new SettlementFreshReadConflictError("JOB_CHANGED");
-				}
+				await closeGeneration(
+					tx,
+					job,
+					outputState.readyOutputCount,
+					moderationFailureCode,
+					clock.now,
+					true,
+				);
 				return { outcome: active ? "SETTLED" : "SKIPPED" };
 			});
 		} catch (error) {
 			if (
-				!(error instanceof SettlementFreshReadConflictError) &&
+				!(error instanceof SettlementReadConflictError) &&
 				!isDatabaseSerializationConflict(error) &&
 				!isDatabaseLockNotAvailable(error)
 			)
@@ -4750,56 +4100,56 @@ async function settleGenerationCreditsWithFreshReads(
 	throw new Error("Settlement transaction retry limit exceeded");
 }
 
-async function repairSettledGenerationWithSerializable(database: PrismaClient, jobId: string) {
-	await runSerializable(
+// Serializable is also the protocol for every Image Pass. A completed
+// reservation may only repair the job status under the same evidence locks.
+async function settleSerializable(database: PrismaClient, jobId: string) {
+	return runMediaMutation(
 		database,
 		async (tx) => {
-			const discovered = await tx.generationJob.findFirst({
-				where: { executionEngine: "legacy", id: jobId, status: { in: ["FINALIZING", "CANCELED"] } },
-				select: { id: true, assets: { where: { role: "OUTPUT" }, select: { assetId: true } } },
-			});
-			if (!discovered) return;
-			const assetIds = [...new Set(discovered.assets.map(({ assetId }) => assetId))].sort();
-			for (const assetId of assetIds)
-				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
-			const job = await tx.generationJob.findFirst({
-				where: { executionEngine: "legacy", id: jobId, status: { in: ["FINALIZING", "CANCELED"] } },
-				include: { reservation: true, assets: settlementOutputInclude },
-			});
-			if (!job) return;
-			const reservation = await getGenerationFundingReservation(
-				job.id,
-				tx,
-				job.reservation ?? null,
-			);
-			if (!reservation || reservation.status === "ACTIVE") return;
+			const discovered = await discoverImageSettlement(jobId, tx);
+			if (!discovered) return { outcome: "SKIPPED" } as const;
+			const assetIds = await lockSettlementReviews(tx, discovered.assets);
+			const job = await readImageSettlement(jobId, tx);
+			if (!job) return { outcome: "SKIPPED" } as const;
+			const reservation = await getGenerationFundingReservation(jobId, tx, job.reservation);
+			if (!reservation) return { outcome: "SKIPPED" } as const;
 			assertGenerationFundingBinding(job, reservation);
-			const outputState = await evaluateSettlementOutputs(
+			const output = await evaluateSettlementOutputs(
 				tx,
 				job,
 				new Date(),
 				imageModerationProviderForEnvironment(process.env),
 			);
-			if (outputState.waitingForVerification) return;
-			assertImagePassSettlementCardinality(
-				reservation,
-				job.assets.length,
-				outputState.readyOutputCount,
-			);
-			await tx.generationJob.updateMany({
-				where: { executionEngine: "legacy", id: job.id, status: "FINALIZING" },
-				data: {
-					status: outputState.readyOutputCount > 0 ? "SUCCEEDED" : "FAILED",
-					failureCode:
-						outputState.readyOutputCount > 0 ? null : settlementFailureCode(job.failureCode),
-					terminalAt: new Date(),
-				},
-			});
+			if (output.waitingForVerification) return { outcome: "SKIPPED" } as const;
+			assertImagePassSettlementCardinality(reservation, job.assets.length, output.readyOutputCount);
+			const active = reservation.status === "ACTIVE";
+			let failure: string | undefined;
+			if (active) {
+				if (reservation.fundingSource === "IMAGE_PASS") {
+					await finalizeImagePassReservationInTransaction(
+						{
+							jobId,
+							ownerId: job.ownerId,
+							hasUsableOutput: output.readyOutputCount === 1,
+						},
+						tx,
+					);
+				} else {
+					failure = await settleLockedGenerationCredits(tx, job, output);
+				}
+			}
+			await closeGeneration(tx, job, output.readyOutputCount, failure, new Date(), active);
 			await fenceSettlementOutputVersions(tx, assetIds);
+			return { outcome: active ? "SETTLED" : "SKIPPED" } as const;
 		},
-		{ retryLockNotAvailable: true },
+		"Serializable",
+		{ retryLockNotAvailable: true, serializationJitterMs: 256 },
 	).catch((error: unknown) => {
-		if (isDatabaseSerializationConflict(error) || isDatabaseLockNotAvailable(error))
+		if (
+			error instanceof SettlementReadConflictError ||
+			isDatabaseSerializationConflict(error) ||
+			isDatabaseLockNotAvailable(error)
+		)
 			throw new SettlementTransactionConflictError(error);
 		throw error;
 	});
@@ -4807,178 +4157,12 @@ async function repairSettledGenerationWithSerializable(database: PrismaClient, j
 
 export function createDatabaseSettlementStore(database: PrismaClient): SettlementStore {
 	return {
-		async settleForJob(payload) {
-			return isSettlementFreshReadEnabled()
-				? settleGenerationCreditsWithFreshReads(database, payload.jobId)
-				: null;
-		},
-		async claimSettlement(payload) {
-			const job = await database.generationJob.findFirst({
-				where: {
-					executionEngine: "legacy",
-					id: payload.jobId,
-					status: { in: ["FINALIZING", "CANCELED"] },
-				},
-				include: {
-					reservation: true,
-					assets: settlementOutputInclude,
-					attempts: true,
-				},
-			});
-			if (!job) return null;
-			const reservation = await getGenerationFundingReservation(
-				job.id,
-				database,
-				job.reservation ?? null,
-			);
-			if (!reservation) return null;
-			assertGenerationFundingBinding(job, reservation);
-			const outputState = await evaluateSettlementOutputs(
-				database,
-				job,
-				new Date(),
-				imageModerationProviderForEnvironment(process.env),
-			);
-			if (outputState.waitingForVerification) return null;
-			assertImagePassSettlementCardinality(
-				reservation,
-				job.assets.length,
-				outputState.readyOutputCount,
-			);
-			if (reservation.status !== "ACTIVE") {
-				if (reservation.fundingSource === "CREDITS" && isSettlementFreshReadEnabled()) {
-					await settleGenerationCreditsWithFreshReads(database, job.id);
-				} else await repairSettledGenerationWithSerializable(database, job.id);
-				return null;
+		async settleForJob(jobId) {
+			if (isSettlementFreshReadEnabled()) {
+				const result = await settleGenerationCreditsWithFreshReads(database, jobId);
+				if (result) return result;
 			}
-			return {
-				jobId: job.id,
-				reservationId: reservation.id,
-				fundingSource: reservation.fundingSource,
-				reservedCredits: job.creditsReserved,
-				chargeCredits:
-					reservation.fundingSource === "IMAGE_PASS"
-						? 0n
-						: calculateSettlementCharge({
-								status: job.status,
-								failureCode: job.failureCode,
-								readyOutputCount: outputState.readyOutputCount,
-								reservedCredits: job.creditsReserved,
-								pricingSnapshot: job.pricingSnapshot,
-							}),
-				readyOutputCount: outputState.readyOutputCount,
-				failureCode: job.failureCode,
-				providerCostMicros: job.attempts.reduce(
-					(total, attempt) => total + (attempt.providerCostMicros ?? 0n),
-					0n,
-				),
-			};
-		},
-		async settle(claim) {
-			if (claim.fundingSource !== "IMAGE_PASS" && isSettlementFreshReadEnabled()) {
-				const result = await settleGenerationCreditsWithFreshReads(database, claim.jobId);
-				if (result) return;
-			}
-			await runSerializable(
-				database,
-				async (tx) => {
-					// The first read only discovers the lock set. Funding and moderation
-					// evidence are loaded once below; Serializable keeps the same snapshot.
-					const lockSnapshot = await tx.generationJob.findFirst({
-						where: {
-							executionEngine: "legacy",
-							id: claim.jobId,
-							status: { in: ["FINALIZING", "CANCELED"] },
-						},
-						select: {
-							id: true,
-							assets: { where: { role: "OUTPUT" }, select: { assetId: true } },
-						},
-					});
-					if (!lockSnapshot) return;
-					const outputAssetIds = [
-						...new Set(lockSnapshot.assets.map((binding) => binding.assetId)),
-					].sort();
-					for (const assetId of outputAssetIds) {
-						await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
-					}
-					const job = await tx.generationJob.findFirst({
-						where: {
-							executionEngine: "legacy",
-							id: claim.jobId,
-							status: { in: ["FINALIZING", "CANCELED"] },
-						},
-						include: { reservation: true, assets: settlementOutputInclude },
-					});
-					if (!job) return;
-					const reservation = await getGenerationFundingReservation(
-						job.id,
-						tx,
-						job.reservation ?? null,
-					);
-					if (!reservation || reservation.status !== "ACTIVE") return;
-					assertGenerationFundingBinding(job, reservation);
-					const outputState = await evaluateSettlementOutputs(
-						tx,
-						job,
-						new Date(),
-						imageModerationProviderForEnvironment(process.env),
-					);
-					if (outputState.waitingForVerification) return;
-					assertImagePassSettlementCardinality(
-						reservation,
-						job.assets.length,
-						outputState.readyOutputCount,
-					);
-					if (reservation.fundingSource === "IMAGE_PASS") {
-						await finalizeImagePassReservationInTransaction(
-							{
-								jobId: job.id,
-								ownerId: job.ownerId,
-								hasUsableOutput: outputState.readyOutputCount === 1,
-							},
-							tx,
-						);
-						await tx.generationJob.updateMany({
-							where: { executionEngine: "legacy", id: job.id, status: "FINALIZING" },
-							data: {
-								status: outputState.readyOutputCount === 1 ? "SUCCEEDED" : "FAILED",
-								failureCode:
-									outputState.readyOutputCount === 1
-										? null
-										: settlementFailureCode(job.failureCode),
-								terminalAt: new Date(),
-								version: { increment: 1 },
-							},
-						});
-						await fenceSettlementOutputVersions(tx, outputAssetIds);
-						return;
-					}
-					const moderationFailureCode = await settleLockedGenerationCredits(tx, job, outputState);
-					await tx.generationJob.updateMany({
-						where: { executionEngine: "legacy", id: job.id, status: "FINALIZING" },
-						data: {
-							status: outputState.readyOutputCount > 0 ? "SUCCEEDED" : "FAILED",
-							failureCode:
-								outputState.readyOutputCount > 0
-									? null
-									: (moderationFailureCode ?? settlementFailureCode(job.failureCode)),
-							terminalAt: new Date(),
-							version: { increment: 1 },
-						},
-					});
-					await fenceSettlementOutputVersions(tx, outputAssetIds);
-				},
-				{ retryLockNotAvailable: true },
-			).catch((error: unknown) => {
-				if (
-					error !== null &&
-					typeof error === "object" &&
-					(isDatabaseSerializationConflict(error) || isDatabaseLockNotAvailable(error))
-				)
-					throw new SettlementTransactionConflictError(error);
-				throw error;
-			});
+			return settleSerializable(database, jobId);
 		},
 	};
 }
@@ -4992,18 +4176,6 @@ const OUTPUT_TRANSFER_FENCE_LOST_CODE = "OUTPUT_TRANSFER_FENCE_LOST";
 const OUTPUT_TRANSFER_IN_PROGRESS_CODE = "OUTPUT_TRANSFER_IN_PROGRESS";
 const GUEST_OUTPUT_CARDINALITY_INVALID_CODE = "GUEST_OUTPUT_CARDINALITY_INVALID";
 const IMAGE_PASS_OUTPUT_CARDINALITY_INVALID_CODE = "IMAGE_PASS_OUTPUT_CARDINALITY_INVALID";
-
-function isOutputTransferExhaustedPlaceholder(asset: {
-	status: string;
-	verificationLastErrorCode: string | null;
-	checksum: string | null;
-}): boolean {
-	return (
-		asset.status === "VERIFICATION_FAILED" &&
-		asset.verificationLastErrorCode === OUTPUT_TRANSFER_EXHAUSTED_CODE &&
-		!asset.checksum
-	);
-}
 
 export function createDatabaseProviderCancellationStore(
 	database: PrismaClient,
@@ -5147,57 +4319,92 @@ export function createDatabaseProviderCancellationStore(
 export const databaseProviderCancellationStore: ProviderCancellationStore =
 	createDatabaseProviderCancellationStore(db);
 
+/** Build a claim from a request-owned, URL-only database projection. Neither
+ * the projection nor its provider URL can be supplied by a Workflow payload. */
+function projectedImageClaim(
+	projected: StreamingImageFinalizationProjection | null,
+	jobId: string,
+	direct: boolean,
+): FinalizationClaim | null {
+	if (!projected?.attemptId) return null;
+	const guest = projected.serviceClass === "GUEST_SLOW";
+	if (
+		projected.jobId !== jobId ||
+		projected.ownerType !== "USER" ||
+		getCatalogEntry(projected.productKey as ProductModelKey)?.mediaKind !== "image" ||
+		(guest
+			? !direct ||
+				!projected.guestTrialId ||
+				!projected.guestExpiresAt ||
+				getImageProcessor().key !== "cloudflare-images"
+			: projected.guestTrialId !== null) ||
+		!Array.isArray(projected.outputs) ||
+		projected.outputs.length > 4 ||
+		((direct || projected.fundingSource === "IMAGE_PASS") && projected.outputs.length !== 1) ||
+		projected.outputs.some((output) => output?.kind !== "remote-url")
+	)
+		throw new GenerationTransferRequiresHeavyError();
+	const outputs = providerOutputsFromTransferEnvelope("image", {
+		version: 1,
+		outputs: projected.outputs,
+	});
+	if (!outputs.length || outputs.length !== projected.outputs.length)
+		throw new GenerationTransferRequiresHeavyError();
+	return {
+		jobId,
+		ownerId: projected.ownerId,
+		mediaKind: "image",
+		...(guest && projected.guestExpiresAt
+			? { guest: { deleteAfter: projected.guestExpiresAt } }
+			: {}),
+		candidates: outputs.map((output, index) => ({
+			key: `${projected.attemptId}:${index}`,
+			output,
+		})),
+	};
+}
+
 export function createDatabaseFinalizationStore(
 	database: PrismaClient,
-	options: { streamingTransfersOnly?: boolean } = {},
+	options: {
+		streamingTransfersOnly?: boolean;
+		directOriginal?: StreamingImageFinalizationProjection;
+	} = {},
 ): FinalizationStore {
 	return {
 		async claimFinalization(payload) {
-			if (options.streamingTransfersOnly) {
-				const projected = await readStreamingImageFinalization(payload.jobId, database);
-				if (!projected || !projected.attemptId) return null;
-				if (
-					projected.ownerType !== "USER" ||
-					projected.serviceClass === "GUEST_SLOW" ||
-					projected.guestTrialId !== null ||
-					getCatalogEntry(projected.productKey as ProductModelKey)?.mediaKind !== "image" ||
-					!Array.isArray(projected.outputs) ||
-					projected.outputs.length > 4 ||
-					projected.outputs.some((output) => output?.kind !== "remote-url")
-				) {
-					throw new GenerationTransferRequiresHeavyError();
-				}
-				const outputs = providerOutputsFromTransferEnvelope("image", {
-					version: 1,
-					outputs: projected.outputs,
-				});
-				if (
-					outputs.length === 0 ||
-					outputs.some((output) => output.kind !== "remote-url") ||
-					(projected.fundingSource === "IMAGE_PASS" && outputs.length !== 1)
-				) {
-					throw new GenerationTransferRequiresHeavyError();
-				}
-				return {
-					jobId: projected.jobId,
-					ownerId: projected.ownerId,
-					mediaKind: "image",
-					candidates: outputs.map((output, index) => ({
-						key: `${projected.attemptId}:${index}`,
-						output,
-					})),
-				};
-			}
+			if (options.directOriginal)
+				return projectedImageClaim(options.directOriginal, payload.jobId, true);
+			if (options.streamingTransfersOnly)
+				return projectedImageClaim(
+					await readStreamingImageFinalization({ jobId: payload.jobId }, database),
+					payload.jobId,
+					false,
+				);
 			return database.$transaction(async (tx) => {
 				const job = await tx.generationJob.findFirst({
 					where: { executionEngine: "legacy", id: payload.jobId, status: "FINALIZING" },
-					include: {
+					select: {
+						id: true,
+						ownerId: true,
+						productKey: true,
+						serviceClass: true,
+						fundingSource: true,
+						failureCode: true,
+						version: true,
 						guestTrial: { select: { expiresAt: true } },
 						attempts: {
 							where: { status: "SUCCEEDED" },
 							orderBy: { attemptNumber: "desc" },
 							take: 1,
-							include: { transferEnvelope: true },
+							select: {
+								id: true,
+								provider: true,
+								providerTaskId: true,
+								responseSnapshot: true,
+								errorSnapshot: true,
+								transferEnvelope: { select: { payload: true } },
+							},
 						},
 					},
 				});
@@ -5216,73 +4423,13 @@ export function createDatabaseFinalizationStore(
 				if (job.serviceClass === "GUEST_SLOW" && (!job.guestTrial || mediaKind !== "image")) {
 					throw new Error("GUEST_FINALIZATION_CONTEXT_INVALID");
 				}
-				let outputs = providerOutputsFromTransferEnvelope(
+				// Diagnostics never authorize a transfer. Missing evidence holds the
+				// existing reservation for review, including single-output entitlements.
+				const outputs = providerOutputsFromTransferEnvelope(
 					mediaKind,
 					attempt.transferEnvelope?.payload,
 				);
-				if (attempt.transferEnvelope && outputs.length === 0) {
-					if (singleOutput) {
-						await transitionSingleOutputCardinalityFailure(tx, {
-							attemptId: attempt.id,
-							jobId: job.id,
-							jobVersion: job.version,
-							previousFailureCode: job.failureCode,
-							code: cardinalityFailureCode,
-							outputCount: 0,
-						});
-						return null;
-					}
-					await transitionTerminalSuccessWithoutMedia(tx, {
-						attemptId: attempt.id,
-						jobId: job.id,
-						errorSnapshot: attempt.errorSnapshot,
-						responseSnapshot: safeResponseSnapshot(attempt.responseSnapshot, undefined, attempt),
-						reasonCode: "TRANSFER_ENVELOPE_INVALID",
-					});
-					return null;
-				}
-				if (!attempt.transferEnvelope) {
-					const promoted = createOutputTransferEnvelope(
-						mediaKind,
-						legacyOutputsFromResponseSnapshot(attempt.responseSnapshot),
-					);
-					if (!promoted) {
-						if (singleOutput) {
-							await transitionSingleOutputCardinalityFailure(tx, {
-								attemptId: attempt.id,
-								jobId: job.id,
-								jobVersion: job.version,
-								previousFailureCode: job.failureCode,
-								code: cardinalityFailureCode,
-								outputCount: 0,
-							});
-							return null;
-						}
-						await transitionTerminalSuccessWithoutMedia(tx, {
-							attemptId: attempt.id,
-							jobId: job.id,
-							errorSnapshot: attempt.errorSnapshot,
-							responseSnapshot: safeResponseSnapshot(attempt.responseSnapshot, undefined, attempt),
-							reasonCode: "LEGACY_OUTPUT_PROMOTION_FAILED",
-						});
-						return null;
-					}
-					await tx.generationAttemptTransferEnvelope.create({
-						data: { attemptId: attempt.id, payload: outputTransferEnvelopeInput(promoted) },
-					});
-					await tx.generationAttempt.update({
-						where: { AND: { job: { executionEngine: "legacy" } }, id: attempt.id },
-						data: {
-							responseSnapshot: safeResponseSnapshot(
-								attempt.responseSnapshot,
-								promoted.outputs.length,
-								attempt,
-							),
-						},
-					});
-					outputs = providerOutputsFromTransferEnvelope(mediaKind, promoted);
-				}
-				if (singleOutput && outputs.length !== 1) {
+				if (attempt.transferEnvelope && singleOutput && outputs.length !== 1) {
 					await transitionSingleOutputCardinalityFailure(tx, {
 						attemptId: attempt.id,
 						jobId: job.id,
@@ -5290,6 +4437,16 @@ export function createDatabaseFinalizationStore(
 						previousFailureCode: job.failureCode,
 						code: cardinalityFailureCode,
 						outputCount: outputs.length,
+					});
+					return null;
+				}
+				if (!outputs.length) {
+					await transitionTerminalSuccessWithoutMedia(tx, {
+						attemptId: attempt.id,
+						jobId: job.id,
+						errorSnapshot: attempt.errorSnapshot,
+						responseSnapshot: safeResponseSnapshot(attempt.responseSnapshot, attempt),
+						reasonCode: "TRANSFER_ENVELOPE_INVALID",
 					});
 					return null;
 				}
@@ -5307,101 +4464,33 @@ export function createDatabaseFinalizationStore(
 				};
 			});
 		},
-		async findPersistedCandidate(jobId, candidateKey) {
-			const binding = await database.generationJobAsset.findFirst({
-				where: {
-					AND: { job: { executionEngine: "legacy" } },
-					jobId,
-					role: "OUTPUT",
-					asset: { sourceUrl: `provider-output:${candidateKey}` },
-				},
-				include: {
-					asset: true,
-					job: {
-						select: {
-							serviceClass: true,
-							guestTrial: { select: { expiresAt: true } },
-						},
-					},
-				},
-			});
-			if (
-				!binding ||
-				binding.asset.status === "VERIFYING" ||
-				binding.asset.status === "UPLOADING"
-			) {
-				return null;
-			}
-			if (
-				binding.job.serviceClass === "GUEST_SLOW" &&
-				(!binding.job.guestTrial ||
-					binding.asset.retentionClass !== "GUEST_TRIAL" ||
-					![GUEST_WATERMARK_VERSION, "ezpic-guest-origin-v1"].includes(
-						binding.asset.watermarkVersion ?? "",
-					) ||
-					!binding.asset.watermarkedAt ||
-					(!binding.asset.cleanStagingDeletedAt &&
-						binding.asset.watermarkVersion !== "ezpic-guest-origin-v1") ||
-					!binding.asset.deleteAfter ||
-					binding.asset.deleteAfter.getTime() !== binding.job.guestTrial.expiresAt.getTime())
-			) {
-				return null;
-			}
-			if (isOutputTransferExhaustedPlaceholder(binding.asset)) {
-				return null;
-			}
-			return { assetId: binding.assetId, approved: binding.asset.status === "READY" };
+		inspectCandidate(jobId, candidateKey) {
+			return inspectGenerationOutput(jobId, candidateKey, GUEST_WATERMARK_VERSION, database);
 		},
 		async recordFinalizationWait(claim, results) {
-			await runSerializable(database, async (tx) => {
-				// Claim and completion writers take job ownership before output bindings.
-				await tx.$queryRaw`
-					SELECT "id" FROM "generation_job" WHERE "id" = ${claim.jobId}
-					AND "executionEngine" = 'legacy' FOR NO KEY UPDATE
-				`;
-				const job = await tx.generationJob.findUniqueOrThrow({
-					where: { executionEngine: "legacy", id: claim.jobId },
-				});
-				if (job.status !== "FINALIZING") return;
-				await bindFinalizationResults(tx, claim, results);
-			});
+			await runMediaMutation(
+				database,
+				(tx) => bindFinalizationResults(tx, claim, results, { kind: "WAIT" }),
+				"Serializable",
+			);
 		},
 		async recordFinalization(claim, results, failure) {
-			await runSerializable(database, async (tx) => {
-				await tx.$queryRaw`
-					SELECT "id" FROM "generation_job" WHERE "id" = ${claim.jobId}
-					AND "executionEngine" = 'legacy' FOR NO KEY UPDATE
-				`;
-				const job = await tx.generationJob.findUniqueOrThrow({
-					where: { executionEngine: "legacy", id: claim.jobId },
-				});
-				if (job.status !== "FINALIZING") return;
-				await bindFinalizationResults(tx, claim, results);
-				await tx.generationJob.update({
-					where: { executionEngine: "legacy", id: job.id },
-					data: {
-						finalizationStage: failure?.stage ?? null,
-						finalizationErrorCode: failure?.code ?? null,
-						nextFinalizeAt: null,
-					},
-				});
-				await queueGenerationSettlement(tx, job.id, job.version);
-			});
+			await runMediaMutation(
+				database,
+				(tx) =>
+					bindFinalizationResults(tx, claim, results, {
+						kind: "SETTLE",
+						failure,
+						directAttemptId: options.directOriginal?.attemptId ?? undefined,
+					}),
+				"Serializable",
+			);
 		},
 		async recordFinalizationRetry(claim, failure, results = []) {
 			return runSerializable(database, async (tx) => {
-				const locked = await tx.$queryRaw<Array<{ id: string }>>`
-					SELECT "id" FROM "generation_job" WHERE "id" = ${claim.jobId}
-					AND "executionEngine" = 'legacy' FOR UPDATE
-				`;
-				if (locked.length !== 1) return { outcome: "TERMINAL" as const, retryCount: 0 };
-				const job = await tx.generationJob.findUniqueOrThrow({
-					where: { executionEngine: "legacy", id: claim.jobId },
-				});
-				if (job.status !== "FINALIZING") {
-					return { outcome: "TERMINAL" as const, retryCount: job.finalizationRetryCount };
-				}
-				await bindFinalizationResults(tx, claim, results);
+				const job = await bindFinalizationResults(tx, claim, results, { kind: "RETRY" });
+				if (job?.status !== "FINALIZING")
+					return { outcome: "TERMINAL" as const, retryCount: job?.finalizationRetryCount ?? 0 };
 				if (
 					failure.stage === "TRANSFER" &&
 					job.finalizationStage === "TRANSFER" &&
@@ -5438,26 +4527,13 @@ export function createDatabaseFinalizationStore(
 						transferRetryCount,
 						failure,
 					);
-					const retryEvent = await queueFinalizationRetryEvent(tx, {
-						jobId: job.id,
-						version: job.version,
+					return scheduleFinalizationRetry(tx, job, {
+						stage: failure.stage,
+						code: failure.code,
+						count: transferRetryCount,
 						dedupeKey: `generation-finalize-transfer-wait:${job.id}:${wait.key}`,
 						availableAt: wait.availableAt,
 					});
-					await tx.generationJob.update({
-						where: { executionEngine: "legacy", id: job.id },
-						data: {
-							finalizationStage: failure.stage,
-							finalizationRetryCount: transferRetryCount,
-							finalizationErrorCode: failure.code,
-							nextFinalizeAt: new Date(retryEvent.availableAt),
-						},
-					});
-					return {
-						outcome: "RETRY_SCHEDULED" as const,
-						retryCount: transferRetryCount,
-						retryEvent,
-					};
 				}
 				const retryCount =
 					job.finalizationStage === failure.stage ? job.finalizationRetryCount + 1 : 1;
@@ -5466,113 +4542,24 @@ export function createDatabaseFinalizationStore(
 					retryCount >= OUTPUT_TRANSFER_MAX_FINALIZATION_ATTEMPTS &&
 					(await terminalizeExhaustedOutputTransfer(tx, claim, failure))
 				) {
-					const retryEvent = await queueFinalizationRetryEvent(tx, {
-						jobId: job.id,
-						version: job.version,
+					return scheduleFinalizationRetry(tx, job, {
+						stage: failure.stage,
+						code: OUTPUT_TRANSFER_EXHAUSTED_CODE,
+						count: retryCount,
 						dedupeKey: `generation-finalize-after-transfer-exhaustion:${job.id}:${failure.assetId}:${failure.transferToken}`,
 						availableAt: new Date(),
 					});
-					await tx.generationJob.update({
-						where: { executionEngine: "legacy", id: job.id },
-						data: {
-							finalizationStage: failure.stage,
-							finalizationRetryCount: retryCount,
-							finalizationErrorCode: OUTPUT_TRANSFER_EXHAUSTED_CODE,
-							nextFinalizeAt: new Date(retryEvent.availableAt),
-						},
-					});
-					return { outcome: "RETRY_SCHEDULED" as const, retryCount, retryEvent };
 				}
-				const nextFinalizeAt = new Date(Date.now() + Math.min(60, 2 ** retryCount) * 60_000);
-				const retryEvent = await queueFinalizationRetryEvent(tx, {
-					jobId: job.id,
-					version: job.version,
+				return scheduleFinalizationRetry(tx, job, {
+					stage: failure.stage,
+					code: failure.code,
+					count: retryCount,
 					dedupeKey: `generation-finalize-retry:${job.id}:${failure.stage.toLowerCase()}:${retryCount}`,
-					availableAt: nextFinalizeAt,
+					availableAt: new Date(Date.now() + Math.min(60, 2 ** retryCount) * 60_000),
 				});
-				await tx.generationJob.update({
-					where: { executionEngine: "legacy", id: job.id },
-					data: {
-						finalizationStage: failure.stage,
-						finalizationRetryCount: retryCount,
-						finalizationErrorCode: failure.code,
-						nextFinalizeAt: new Date(retryEvent.availableAt),
-					},
-				});
-				return { outcome: "RETRY_SCHEDULED" as const, retryCount, retryEvent };
 			});
 		},
 	};
-}
-
-async function queueFinalizationRetryEvent(
-	tx: Prisma.TransactionClient,
-	input: { jobId: string; version: number; dedupeKey: string; availableAt: Date },
-): Promise<FinalizationRetryEvent> {
-	const id = crypto.randomUUID();
-	const inserted = await tx.outboxEvent.createMany({
-		data: {
-			id,
-			eventType: "GENERATION_FINALIZE_RETRY",
-			aggregateType: "GENERATION_JOB",
-			aggregateId: input.jobId,
-			dedupeKey: input.dedupeKey,
-			payload: { jobId: input.jobId, version: input.version },
-			availableAt: input.availableAt,
-		},
-		skipDuplicates: true,
-	});
-	if (inserted.count === 1) return { id, availableAt: input.availableAt.getTime() };
-	// Replay keeps the winner's lease and original due time. This identity is
-	// returned only after the enclosing job/retry transaction commits.
-	const event = await tx.outboxEvent.findUniqueOrThrow({
-		where: { dedupeKey: input.dedupeKey },
-		select: { id: true, availableAt: true },
-	});
-	return { id: event.id, availableAt: event.availableAt.getTime() };
-}
-
-async function bindFinalizationResults(
-	tx: Prisma.TransactionClient,
-	claim: Pick<FinalizationClaim, "jobId" | "candidates">,
-	results: Array<{ assetId: string; approved: boolean; candidateKey: string }>,
-): Promise<void> {
-	const candidatePositions = new Map(
-		claim.candidates.map((candidate, position) => [candidate.key, position] as const),
-	);
-	if (candidatePositions.size !== claim.candidates.length) {
-		throw new Error("Finalization claim contains duplicate candidate keys");
-	}
-	for (const result of results) {
-		const position = candidatePositions.get(result.candidateKey);
-		if (position === undefined) {
-			throw new Error("Finalization result does not belong to the claimed candidates");
-		}
-		const asset = await tx.mediaAsset.findUniqueOrThrow({
-			where: { verificationEngine: "legacy", id: result.assetId },
-			select: { checksum: true },
-		});
-		const hasImmutableChecksum = Boolean(asset.checksum && /^[a-f0-9]{64}$/i.test(asset.checksum));
-		if (result.approved && !hasImmutableChecksum) {
-			throw new Error("Finalized output is missing an immutable checksum");
-		}
-		const assetChecksum = hasImmutableChecksum
-			? asset.checksum!
-			: `pending-output:${result.assetId}`;
-		await tx.generationJobAsset.upsert({
-			where: {
-				jobId_assetId_role: { jobId: claim.jobId, assetId: result.assetId, role: "OUTPUT" },
-			},
-			create: {
-				jobId: claim.jobId,
-				assetId: result.assetId,
-				assetChecksum,
-				role: "OUTPUT",
-				position,
-			},
-			update: { position, assetChecksum },
-		});
-	}
 }
 
 async function queueGenerationSettlement(
@@ -5580,16 +4567,15 @@ async function queueGenerationSettlement(
 	jobId: string,
 	version: number,
 ): Promise<void> {
-	await tx.outboxEvent.upsert({
-		where: { dedupeKey: `generation-settle:${jobId}` },
-		create: {
+	await tx.outboxEvent.createMany({
+		skipDuplicates: true,
+		data: {
 			eventType: "GENERATION_SETTLE",
 			aggregateType: "GENERATION_JOB",
 			aggregateId: jobId,
 			dedupeKey: `generation-settle:${jobId}`,
 			payload: { jobId, version },
 		},
-		update: {},
 	});
 }
 
@@ -5895,17 +4881,15 @@ export function createFinalizationDependencies(
 		safety?: MediaSafetyAdapter;
 		database?: PrismaClient;
 		verification?: {
-			verify(assetId: string, phaseContext?: ImagePhaseContext): Promise<OutboxCommitResult | void>;
+			verify(assetId: string, phaseContext?: ImagePhaseContext): Promise<OutboxCommitResult>;
 		};
-		/** New Workflow adapters release heavy transfer capacity before the first review. */
-		deferOutputReview?: boolean;
 		/** Stateless URL transfer executor: never loads inline bodies or uses buffered fallback. */
 		streamingTransfersOnly?: boolean;
 		/** Control-only direct delivery: a typed decline occurs before any storage write. */
-		providerOriginalOnly?: boolean;
+		directOriginal?: StreamingImageFinalizationProjection;
 		directOriginalReview?: boolean;
 		phaseContext?: ImagePhaseContext;
-		dispatchArchive?: (eventId: string) => Promise<void>;
+		dispatchArchive?: typeof dispatchJob;
 		storage?: Partial<{
 			openInspectedRemoteMedia: typeof openInspectedRemoteMedia;
 			putPrivateMediaObject: typeof putPrivateMediaObject;
@@ -5917,20 +4901,21 @@ export function createFinalizationDependencies(
 	} = {},
 ): FinalizationDependencies {
 	const database = options.database ?? db;
-	let directSource:
-		| { url: string; source: Awaited<ReturnType<typeof openInspectedRemoteMedia>> }
-		| undefined;
 	const store =
 		options.store ??
 		createDatabaseFinalizationStore(database, {
 			streamingTransfersOnly: options.streamingTransfersOnly,
+			directOriginal: options.directOriginal,
 		});
-	const verification =
-		options.verification ??
-		createDatabaseVerifyUploadDependencies(database, {
+	const directReview = options.directOriginal || options.directOriginalReview;
+	// The normal image transfer only commits its verification event. Avoid
+	// constructing moderation adapters unless this caller actually owns review.
+	let verification = options.verification;
+	const getVerification = () =>
+		(verification ??= createDatabaseVerifyUploadDependencies(database, {
 			environment,
 			safety: options.safety,
-			...(options.directOriginalReview
+			...(directReview
 				? {
 						continuousOutputReview: {
 							wait: (milliseconds: number) =>
@@ -5938,18 +4923,7 @@ export function createFinalizationDependencies(
 						},
 					}
 				: {}),
-			...(options.directOriginalReview
-				? {
-						prepareProviderImageModeration: (
-							input: Parameters<typeof prepareProviderImageModeration>[0],
-						) =>
-							prepareProviderImageModeration({
-								...input,
-								...(directSource?.url === input.url ? { source: directSource.source } : {}),
-							}),
-					}
-				: {}),
-		});
+		}));
 	const storage = {
 		openInspectedRemoteMedia,
 		putPrivateMediaObject,
@@ -5964,7 +4938,7 @@ export function createFinalizationDependencies(
 		async persistCandidate(claim, candidate, context) {
 			const streamingTransfersOnly = options.streamingTransfersOnly === true;
 			if (
-				options.providerOriginalOnly &&
+				options.directOriginal &&
 				(environment.MEDIA_PROVIDER_ORIGINAL_DELIVERY_ENABLED !== "true" ||
 					claim.mediaKind !== "image" ||
 					candidate.output.kind !== "remote-url" ||
@@ -5977,15 +4951,8 @@ export function createFinalizationDependencies(
 			) {
 				throw new GenerationTransferRequiresHeavyError();
 			}
-			const managed = await database.generationJob.findUnique({
-				where: { id: claim.jobId, executionEngine: "legacy" },
-				select: { id: true, productKey: true },
-			});
-			if (!managed) throw new Error("LEGACY_EXECUTOR_NOT_MANAGED");
-			if (!context?.persistedCandidateChecked) {
-				const existing = await store.findPersistedCandidate(claim.jobId, candidate.key);
-				if (existing) return existing;
-			}
+			const managed = context ?? (await store.inspectCandidate(claim.jobId, candidate.key));
+			if ("approved" in managed) return managed;
 			// Legacy raster finalization keeps its bounded identity read and tolerant
 			// JPEG/PNG behavior. Only the new products have an exact output contract.
 			let expectedFormat: "png" | "jpeg" | "svg" | "gif" | undefined;
@@ -5996,11 +4963,7 @@ export function createFinalizationDependencies(
 				managed.productKey === "image-gpt-image-2-6-flare" ||
 				managed.productKey === "image-gpt-image-2-6-sunburst"
 			) {
-				const snapshot = await database.generationJob.findUnique({
-					where: { id: claim.jobId, executionEngine: "legacy" },
-					select: { inputSnapshot: true },
-				});
-				const selection = parseImageSelection(managed.productKey, snapshot?.inputSnapshot);
+				const selection = parseImageSelection(managed.productKey, managed.inputSnapshot);
 				if (!selection)
 					throw new MediaValidationError(
 						"OUTPUT_MEDIA_TYPE_MISMATCH",
@@ -6009,9 +4972,7 @@ export function createFinalizationDependencies(
 				expectedFormat = selection.outputFormat ?? "png";
 				expectedGifFrameCount = selection.frameCount;
 			}
-			const deferOutputReview =
-				(options.deferOutputReview === true || streamingTransfersOnly) &&
-				claim.mediaKind === "image";
+			const deferOutputReview = claim.mediaKind === "image";
 			if (claim.guest && claim.guest.deleteAfter <= new Date()) {
 				throw {
 					code: "GUEST_RETENTION_EXPIRED",
@@ -6019,29 +4980,16 @@ export function createFinalizationDependencies(
 					retryable: false,
 				};
 			}
-			const assetId = `asset_${createHash("sha256")
-				.update(`${claim.jobId}:${candidate.key}`)
-				.digest("base64url")
-				.slice(0, 32)}`;
+			const { assetId, placeholder } = managed;
 			const sourceUrl = `provider-output:${candidate.key}`;
-			const placeholder = await database.mediaAsset.findUnique({
-				where: { verificationEngine: "legacy", id: assetId },
-			});
-			const matchingPlaceholder =
-				placeholder?.ownerType === "USER" &&
-				placeholder.ownerId === claim.ownerId &&
-				placeholder.kind === "OUTPUT" &&
-				placeholder.sourceUrl === sourceUrl
-					? placeholder
-					: null;
-			if (matchingPlaceholder && isOutputTransferExhaustedPlaceholder(matchingPlaceholder)) {
+			if (placeholder?.exhausted) {
 				throw {
 					code: OUTPUT_TRANSFER_EXHAUSTED_CODE,
 					stage: "TRANSFER",
 					retryable: false,
 				};
 			}
-			const storedMimeType = matchingPlaceholder?.mimeType;
+			const storedMimeType = placeholder?.mimeType;
 			if (
 				streamingTransfersOnly &&
 				storedMimeType !== undefined &&
@@ -6049,14 +4997,7 @@ export function createFinalizationDependencies(
 			) {
 				throw new GenerationTransferRequiresHeavyError();
 			}
-			if (
-				streamingTransfersOnly &&
-				matchingPlaceholder &&
-				(matchingPlaceholder.outputTransferToken ||
-					matchingPlaceholder.outputTransferLeaseExpiresAt ||
-					matchingPlaceholder.outputStagingObjectKey ||
-					matchingPlaceholder.outputPromotionMultipartUploadId)
-			) {
+			if (streamingTransfersOnly && placeholder?.transferInProgress) {
 				throw new GenerationTransferRequiresHeavyError();
 			}
 			if (storedMimeType !== undefined && !isMediaContentType(storedMimeType)) {
@@ -6068,7 +5009,7 @@ export function createFinalizationDependencies(
 			let inlineBody: Buffer | null = null;
 			let openedSource: Awaited<ReturnType<typeof openInspectedRemoteMedia>> | undefined;
 			try {
-				if (streamingTransfersOnly && !matchingPlaceholder?.finalizedAt) {
+				if (streamingTransfersOnly && !placeholder?.finalized) {
 					try {
 						openedSource = await storage.openInspectedRemoteMedia(
 							(candidate.output as Extract<ProviderOutput, { kind: "remote-url" }>).url,
@@ -6162,50 +5103,29 @@ export function createFinalizationDependencies(
 						database,
 					);
 					// Archive has a separate durable Workflow: a slow PUT never holds up the review continuation.
-					const archiveWake = (async () => {
-						try {
-							await (
-								options.dispatchArchive ??
-								((eventId: string) =>
-									dispatchOriginalArchive(
-										"media-deliver-events",
-										{ eventIds: [eventId] },
-										{ idempotencyKey: `original-archive:${eventId}`, timeoutMs: 1_000 },
-									))
-							)(original.archiveEventId);
-						} catch {
-							/* The same committed Outbox intent remains recoverable after an uncertain wake. */
-						}
-					})();
-					const defer = getRequestDefer();
-					if (defer) defer(archiveWake);
-					else await archiveWake;
-					if (options.directOriginalReview) {
-						directSource = openedSource
-							? { url: candidate.output.url, source: openedSource }
-							: undefined;
-						let progress;
-						try {
-							progress = await verification.verify(assetId, options.phaseContext);
-						} finally {
-							directSource = undefined;
-						}
-						const ready = progress?.verificationCommit?.status === "READY";
+					await wakeImageArchive(original.archiveEventId, options.dispatchArchive);
+					if (directReview) {
+						const progress = await getVerification().verify(assetId, {
+							...options.phaseContext,
+							...(openedSource
+								? { directSource: { url: candidate.output.url, source: openedSource } }
+								: {}),
+						});
 						return {
 							assetId,
-							approved: ready,
-							moderationPending: !progress?.verificationCommit && !ready,
+							approved: progress.verificationCommit?.status === "READY",
+							moderationPending: !progress.verificationCommit,
 							outputReviewEventId: original.reviewEventId,
 						};
 					}
 					return {
 						assetId,
-						approved: original.asset.status === "READY",
-						moderationPending: original.asset.status === "VERIFYING",
+						approved: original.status === "READY",
+						moderationPending: original.status === "VERIFYING",
 						outputReviewEventId: original.reviewEventId,
 					};
 				}
-				if (options.providerOriginalOnly) throw new GenerationTransferRequiresHeavyError();
+				if (options.directOriginal) throw new GenerationTransferRequiresHeavyError();
 				// The streaming preflight has already checked the real response length.
 				// Reserve those bytes with the transfer claim, before opening a private write.
 				const storageReservation =
@@ -6312,91 +5232,61 @@ export function createFinalizationDependencies(
 								retryable: true,
 							};
 						}
-						// Keep the old lease/staging metadata contract for drain/rollback. Direct
-						// mode never writes that staging key; its eventual delete is harmless.
-						const promoted =
-							direct ??
-							(await (async () => {
-								const staged = inlineBody
-									? await storage.putPrivateMediaObject({
-											bucket: "media",
-											key: transfer.stagingObjectKey,
-											contentType: mimeType,
-											body: inlineBody,
-										})
-									: await storage.streamRemoteObjectToStorage({
-											bucket: "media",
-											key: transfer.stagingObjectKey,
-											sourceUrl: (
-												candidate.output as Extract<ProviderOutput, { kind: "remote-url" }>
-											).url,
-											allowedHosts: providerCdnAllowlist(environment),
-											expectedContentType: mimeType,
-											expectedMediaKind: claim.mediaKind,
-											...(openedSource ? { openedSource } : {}),
-										});
-								await reserve(staged.bytes);
-								return claim.guest
-									? await storage.watermarkStagedGuestImage({
-											staging: { bucket: "media", key: transfer.stagingObjectKey },
-											final: { bucket: "media", key: objectKey },
-											contentType: mimeType as "image/jpeg" | "image/png" | "image/webp",
-											deleteAfter: claim.guest.deleteAfter,
-										})
-									: await storage.promoteStagedObject({
-											staging: { bucket: "media", key: transfer.stagingObjectKey },
-											final: { bucket: "media", key: objectKey },
-											contentType: mimeType,
-											contentLength: staged.bytes,
-											...(mimeType === "image/gif" ? { expectedGifFrameCount } : {}),
-											acceptExistingFinalIdentity: true,
-											preferSinglePut: true,
-											promotion: {
-												uploadId: transfer.promotionMultipartUploadId ?? undefined,
-												onMultipartUploadCreated: async ({ uploadId }) => {
-													await recordGenerationOutputPromotionMultipartTransaction(
-														{
-															assetId,
-															ownerId: claim.ownerId,
-															transferToken: transfer.transferToken,
-															multipartUploadId: uploadId,
-														},
-														database,
-													);
-												},
+						let promoted;
+						if (direct) {
+							promoted = direct;
+						} else {
+							const staged = inlineBody
+								? await storage.putPrivateMediaObject({
+										bucket: "media",
+										key: transfer.stagingObjectKey,
+										contentType: mimeType,
+										body: inlineBody,
+									})
+								: await storage.streamRemoteObjectToStorage({
+										bucket: "media",
+										key: transfer.stagingObjectKey,
+										sourceUrl: (candidate.output as Extract<ProviderOutput, { kind: "remote-url" }>)
+											.url,
+										allowedHosts: providerCdnAllowlist(environment),
+										expectedContentType: mimeType,
+										expectedMediaKind: claim.mediaKind,
+										...(openedSource ? { openedSource } : {}),
+									});
+							await reserve(staged.bytes);
+							promoted = claim.guest
+								? await storage.watermarkStagedGuestImage({
+										staging: { bucket: "media", key: transfer.stagingObjectKey },
+										final: { bucket: "media", key: objectKey },
+										contentType: mimeType as "image/jpeg" | "image/png" | "image/webp",
+										deleteAfter: claim.guest.deleteAfter,
+									})
+								: await storage.promoteStagedObject({
+										staging: { bucket: "media", key: transfer.stagingObjectKey },
+										final: { bucket: "media", key: objectKey },
+										contentType: mimeType,
+										contentLength: staged.bytes,
+										...(mimeType === "image/gif" ? { expectedGifFrameCount } : {}),
+										acceptExistingFinalIdentity: true,
+										preferSinglePut: true,
+										promotion: {
+											uploadId: transfer.promotionMultipartUploadId ?? undefined,
+											onMultipartUploadCreated: async ({ uploadId }) => {
+												await recordGenerationOutputPromotionMultipartTransaction(
+													{
+														assetId,
+														ownerId: claim.ownerId,
+														transferToken: transfer.transferToken,
+														multipartUploadId: uploadId,
+													},
+													database,
+												);
 											},
-										});
-							})());
-						let guestCompletedAt: Date | undefined;
-						if (claim.guest) {
-							const resizedReservation = await retryOutputTransferTransaction(
-								{ jobId: claim.jobId, assetId, operation: "reserve" },
-								() =>
-									reserveGenerationOutputStorageTransaction(
-										{
-											assetId,
-											ownerId: claim.ownerId,
-											transferToken: transfer.transferToken,
-											bytes: BigInt(promoted.bytes),
-											maximumStorageBytes: maximumMediaStorageBytes(environment),
 										},
-										database,
-									),
-							);
-							if (resizedReservation.outcome === "STALE") {
-								throw {
-									code: "OUTPUT_TRANSFER_FENCE_LOST",
-									stage: "TRANSFER",
-									retryable: true,
-								};
-							}
-							// Storage has confirmed watermarking and clean-source deletion. Record
-							// that completion on PostgreSQL's clock, which owns the transfer lease.
-							const [clock] = await database.$queryRaw<Array<{ now: Date }>>`
-							SELECT clock_timestamp() AS "now"
-						`;
-							if (!clock) throw new Error("Database did not return its current time");
-							guestCompletedAt = clock.now;
+									});
+							// Completion shrinks an active reservation to the exact final size. A larger
+							// watermarked image needs additional capacity before it can be published.
+							if (claim.guest && promoted.bytes > staged.bytes) await reserve(promoted.bytes);
 						}
 						const completed = await retryOutputTransferTransaction(
 							{ jobId: claim.jobId, assetId, operation: "complete" },
@@ -6411,12 +5301,11 @@ export function createFinalizationDependencies(
 										storageEtag: promoted.etag ?? null,
 										storageVersionId: promoted.versionId ?? null,
 										deferOutputReview,
-										...(claim.guest && guestCompletedAt
+										directWrite: !!direct,
+										...(claim.guest
 											? {
 													guestWatermark: {
 														version: GUEST_WATERMARK_VERSION,
-														watermarkedAt: guestCompletedAt,
-														cleanStagingDeletedAt: guestCompletedAt,
 														deleteAfter: claim.guest.deleteAfter,
 													},
 												}
@@ -6522,45 +5411,13 @@ export function createFinalizationDependencies(
 					});
 					return { assetId, approved: false, moderationPending: true, outputReviewEventId };
 				}
-				const progress = await verification.verify(assetId);
+				await getVerification().verify(assetId);
 				const asset = await database.mediaAsset.findUniqueOrThrow({
 					where: { verificationEngine: "legacy", id: assetId },
+					select: { status: true },
 				});
-				if (asset.status === "VERIFYING") {
-					const pending = asset.verificationLastErrorCode === "IMAGE_PROCESSING";
-					const polling =
-						!asset.verificationLastErrorCode &&
-						asset.verificationLeaseToken &&
-						asset.verificationLeasedUntil &&
-						asset.verificationLeasedUntil > new Date();
-					if (
-						asset.kind === "OUTPUT" &&
-						asset.mimeType.startsWith("image/") &&
-						(pending || polling) &&
-						asset.verificationProviderTaskId
-					) {
-						// Duplicate/old finalizers may observe a wait committed by another actor.
-						// Look up its real event; never create a replacement or reset the due time.
-						const eventId =
-							progress?.outputReviewEventId ??
-							(
-								await database.outboxEvent.findUnique({
-									where: {
-										dedupeKey: `media-asset-verify:${asset.id}:g${asset.verificationGeneration}:poll`,
-									},
-									select: { id: true },
-								})
-							)?.id;
-						if (pending || eventId)
-							return {
-								assetId,
-								approved: false,
-								moderationPending: true,
-								...(eventId ? { outputReviewEventId: eventId } : {}),
-							};
-					}
+				if (asset.status === "VERIFYING")
 					throw { code: "MODERATION_RETRYABLE", stage: "MODERATION", retryable: true };
-				}
 				return { assetId, approved: asset.status === "READY" };
 			} finally {
 				openedSource?.stream.destroy();
@@ -6792,13 +5649,6 @@ export function createDatabaseProviderEventStore(
 					await completeProviderWebhookEvent(tx, claim);
 					return;
 				}
-				if (envelope) {
-					await tx.generationAttemptTransferEnvelope.upsert({
-						where: { attemptId: attempt.id },
-						create: { attemptId: attempt.id, payload: outputTransferEnvelopeInput(envelope) },
-						update: { payload: outputTransferEnvelopeInput(envelope) },
-					});
-				}
 				await tx.generationAttempt.update({
 					where: { AND: { job: { executionEngine: "legacy" } }, id: attempt.id },
 					data: {
@@ -6844,27 +5694,13 @@ export function createDatabaseProviderEventStore(
 						lastProviderSequence: claim.providerSequence,
 						completedAt: incomingTerminal ? new Date() : undefined,
 					},
+					select: { id: true },
 				});
-				if (incoming === "SUCCEEDED") {
-					await tx.generationJob.updateMany({
-						where: {
-							executionEngine: "legacy",
-							id: attempt.jobId,
-							status: { in: ["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] },
-						},
-						data: { status: "FINALIZING", version: { increment: 1 } },
-					});
-					await tx.outboxEvent.upsert({
-						where: { dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}` },
-						create: {
-							eventType: "GENERATION_FINALIZE",
-							aggregateType: "GENERATION_JOB",
-							aggregateId: attempt.jobId,
-							dedupeKey: `generation-finalize:${attempt.jobId}:${attempt.id}`,
-							payload: { jobId: attempt.jobId },
-						},
-						update: {},
-					});
+				if (envelope) {
+					await queueSuccessfulGeneration(
+						{ jobId: attempt.jobId, attemptId: attempt.id, transfer: envelope, source: "provider" },
+						tx,
+					);
 				} else if (incoming === "FAILED" || incoming === "CANCELED") {
 					await tx.generationJob.updateMany({
 						where: {
@@ -6969,254 +5805,104 @@ export interface ReconciliationRuntimeOptions extends ImagePhaseContext {
 	afterAttemptUpdate?: () => Promise<void>;
 }
 
+function completedPoll(row: GenerationPollRow): ReconciliationLease["completion"] {
+	const { providerTaskId, providerModelId, productKey } = row;
+	if (!providerTaskId) return;
+	const snapshot = { providerTaskId, status: "SUCCEEDED" as const, raw: {} };
+	const saved = objectRecord(row.savedCompletion);
+	if (saved?.providerTaskId === providerTaskId) {
+		const outputs = providerOutputsFromTransferEnvelope(
+			mediaKindForJob(productKey),
+			row.transferEnvelope,
+		);
+		if (outputs.length)
+			return {
+				snapshot,
+				result: {
+					outputs,
+					progress: typeof saved.progress === "number" ? saved.progress : null,
+					providerCostMicros:
+						typeof saved.providerCostMicros === "number" ? saved.providerCostMicros : null,
+					providerCharged: saved.providerCharged === true,
+					failure: null,
+					retryable: false,
+				},
+			};
+	}
+	// Consuming a wake does not discard its authenticated completion. Do not
+	// build a validation error on each normal poll while the inbox is empty.
+	if (
+		!row.callback ||
+		row.provider !== "kie" ||
+		providerModelId === KIE_LAYER_MODEL ||
+		!productKey.startsWith("image-")
+	)
+		return;
+	const callback = kieImageCallbackCompletionSchema.safeParse(row.callback);
+	if (
+		!callback.success ||
+		callback.data.providerTaskId !== providerTaskId ||
+		callback.data.providerModelId !== providerModelId
+	)
+		return;
+	const { outputUrl, creditsConsumed } = callback.data;
+	return {
+		snapshot,
+		result: {
+			outputs: [{ kind: "remote-url", url: outputUrl, trust: "untrusted-transfer-candidate" }],
+			progress: 100,
+			providerCostMicros:
+				creditsConsumed !== undefined ? creditsConsumed * KIE_CREDIT_COST_MICROS : null,
+			providerCharged: true,
+			failure: null,
+			retryable: false,
+		},
+	};
+}
+
 export function createDatabaseReconciliationStore(
 	database: PrismaClient,
 	options: ReconciliationRuntimeOptions = {},
 ): GenerationPollingStore {
 	return {
-		async getPollingState(attemptId) {
-			if (!attemptId.trim()) throw new Error("INVALID_GENERATION_ATTEMPT_ID");
-			// Keep each observation fresh while reading the attempt and its job in
-			// one statement instead of Prisma's separate relation query.
-			const [attempt] = await database.$queryRaw<
-				Array<{
-					nextReconcileAt: Date | null;
-					reconcileLeasedUntil: Date | null;
-					pending: boolean;
-					phaseKey: string | null;
-					workflowId: string | null;
-					epoch: number | null;
-				}>
-			>`
-				SELECT attempt."nextReconcileAt", attempt."reconcileLeasedUntil",
-				  (attempt."providerTaskId" IS NOT NULL AND attempt."providerTaskId" <> ''
-				   AND attempt."status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING')
-				   AND job."status" IN ('SUBMITTING', 'PROVIDER_PENDING', 'PROVIDER_RUNNING')) AS "pending",
-				  owner."phaseKey", owner."workflowId", owner."epoch"
-				FROM "generation_attempt" attempt
-				JOIN "generation_job" job ON job."id" = attempt."jobId"
-				LEFT JOIN "media_workflow_phase_owner" owner ON owner."phaseKind" = 'generation'
-				 AND owner."subjectId" = attempt."id" AND owner."generation" = 0 AND owner."leasedUntil" > clock_timestamp()
-				WHERE attempt."id" = ${attemptId} AND job."executionEngine" = 'legacy'`;
-			const phaseOwner =
-				attempt?.phaseKey && attempt.workflowId && attempt.epoch
-					? { phaseKey: attempt.phaseKey, workflowId: attempt.workflowId, epoch: attempt.epoch }
-					: undefined;
-			if (
-				(phaseOwner && phaseOwner.workflowId !== options.workflowId) ||
-				(options.phaseOwner &&
-					(!phaseOwner || !sameImagePhaseOwner(phaseOwner, options.phaseOwner)))
-			)
-				return {
-					pollAt: new Date(0),
-					phaseOwnershipLost: true,
-					...(phaseOwner ? { phaseOwner } : {}),
-				};
-			if (!attempt || !attempt.pending) return null;
-			return {
-				...(phaseOwner ? { phaseOwner } : {}),
-				pollAt: new Date(
-					Math.max(
-						attempt.nextReconcileAt?.getTime() ?? 0,
-						attempt.reconcileLeasedUntil?.getTime() ?? 0,
-					),
-				),
-				leasedUntil: attempt.reconcileLeasedUntil,
-			};
+		getPollingState(attemptId) {
+			return getGenerationPollingState(attemptId, options, database);
 		},
-		async claimStale({ limit, leaseSeconds, now, attemptId }) {
-			if (attemptId !== undefined && !attemptId.trim())
-				throw new Error("INVALID_GENERATION_ATTEMPT_ID");
-			const leasedUntil = new Date(now.getTime() + leaseSeconds * 1_000);
-			const scopedAttemptId = attemptId ?? null;
-			const claim = async (
-				tx: Prisma.TransactionClient,
-				phaseOwner?: ImagePhaseOwner,
-			): Promise<ReconciliationLease[]> => {
-				const leases = await tx.$queryRaw<
-					Array<
-						ReconciliationLease & {
-							responseSnapshot?: unknown;
-							transferEnvelope?: unknown;
-							productKey?: string;
-							providerModelId?: string;
-							callbackEnvelope?: unknown;
-						}
-					>
-				>`
-			WITH claimable AS (
-				SELECT "id" FROM "generation_attempt" candidate
-				WHERE "jobId" IN (SELECT "id" FROM "generation_job" WHERE "executionEngine" = 'legacy')
-				AND ("providerTaskId" IS NOT NULL OR "uncertainSubmission" = true)
-			  AND "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING')
-				  AND (${scopedAttemptId}::text IS NULL OR "id" = ${scopedAttemptId})
-				  AND ("nextReconcileAt" IS NULL OR "nextReconcileAt" <= ${now})
-				  AND ("reconcileLeasedUntil" IS NULL OR "reconcileLeasedUntil" <= ${now})
-				  AND NOT EXISTS (SELECT 1 FROM "media_workflow_phase_owner" owner
-				   WHERE owner."phaseKind" = 'generation' AND owner."subjectId" = candidate."id" AND owner."generation" = 0
-				   AND owner."leasedUntil" > clock_timestamp() AND (
-				    ${phaseOwner?.phaseKey ?? null}::text IS NULL OR owner."phaseKey" <> ${phaseOwner?.phaseKey ?? null}
-				    OR owner."workflowId" <> ${phaseOwner?.workflowId ?? null} OR owner."epoch" <> ${phaseOwner?.epoch ?? null}::int))
-				ORDER BY "updatedAt", "id" FOR UPDATE SKIP LOCKED LIMIT ${limit}
-			), leased AS (
-			UPDATE "generation_attempt" attempt
-			SET "reconcileLeaseToken" = gen_random_uuid()::text,
-			    "reconcileLeasedUntil" = ${leasedUntil},
-				    "reconciliationCount" = attempt."reconciliationCount" + ${attemptId === undefined ? 1 : 0}
-			FROM claimable WHERE attempt."id" = claimable."id"
-			RETURNING attempt."jobId", attempt."id" AS "attemptId", attempt."provider",
-			          attempt."providerTaskId", attempt."providerModelId", attempt."providerStatusUrl" AS "statusUrl",
-			          attempt."providerResultUrl" AS "resultUrl",
-			          attempt."reconcileLeaseToken" AS "leaseToken",
-			          GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${now} - attempt."updatedAt")) / 60))::int AS "staleAgeMinutes",
-			          (EXTRACT(EPOCH FROM (clock_timestamp() - attempt."submittedAt")) * 1000)::double precision AS "submissionAgeMs",
-			          attempt."reconciliationCount" AS "repairCount", attempt."responseSnapshot"
-			), consumed AS (
-				UPDATE "provider_webhook_event" notice
-				SET "status" = 'PROCESSED', "processedAt" = ${now}
-				FROM leased WHERE leased."provider" = 'kie'
-				  AND notice."provider" = ${KIE_IMAGE_COMPLETION_NOTICE_PROVIDER}
-				  AND notice."providerEventId" = ${KIE_IMAGE_COMPLETION_NOTICE_PREFIX} || leased."attemptId" || ':' || leased."providerTaskId"
-				  AND notice."providerTaskId" = leased."providerTaskId"
-				  AND notice."status" = 'RECEIVED'
-				RETURNING notice."id"
-			)
-			SELECT leased.*, envelope."payload" AS "transferEnvelope", job."productKey", notice."envelope" AS "callbackEnvelope"
-			FROM leased JOIN "generation_job" job ON job."id" = leased."jobId"
-			LEFT JOIN "provider_webhook_event" notice ON leased."provider" = 'kie'
-			 AND notice."provider" = ${KIE_IMAGE_COMPLETION_NOTICE_PROVIDER}
-			 AND notice."providerEventId" = ${KIE_IMAGE_COMPLETION_NOTICE_PREFIX} || leased."attemptId" || ':' || leased."providerTaskId"
-			 AND notice."providerTaskId" = leased."providerTaskId"
-			LEFT JOIN "generation_attempt_transfer_envelope" envelope ON envelope."attemptId" = leased."attemptId"
-			 AND leased."responseSnapshot" ? 'phaseCompletion'`;
-				return leases.map(
-					({
-						responseSnapshot,
-						transferEnvelope,
-						productKey,
-						providerModelId,
-						callbackEnvelope,
-						...lease
-					}) => {
-						const saved = objectRecord(objectRecord(responseSnapshot)?.phaseCompletion);
-						const outputs =
-							saved && productKey
-								? providerOutputsFromTransferEnvelope(mediaKindForJob(productKey), transferEnvelope)
-								: [];
-						const savedCompletion =
-							saved && outputs.length > 0 && saved.providerTaskId === lease.providerTaskId
-								? {
-										snapshot: {
-											providerTaskId: lease.providerTaskId!,
-											status: "SUCCEEDED" as const,
-											raw: {},
-										},
-										result: {
-											outputs,
-											progress: typeof saved.progress === "number" ? saved.progress : null,
-											providerCostMicros:
-												typeof saved.providerCostMicros === "number"
-													? saved.providerCostMicros
-													: null,
-											providerCharged: saved.providerCharged === true,
-											failure: null,
-											retryable: false,
-										},
-									}
-								: undefined;
-						const callback = kieImageCallbackCompletionSchema.safeParse(
-							objectRecord(callbackEnvelope)?.completion,
-						);
-						// The inbox was authenticated at ingress. Reuse it even after a claim
-						// crashed: consuming the wake never discards its complete result.
-						const completion =
-							savedCompletion ??
-							(lease.provider === "kie" &&
-							providerModelId !== KIE_LAYER_MODEL &&
-							productKey?.startsWith("image-") &&
-							callback.success &&
-							callback.data.providerTaskId === lease.providerTaskId &&
-							callback.data.providerModelId === providerModelId
-								? {
-										snapshot: {
-											providerTaskId: lease.providerTaskId!,
-											status: "SUCCEEDED" as const,
-											raw: {},
-										},
-										result: {
-											outputs: [
-												{
-													kind: "remote-url" as const,
-													url: callback.data.outputUrl,
-													trust: "untrusted-transfer-candidate" as const,
-												},
-											],
-											progress: 100,
-											providerCostMicros:
-												callback.data.creditsConsumed !== undefined
-													? callback.data.creditsConsumed * KIE_CREDIT_COST_MICROS
-													: null,
-											providerCharged: true,
-											failure: null,
-											retryable: false,
-										},
-									}
-								: undefined);
-						return {
-							...lease,
-							...(providerModelId === KIE_LAYER_MODEL ? { providerModelId } : {}),
-							...(phaseOwner ? { phaseOwner } : {}),
-							...(completion ? { completion } : {}),
-						};
-					},
-				);
-			};
-			if (!options.workflowId || !attemptId) return claim(database);
-			return database.$transaction(async (tx) => {
-				const [attempt] = await tx.$queryRaw<Array<{ reconcileLeasedUntil: Date | null }>>`
-				 SELECT "reconcileLeasedUntil" FROM "generation_attempt"
-				 WHERE "id" = ${attemptId} AND "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING')
-				 AND "jobId" IN (SELECT "id" FROM "generation_job" WHERE "executionEngine" = 'legacy')
-				 AND ("providerTaskId" IS NOT NULL OR "uncertainSubmission" = true)
-				 AND ("nextReconcileAt" IS NULL OR "nextReconcileAt" <= ${now})
-				 AND ("reconcileLeasedUntil" IS NULL OR "reconcileLeasedUntil" <= ${now}) FOR UPDATE`;
-				if (!attempt) return [];
-				const ownership = await claimImagePhaseOwnerInTransaction(
-					{
-						phase: { kind: "generation", attemptId },
-						workflowId: options.workflowId!,
-						expectedOwner: options.phaseOwner,
-						businessLeasedUntil: attempt.reconcileLeasedUntil,
-					},
-					tx,
-				);
-				if (!ownership.owned) return [];
-				return claim(tx, ownership.phaseOwner);
+		async claimStale(input) {
+			const { rows, phaseOwner } = await claimGenerationPolls(input, options, database);
+			return rows.map((row): ReconciliationLease => {
+				const completion = completedPoll(row);
+				return {
+					jobId: row.jobId,
+					version: row.version,
+					attemptId: row.attemptId,
+					provider: row.provider,
+					leaseToken: row.leaseToken,
+					repairCount: row.repairCount,
+					staleAgeMinutes: row.staleAgeMinutes,
+					submissionAgeMs: row.submissionAgeMs,
+					...(row.providerTaskId ? { providerTaskId: row.providerTaskId } : {}),
+					...(row.statusUrl ? { statusUrl: row.statusUrl } : {}),
+					...(row.resultUrl ? { resultUrl: row.resultUrl } : {}),
+					...(row.providerModelId === KIE_LAYER_MODEL
+						? { providerModelId: row.providerModelId }
+						: {}),
+					...(phaseOwner ? { phaseOwner } : {}),
+					...(completion ? { completion } : {}),
+				};
 			});
 		},
 		async recordReconciled(lease, snapshot, result) {
-			return database.$transaction(async (tx) => {
-				if (options.afterAttemptRead) {
+			const terminalFailure = snapshot.status === "FAILED" || snapshot.status === "CANCELED";
+			const commit = async (tx: MediaMutation): Promise<OutboxCommitResult> => {
+				if (options.afterAttemptRead && "generationAttempt" in tx) {
 					await tx.generationAttempt.findUnique({ where: { id: lease.attemptId } });
 					await options.afterAttemptRead();
 				}
-				// Serialize callbacks and repairs, and re-read after waiting. A stale read must
-				// neither erase earlier charge evidence nor write outputs after losing its lease.
-				const locked = await tx.$queryRaw<
-					Array<{ id: string }>
-				>`SELECT "id" FROM "generation_attempt" WHERE "id" = ${lease.attemptId} AND "reconcileLeaseToken" = ${lease.leaseToken} FOR UPDATE`;
-				if (locked.length !== 1) return { outboxCommitted: false };
-				if (!(await generationPhaseIsCurrent(lease.attemptId, lease.phaseOwner, tx)))
-					return { outboxCommitted: false, phaseOwnershipLost: true };
-				const attempt = await tx.generationAttempt.findFirst({
-					where: {
-						AND: { job: { executionEngine: "legacy" } },
-						id: lease.attemptId,
-						reconcileLeaseToken: lease.leaseToken,
-					},
-					include: { job: { select: { productKey: true, status: true, fundingSource: true } } },
-				});
-				if (!attempt) return { outboxCommitted: false };
+				const state = await lockGenerationReconciliation(lease, tx);
+				if (!state) return { outboxCommitted: false };
+				if (state.lost) return { outboxCommitted: false, ...state.lost };
+				const { attempt } = state;
 				if (
 					snapshot.providerTaskId !== attempt.providerTaskId ||
 					lease.jobId !== attempt.jobId ||
@@ -7227,6 +5913,7 @@ export function createDatabaseReconciliationStore(
 				// still needs frozen credits. Only authenticated retrieval writes this.
 				const providerTerminalEvidence = createRetrievedProviderTerminalEvidence(attempt, snapshot);
 				const diagnostic = retrievedFailureDiagnostic(attempt, snapshot, result);
+				const rejection = result.confirmedZeroCostRejection;
 				if (diagnostic) {
 					attempt.errorSnapshot = withProviderDiagnostic(
 						attempt.errorSnapshot,
@@ -7235,12 +5922,74 @@ export function createDatabaseReconciliationStore(
 					) as Prisma.JsonValue;
 				}
 				if (providerTerminalEvidence) {
+					const previous = objectRecord(attempt.responseSnapshot);
+					// A submission ACK can precede the first result and have no output count.
+					// Fill only a missing count from the same authenticated rejection.
+					const observedEmpty =
+						providerTerminalEvidence.status === "FAILED" &&
+						rejection?.source === "record-info" &&
+						rejection.taskId === attempt.providerTaskId &&
+						(!rejection.model || rejection.model === attempt.providerModelId) &&
+						rejection.observedAt === providerTerminalEvidence.verifiedAt &&
+						rejection.outputCount === 0 &&
+						result.outputs.length === 0;
 					attempt.responseSnapshot = {
-						...objectRecord(attempt.responseSnapshot),
+						...previous,
+						...(!previous && attempt.responseSnapshot !== null
+							? { zeroCostRejectionConflict: true }
+							: {}),
+						...(observedEmpty &&
+						previous?.outputCount === undefined &&
+						previous?.outputs === undefined &&
+						(previous || attempt.responseSnapshot === null)
+							? { outputCount: 0 }
+							: {}),
 						providerTerminalEvidence,
 					} as Prisma.JsonValue;
 				}
-				if (providerTerminalEvidence || diagnostic) {
+				const manual =
+					attempt.status === "NEEDS_RECONCILIATION" || attempt.jobStatus === "NEEDS_RECONCILIATION";
+				const envelope =
+					!manual && snapshot.status === "SUCCEEDED"
+						? createOutputTransferEnvelope(mediaKindForJob(attempt.productKey), result.outputs)
+						: null;
+				// Only the existing lease may advance the attempt. Pending polls keep
+				// prior charges and a callback arriving during retrieval keeps its due time.
+				if (!manual && !terminalFailure && (snapshot.status !== "SUCCEEDED" || envelope)) {
+					const now = new Date();
+					const changed = await recordGenerationPoll(
+						{
+							attemptId: attempt.id,
+							jobId: attempt.jobId,
+							providerTaskId: snapshot.providerTaskId,
+							leaseToken: lease.leaseToken,
+							status: envelope ? "SUCCEEDED" : snapshot.status === "RUNNING" ? "RUNNING" : null,
+							progress: result.progress,
+							response: responseSnapshotForResult(result, attempt),
+							providerCostMicros: providerCostForResult(result, attempt),
+							next: envelope
+								? null
+								: attempt.callbackPending
+									? now
+									: new Date(
+											now.getTime() +
+												generationPollingDelaySeconds(attempt.submittedAt, now) * 1000,
+										),
+						},
+						tx,
+					);
+					if (!changed) return { outboxCommitted: false };
+					await options.afterAttemptUpdate?.();
+					if (!envelope) return { outboxCommitted: false };
+					const event = await queueSuccessfulGeneration(
+						{ jobId: attempt.jobId, attemptId: attempt.id, transfer: envelope, source: "provider" },
+						tx,
+					);
+					return { outboxCommitted: event.inserted };
+				}
+				// A manual hold or missing output requires the full evidence protocol.
+				if (!("generationAttempt" in tx)) throw new ModelTransactionRequired();
+				if (diagnostic || providerTerminalEvidence) {
 					await tx.generationAttempt.update({
 						where: { id: attempt.id },
 						data: {
@@ -7253,10 +6002,7 @@ export function createDatabaseReconciliationStore(
 						},
 					});
 				}
-				if (
-					attempt.status === "NEEDS_RECONCILIATION" ||
-					attempt.job.status === "NEEDS_RECONCILIATION"
-				) {
+				if (manual) {
 					await tx.generationAttempt.updateMany({
 						where: {
 							AND: { job: { executionEngine: "legacy" } },
@@ -7267,7 +6013,6 @@ export function createDatabaseReconciliationStore(
 					});
 					return { outboxCommitted: false };
 				}
-				const rejection = result.confirmedZeroCostRejection;
 				if (
 					snapshot.status === "FAILED" &&
 					result.outputs.length === 0 &&
@@ -7339,24 +6084,27 @@ export function createDatabaseReconciliationStore(
 					}
 					await moveAttemptToManualReconciliation(tx, {
 						attempt,
-						jobStatus: attempt.job.status,
+						jobStatus: attempt.jobStatus,
 						code: "RECONCILIATION_TERMINAL_UNVERIFIED",
 						attemptStatuses: ["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"],
 						jobStatuses: ["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"],
 						action: "MEDIA_KIE_ZERO_COST_REJECTION_CONFLICT",
+						kieRejection: {
+							evidence: rejection,
+							previousProviderCostMicros: attempt.providerCostMicros?.toString() ?? null,
+						},
 						uncertainSubmission: true,
 						reconcileLeaseToken: lease.leaseToken,
 					});
 					return { outboxCommitted: false };
 				}
-				const terminalFailure = snapshot.status === "FAILED" || snapshot.status === "CANCELED";
 				const observedAt = Date.parse(snapshot.retrieval?.observedAt ?? "");
 				// A pass promises a usable image, independently of supplier billing.
 				// Only authenticated retrieval of this exact task closes its unknown hold.
 				const passReservation =
 					terminalFailure &&
 					result.outputs.length === 0 &&
-					attempt.job.fundingSource === "IMAGE_PASS" &&
+					attempt.fundingSource === "IMAGE_PASS" &&
 					attempt.provider === "kie" &&
 					lease.provider === "kie" &&
 					Boolean(attempt.providerTaskId) &&
@@ -7372,11 +6120,7 @@ export function createDatabaseReconciliationStore(
 						: undefined;
 				const technicalFailure = confirmedTechnicalFailureCode(snapshot, result);
 				const knownFailure = technicalFailure ?? imagePassFailure;
-				const envelope =
-					snapshot.status === "SUCCEEDED"
-						? createOutputTransferEnvelope(mediaKindForJob(attempt.job.productKey), result.outputs)
-						: null;
-				if (snapshot.status === "SUCCEEDED" && !envelope) {
+				if (snapshot.status === "SUCCEEDED") {
 					await transitionTerminalSuccessWithoutMedia(tx, {
 						attemptId: attempt.id,
 						jobId: attempt.jobId,
@@ -7397,83 +6141,31 @@ export function createDatabaseReconciliationStore(
 						reconcileLeaseToken: lease.leaseToken,
 					},
 					data: {
-						status:
-							snapshot.status === "SUCCEEDED"
-								? "SUCCEEDED"
-								: terminalFailure
-									? knownFailure
-										? "FAILED"
-										: "NEEDS_RECONCILIATION"
-									: snapshot.status === "RUNNING"
-										? "RUNNING"
-										: undefined,
+						status: knownFailure ? "FAILED" : "NEEDS_RECONCILIATION",
 						progress: result.progress,
 						responseSnapshot: responseSnapshotForResult(result, attempt) as Prisma.InputJsonValue,
 						providerCostMicros: providerCostForResult(result, attempt),
-						uncertainSubmission: terminalFailure
-							? !knownFailure
-							: snapshot.status === "SUCCEEDED"
-								? false
-								: undefined,
+						uncertainSubmission: !knownFailure,
 						errorSnapshot: knownFailure
 							? {
 									...allowlistedUncertaintyEvidence(attempt.errorSnapshot),
 									code: knownFailure,
 									retryable: imagePassFailure === undefined,
 								}
-							: terminalFailure
-								? manualReconciliationErrorSnapshot(
-										attempt.errorSnapshot,
-										"RECONCILIATION_TERMINAL_UNVERIFIED",
-									)
-								: undefined,
+							: manualReconciliationErrorSnapshot(
+									attempt.errorSnapshot,
+									"RECONCILIATION_TERMINAL_UNVERIFIED",
+								),
 						reconcileLeaseToken: null,
 						reconcileLeasedUntil: null,
-						completedAt: knownFailure || snapshot.status === "SUCCEEDED" ? new Date() : undefined,
-						nextReconcileAt:
-							terminalFailure || snapshot.status === "SUCCEEDED"
-								? null
-								: await kieGenerationCallbackRetryAt(
-										attempt,
-										new Date(
-											Date.now() +
-												generationPollingDelaySeconds(attempt.submittedAt, new Date()) * 1_000,
-										),
-										tx,
-									),
+						completedAt: knownFailure ? new Date() : undefined,
+						nextReconcileAt: null,
 					},
 				});
 				if (changed.count !== 1) return { outboxCommitted: false };
-				if (envelope) {
-					await tx.generationAttemptTransferEnvelope.upsert({
-						where: { attemptId: attempt.id },
-						create: { attemptId: attempt.id, payload: outputTransferEnvelopeInput(envelope) },
-						update: { payload: outputTransferEnvelopeInput(envelope) },
-					});
-				}
 				await options.afterAttemptUpdate?.();
 				let outboxCommitted = false;
-				if (snapshot.status === "SUCCEEDED") {
-					await tx.generationJob.updateMany({
-						where: {
-							executionEngine: "legacy",
-							id: lease.jobId,
-							status: { in: ["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] },
-						},
-						data: { status: "FINALIZING", version: { increment: 1 } },
-					});
-					const inserted = await tx.outboxEvent.createMany({
-						skipDuplicates: true,
-						data: {
-							eventType: "GENERATION_FINALIZE",
-							aggregateType: "GENERATION_JOB",
-							aggregateId: lease.jobId,
-							dedupeKey: `generation-finalize:${lease.jobId}:${lease.attemptId}`,
-							payload: { jobId: lease.jobId },
-						},
-					});
-					outboxCommitted = inserted.count > 0;
-				} else if (knownFailure) {
+				if (knownFailure) {
 					const jobChanged = await tx.generationJob.updateMany({
 						where: {
 							executionEngine: "legacy",
@@ -7498,7 +6190,7 @@ export function createDatabaseReconciliationStore(
 						},
 					});
 					outboxCommitted = inserted.count > 0;
-				} else if (terminalFailure) {
+				} else {
 					const reservation = await getGenerationFundingReservation(lease.jobId, tx);
 					if (!reservation || reservation.status !== "ACTIVE") {
 						throw new Error("UNCERTAIN_RESERVATION_NOT_ACTIVE");
@@ -7533,22 +6225,16 @@ export function createDatabaseReconciliationStore(
 					});
 				}
 				return { outboxCommitted };
-			});
+			};
+			return terminalFailure || options.afterAttemptRead || options.afterAttemptUpdate
+				? database.$transaction(commit)
+				: runMediaMutation(database, commit, "default");
 		},
 		async releaseReconciliationLease(lease, code, retryAt) {
 			await database.$transaction(async (tx) => {
-				// Serialize with the callback before deciding whether backoff can advance.
-				await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${lease.attemptId} AND "reconcileLeaseToken" = ${lease.leaseToken} FOR UPDATE`;
-				if (!(await generationPhaseIsCurrent(lease.attemptId, lease.phaseOwner, tx))) return;
-				const attempt = await tx.generationAttempt.findFirst({
-					where: {
-						AND: { job: { executionEngine: "legacy" } },
-						id: lease.attemptId,
-						reconcileLeaseToken: lease.leaseToken,
-					},
-					select: { id: true, provider: true, providerTaskId: true, errorSnapshot: true },
-				});
-				if (!attempt) return;
+				const state = await lockGenerationReconciliation(lease, tx);
+				if (!state || state.lost) return;
+				const { attempt } = state;
 				const changed = await tx.generationAttempt.updateMany({
 					where: {
 						AND: { job: { executionEngine: "legacy" } },
@@ -7559,7 +6245,7 @@ export function createDatabaseReconciliationStore(
 						errorSnapshot: reconciliationErrorSnapshot(attempt.errorSnapshot, code),
 						reconcileLeaseToken: null,
 						reconcileLeasedUntil: null,
-						nextReconcileAt: await kieGenerationCallbackRetryAt(attempt, retryAt, tx),
+						nextReconcileAt: attempt.callbackPending ? new Date() : retryAt,
 					},
 				});
 				if (changed.count === 1 && lease.repairCount >= 5) {
@@ -7661,24 +6347,7 @@ function deterministicFraction(value: string): number {
 	return hash / 0x1_0000_0000;
 }
 
-type QuotedRouteUnavailableCode =
-	| "QUOTED_INPUT_UNSUPPORTED"
-	| "QUOTED_ROUTE_UNAVAILABLE"
-	| "LEGACY_QUOTE_ROUTE_UNAVAILABLE";
-
-type QuotedRouteResolution =
-	| {
-			kind: "RESOLVED";
-			entry: ReturnType<typeof getCatalogEntry>;
-			routes: CatalogRoute[];
-			code: "QUOTED_ROUTE_UNAVAILABLE" | "LEGACY_QUOTE_ROUTE_UNAVAILABLE";
-			diagnosticRoute?: CatalogRoute;
-	  }
-	| {
-			kind: "UNAVAILABLE";
-			code: QuotedRouteUnavailableCode;
-			diagnosticRoute?: CatalogRoute;
-	  };
+type QuotedRouteUnavailableCode = "QUOTED_INPUT_UNSUPPORTED" | "QUOTED_ROUTE_UNAVAILABLE";
 
 function quotedExecutableRoutes(
 	job: {
@@ -7690,16 +6359,11 @@ function quotedExecutableRoutes(
 		quote?: { costMicros: bigint };
 	},
 	enabledProviders: ReadonlySet<ProviderKey>,
-	environment: Record<string, string | undefined>,
-): QuotedRouteResolution {
-	const submissionProviders = new Set<ProviderKey>(
-		[...enabledProviders].filter((provider) => provider !== "openrouter"),
-	);
-	const pricingSnapshot = objectRecord(job.pricingSnapshot);
+):
+	| { kind: "RESOLVED"; entry: ReturnType<typeof getCatalogEntry>; routes: CatalogRoute[] }
+	| { kind: "UNAVAILABLE"; code: QuotedRouteUnavailableCode; diagnosticRoute?: CatalogRoute } {
 	const entry = getCatalogEntry(job.productKey as ProductModelKey);
-	if (!entry) {
-		return { kind: "UNAVAILABLE", code: "QUOTED_ROUTE_UNAVAILABLE" };
-	}
+	if (!entry) return { kind: "UNAVAILABLE", code: "QUOTED_ROUTE_UNAVAILABLE" };
 	if (!isCatalogInputSupported(entry, job.inputSnapshot)) {
 		return {
 			kind: "UNAVAILABLE",
@@ -7707,88 +6371,31 @@ function quotedExecutableRoutes(
 			diagnosticRoute: entry.routes[0],
 		};
 	}
-	if (pricingSnapshot && "routeGraph" in pricingSnapshot) {
-		const routeGraph = parseRouteGraphSnapshot({
-			productKey: job.productKey,
-			catalogVersion: job.catalogVersion,
-			pricingVersion: job.pricingVersion,
-			routeGraph: pricingSnapshot.routeGraph,
-		});
-		if (!routeGraph) {
-			return {
-				kind: "UNAVAILABLE",
-				code: "QUOTED_ROUTE_UNAVAILABLE",
-				diagnosticRoute: entry.routes[0],
-			};
-		}
-		if (
-			job.quote?.costMicros === undefined ||
-			BigInt(routeGraph.maximumRouteCostMicros) > job.quote.costMicros
-		) {
-			return {
-				kind: "UNAVAILABLE",
-				code: "QUOTED_ROUTE_UNAVAILABLE",
-				diagnosticRoute: routeGraph.allowedRoutes[0],
-			};
-		}
-		// A valid frozen graph may outlive current catalog membership. The static manifest remains
-		// the execution allowlist, while the current catalog is authoritative only for new quotes.
-		const routes = routeGraph.allowedRoutes.filter(
+	// Never infer a paid route from today's catalog. A missing or invalid frozen
+	// quote requires reconciliation, with the existing reservation intact.
+	const graph = parseRouteGraphSnapshot({
+		productKey: job.productKey,
+		catalogVersion: job.catalogVersion,
+		pricingVersion: job.pricingVersion,
+		routeGraph: objectRecord(job.pricingSnapshot)?.routeGraph,
+	});
+	const diagnosticRoute = graph?.allowedRoutes[0] ?? entry.routes[0];
+	if (
+		graph &&
+		job.quote?.costMicros !== undefined &&
+		BigInt(graph.maximumRouteCostMicros) <= job.quote.costMicros
+	) {
+		// A frozen model may outlive a catalog listing. The static dispatch
+		// manifest and live provider set still limit every new attempt.
+		const routes = graph.allowedRoutes.filter(
 			(route) =>
-				submissionProviders.has(route.provider) &&
-				isRuntimeRouteCertified(entry.mediaKind, route.provider, environment) &&
+				route.provider !== "openrouter" &&
+				enabledProviders.has(route.provider) &&
 				isStaticDispatchRoute(entry.mediaKind, route.provider, route.providerModelId),
 		);
-		return routes.length > 0
-			? {
-					kind: "RESOLVED",
-					entry,
-					routes,
-					code: "QUOTED_ROUTE_UNAVAILABLE",
-					diagnosticRoute: routeGraph.allowedRoutes[0],
-				}
-			: {
-					kind: "UNAVAILABLE",
-					code: "QUOTED_ROUTE_UNAVAILABLE",
-					diagnosticRoute: routeGraph.allowedRoutes[0],
-				};
+		if (routes.length) return { kind: "RESOLVED", entry, routes };
 	}
-	const maximumCost = job.quote?.costMicros;
-	const routes =
-		maximumCost === undefined
-			? []
-			: entry.routes.filter(
-					(route) =>
-						submissionProviders.has(route.provider) &&
-						isRuntimeRouteCertified(entry.mediaKind, route.provider, environment) &&
-						isStaticDispatchRoute(entry.mediaKind, route.provider, route.providerModelId) &&
-						BigInt(route.providerCostMicros) <= maximumCost,
-				);
-	return routes.length > 0
-		? {
-				kind: "RESOLVED",
-				entry,
-				routes,
-				code: "LEGACY_QUOTE_ROUTE_UNAVAILABLE",
-				diagnosticRoute: entry.routes[0],
-			}
-		: {
-				kind: "UNAVAILABLE",
-				code: "LEGACY_QUOTE_ROUTE_UNAVAILABLE",
-				diagnosticRoute: entry.routes[0],
-			};
-}
-
-function isRuntimeRouteCertified(
-	mediaKind: "image" | "video",
-	provider: ProviderKey,
-	environment: Record<string, string | undefined>,
-): boolean {
-	if (mediaKind !== "image") return true;
-	if (provider === "openrouter") {
-		return environment.MEDIA_OPENROUTER_IMAGE_ROUTES_CERTIFIED === "true";
-	}
-	return true;
+	return { kind: "UNAVAILABLE", code: "QUOTED_ROUTE_UNAVAILABLE", diagnosticRoute };
 }
 
 async function markQuotedRouteUnavailable(
@@ -7899,111 +6506,38 @@ async function requeueDispatchBlockedByKillSwitch(
 	return true;
 }
 
-async function isMediaGenerationDisabled(
-	database: Pick<PrismaClient, "runtimeConfigOverride">,
-	productKey: string,
-	environment: Record<string, string | undefined> = process.env,
-): Promise<boolean> {
-	if (!isEzPicProductEnvironmentEnabled(productKey, environment)) return true;
-	return Boolean(
-		await database.runtimeConfigOverride.findFirst({
-			where: {
-				active: true,
-				value: { equals: false },
-				OR: [
-					{ configKey: "media.generation.enabled" },
-					{ configKey: `media.model.${productKey}.enabled` },
-				],
-			},
-			select: { id: true },
-		}),
+function guestDispatchChecksPass(
+	job: DispatchJob,
+	trial: DispatchTrial,
+	config: ReturnType<typeof getGuestMediaConfig>,
+): boolean {
+	const { checkedAt, riskExpiresAt, reservedMicros, consumedMicros, hardLimitMicros } = trial;
+	return (
+		config.enabled &&
+		config.promotionPeriod === trial.promotionPeriod &&
+		job.serviceClass === "GUEST_SLOW" &&
+		job.status === "DISPATCH_QUEUED" &&
+		isGuestTrialModel(job.productKey, objectRecord(job.inputSnapshot)?.skuKey) &&
+		job.guestTrialId === trial.id &&
+		job.ownerId === trial.ownerId &&
+		job.creditsReserved > 0n &&
+		job.creditsReserved === trial.sponsorCredits &&
+		job.quote.costMicros === trial.frozenQuotedRiskMicros &&
+		trial.currentJobId === job.id &&
+		trial.consumedJobId === null &&
+		trial.eligibility === "IN_FLIGHT" &&
+		trial.riskState === "HELD" &&
+		trial.providerBoundaryAt === null &&
+		trial.expiresAt > checkedAt &&
+		(!job.dispatchEligibleAt || job.dispatchEligibleAt <= checkedAt) &&
+		riskExpiresAt !== null &&
+		riskExpiresAt > checkedAt &&
+		reservedMicros !== null &&
+		reservedMicros >= trial.frozenQuotedRiskMicros &&
+		consumedMicros !== null &&
+		(hardLimitMicros === null || reservedMicros + consumedMicros <= hardLimitMicros) &&
+		(config.riskBudgetMicros === null || reservedMicros + consumedMicros <= config.riskBudgetMicros)
 	);
-}
-
-async function guestRuntimeEnabled(
-	database: Pick<Prisma.TransactionClient, "runtimeConfigOverride">,
-	environment: Record<string, string | undefined>,
-	promotionPeriod: string,
-): Promise<boolean> {
-	const override = await resolveGuestRuntimeConfigOverride(database);
-	const config = getGuestMediaConfig(environment, override);
-	return config.enabled && config.promotionPeriod === promotionPeriod;
-}
-
-async function guestDispatchChecksPass(
-	tx: Prisma.TransactionClient,
-	job: {
-		id: string;
-		ownerId: string;
-		productKey: string;
-		inputSnapshot: unknown;
-		serviceClass: string;
-		status: string;
-		guestTrialId: string | null;
-		creditsReserved: bigint;
-		createdAt: Date;
-		dispatchEligibleAt: Date | null;
-		quote: { costMicros: bigint };
-	},
-	trial: {
-		id: string;
-		ownerId: string | null;
-		promotionPeriod: string;
-		eligibility: string;
-		riskState: string;
-		frozenQuotedRiskMicros: bigint;
-		sponsorCredits: bigint;
-		currentJobId: string | null;
-		consumedJobId: string | null;
-		expiresAt: Date;
-		linkedAt: Date | null;
-		providerBoundaryAt: Date | null;
-		linkIntents: Array<{ state: string }>;
-	},
-	environment: Record<string, string | undefined>,
-	now: Date,
-): Promise<boolean> {
-	const config = getGuestMediaConfig(environment, true);
-	if (
-		job.serviceClass !== "GUEST_SLOW" ||
-		job.status !== "DISPATCH_QUEUED" ||
-		!isGuestTrialModel(job.productKey, objectRecord(job.inputSnapshot)?.skuKey) ||
-		job.guestTrialId !== trial.id ||
-		job.ownerId !== trial.ownerId ||
-		job.creditsReserved <= 0n ||
-		job.creditsReserved !== trial.sponsorCredits ||
-		job.quote.costMicros !== trial.frozenQuotedRiskMicros ||
-		trial.currentJobId !== job.id ||
-		trial.consumedJobId !== null ||
-		trial.eligibility !== "IN_FLIGHT" ||
-		trial.riskState !== "HELD" ||
-		trial.providerBoundaryAt !== null ||
-		trial.expiresAt <= now ||
-		(job.dispatchEligibleAt !== null && job.dispatchEligibleAt > now) ||
-		!(await guestRuntimeEnabled(tx, environment, trial.promotionPeriod))
-	) {
-		return false;
-	}
-	const risk = await tx.guestRiskBudgetBucket.findUnique({
-		where: {
-			promotionPeriod_subjectHash: {
-				promotionPeriod: trial.promotionPeriod,
-				subjectHash: "global",
-			},
-		},
-	});
-	if (
-		!risk ||
-		risk.expiresAt <= now ||
-		risk.reservedMicros < trial.frozenQuotedRiskMicros ||
-		(risk.hardLimitMicros !== null &&
-			risk.reservedMicros + risk.consumedMicros > risk.hardLimitMicros) ||
-		(config.riskBudgetMicros !== null &&
-			risk.reservedMicros + risk.consumedMicros > config.riskBudgetMicros)
-	) {
-		return false;
-	}
-	return true;
 }
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {
@@ -8012,29 +6546,22 @@ function objectRecord(value: unknown): Record<string, unknown> | undefined {
 		: undefined;
 }
 
-function legacyOutputsFromResponseSnapshot(value: unknown): ProviderOutput[] {
-	const record = objectRecord(value);
-	return Array.isArray(record?.outputs) ? (record.outputs as ProviderOutput[]) : [];
-}
-
 function safeResponseSnapshot(
 	value: unknown,
-	outputCountOverride?: number,
-	identity?: ProviderAttemptIdentity,
+	identity: ProviderAttemptIdentity,
 ): Prisma.InputJsonValue {
 	const record = objectRecord(value);
-	const providerTerminalEvidence = identity
-		? readProviderTerminalEvidence(record?.providerTerminalEvidence, identity)
-		: null;
-	const outputCount =
-		outputCountOverride ??
-		(Array.isArray(record?.outputs)
-			? record.outputs.length
-			: typeof record?.outputCount === "number" &&
-				  Number.isSafeInteger(record.outputCount) &&
-				  record.outputCount >= 0
-				? record.outputCount
-				: 0);
+	const providerTerminalEvidence = readProviderTerminalEvidence(
+		record?.providerTerminalEvidence,
+		identity,
+	);
+	const outputCount = Array.isArray(record?.outputs)
+		? record.outputs.length
+		: typeof record?.outputCount === "number" &&
+			  Number.isSafeInteger(record.outputCount) &&
+			  record.outputCount >= 0
+			? record.outputCount
+			: 0;
 	return {
 		providerCharged: record?.providerCharged === true,
 		outputCount,
@@ -8046,15 +6573,6 @@ function mediaKindForJob(productKey: string): "image" | "video" {
 	const entry = getCatalogEntry(productKey as ProductModelKey);
 	if (!entry) throw new Error("Catalog product is unavailable for output transfer");
 	return entry.mediaKind;
-}
-
-function outputTransferEnvelopeInput(envelope: OutputTransferEnvelope): Prisma.InputJsonValue {
-	const outputs: Prisma.InputJsonObject[] = envelope.outputs.map((output) =>
-		output.kind === "remote-url"
-			? { kind: output.kind, url: output.url }
-			: { kind: output.kind, mimeType: output.mimeType, data: output.data },
-	);
-	return { version: envelope.version, outputs };
 }
 
 type AttemptState =
@@ -8106,6 +6624,10 @@ async function moveAttemptToManualReconciliation(
 		action: string;
 		uncertainSubmission: boolean;
 		reconcileLeaseToken?: string;
+		kieRejection?: {
+			evidence: KieZeroCostRejectionEvidence;
+			previousProviderCostMicros: string | null;
+		};
 	},
 ): Promise<boolean> {
 	if (!input.attemptStatuses.includes(input.attempt.status as AttemptState)) return false;
@@ -8155,6 +6677,7 @@ async function moveAttemptToManualReconciliation(
 				jobId: input.attempt.jobId,
 				code: safeRecoveryCode(input.code),
 				...fundingReservationAuditMetadata(reservation, true),
+				...(input.kieRejection ? { kieRejection: input.kieRejection } : {}),
 				pageAdmin: true,
 			},
 		},
@@ -8201,11 +6724,6 @@ async function recoverManualProviderSuccess(
 	if (!reservation || reservation.status !== "ACTIVE") {
 		throw new Error("UNCERTAIN_RESERVATION_NOT_ACTIVE");
 	}
-	await tx.generationAttemptTransferEnvelope.upsert({
-		where: { attemptId: input.attempt.id },
-		create: { attemptId: input.attempt.id, payload: outputTransferEnvelopeInput(input.envelope) },
-		update: { payload: outputTransferEnvelopeInput(input.envelope) },
-	});
 	const attemptChanged = await tx.generationAttempt.updateMany({
 		where: {
 			AND: { job: { executionEngine: "legacy" } },
@@ -8240,29 +6758,15 @@ async function recoverManualProviderSuccess(
 		},
 	});
 	if (attemptChanged.count !== 1) throw new Error("MANUAL_RECOVERY_ATTEMPT_STATE_CONFLICT");
-	const jobChanged = await tx.generationJob.updateMany({
-		where: { executionEngine: "legacy", id: input.attempt.jobId, status: "NEEDS_RECONCILIATION" },
-		data: {
-			status: "FINALIZING",
-			failureCode: null,
-			finalizationStage: null,
-			finalizationErrorCode: null,
-			nextFinalizeAt: null,
-			version: { increment: 1 },
+	await queueSuccessfulGeneration(
+		{
+			jobId: input.attempt.jobId,
+			attemptId: input.attempt.id,
+			transfer: input.envelope,
+			source: "manual",
 		},
-	});
-	if (jobChanged.count !== 1) throw new Error("MANUAL_RECOVERY_JOB_STATE_CONFLICT");
-	await tx.outboxEvent.upsert({
-		where: { dedupeKey: `generation-finalize:${input.attempt.jobId}:${input.attempt.id}` },
-		create: {
-			eventType: "GENERATION_FINALIZE",
-			aggregateType: "GENERATION_JOB",
-			aggregateId: input.attempt.jobId,
-			dedupeKey: `generation-finalize:${input.attempt.jobId}:${input.attempt.id}`,
-			payload: { jobId: input.attempt.jobId },
-		},
-		update: {},
-	});
+		tx,
+	);
 	await tx.auditLog.create({
 		data: {
 			action: "MEDIA_PROVIDER_SUCCESS_RECOVERED",
@@ -8341,46 +6845,6 @@ async function transitionTerminalSuccessWithoutMedia(
 			},
 		},
 	});
-}
-
-function preSendAttemptState(
-	input: {
-		attemptId: string;
-		attemptNumber: number;
-		jobId: string;
-		provider: string;
-		providerModelId: string;
-		inputSnapshot: unknown;
-	},
-	now: Date,
-): Prisma.GenerationAttemptUpdateInput {
-	const requestFingerprint = createHash("sha256")
-		.update(
-			canonicalJson({
-				version: 1,
-				attemptId: input.attemptId,
-				attemptNumber: input.attemptNumber,
-				jobId: input.jobId,
-				provider: input.provider,
-				providerModelId: input.providerModelId,
-				inputSnapshot: input.inputSnapshot,
-			}),
-		)
-		.digest("hex");
-	return {
-		status: "SUBMISSION_UNCERTAIN",
-		uncertainSubmission: true,
-		submittedAt: now,
-		nextReconcileAt: new Date(now.getTime() + 30_000),
-		requestSnapshot: {
-			attemptNumber: input.attemptNumber,
-			catalogRoute: input.provider,
-			provider: input.provider,
-			providerModelId: input.providerModelId,
-			requestFingerprint,
-			submissionPhase: "pre_send",
-		} as Prisma.InputJsonValue,
-	};
 }
 
 function canonicalJson(value: unknown): string {

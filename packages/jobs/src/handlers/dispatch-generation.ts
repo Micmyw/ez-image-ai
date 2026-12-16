@@ -1,12 +1,7 @@
 import { MediaProviderError, type ProviderSubmission } from "@repo/ai";
 import { sanitizeProviderDiagnosticMessage } from "@repo/config/provider-diagnostics";
 
-import type {
-	DispatchContinuation,
-	DispatchDependencies,
-	DispatchJobPayload,
-	DispatchOwnershipLost,
-} from "../contracts";
+import type { DispatchContinuation, DispatchDependencies, DispatchJobPayload } from "../contracts";
 
 export async function dispatchGeneration(
 	payload: DispatchJobPayload,
@@ -46,20 +41,15 @@ export async function dispatchGeneration(
 		);
 		return { outcome: "RECOVERY_REQUIRED", ...held };
 	}
+	let submission: ProviderSubmission | undefined;
 	try {
-		if (
-			(await dependencies.store.recordSubmissionStarted(
-				claim.attemptId,
-				claim.phaseOwner,
-				claim,
-			)) === false
-		)
+		if ((await dependencies.store.consumeSubmissionPermit(claim)) !== true)
 			return {
 				outcome: "SKIPPED",
 				phaseOwnershipLost: true,
 				...(claim.phaseOwner ? { phaseOwner: claim.phaseOwner } : {}),
 			};
-		const submission = await adapter.submit({
+		submission = await adapter.submit({
 			attemptId: claim.attemptId,
 			providerModelId: claim.providerModelId,
 			input: claim.input,
@@ -83,34 +73,30 @@ export async function dispatchGeneration(
 			);
 			return { outcome: "REJECTED", ...held };
 		}
-		let continuation: DispatchContinuation | DispatchOwnershipLost | void;
-		if (submission.status === "SUCCEEDED" && submission.snapshot) {
-			const result = await adapter.normalizeResult(submission.snapshot);
-			continuation = await dependencies.store.recordSynchronousCompletion(
-				claim.attemptId,
-				submission,
-				result,
-				claim.phaseOwner,
-			);
-		} else {
-			continuation = await dependencies.store.recordSubmission(
-				claim.attemptId,
-				submission,
-				claim.phaseOwner,
-			);
-			// Acceptance is already durable. Scheduler failure must never turn it into
-			// submission uncertainty or trigger another Provider submission.
-			try {
-				if (!continuation || !("phaseOwnershipLost" in continuation))
-					await dependencies.schedulePolling?.(claim.attemptId);
-			} catch {
-				// Scheduled reconciliation can recover the same persisted attempt.
-			}
-		}
-		if (continuation && "phaseOwnershipLost" in continuation)
-			return { outcome: "SUBMITTED", ...continuation };
-		return { outcome: "SUBMITTED", ...(continuation === undefined ? {} : { continuation }) };
+		const result =
+			submission.status === "SUCCEEDED" && submission.snapshot
+				? await adapter.normalizeResult(submission.snapshot)
+				: undefined;
+		const continuation = await dependencies.store.recordSubmission(
+			claim.attemptId,
+			submission,
+			result,
+			claim.phaseOwner,
+		);
+		return "phaseOwnershipLost" in continuation
+			? { outcome: "SUBMITTED", ...continuation }
+			: { outcome: "SUBMITTED", continuation };
 	} catch (error) {
+		// A parsing or commit failure cannot turn a confirmed acceptance into
+		// a rejection. Retain the original task for query-only recovery.
+		if (submission?.outcome === "accepted") {
+			const held = await dependencies.store.recordUncertainSubmission(
+				claim.attemptId,
+				uncertaintyEvidenceFromSubmission(submission),
+				claim.phaseOwner,
+			);
+			return { outcome: "RECONCILE", ...held };
+		}
 		if (
 			error instanceof MediaProviderError &&
 			error.code !== "HTTP_ERROR" &&
@@ -153,10 +139,12 @@ export async function dispatchGeneration(
 }
 
 function uncertaintyEvidenceFromSubmission(
-	submission: Extract<ProviderSubmission, { outcome: "uncertain" }>,
+	submission: Extract<ProviderSubmission, { outcome: "uncertain" | "accepted" }>,
 ) {
 	return {
-		...submission.uncertainty,
+		...(submission.outcome === "uncertain"
+			? submission.uncertainty
+			: { classification: "transport" as const, phase: "post_send" as const }),
 		...(submission.providerTaskId ? { providerTaskId: submission.providerTaskId } : {}),
 		providerStatus: submission.status,
 		...(submission.reconciliation.statusUrl
@@ -169,6 +157,8 @@ function uncertaintyEvidenceFromSubmission(
 			? { submissionToken: submission.reconciliation.submissionToken }
 			: {}),
 		providerIdempotencySupported: submission.idempotency.providerSupported,
-		...(submission.failure ? { failure: submission.failure } : {}),
+		...(submission.outcome === "uncertain" && submission.failure
+			? { failure: submission.failure }
+			: {}),
 	};
 }

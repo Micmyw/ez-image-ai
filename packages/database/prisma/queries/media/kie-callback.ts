@@ -3,15 +3,19 @@ import {
 	type KieImageCallbackCompletion,
 } from "@repo/config/kie-image-callback";
 
-import type { Prisma } from "../../generated/client";
+import type { SqlDatabase, SqlExecutor } from "../../request-sql";
 import {
 	createCallbackDatabaseTiming,
 	type CallbackDatabaseTimingOptions,
 } from "./callback-timing";
-import { type ImagePhaseWakeResult } from "./image-phase-ownership";
-import { runReadCommitted, type MediaTransactionClient } from "./types";
+import {
+	readyImagePhase,
+	type CallbackOwnerRow,
+	type ImagePhaseWakeResult,
+} from "./image-phase-ownership";
+import { readCommittedOptions } from "./types";
 
-// This private inbox retains both legacy wake-only notices and HMAC-authenticated
+// This private inbox retains both wake-only notices and HMAC-authenticated
 // successful image candidates. Neither is a content approval or provider acceptance.
 export const KIE_IMAGE_COMPLETION_NOTICE_PROVIDER = "kie-image-completion-notice";
 export const KIE_IMAGE_COMPLETION_NOTICE_PREFIX = "image-completion-v1:";
@@ -26,46 +30,10 @@ function noticeId(attemptId: string, providerTaskId: string): string {
 	return `${KIE_IMAGE_COMPLETION_NOTICE_PREFIX}${attemptId}:${providerTaskId}`;
 }
 
-/** Caller holds the attempt row lock; notices are consumed only when a query claims it. */
-export async function kieGenerationCallbackRetryAt(
-	attempt: { id: string; provider: string; providerTaskId: string | null },
-	retryAt: Date,
-	tx: Prisma.TransactionClient,
-): Promise<Date> {
-	if (attempt.provider !== "kie" || !attempt.providerTaskId) return retryAt;
-	const notice = await tx.providerWebhookEvent.findUnique({
-		where: {
-			provider_providerEventId: {
-				provider: KIE_IMAGE_COMPLETION_NOTICE_PROVIDER,
-				providerEventId: noticeId(attempt.id, attempt.providerTaskId),
-			},
-		},
-		select: { status: true },
-	});
-	return notice?.status === "RECEIVED" ? new Date() : retryAt;
-}
-
 export async function wakeKieGenerationAttempt(
 	input: KieGenerationCallbackInput,
-	client: MediaTransactionClient,
+	client: SqlDatabase,
 	options: CallbackDatabaseTimingOptions = {},
-): Promise<"ready" | "terminal" | "recorded" | "invalid"> {
-	return (await persistKieGenerationWake(input, client, options, false)).status;
-}
-
-export function wakeKieGenerationAttemptWithOwner(
-	input: KieGenerationCallbackInput,
-	client: MediaTransactionClient,
-	options: CallbackDatabaseTimingOptions = {},
-): Promise<ImagePhaseWakeResult> {
-	return persistKieGenerationWake(input, client, options, true);
-}
-
-async function persistKieGenerationWake(
-	input: KieGenerationCallbackInput,
-	client: MediaTransactionClient,
-	options: CallbackDatabaseTimingOptions,
-	includeOwner: boolean,
 ): Promise<ImagePhaseWakeResult> {
 	if (
 		!/^[\w-]{1,128}$/.test(input.attemptId) ||
@@ -74,8 +42,8 @@ async function persistKieGenerationWake(
 	)
 		return { status: "invalid" };
 	const timing = createCallbackDatabaseTiming(options);
-	return timing.transaction<ImagePhaseWakeResult, Prisma.TransactionClient>(
-		(body) => runReadCommitted(client, body),
+	return timing.transaction<ImagePhaseWakeResult, SqlExecutor>(
+		(body) => client.$transaction(body, readCommittedOptions),
 		async (tx) => {
 			const [attempt] = await timing.measure(
 				"read",
@@ -128,14 +96,7 @@ async function persistKieGenerationWake(
 			// the first complete result, steal a lease, or reset a consumed notice.
 			const [stored] = await timing.measure(
 				"persist",
-				() => tx.$queryRaw<
-					Array<{
-						status: string;
-						phaseKey: string | null;
-						workflowId: string | null;
-						epoch: number | null;
-					}>
-				>`
+				() => tx.$queryRaw<Array<CallbackOwnerRow & { status: string }>>`
 			 WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS "now"),
 			 previous AS MATERIALIZED (
 			  SELECT "status" FROM "provider_webhook_event"
@@ -160,17 +121,13 @@ async function persistKieGenerationWake(
 			 SELECT COALESCE((SELECT "status"::text FROM persisted), (SELECT "status"::text FROM previous)) AS "status",
 			  owner."phaseKey", owner."workflowId", owner."epoch"
 			 FROM stamp LEFT JOIN "media_workflow_phase_owner" owner
-			  ON ${includeOwner && canWake}::boolean AND owner."phaseKind" = 'generation'
+			  ON ${canWake}::boolean AND owner."phaseKind" = 'generation'
 			  AND owner."subjectId" = ${input.attemptId} AND owner."generation" = 0 AND owner."leasedUntil" > stamp."now"
 			`,
 			);
 			if (!stored?.status) throw new Error("KIE_CALLBACK_PERSISTENCE_FAILED");
 			if (!canWake || stored.status !== "RECEIVED") return { status: "recorded" };
-			const phaseOwner =
-				stored.phaseKey && stored.workflowId && stored.epoch
-					? { phaseKey: stored.phaseKey, workflowId: stored.workflowId, epoch: stored.epoch }
-					: undefined;
-			return { status: "ready", ...(phaseOwner ? { phaseOwner } : {}) };
+			return readyImagePhase(stored);
 		},
 	);
 }

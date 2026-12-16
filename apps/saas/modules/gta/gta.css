@@ -25,6 +25,61 @@
 .gta-page :is(#gta-editor, #gta-scenes, #gta-gallery, #gta-comparisons) {
 	scroll-margin-top: 94px;
 }
+.gta-page-wallpaper {
+	--gta-ink: #faf8ff;
+	--gta-sand: #19161f;
+	--gta-teal: #dccdff;
+	--gta-dusk: #d6c6ff;
+	--gta-muted: #c2bacd;
+	--gta-line: #d9caff24;
+	padding-top: clamp(20px, 2.4vw, 34px);
+	background: radial-gradient(ellipse 78% 620px at 78% 0%, #2e2338, transparent), var(--gta-sand);
+}
+.gta-page-wallpaper .gta-container {
+	max-width: 1160px;
+}
+.gta-title {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 18px;
+	margin-bottom: 22px;
+}
+.gta-title h1 {
+	font-size: clamp(29px, 3.25vw, 46px);
+	font-weight: 720;
+	line-height: 1.12;
+	letter-spacing: -0.045em;
+	text-wrap: balance;
+}
+.gta-title h1 span {
+	color: #ffad93;
+}
+.gta-title p {
+	margin-top: 10px;
+	color: var(--gta-muted);
+	font-size: 14px;
+	line-height: 1.6;
+}
+.gta-title a,
+.gta-page-wallpaper .gta-share {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+.gta-title a {
+	flex-shrink: 0;
+	border: 1px solid #e1d3ff38;
+	background: #ffffff06;
+	border-radius: 12px;
+	padding: 12px 16px;
+	color: #e7dfff;
+	font-size: 13px;
+	font-weight: 600;
+}
+.gta-title a:hover {
+	background: #ffffff10;
+}
 .gta-breadcrumb {
 	display: flex;
 	flex-wrap: wrap;
@@ -93,7 +148,7 @@
 	text-decoration: underline;
 	text-underline-offset: 4px;
 }
-.gta-hero-art {
+.gta-hero .gta-hero-art {
 	position: relative;
 	margin: 0;
 	border-radius: 18px 18px 72px 18px;
@@ -101,12 +156,12 @@
 	background: #cdded6;
 	aspect-ratio: 16 / 10;
 }
-.gta-hero-art img {
+.gta-hero .gta-hero-art img {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
 }
-.gta-hero-art figcaption {
+.gta-hero .gta-hero-art figcaption {
 	position: absolute;
 	bottom: 14px;
 	left: 16px;
@@ -147,16 +202,31 @@
 	min-width: 0;
 	color-scheme: dark;
 }
+.gta-page-wallpaper .gta-workbench {
+	grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+	gap: clamp(16px, 2vw, 28px);
+	margin-bottom: 44px;
+	scroll-margin-top: 90px;
+}
+.gta-page-wallpaper .gta-editor {
+	--background: #25202f;
+	--foreground: var(--gta-ink);
+	--card: #302a3c;
+	--muted: #40394d;
+	--muted-foreground: var(--gta-muted);
+	--border: var(--gta-line);
+	--primary-foreground: #241721;
+	border: 1px solid var(--border);
+	border-radius: 22px;
+	padding: clamp(16px, 1.7vw, 24px);
+}
 .gta-editor h2 {
 	font-size: 22px;
 	font-weight: 600;
 	letter-spacing: -0.025em;
 	margin-bottom: 18px;
 }
-.gta-editor .gta-eyebrow {
-	color: #f4b9ac;
-}
-.gta-editor :is(.gta-options, .gta-controls) {
+.gta-editor .gta-options {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 18px 24px;
@@ -170,12 +240,12 @@
 	color: #b5c6c9;
 	margin-bottom: 8px;
 }
-.gta-editor :is(.gta-mode, .gta-screen-options, .gta-choice-buttons, .gta-position-options) {
+.gta-editor :is(.gta-mode, .gta-screen-options, .gta-position-options) {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 6px;
 }
-.gta-editor :is(.gta-mode, .gta-screen-options, .gta-choice-buttons, .gta-position-options) button {
+.gta-editor :is(.gta-mode, .gta-screen-options, .gta-position-options) button {
 	display: inline-flex;
 	gap: 7px;
 	align-items: center;
@@ -196,37 +266,18 @@
 	opacity: 0.55;
 	cursor: default;
 }
-.gta-editor :is(.gta-mode, .gta-screen-options, .gta-choice-buttons, .gta-position-options) svg {
+.gta-editor :is(.gta-mode, .gta-screen-options, .gta-position-options) svg {
 	width: 15px;
 	height: 15px;
 }
 .gta-editor-hint,
-.gta-cost-note,
-.gta-loading,
-.gta-current-scene {
+.gta-loading {
 	font-size: 12px;
 	line-height: 1.7;
 	color: #b5c6c9;
 }
 .gta-editor-hint {
 	margin-block: 14px;
-}
-.gta-cost-note {
-	margin-top: 14px;
-}
-.gta-current-scene {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 7px 12px;
-	align-items: center;
-	margin-bottom: 18px;
-}
-.gta-current-scene strong {
-	color: #f5f1ea;
-}
-.gta-current-scene a {
-	color: #f4b9ac;
-	margin-left: auto;
 }
 .gta-policy-reminder {
 	display: block;
@@ -250,7 +301,6 @@
 	border-radius: 6px;
 	padding: 10px;
 }
-.gta-scenes,
 .gta-gallery,
 .gta-comparisons,
 .gta-how,
@@ -279,42 +329,6 @@
 	max-width: 30em;
 	color: var(--gta-muted);
 }
-.gta-scene-grid {
-	display: grid;
-	grid-template-columns: repeat(6, minmax(0, 1fr));
-	gap: 16px;
-}
-.gta-scene-grid article {
-	min-width: 0;
-}
-.gta-scene-image {
-	position: relative;
-	border-radius: 10px;
-	overflow: hidden;
-	aspect-ratio: 9 / 14;
-	outline: 2px solid transparent;
-	outline-offset: 3px;
-}
-.gta-scene-image img {
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-}
-.gta-scene-grid .is-selected .gta-scene-image {
-	outline-color: var(--gta-dusk);
-}
-.gta-scene-grid h3 {
-	font-size: 14px;
-	font-weight: 650;
-	margin-top: 14px;
-}
-.gta-scene-grid p {
-	font-size: 11px;
-	line-height: 1.65;
-	margin-top: 6px;
-	color: var(--gta-muted);
-	min-height: 3.3em;
-}
 .gta-scene-grid button,
 .gta-gallery-grid button {
 	font-size: 11px;
@@ -323,36 +337,40 @@
 	text-align: left;
 	cursor: pointer;
 }
-.gta-scene-grid button:disabled {
-	opacity: 0.5;
-	cursor: default;
-}
 .gta-gallery {
 	border-block: 1px solid var(--gta-line);
 }
 .gta-gallery-filters {
 	display: flex;
 	gap: 8px;
-	margin-bottom: 24px;
+	margin-top: 16px;
+}
+.gta-gallery .gta-section-heading p {
+	color: var(--gta-muted);
+	margin-top: 8px;
+	font-size: 13px;
 }
 .gta-gallery-filters button {
 	font-size: 12px;
-	padding: 9px 16px;
+	padding: 10px clamp(8px, 1.2vw, 16px);
 	border: 1px solid var(--gta-line);
 	border-radius: 30px;
 	cursor: pointer;
 }
 .gta-gallery-filters button[aria-pressed="true"] {
-	color: #fff;
-	background: var(--gta-ink);
+	color: var(--gta-sand);
+	background: var(--gta-dusk);
 }
 .gta-gallery-grid {
 	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
-	gap: 28px 20px;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+	gap: 28px 16px;
+}
+.gta-gallery-grid[data-format="desktop"] {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .gta-gallery-grid article {
-	min-width: 0;
+	position: relative;
 }
 .gta-gallery-grid img {
 	width: 100%;
@@ -373,14 +391,28 @@
 	margin-block: 5px 9px;
 }
 .gta-gallery-grid a {
-	display: inline-block;
-	font-weight: 650;
-	text-decoration: underline;
-	text-underline-offset: 4px;
+	position: absolute;
+	right: 8px;
+	top: 8px;
+	display: grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	border: 1px solid #ffffff30;
+	border-radius: 50%;
+	background: #19131fd9;
 }
 .gta-gallery-grid button {
-	display: block;
+	text-align: center;
 	color: var(--gta-dusk);
+	border: 1px solid var(--gta-line);
+	border-radius: 10px;
+	padding-inline: 15px;
+	font-size: 12px;
+}
+.gta-gallery-grid :is(a, button):hover {
+	color: var(--gta-sand);
+	background: var(--gta-dusk);
 }
 .gta-comparison-grid {
 	display: grid;
@@ -435,6 +467,9 @@
 	padding: 42px;
 	border-radius: 18px;
 	background: #e3eae1;
+}
+.gta-page-wallpaper .gta-fit {
+	background: #282232;
 }
 .gta-fit h2 {
 	margin-block: 12px 20px;
@@ -528,18 +563,57 @@
 	background: var(--gta-ink);
 	padding: 36px 32px;
 }
+.gta-page-wallpaper .gta-footer {
+	background: #211c2a;
+	color: var(--gta-muted);
+}
+.gta-page-wallpaper .gta-comparison-images {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 12px;
+}
+.gta-page-wallpaper .gta-comparison figure {
+	height: auto;
+	aspect-ratio: 941/1672;
+	background: #282333;
+	border-radius: 14px;
+}
+.gta-page-wallpaper .gta-comparison figcaption {
+	right: auto;
+	padding: 6px 9px;
+	background: #17131de6;
+	font-size: 11px;
+	border-radius: 7px;
+}
 /* The shared screen renderer keeps its selectors so Christmas continues to use it. */
-.gta-page .christmas-preview,
-.gta-preview {
-	--xmas-ink: #153947;
-	--xmas-muted: #52686e;
-	--xmas-line: #15394724;
-	--xmas-accent: #76516b;
-	padding: 22px;
-	border: 1px solid var(--gta-line);
-	border-radius: 18px;
-	background: #fcfaf6;
+.gta-page-wallpaper .gta-hero-art {
+	position: sticky;
+	top: 88px;
+	isolation: isolate;
+	overflow: hidden;
+	border-radius: 22px;
+	background: #2b2337;
+	box-shadow: inset 0 0 0 1px var(--gta-line);
+}
+.gta-page-wallpaper .gta-hero-art::before {
+	content: "";
+	position: absolute;
+	inset: -18px;
+	z-index: -1;
+	background: var(--gta-scene, radial-gradient(ellipse, #6a4866, transparent)) center 45% / cover;
+	filter: blur(12px);
+	opacity: 0.62;
+}
+.gta-page-wallpaper .gta-hero-art[aria-busy="true"],
+.gta-page .christmas-preview {
+	min-height: clamp(510px, 76svh, 700px);
+}
+.gta-page .christmas-preview {
+	padding: 22px clamp(20px, 2vw, 36px) 28px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
 	text-align: center;
+	background: linear-gradient(#140e2359, transparent 38%, #17121fb3 71%, #201a2bf7);
 }
 .gta-page .christmas-preview-heading {
 	display: flex;
@@ -547,9 +621,17 @@
 	gap: 12px;
 	justify-content: space-between;
 	align-items: center;
+	width: 100%;
+	font-size: 12px;
+	font-weight: 600;
+	text-shadow: 0 1px 5px #17131db0;
+	margin-bottom: 22px;
+}
+.gta-page .christmas-preview-heading > span + span {
+	border-radius: 20px;
+	background: #21182d85;
+	padding: 5px 11px;
 	font-size: 11px;
-	color: var(--gta-muted);
-	margin-bottom: 24px;
 }
 .gta-page .christmas-preview-sources {
 	display: flex;
@@ -565,27 +647,28 @@
 	cursor: pointer;
 }
 .gta-page .christmas-preview-sources button[aria-pressed="true"] {
-	background: var(--gta-ink);
-	color: white;
+	background: var(--gta-dusk);
+	color: var(--gta-sand);
 }
 .gta-page .christmas-device {
 	position: relative;
 	overflow: hidden;
 	margin: auto;
-	background: #153947;
-	box-shadow: 0 15px 32px -18px #15394799;
+	background: #0f0d14;
+	border: 6px solid #100f14;
+	box-shadow:
+		0 0 0 1px #91858f,
+		0 0 0 2px #3c3544,
+		0 19px 38px -10px #08030cad;
 }
 .gta-page .christmas-device.phone {
-	border: 6px solid #153947;
-	border-radius: 28px;
-	width: min(100%, 220px);
+	border-radius: 32px;
+	width: min(85%, clamp(180px, 26svh, 258px));
 }
 .gta-page .christmas-device.desktop {
 	width: 100%;
-	border: 7px solid #153947;
 	border-bottom-width: 16px;
-	border-radius: 8px;
-	margin-block: 50px;
+	border-radius: 10px;
 }
 .gta-page .christmas-device-screen {
 	position: relative;
@@ -613,23 +696,40 @@
 	border-radius: 3px;
 }
 .gta-page .christmas-preview-name {
-	display: block;
-	font-size: 14px;
-	margin-top: 20px;
+	font-weight: 700;
+	font-size: 22px;
+	letter-spacing: -0.03em;
+	margin-top: 24px;
 }
 .gta-page .christmas-preview > p {
-	font-size: 11px;
-	line-height: 1.7;
-	color: var(--gta-muted);
-	margin-block: 8px 14px;
+	font-size: 12px;
+	line-height: 1.6;
+	max-width: 38ch;
+	color: #e4dce9;
+	margin-block: 6px 16px;
 }
 .gta-page .christmas-preview > button {
-	font-size: 12px;
-	color: var(--gta-ink);
-	background: transparent;
-	border: 1px solid #15394755;
+	font-size: 13px;
+	min-height: 42px;
+	border-radius: 12px;
+	padding-inline: 18px;
+	color: #201929;
+	background: #f4efff;
+	border: 0;
+}
+.gta-page .christmas-preview > button:hover {
+	background: var(--gta-dusk);
+}
+.gta-page .christmas-preview:has(.gta-composition-guide) {
+	justify-content: center;
+}
+.gta-page .gta-composition-guide {
+	width: 100%;
 }
 @media (max-width: 1000px) {
+	.gta-gallery-grid {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
 	.gta-hero {
 		gap: 26px;
 	}
@@ -639,13 +739,6 @@
 	}
 	.gta-editor {
 		padding: 18px;
-	}
-	.gta-scene-grid {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 24px 16px;
-	}
-	.gta-scene-image {
-		aspect-ratio: 9 / 11;
 	}
 	.gta-fit {
 		gap: 34px;
@@ -679,7 +772,7 @@
 		gap: 16px;
 		margin-top: 22px;
 	}
-	.gta-hero-art {
+	.gta-hero .gta-hero-art {
 		aspect-ratio: 16 / 9;
 		border-bottom-right-radius: 42px;
 	}
@@ -691,11 +784,71 @@
 	.gta-workbench {
 		gap: 22px;
 	}
-	.gta-page .christmas-device.phone {
-		width: 200px;
+	.gta-page-wallpaper .gta-workbench {
+		grid-template-columns: minmax(0, 1fr);
 	}
-	.gta-page .christmas-device.desktop {
-		margin-block: 20px;
+	.gta-page-wallpaper .gta-hero-art {
+		position: relative;
+		top: auto;
+		grid-row: 1;
+	}
+	.gta-title {
+		margin-bottom: 16px;
+	}
+	.gta-title p {
+		display: none;
+	}
+	.gta-page-wallpaper .gta-hero-art[aria-busy="true"] {
+		min-height: clamp(220px, 66vw, 270px);
+	}
+	.gta-page .christmas-preview {
+		min-height: 0;
+		padding: 18px;
+	}
+	.gta-page .christmas-preview:has(.phone) {
+		display: grid;
+		grid-template-columns: 42% minmax(0, 1fr);
+		column-gap: 5%;
+		align-content: center;
+		justify-items: start;
+		text-align: left;
+		background: linear-gradient(100deg, #1712200a, #20192d82 38%, #20192df2 87%);
+	}
+	.gta-page .christmas-preview:has(.phone) .christmas-preview-heading {
+		align-self: end;
+		margin-bottom: 0;
+	}
+	.gta-page .christmas-preview:has(.phone) .christmas-preview-heading > span:first-child {
+		display: none;
+	}
+	.gta-page .christmas-device.phone {
+		grid-area: 1/1/5;
+		width: min(94%, 136px);
+		border-radius: 19px;
+		border-width: 4px;
+	}
+	.gta-page .christmas-preview-name {
+		margin-top: 8px;
+	}
+	.gta-page .christmas-preview:has(.phone) > button {
+		align-self: start;
+	}
+	.gta-page .christmas-preview-heading {
+		margin-bottom: 14px;
+	}
+	.gta-page .gta-composition-guide[data-format="phone"] {
+		display: grid;
+		grid-template-columns: 42% 1fr;
+		align-items: center;
+		gap: 12px;
+		margin: 0;
+	}
+	.gta-page .gta-composition-guide[data-format="phone"] .gta-composition-frame {
+		max-width: 145px;
+	}
+	.gta-page .gta-composition-guide .gta-composition-space {
+		padding: 4px;
+		font-size: 10px;
 	}
 	.gta-section-heading {
 		display: block;
@@ -704,26 +857,14 @@
 		margin-top: 14px;
 		max-width: none;
 	}
-	.gta-scenes,
 	.gta-gallery,
 	.gta-comparisons,
 	.gta-how,
 	.gta-faq {
 		padding-block: 42px;
 	}
-	.gta-scene-grid {
-		grid-template-columns: repeat(6, minmax(144px, 40vw));
-		overflow-x: auto;
-		padding: 5px 4px 12px;
-		margin-inline: -4px;
-		scroll-snap-type: x proximity;
-	}
-	.gta-scene-grid article {
-		scroll-snap-align: start;
-	}
-	.gta-gallery-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 24px 14px;
+	.gta-gallery-grid[data-format="desktop"] {
+		grid-template-columns: minmax(0, 1fr);
 	}
 	.gta-comparison-grid {
 		grid-template-columns: minmax(0, 1fr);
@@ -748,6 +889,40 @@
 	}
 	.gta-footer {
 		padding: 28px 16px;
+	}
+}
+@media (max-width: 590px) {
+	.gta-gallery-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 24px 14px;
+	}
+	.gta-title h1 {
+		font-size: clamp(24px, 6.5vw, 31px);
+	}
+	.gta-title a {
+		font-size: 0;
+		gap: 0;
+		padding: 12px;
+	}
+	.gta-page .christmas-preview {
+		padding: 16px 12px;
+	}
+	.gta-page .christmas-preview-name {
+		font-size: 18px;
+	}
+	.gta-page .christmas-preview > p {
+		font-size: 11px;
+		margin-block: 5px 10px;
+	}
+	.gta-page .christmas-preview > button {
+		padding-inline: 9px;
+		font-size: 12px;
+		white-space: normal;
+	}
+}
+@media (max-width: 365px) {
+	.gta-page .christmas-preview > button svg {
+		display: none;
 	}
 }
 @media (prefers-reduced-motion: reduce) {

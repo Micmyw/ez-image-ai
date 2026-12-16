@@ -9,25 +9,16 @@ const input = (file: File) => ({
 	file,
 	capabilityVersion: "cap-v1",
 	productKey: "image-nano-banana-2-lite" as const,
-	turnstileToken: "challenge",
+	consumeTurnstileToken: () => "challenge",
 });
 function checkpoint(file: File): GuestDraftUploadCheckpoint {
 	return {
-		fileFingerprint: file.name,
 		preparedFile: file,
 		sha256: "a".repeat(64),
 		requestId: crypto.randomUUID(),
 		capabilityVersion: "cap-v1",
 		intentProductKey: "image-nano-banana-2-lite",
-		uploaded: true,
-		sealed: true,
-		intent: {
-			sessionId: file.name,
-			assetId: file.name,
-			completionToken: "c".repeat(43),
-			uploadUrl: "https://storage.test/upload",
-			expiresAt: "2035-01-01T00:00:00.000Z",
-		},
+		receipt: { assetId: file.name, expiresAt: "2035-01-01T00:00:00.000Z" },
 	};
 }
 function deferred<T>() {
@@ -39,6 +30,57 @@ function deferred<T>() {
 }
 
 describe("early guest preparation ownership", () => {
+	it("honors the refused upload window across a queued replacement and manual retries", async () => {
+		const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+		try {
+			const prepare = vi.fn(async (request: GuestUploadPreparationInput) => {
+				if (request.file === a) {
+					await Promise.resolve();
+					request.onCheckpoint?.({ ...checkpoint(a), receipt: undefined, retryUploadAt: 31_000 });
+					throw new Error("GUEST_UPLOAD_RATE_LIMITED");
+				}
+				return checkpoint(b);
+			});
+			const controller = createGuestPreparationController(prepare);
+			controller.select(a);
+			const first = controller.ensure(input(a));
+			controller.select(b);
+			const consume = vi.fn(() => "fresh");
+			const replacement = { ...input(b), consumeTurnstileToken: consume };
+			const second = controller.ensure(replacement);
+			await expect(first).rejects.toThrow("GUEST_UPLOAD_RATE_LIMITED");
+			await expect(second).rejects.toThrow("GUEST_UPLOAD_RATE_LIMITED");
+			now.mockReturnValue(30_999);
+			await expect(controller.ensure(replacement)).rejects.toThrow("GUEST_UPLOAD_RATE_LIMITED");
+			expect(consume).not.toHaveBeenCalled();
+			expect(prepare).toHaveBeenCalledOnce();
+			now.mockReturnValue(31_000);
+			await expect(controller.ensure(replacement)).resolves.toMatchObject({ preparedFile: b });
+			expect(consume).toHaveBeenCalledOnce();
+			expect(prepare).toHaveBeenCalledTimes(2);
+		} finally {
+			now.mockRestore();
+		}
+	});
+	it("reuses a sealed selection without a second preparation or any progress events", async () => {
+		const sealed = checkpoint(a);
+		const prepare = vi.fn(async (request: GuestUploadPreparationInput) => {
+			request.onCheckpoint?.(sealed);
+			return sealed;
+		});
+		const onSealed = vi.fn();
+		const onChange = vi.fn();
+		const controller = createGuestPreparationController(prepare);
+		controller.select(a);
+		await controller.ensure(input(a), { onSealed, onChange });
+		onChange.mockClear();
+		expect(await controller.ensure(input(a), { onSealed, onChange })).toBe(sealed);
+		expect(prepare).toHaveBeenCalledOnce();
+		expect(onSealed).toHaveBeenCalledOnce();
+		expect(onChange).not.toHaveBeenCalled();
+		await controller.ensure({ ...input(a), capabilityVersion: "changed" });
+		expect(prepare).toHaveBeenCalledTimes(2);
+	});
 	it("shares the active preparation with Generate without a second request", async () => {
 		const pending = deferred<GuestDraftUploadCheckpoint>();
 		const prepare = vi.fn(() => pending.promise);
@@ -97,13 +139,13 @@ describe("early guest preparation ownership", () => {
 		expect(onSealed).not.toHaveBeenCalled();
 	});
 	it("retains a checkpoint after failure and passes it to an explicit retry", async () => {
-		const original = { ...checkpoint(a), sealed: false };
+		const original = { ...checkpoint(a), receipt: undefined };
 		const prepare = vi.fn(async (request: GuestUploadPreparationInput) => {
 			if (!request.checkpoint) {
 				request.onCheckpoint?.(original);
 				throw new Error("unknown sealing response");
 			}
-			return { ...request.checkpoint, sealed: true };
+			return { ...request.checkpoint, receipt: checkpoint(a).receipt };
 		});
 		const controller = createGuestPreparationController(prepare);
 		controller.select(a);

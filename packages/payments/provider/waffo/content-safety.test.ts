@@ -223,6 +223,14 @@ describe("Waffo production prompt scanning", () => {
 		expect(await pending).toMatchObject({ decision: "ERROR" });
 	});
 
+	it("only parses the fallback key on use and refuses a malformed key before HTTP", async () => {
+		const fetcher = vi.fn();
+		vi.stubGlobal("fetch", fetcher);
+		const scan = createWaffoPromptScanner({ ...environment, WAFFO_PRIVATE_KEY: "invalid!" });
+		await expect(scan("test prompt")).rejects.toThrow(/private key/i);
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+
 	it("requires production credentials before issuing any request", () => {
 		const fetcher = vi.fn();
 		vi.stubGlobal("fetch", fetcher);

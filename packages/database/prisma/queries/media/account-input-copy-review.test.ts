@@ -114,15 +114,17 @@ function fixture() {
 	let frozen: unknown;
 	let historyCount = 1;
 	const tx = {
-		$queryRaw: async (strings: TemplateStringsArray) => {
+		$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
 			const sql = strings.join("?");
-			if (sql.includes("count(*)")) return [{ count: historyCount }];
 			if (sql.includes("ACCOUNT_INPUT_COPY_REVIEW_SOURCE"))
-				return frozen ? [{ id: "frozen-source", payload: frozen }] : [];
+				return historyCount === 1 && frozen && JSON.stringify(frozen) === values[1]
+					? [{ id: "frozen-source" }]
+					: [];
 			throw new Error(`UNEXPECTED_QUERY:${sql}`);
 		},
 		$executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
 			const sql = strings.join("?");
+			if (sql.includes("ACCOUNT_INPUT_COPY_REVIEW_SOURCE") && historyCount !== 1) return 0;
 			writes.push({ sql, values });
 			if (sql.includes("ACCOUNT_INPUT_COPY_REVIEW_SOURCE")) frozen = JSON.parse(String(values[3]));
 			return 1;

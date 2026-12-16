@@ -17,8 +17,7 @@ const fixture = vi.hoisted(() => ({
 		reservation: { status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n },
 		createdAt: new Date(0),
 		updatedAt: new Date(1),
-		_count: { attempts: 0 },
-		attempts: [],
+		attempt: null,
 		assets: [],
 	})),
 }));
@@ -33,6 +32,7 @@ vi.mock("@repo/config/server", async (original) => ({
 vi.mock("@repo/database/client", async (original) => ({
 	...(await original<typeof import("@repo/database/client")>()),
 	db: fixture.database,
+	getSnapshotReader: () => fixture.database,
 }));
 vi.mock("@repo/database/media-job-status", () => ({
 	getOwnedGenerationJobStatus: fixture.getStatus,
@@ -92,21 +92,25 @@ describe("media status HTTP boundary", () => {
 			"test-job",
 			"test-owner",
 			fixture.database,
+			undefined,
 		);
 		expect(responseHeaders?.get("cache-control")).toBe("private, no-store");
 		expect(responseHeaders?.get("x-request-id")).toBe("request-http-test");
-		for (const stage of ["request.identity", "request.http"])
-			expect(
-				info.mock.calls.find(
-					([message, fields]) => message === "media.flow.timing" && fields?.stage === stage,
-				)?.[1],
-			).toMatchObject({
-				requestId: "request-http-test",
-				stage,
-				stageMs: expect.any(Number),
-				connectionWaitMs: null,
-				sqlExecutionMs: null,
-			});
+		const records = info.mock.calls.filter(([message]) => message === "media.flow.timing");
+		expect(records).toHaveLength(1);
+		expect(records[0]?.[1]).toMatchObject({
+			requestId: "request-http-test",
+			jobId: "test-job",
+			stage: "request.http",
+			stageMs: expect.any(Number),
+			connectionWaitMs: null,
+			sqlExecutionMs: null,
+			stages: expect.arrayContaining(
+				["request.identity", "status.query", "status.authorization"].map((stage) =>
+					expect.objectContaining({ stage, stageMs: expect.any(Number) }),
+				),
+			),
+		});
 		expect(JSON.stringify(info.mock.calls)).not.toContain("never-log-content");
 	});
 
@@ -117,6 +121,7 @@ describe("media status HTTP boundary", () => {
 			"test-job",
 			"test-owner",
 			fixture.database,
+			undefined,
 		);
 		expect(response.headers.get("cache-control")).toBe("private, no-store");
 		expect(await response.json()).toMatchObject({ id: "test-job" });

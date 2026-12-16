@@ -40,13 +40,13 @@ test.beforeEach(async ({ page, baseURL }) => {
 	await page.route("**/api/**", async (route) => {
 		const request = route.request();
 		const path = new URL(request.url()).pathname;
-		const readOnlyMedia = ["/api/media/guest-capability", "/api/rpc/media/getPublicCatalog"];
 		const businessApi = /^\/api\/(?:media|rpc\/(?:media|payments|billing))\//.test(path);
 		const safeRead = ["GET", "HEAD", "OPTIONS"].includes(request.method()) && !businessApi;
 		// This public offer query reads availability only; oRPC transports it as POST.
 		const readOnlyImagePassOffer =
 			request.method() === "POST" && path === "/api/rpc/payments/getImagePassOffer";
-		if (safeRead || readOnlyMedia.includes(path) || readOnlyImagePassOffer) return route.continue();
+		if (safeRead || path === "/api/media/guest-capability" || readOnlyImagePassOffer)
+			return route.continue();
 		blocked.push(`${request.method()} ${path}`);
 		return route.abort("blockedbyclient");
 	});

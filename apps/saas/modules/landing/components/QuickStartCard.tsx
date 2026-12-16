@@ -17,22 +17,11 @@ export type QuickStartCardData = {
 };
 
 export function QuickStartCard({ card }: { card: QuickStartCardData }) {
-	const artwork = {
-		src: card.image,
-		fill: true,
-		sizes: "(max-width: 700px) 46vw, (min-width: 1280px) 288px, 23vw",
-		loading: "lazy" as const,
-	};
 	return (
 		<div className="quick-start-card-wrap">
 			<QuickStartAction idea={card.key} href={card.href} prompt={card.prompt}>
 				<div className={`quick-start-art quick-start-art--${card.key}`}>
-					<Image {...artwork} alt={card.alt} />
-					{card.key === "gta-6-wallpaper" && (
-						<span aria-hidden="true">
-							<Image {...artwork} alt="" />
-						</span>
-					)}
+					<Image src={card.image} width={640} height={360} unoptimized alt={card.alt} />
 				</div>
 				<div className="quick-start-copy">
 					<h3>{card.title}</h3>

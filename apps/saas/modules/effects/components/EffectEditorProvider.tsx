@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { recordEffectPresetSelected, setEffectAnalyticsContext } from "../lib/analytics";
 import { EffectEditorContext, type EffectEditorBinding } from "../lib/editor-context";
+import * as guestDraft from "../lib/editor-guest-draft";
 import { needsEffectPresetConfirmation } from "../lib/editor-selection";
 import {
 	effectPath,
@@ -158,6 +159,7 @@ export function EffectEditorProvider({
 	);
 	const value = useMemo(
 		() => ({
+			guestDraft,
 			effect,
 			preview: isPreview,
 			selectedPreset,

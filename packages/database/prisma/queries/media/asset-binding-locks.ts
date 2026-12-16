@@ -1,6 +1,6 @@
-import type { Prisma } from "../../generated/client";
+import type { SqlExecutor } from "../../client";
 
-const MEDIA_ASSET_BINDING_LOCK_NAMESPACE = "media-asset-generation-binding";
+export const MEDIA_ASSET_BINDING_LOCK_NAMESPACE = "media-asset-generation-binding";
 
 export const LIVE_GENERATION_JOB_STATUSES = [
 	"RESERVED",
@@ -14,13 +14,23 @@ export const LIVE_GENERATION_JOB_STATUSES = [
 
 export async function lockMediaAssetGenerationBindings(
 	assetIds: readonly string[],
-	client: Prisma.TransactionClient,
+	client: SqlExecutor,
+	includeVerification = false,
 ): Promise<void> {
 	const sortedAssetIds = [...new Set(assetIds)].sort();
-	for (const assetId of sortedAssetIds) {
+	if (!sortedAssetIds.length) return;
+	if (sortedAssetIds.length === 1 && !includeVerification) {
+		const assetId = sortedAssetIds[0]!;
 		await client.$executeRaw`
 			SELECT pg_advisory_xact_lock(
 				hashtextextended(${`${MEDIA_ASSET_BINDING_LOCK_NAMESPACE}:${assetId}`}, 0)
 			)`;
+		return;
 	}
+	// Always take every binding before any review. Use the JS order in
+	// PostgreSQL regardless of the database collation.
+	const keys = sortedAssetIds.map((id) => MEDIA_ASSET_BINDING_LOCK_NAMESPACE + ":" + id);
+	if (includeVerification) keys.push(...sortedAssetIds.map((id) => "media-verification:" + id));
+	await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(name,0))
+		FROM unnest(${keys}::text[]) WITH ORDINALITY AS keys(name,position) ORDER BY position`;
 }

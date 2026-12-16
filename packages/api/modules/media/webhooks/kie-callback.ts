@@ -4,24 +4,17 @@ import {
 	parseKieImageCallbackCompletion,
 	type KieImageCallbackCompletion,
 } from "@repo/config/kie-image-callback";
-import { db } from "@repo/database/client";
-import {
-	wakeKieGenerationAttemptWithOwner,
-	type wakeKieGenerationAttempt,
-} from "@repo/database/media-kie-callback";
+import { db, getRequestSqlDatabase } from "@repo/database/client";
+import { wakeKieGenerationAttempt } from "@repo/database/media-kie-callback";
 import { wakeJob } from "@repo/jobs/orchestration/client";
-import {
-	verifyKieCompletionCallback,
-	readKieImageResultContext,
-} from "@repo/jobs/orchestration/kie-callback-auth";
+import { verifyKieCompletionCallback } from "@repo/jobs/orchestration/kie-callback-auth";
 import { providerCdnAllowlist } from "@repo/jobs/provider-output-policy";
 import { importImageResult } from "@repo/jobs/realtime/import-image-result";
 import { submitImageResult, pollImageResult } from "@repo/jobs/realtime/review-image-result";
-import { getRequestDefer } from "@repo/utils/request-lifecycle";
+import { deferOrWait } from "@repo/utils/request-lifecycle";
 
 import { createFlowTiming, type FlowTiming } from "../lib/flow-timing";
-
-const MAX_CALLBACK_BYTES = 64 * 1024;
+import { readImageCallbackBytes } from "./image-callback-body";
 
 interface Dependencies {
 	secret(): string | undefined;
@@ -29,16 +22,9 @@ interface Dependencies {
 	allowedHosts?(): readonly string[];
 	now?(): Date;
 	wake(
-		input: {
-			attemptId: string;
-			providerTaskId: string;
-			completion?: KieImageCallbackCompletion;
-		},
+		input: Parameters<typeof wakeKieGenerationAttempt>[0],
 		timing: FlowTiming,
-	): Promise<
-		| Awaited<ReturnType<typeof wakeKieGenerationAttemptWithOwner>>
-		| Awaited<ReturnType<typeof wakeKieGenerationAttempt>>
-	>;
+	): ReturnType<typeof wakeKieGenerationAttempt>;
 	dispatch: typeof wakeJob;
 	startOutputReview?: typeof submitImageResult;
 	pollOutputReview?: typeof pollImageResult;
@@ -51,7 +37,7 @@ export function createKieCallbackHandler(
 		webhookSecret: () => process.env.KIE_WEBHOOK_SECRET,
 		allowedHosts: () => providerCdnAllowlist(process.env),
 		wake: (input, timing) =>
-			wakeKieGenerationAttemptWithOwner(input, db, {
+			wakeKieGenerationAttempt(input, getRequestSqlDatabase(), {
 				onTiming: (stage, elapsedMs, outcome) =>
 					timing.mark(`callback.db.${stage}`, elapsedMs, undefined, outcome),
 			}),
@@ -67,7 +53,11 @@ export function createKieCallbackHandler(
 	): Promise<Response> => {
 		return timing.measure("callback.total", async () => {
 			const authStarted = performance.now();
-			const attemptId = verifyKieCompletionCallback(new URL(request.url), dependencies.secret());
+			const authorization = verifyKieCompletionCallback(
+				new URL(request.url),
+				dependencies.secret(),
+			);
+			const attemptId = authorization?.attemptId;
 			if (attemptId) timing.bind({ attemptId });
 			timing.mark("callback.auth", performance.now() - authStarted);
 			if (!attemptId)
@@ -75,7 +65,9 @@ export function createKieCallbackHandler(
 			let providerTaskId: string;
 			let body: unknown;
 			try {
-				body = await timing.measure("callback.body", () => readCallbackBody(request));
+				body = await timing.measure("callback.body", async () =>
+					JSON.parse(new TextDecoder().decode(await readImageCallbackBytes(request))),
+				);
 				const taskId = kieImageCallbackTaskId(body);
 				if (!taskId) throw new Error("INVALID_TASK_ID");
 				providerTaskId = taskId;
@@ -104,19 +96,20 @@ export function createKieCallbackHandler(
 			}
 			// An unconfigured receiver keeps query-only recovery. A configured receiver
 			// never downgrades a missing/invalid official signature to a URL-token-only result.
-			const persistAndWake = async () => {
-				const outcome = await timing.measure("callback.database", () =>
+			const persistAndWake = async (review?: Promise<unknown>) => {
+				const { status, phaseOwner } = await timing.measure("callback.database", () =>
 					dependencies.wake(
 						{ attemptId, providerTaskId, ...(completion ? { completion } : {}) },
 						timing,
 					),
 				);
-				const status = typeof outcome === "string" ? outcome : outcome.status;
-				const phaseOwner = typeof outcome === "string" ? undefined : outcome.phaseOwner;
 				if (status === "invalid")
 					return Response.json({ code: "WEBHOOK_INVALID" }, { status: 400 });
 				// Early or duplicate notices are durable; the original acceptance/query owns recovery.
 				if (status === "ready") {
+					// The receipt is already visible on ALLOW. Let this bounded review finish
+					// before waking the finalizer, so it can adopt the committed result.
+					if (review) await review;
 					try {
 						await timing.measure("callback.wake", () =>
 							dependencies.dispatch(
@@ -136,8 +129,7 @@ export function createKieCallbackHandler(
 				}
 				return Response.json({ accepted: true }, { status: 202 });
 			};
-			const context =
-				completion && readKieImageResultContext(new URL(request.url), dependencies.secret());
+			const context = authorization?.context;
 			if (
 				completion &&
 				context &&
@@ -146,20 +138,18 @@ export function createKieCallbackHandler(
 			) {
 				try {
 					// Start SeeAPI before any association, dedupe record, provider GET or DB write.
-					const receipt = await timing.measure("callback.output-review-submit", () =>
+					const { receipt, created } = await timing.measure("callback.output-review-submit", () =>
 						dependencies.startOutputReview!(context, completion!),
 					);
 					// Both branches have a managed lifetime. Neither database work nor the wake
 					// response is a prerequisite for querying/publishing the approved original.
-					const work = Promise.allSettled([
-						persistAndWake(),
-						dependencies
-							.pollOutputReview(receipt)
-							.then((reviewed) => dependencies.importOutput?.(reviewed, db)),
-					]);
-					const defer = getRequestDefer();
-					if (defer) defer(work);
-					else await work;
+					const review = created
+						? dependencies
+								.pollOutputReview(receipt)
+								.then((reviewed) => dependencies.importOutput?.(reviewed, db, "callback"))
+								.catch(() => false)
+						: undefined;
+					await deferOrWait(Promise.allSettled([persistAndWake(review), review]));
 					return Response.json({ accepted: true }, { status: 202 });
 				} catch {
 					// Retry this exact signed callback/key. Unknown acceptance never falls
@@ -170,34 +160,4 @@ export function createKieCallbackHandler(
 			return persistAndWake();
 		});
 	};
-}
-
-async function readCallbackBody(request: Request): Promise<unknown> {
-	if (Number(request.headers.get("content-length")) > MAX_CALLBACK_BYTES)
-		throw new Error("BODY_TOO_LARGE");
-	const reader = request.body?.getReader();
-	if (!reader) throw new Error("BODY_REQUIRED");
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.byteLength;
-			if (size > MAX_CALLBACK_BYTES) {
-				await reader.cancel();
-				throw new Error("BODY_TOO_LARGE");
-			}
-			chunks.push(value);
-		}
-	} finally {
-		reader.releaseLock();
-	}
-	const buffer = new Uint8Array(size);
-	let offset = 0;
-	for (const chunk of chunks) {
-		buffer.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return JSON.parse(new TextDecoder().decode(buffer));
 }

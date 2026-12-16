@@ -40,10 +40,10 @@ const rows = new Map();
 export default { async fetch(request, env, execution) {
   const id = new URL(request.url).pathname.slice(1);
   if (id === "snapshot") return Response.json(Object.fromEntries(rows));
-  const row = { closed: false, observations: [], copiesAgree: false };
+  const row = { closed: false, observations: [], copiesAgree: false, entries: 0 };
   rows.set(id, row);
   const scope = {
-    run: (callback) => database.run(id, callback),
+    run: (callback) => { row.entries++; return database.run(id, callback); },
     dispose: async () => {
       row.observations.push({ stage: "dispose", scope: database.getStore() });
       row.closed = true;
@@ -61,7 +61,12 @@ export default { async fetch(request, env, execution) {
         fromServerBundle()(child);
       });
       getRequestDefer()(wake.catch(() => { row.rejected = true; }));
-      return Response.json({ accepted: id }, { status: 201 });
+      return new Response(new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(database.getStore()));
+          controller.close();
+        },
+      }, {highWaterMark: 0}), { status: 201 });
     })
   );
 }};`,
@@ -127,9 +132,9 @@ export default { async fetch(request, env, execution) {
 			const responses = await Promise.all(
 				["a", "b"].map((id) => runtime.dispatchFetch(`https://scope.test/${id}`)),
 			);
-			for (const response of responses) {
+			for (const [index, response] of responses.entries()) {
 				assert.equal(response.status, 201);
-				await response.text();
+				assert.equal(await response.text(), ["a", "b"][index]);
 			}
 			await Promise.all([
 				gates.get("/wake/a").started.promise,
@@ -149,6 +154,8 @@ export default { async fetch(request, env, execution) {
 			assert.equal((await snapshot()).a.closed, false);
 			gates.get("/child/a").finish.resolve();
 			rows = await until((rows) => rows.a.closed);
+			assert.equal(rows.a.entries, 1);
+			assert.equal(rows.b.entries, 1);
 			assert.deepEqual(rows.a.observations, [
 				{ stage: "wake", scope: "a", closed: false },
 				{ stage: "child", scope: "a", closed: false },

@@ -16,8 +16,29 @@ export const publicIcons = {
 // EzPic does not currently advertise an installable app.
 export const webManifestPaths = ["/manifest.json", "/manifest.webmanifest", "/site.webmanifest"];
 
+// These are deployment-local byte streams, never a second public document URL.
+export const editorDocumentPrefix = "/_editor-documents/";
+export const documentHeaders = [
+	"content-security-policy",
+	"x-content-type-options",
+	"x-frame-options",
+	"referrer-policy",
+	"permissions-policy",
+	"strict-transport-security",
+	"link",
+	"vary",
+];
+
+export function editorDocumentGroup(path) {
+	return `${editorDocumentPrefix}${path === "/" ? "home" : "create"}-`;
+}
+export function editorDocumentPath({ path, lang, consent, bot }) {
+	return `${editorDocumentGroup(path)}${lang}-${consent}-${bot}.bin`;
+}
+
 export const workerFirstMetadataPaths = [
 	...Object.keys(prerenderedMetadata),
 	...Object.keys(publicIcons),
 	...webManifestPaths,
+	`${editorDocumentPrefix}*`,
 ];

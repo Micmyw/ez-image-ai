@@ -1,3 +1,30 @@
+import {
+	PROVIDER_POLICY_REJECTED_BILLING_PENDING,
+	type PRODUCT_MODEL_KEYS,
+} from "@repo/config/client";
+
+export function isJobAccessDenied(
+	error: unknown,
+): error is { code: "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" } {
+	return ["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND"].includes(
+		(error as { code?: string } | null)?.code ?? "",
+	);
+}
+
+export function jobQueryKey(jobId: string | null, ownerId?: string) {
+	return ["media-job", jobId, ownerId ?? null] as const;
+}
+
+export type JobHistoryFilters = {
+	status?: "active" | "succeeded" | "failed" | "canceled";
+	productKey?: (typeof PRODUCT_MODEL_KEYS)[number];
+	recent?: true;
+};
+
+export function jobHistoryKey(ownerId: string | undefined, filters: JobHistoryFilters = {}) {
+	return ["media-jobs", filters, ownerId] as const;
+}
+
 export const JOB_STATUSES = [
 	"RESERVED",
 	"DISPATCH_QUEUED",
@@ -87,16 +114,21 @@ export function hasUnsettledJobCredits(credits: JobCredits): boolean {
 
 export function getJobPollingInterval(input: {
 	status: string;
+	failureCode?: string | null;
 	isDocumentVisible: boolean;
 	hasReadyOutput?: boolean;
 	credits?: JobCredits;
 }): number | false {
 	if (
+		input.status === "NEEDS_RECONCILIATION" ||
+		input.failureCode === PROVIDER_POLICY_REJECTED_BILLING_PENDING
+	)
+		return 15_000;
+	if (
 		getJobPresentation(input).terminal &&
 		(!input.credits || !hasUnsettledJobCredits(input.credits))
 	)
 		return input.hasReadyOutput ? (input.isDocumentVisible ? 30_000 : 60_000) : false;
-	if (input.status === "NEEDS_RECONCILIATION") return 15_000;
 	// Keep this independent of WebSocket health: a healthy hub can still be
 	// missing a post-commit publication. Heartbeat/replay never lengthens this bound.
 	return input.isDocumentVisible ? 2_000 : 15_000;

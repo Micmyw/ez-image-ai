@@ -8,11 +8,16 @@ const availability = vi.hoisted(() => ({
 	data: { available: true } as { available: boolean } | undefined,
 	isError: false,
 	isPending: false,
+	isFetching: false,
 }));
 const runtime = vi.hoisted(() => ({
+	nearViewport: true,
 	dismissed: false as boolean | null,
 	readDismissal: () => {},
 	useQuery: vi.fn(() => availability),
+}));
+vi.mock("@media/hooks/use-near-viewport", () => ({
+	useNearViewport: () => ({ ref: { current: null }, nearViewport: runtime.nearViewport }),
 }));
 vi.mock("@tanstack/react-query", async (original) => ({
 	...(await original<typeof import("@tanstack/react-query")>()),
@@ -48,8 +53,20 @@ describe("image pass offer banner", () => {
 		availability.data = { available: true };
 		availability.isError = false;
 		availability.isPending = false;
+		availability.isFetching = false;
+		runtime.nearViewport = true;
 		runtime.dismissed = false;
 		runtime.useQuery.mockClear();
+	});
+	it("reserves the off-screen pricing slot without checking or advertising an offer", () => {
+		runtime.nearViewport = false;
+		const markup = renderToStaticMarkup(
+			<NextIntlClientProvider locale="en" messages={en}>
+				<ImagePassBanner />
+			</NextIntlClientProvider>,
+		);
+		expect(markup).toMatch(/^<div[^>]*data-image-pass-slot=""><\/div>$/);
+		expect(runtime.useQuery).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
 	});
 	it("skips the offer query before browser storage is read and after a stored dismissal", () => {
 		runtime.dismissed = null;
@@ -87,12 +104,13 @@ describe("image pass offer banner", () => {
 		expect(markup).not.toContain("/signup");
 		expect(runtime.useQuery).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true }));
 	});
-	it.each(["unavailable", "loading", "error"])(
+	it.each(["unavailable", "loading", "refreshing", "error"])(
 		"hides checkout advertising when server availability is %s",
 		(mode) => {
-			availability.data = mode === "loading" ? undefined : { available: mode === "error" };
+			availability.data = mode === "loading" ? undefined : { available: mode !== "unavailable" };
 			availability.isError = mode === "error";
 			availability.isPending = mode === "loading";
+			availability.isFetching = mode === "refreshing";
 			expect(
 				renderToStaticMarkup(
 					<NextIntlClientProvider locale="en" messages={en}>

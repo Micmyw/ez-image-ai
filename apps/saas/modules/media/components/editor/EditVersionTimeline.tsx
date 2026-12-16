@@ -4,8 +4,6 @@ import { IMAGE_ASPECT_RATIOS, type ImageAspectRatio } from "@repo/config/client"
 import { Badge } from "@repo/ui/components/badge";
 import { Button } from "@repo/ui/components/button";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
-import { orpcClient } from "@shared/lib/orpc-client";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -17,6 +15,7 @@ import { isEditorProductKey } from "../../lib/editor-recovery";
 import { isPublicImageSkuKey } from "../../lib/image-sku-selection";
 import { getJobPresentation } from "../../lib/job-status";
 import { PromptHistory } from "./PromptHistory";
+import { usePrivateAssetPreview } from "./use-private-asset-preview";
 
 export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 	const t = useTranslations("media.edits");
@@ -25,34 +24,21 @@ export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 	const skus = useTranslations("media.create.skus");
 	const outputSettings = useTranslations("media.create.outputSettings");
 	const session = useEditSession(sessionId);
-	const [renaming, setRenaming] = useState(false);
+	const openedSessionId = session.data?.id;
 	const [title, setTitle] = useState("");
 
 	useEffect(() => {
-		if (session.data) void saasGrowthFunnel.editSessionOpened(sessionId);
-	}, [session.data, sessionId]);
+		if (openedSessionId) void saasGrowthFunnel.editSessionOpened(openedSessionId);
+	}, [openedSessionId]);
 
 	if (session.isError && !session.data) {
 		return <UnavailableSession />;
 	}
 	if (!session.data) return <div aria-busy="true">{t("loading")}</div>;
 
-	async function rename() {
-		const normalized = title.trim();
-		if (!normalized) return;
-		setRenaming(true);
-		try {
-			await orpcClient.media.renameEditSession({ sessionId, title: normalized });
-			setTitle("");
-			await session.refetch();
-		} finally {
-			setRenaming(false);
-		}
-	}
-
 	return (
 		<div>
-			<Link href="/edits" className="text-sm text-muted-foreground">
+			<Link prefetch={false} href="/edits" className="text-sm text-muted-foreground">
 				← {t("back")}
 			</Link>
 			<header className="mt-5 gap-4 sm:flex-row sm:items-end flex flex-col justify-between">
@@ -66,7 +52,9 @@ export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 					className="gap-2 flex"
 					onSubmit={(event) => {
 						event.preventDefault();
-						void rename();
+						const normalized = title.trim();
+						if (normalized && !session.renaming)
+							session.rename(normalized, { onSuccess: () => setTitle("") });
 					}}
 				>
 					<label className="sr-only" htmlFor="edit-session-title">
@@ -77,6 +65,7 @@ export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 						className="h-9 min-w-0 px-3 text-sm rounded-md border bg-background"
 						value={title}
 						maxLength={120}
+						disabled={session.renaming}
 						placeholder={t("renamePlaceholder")}
 						onChange={(event) => setTitle(event.target.value)}
 					/>
@@ -84,13 +73,14 @@ export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 						type="submit"
 						size="sm"
 						variant="secondary"
-						disabled={!title.trim()}
-						loading={renaming}
+						disabled={!title.trim() || session.renaming}
+						loading={session.renaming}
 					>
 						{t("rename")}
 					</Button>
 				</form>
 			</header>
+			{session.renameFailed && <p role="alert">{t("renameFailed")}</p>}
 			<ol className="mt-7 space-y-5">
 				{session.data.versions.map((version, index) => {
 					const stage = getJobPresentation({
@@ -140,6 +130,7 @@ export function EditVersionTimeline({ sessionId }: { sessionId: string }) {
 										render={(props) => (
 											<Link
 												{...props}
+												prefetch={false}
 												onClick={() => {
 													if (isEditorProductKey(version.productKey)) {
 														void saasGrowthFunnel.editAgainStarted(version.id, version.productKey);
@@ -194,13 +185,7 @@ function PrivateThumbnail({ assetId }: { assetId: string }) {
 	const t = useTranslations("media.edits");
 	const { ref, nearViewport } = useNearViewport();
 	const visible = usePageVisible();
-	const access = useQuery({
-		queryKey: ["media-asset-preview", assetId],
-		queryFn: ({ signal }) =>
-			orpcClient.media.getAssetAccessUrl({ assetId, disposition: "inline" }, { signal }),
-		enabled: nearViewport && visible,
-		staleTime: 4 * 60_000,
-	});
+	const access = usePrivateAssetPreview(assetId, undefined, nearViewport && visible);
 	return (
 		<div ref={ref} className="aspect-square overflow-hidden rounded-xl bg-muted">
 			{access.data && !access.isError ? (
@@ -228,7 +213,7 @@ function UnavailableSession() {
 	const t = useTranslations("media.edits");
 	return (
 		<div>
-			<Link href="/edits" className="text-sm text-muted-foreground">
+			<Link prefetch={false} href="/edits" className="text-sm text-muted-foreground">
 				← {t("back")}
 			</Link>
 			<div className="mt-5 p-8 rounded-2xl border">

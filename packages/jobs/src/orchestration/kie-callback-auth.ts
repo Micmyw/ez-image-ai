@@ -2,8 +2,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { imageResultContextSchema, type ImageResultContext } from "@repo/config/image-result";
 
-function signature(attemptId: string, secret: string): Buffer {
-	return createHmac("sha256", secret).update(`kie-completion:v1:${attemptId}`).digest();
+// A wake-only notification signs the same fields with an empty review context.
+function signature(attemptId: string, context: string, secret: string) {
+	return createHmac("sha256", secret).update(`kie-completion:v2:${attemptId}:${context}`).digest();
 }
 
 export function kieCompletionCallbackUrl(
@@ -16,20 +17,21 @@ export function kieCompletionCallbackUrl(
 	const url = new URL("/api/webhooks/ai/kie", environment.NEXT_PUBLIC_SAAS_URL);
 	if (url.protocol !== "https:") return undefined;
 	url.searchParams.set("attempt", attemptId);
+	let encoded = "";
 	if (context) {
 		const parsed = imageResultContextSchema.parse(context);
 		if (parsed.attemptId !== attemptId) throw new Error("CALLBACK_CONTEXT_MISMATCH");
-		const encoded = Buffer.from(JSON.stringify(parsed)).toString("base64url");
+		encoded = Buffer.from(JSON.stringify(parsed)).toString("base64url");
 		url.searchParams.set("context", encoded);
-		url.searchParams.set(
-			"token",
-			contextSignature(attemptId, encoded, secret).toString("base64url"),
-		);
-	} else url.searchParams.set("token", signature(attemptId, secret).toString("base64url"));
+	}
+	url.searchParams.set("token", signature(attemptId, encoded, secret).toString("base64url"));
 	return url.toString();
 }
 
-export function verifyKieCompletionCallback(url: URL, secret: string | undefined): string | null {
+export function verifyKieCompletionCallback(
+	url: URL,
+	secret: string | undefined,
+): { attemptId: string; context?: ImageResultContext } | null {
 	const attemptId = url.searchParams.get("attempt");
 	const token = url.searchParams.get("token");
 	if (
@@ -41,33 +43,17 @@ export function verifyKieCompletionCallback(url: URL, secret: string | undefined
 		!/^[\w-]{43}$/.test(token)
 	)
 		return null;
-	const supplied = Buffer.from(token, "base64url");
-	const encoded = url.searchParams.get("context");
-	if (encoded && encoded.length > 2048) return null;
-	const expected = encoded
-		? contextSignature(attemptId, encoded, secret)
-		: signature(attemptId, secret);
-	return supplied.length === expected.length && timingSafeEqual(supplied, expected)
-		? attemptId
-		: null;
-}
-
-function contextSignature(attemptId: string, context: string, secret: string) {
-	return createHmac("sha256", secret).update(`kie-completion:v2:${attemptId}:${context}`).digest();
-}
-
-export function readKieImageResultContext(
-	url: URL,
-	secret: string | undefined,
-): ImageResultContext | null {
-	const attemptId = verifyKieCompletionCallback(url, secret);
-	const encoded = url.searchParams.get("context");
-	if (!attemptId || !encoded) return null;
+	const encoded = url.searchParams.get("context") ?? "";
+	if (encoded.length > 2048) return null;
+	const expected = signature(attemptId, encoded, secret).toString("base64url");
+	if (!timingSafeEqual(Buffer.from(token), Buffer.from(expected))) return null;
+	if (!encoded) return { attemptId };
 	try {
 		const context = imageResultContextSchema.parse(
 			JSON.parse(Buffer.from(encoded, "base64url").toString()),
 		);
-		return context.attemptId === attemptId && context.expiresAt > Date.now() ? context : null;
+		if (context.attemptId !== attemptId) return null;
+		return context.expiresAt > Date.now() ? { attemptId, context } : { attemptId };
 	} catch {
 		return null;
 	}

@@ -2,7 +2,10 @@ import type { NormalizedResult, ProviderSubmission } from "@repo/ai";
 import type { ImagePhaseOwner } from "@repo/database";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", async (original) => ({
+	...(await original<typeof import("@repo/database/client")>()),
+	db: {},
+}));
 
 import {
 	ProviderEventPhaseHeldError,
@@ -72,6 +75,15 @@ function fixture() {
 	const query = vi.fn(
 		async (sql: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
 			const statement = sql.join("?");
+			if (statement.includes('AS "callbackPending"'))
+				return [
+					{
+						...attempt,
+						productKey: attempt.job.productKey,
+						phaseOwner: phase.owner ?? null,
+						callbackPending: false,
+					},
+				];
 			if (statement.includes('AS "retryAfterMs"'))
 				return [
 					{
@@ -154,7 +166,10 @@ function fixture() {
 describe("image phase ownership at runtime side-effect boundaries", () => {
 	it("blocks a stale pre-send claim before any provider state change", async () => {
 		const f = fixture();
-		await expect(f.store.recordSubmissionStarted("attempt", oldOwner)).resolves.toBe(false);
+		await expect(
+			// @ts-expect-error A stale phase and attempt ID are not a bound claim.
+			f.store.consumeSubmissionPermit({ attemptId: "attempt", phaseOwner: oldOwner }),
+		).resolves.toBe(false);
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 	});
 
@@ -173,7 +188,7 @@ describe("image phase ownership at runtime side-effect boundaries", () => {
 			},
 		};
 		await expect(
-			f.store.recordSynchronousCompletion("attempt", submission, result, oldOwner),
+			f.store.recordSubmission("attempt", submission, result, oldOwner),
 		).resolves.toEqual({ phaseOwnershipLost: true, phaseOwner: newOwner });
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
@@ -182,7 +197,7 @@ describe("image phase ownership at runtime side-effect boundaries", () => {
 	it("preserves one late synchronous completion without clearing uncertainty or replacing its evidence", async () => {
 		const f = fixture();
 		await expect(
-			f.store.recordSynchronousCompletion("attempt", submission, result, oldOwner),
+			f.store.recordSubmission("attempt", submission, result, oldOwner),
 		).resolves.toEqual({ phaseOwnershipLost: true, phaseOwner: newOwner });
 		expect(f.attempt).toMatchObject({
 			providerTaskId: "task",
@@ -195,7 +210,7 @@ describe("image phase ownership at runtime side-effect boundaries", () => {
 			},
 		});
 		const firstSnapshot = structuredClone(f.attempt.responseSnapshot);
-		await f.store.recordSynchronousCompletion(
+		await f.store.recordSubmission(
 			"attempt",
 			submission,
 			{
@@ -220,7 +235,41 @@ describe("image phase ownership at runtime side-effect boundaries", () => {
 		expect(f.tx.outboxEvent.upsert).not.toHaveBeenCalled();
 	});
 
-	it("preserves late accepted identity from an old caller while leaving the active owner in charge", async () => {
+	it.each(["SUBMITTED", "RUNNING"])(
+		"preserves missing evidence from the old owner in %s without changing progress",
+		async (status) => {
+			const f = fixture();
+			Object.assign(f.attempt, { status, uncertainSubmission: false });
+			await f.store.recordUncertainSubmission(
+				"attempt",
+				{ classification: "transport", phase: "post_send", providerTaskId: "task" },
+				oldOwner,
+			);
+			expect(f.attempt).toMatchObject({
+				providerTaskId: "task",
+				status,
+				uncertainSubmission: false,
+			});
+			await f.store.recordSubmission(
+				"attempt",
+				{ ...submission, status: "RUNNING" },
+				undefined,
+				oldOwner,
+			);
+			expect(f.tx.generationAttempt.update).toHaveBeenCalledOnce();
+			await f.store.recordSubmission("attempt", submission, result, oldOwner);
+			expect(f.attempt).toMatchObject({
+				status,
+				uncertainSubmission: false,
+				responseSnapshot: { phaseCompletion: { providerTaskId: "task" } },
+			});
+			expect(f.tx.generationAttemptTransferEnvelope.upsert).toHaveBeenCalledOnce();
+			expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
+			expect(f.tx.outboxEvent.upsert).not.toHaveBeenCalled();
+		},
+	);
+
+	it("preserves late accepted identity from a caller without a phase lease while leaving the active owner in charge", async () => {
 		const f = fixture();
 		await expect(
 			f.store.recordSubmission("attempt", { ...submission, status: "RUNNING" }),
@@ -315,7 +364,7 @@ describe("image phase ownership at runtime side-effect boundaries", () => {
 				attemptNumber: 1,
 				phaseOwner: oldOwner,
 			}),
-			recordSubmissionStarted: vi.fn().mockResolvedValue(false),
+			consumeSubmissionPermit: vi.fn().mockResolvedValue(false),
 		} as unknown as DispatchStore;
 		await expect(
 			dispatchGeneration(

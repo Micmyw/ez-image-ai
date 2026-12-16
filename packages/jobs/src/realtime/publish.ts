@@ -6,7 +6,7 @@ import { getRequestDefer } from "@repo/utils/request-lifecycle";
 
 import { signRequest } from "../orchestration/auth";
 import { getMediaJobEventsBinding, mediaJobEventsStub } from "./context";
-import { MEDIA_JOB_EVENTS_PATH, readMediaJobNotification } from "./contracts";
+import { MEDIA_JOB_EVENTS_PATH, readMediaJobHint } from "./contracts";
 
 type NotificationDatabase = Parameters<typeof acknowledgePublishedMediaJobNotification>[1];
 
@@ -15,38 +15,35 @@ export async function deliverMediaJobNotification(
 	payload: unknown,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const notification = readMediaJobNotification(payload);
-	const body = JSON.stringify(notification);
+	const notification = readMediaJobHint(payload);
 	const binding = getMediaJobEventsBinding();
-	let response: Response;
 	if (binding) {
-		response = await mediaJobEventsStub(binding, notification.jobId).fetch(
-			new Request("https://media-job-events.internal/publish", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body,
-				signal,
-			}),
-		);
-	} else {
-		const secret = process.env.WORKFLOWS_DISPATCH_SECRET ?? "";
-		const configuredUrl = process.env.WORKFLOWS_DISPATCH_URL;
-		if (!configuredUrl || secret.length < 32) throw new Error("MEDIA_JOB_EVENTS_UNAVAILABLE");
-		const url = new URL(MEDIA_JOB_EVENTS_PATH, configuredUrl);
-		if (
-			url.protocol !== "https:" &&
-			!(process.env.NODE_ENV !== "production" && url.protocol === "http:")
-		)
-			throw new Error("MEDIA_JOB_EVENTS_INVALID_ORIGIN");
-		response = await fetch(url, {
-			method: "POST",
-			headers: await signRequest(secret, "POST", MEDIA_JOB_EVENTS_PATH, body),
-			body,
-			redirect: "manual",
-			signal: signal ?? AbortSignal.timeout(5_000),
-		});
+		signal?.throwIfAborted();
+		const persisted = await mediaJobEventsStub(binding, notification.jobId).publish(notification);
+		if (persisted !== notification.eventId) throw new Error("MEDIA_JOB_EVENTS_UNCONFIRMED");
+		return;
 	}
-	if (response.status !== 200) throw new Error("MEDIA_JOB_EVENTS_UNCONFIRMED");
+	const body = JSON.stringify(notification);
+	const secret = process.env.WORKFLOWS_DISPATCH_SECRET ?? "";
+	const configuredUrl = process.env.WORKFLOWS_DISPATCH_URL;
+	if (!configuredUrl || secret.length < 32) throw new Error("MEDIA_JOB_EVENTS_UNAVAILABLE");
+	const url = new URL(MEDIA_JOB_EVENTS_PATH, configuredUrl);
+	if (
+		url.protocol !== "https:" &&
+		!(process.env.NODE_ENV !== "production" && url.protocol === "http:")
+	)
+		throw new Error("MEDIA_JOB_EVENTS_INVALID_ORIGIN");
+	const response = await fetch(url, {
+		method: "POST",
+		headers: await signRequest(secret, "POST", MEDIA_JOB_EVENTS_PATH, body),
+		body,
+		redirect: "manual",
+		signal: signal ?? AbortSignal.timeout(5_000),
+	});
+	if (response.status !== 200) {
+		await response.body?.cancel();
+		throw new Error("MEDIA_JOB_EVENTS_UNCONFIRMED");
+	}
 	const receipt = (await response.json()) as { persisted?: unknown; eventId?: unknown };
 	if (receipt.persisted !== true || receipt.eventId !== notification.eventId)
 		throw new Error("MEDIA_JOB_EVENTS_UNCONFIRMED");

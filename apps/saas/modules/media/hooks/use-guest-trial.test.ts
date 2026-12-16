@@ -116,15 +116,17 @@ const hookRuntime = vi.hoisted(() => {
 const api = vi.hoisted(() => ({
 	beginGuestLinkIntent: vi.fn(),
 	completeGuestLinkIntent: vi.fn(),
-	getAssetAccessUrl: vi.fn(),
-	getGrantedGuestJob: vi.fn(),
 	getGuestAssetAccessUrl: vi.fn(),
 	getGuestEligibility: vi.fn(),
 	getGuestJob: vi.fn(),
 	submitGuestGeneration: vi.fn(),
 }));
 const device = vi.hoisted(() => ({ getGuestDeviceId: vi.fn(() => Promise.resolve("device-1")) }));
-const analytics = vi.hoisted(() => ({ capture: vi.fn(), guestAdmitted: vi.fn() }));
+const analytics = vi.hoisted(() => ({
+	capture: vi.fn(),
+	guestAdmitted: vi.fn(),
+	downloaded: vi.fn(),
+}));
 vi.mock("@repo/utils", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@repo/utils")>()),
 	captureBrowserGrowthAnalyticsAttribution: analytics.capture,
@@ -136,6 +138,7 @@ vi.mock("@shared/lib/growth-analytics", async (importOriginal) => {
 		saasGrowthFunnel: {
 			...actual.saasGrowthFunnel,
 			guestGenerationAdmitted: analytics.guestAdmitted,
+			guestWatermarkedDownloaded: analytics.downloaded,
 		},
 	};
 });
@@ -207,15 +210,20 @@ describe("useGuestTrial", () => {
 		expect(transfer.pathname).toBe("/try");
 		expect(transfer.searchParams.get("returnTo")).toBe(path);
 	});
-	it("continues the original homepage click identity through automatic submission", async () => {
-		api.getGuestEligibility.mockResolvedValue(eligibleDraft());
+	it("submits a reviewed homepage draft on the first render with the original click identity", async () => {
+		const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
 		api.submitGuestGeneration.mockResolvedValueOnce(waitingSnapshot());
-		renderHook();
-		const trial = await settleAndRender();
+		const trial = renderHook(false, undefined, { inlineDraft });
+		expect(trial.canSubmit).toBe(true);
+		expect(trial.prompt).toBe(inlineDraft.prompt);
+		expect(api.getGuestEligibility).not.toHaveBeenCalled();
 		await trial.actions.submit("fresh-token", { actionRef: "homepage-action", startedAt: 123 });
 		expect(api.submitGuestGeneration).toHaveBeenCalledWith(
 			expect.objectContaining({
 				journey: { actionRef: "homepage-action" },
+				sourceAssetId: inlineDraft.sourceAssetId,
+				capabilityVersion: inlineDraft.capabilityVersion,
+				prompt: inlineDraft.prompt,
 			}),
 		);
 	});
@@ -245,11 +253,13 @@ describe("useGuestTrial", () => {
 		vi.stubGlobal("window", {
 			setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
 			clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
-			setInterval: (callback: () => void, delay?: number) => setInterval(callback, delay),
-			clearInterval: (timer: ReturnType<typeof setInterval>) => clearInterval(timer),
-			location: { assign: locationAssign },
+			location: { assign: locationAssign, href: "https://app.test/create" },
 		});
+		const visibility = new EventTarget();
 		vi.stubGlobal("document", {
+			addEventListener: visibility.addEventListener.bind(visibility),
+			removeEventListener: visibility.removeEventListener.bind(visibility),
+			dispatchEvent: visibility.dispatchEvent.bind(visibility),
 			get visibilityState() {
 				return visibilityState;
 			},
@@ -285,49 +295,40 @@ describe("useGuestTrial", () => {
 		expect(trial.prompt).toBe("Keep the subject");
 	});
 
-	it("selects anonymous and registered eligibility and polling procedures", async () => {
+	it("uses one result route after either a guest claim or registered link", async () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: waitingSnapshot(),
 		});
-		api.getGuestJob.mockResolvedValue(waitingSnapshot());
 		let trial = renderHook();
 		trial = await settleAndRender();
 		expect(trial.view.state).toBe("waiting");
-		expect(api.getGuestJob).toHaveBeenCalledWith({ jobId: "guest-job-1" });
-		expect(api.getGrantedGuestJob).not.toHaveBeenCalled();
+		expect(api.getGuestJob).not.toHaveBeenCalled();
 
 		hookRuntime.reset();
 		vi.clearAllMocks();
 		api.completeGuestLinkIntent.mockResolvedValue({
 			mode: "RESULT",
-			jobId: "linked-job-1",
+			job: readySnapshot({ jobId: "linked-job-1", previewUrl: "https://private.test/registered" }),
 			returnPath: "/try",
 			expiresAt: "2026-08-28T00:10:00.000Z",
 		});
-		api.getGrantedGuestJob.mockResolvedValue(readySnapshot());
-		api.getAssetAccessUrl.mockResolvedValue({ url: "https://private.test/registered" });
 		trial = renderHook(true);
 		trial = await settleAndRender(true);
 		expect(trial.view.state).toBe("ready");
 		expect(api.completeGuestLinkIntent).toHaveBeenCalledWith({});
-		expect(api.getGrantedGuestJob).toHaveBeenCalledWith({ jobId: "linked-job-1" });
-		expect(api.getAssetAccessUrl).toHaveBeenCalledWith({
-			jobId: "guest-job-1",
-			assetId: "output-1",
-			disposition: "inline",
-		});
+		expect(trial.view.jobId).toBe("linked-job-1");
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+		expect(trial.resultUrl).toBe("https://private.test/registered");
+		expect(api.getGuestAssetAccessUrl).not.toHaveBeenCalled();
 		expect(api.getGuestEligibility).not.toHaveBeenCalled();
 	});
 
 	it.each([
 		[undefined, "/create"],
 		["/blog/1980s-ai-photo?preset=studio-portrait", "/blog/1980s-ai-photo?preset=studio-portrait"],
-		[
-			"/effects/1980s-ai-photo?preset=studio-portrait",
-			"/blog/1980s-ai-photo?preset=studio-portrait",
-		],
+		["/effects/1980s-ai-photo?preset=studio-portrait", "/create"],
 		["/effects/1980s-ai-photo?preset=studio-portrait&prompt=private", "/create"],
 		["/blog/1980s-ai-photo?preset=studio-portrait&prompt=private", "/create"],
 		["/blog/unregistered-photo-idea?preset=studio-portrait", "/create"],
@@ -345,7 +346,7 @@ describe("useGuestTrial", () => {
 			await settleAndRender(true, returnPath);
 			expect(locationAssign).toHaveBeenCalledWith(expected);
 			expect(api.submitGuestGeneration).not.toHaveBeenCalled();
-			expect(api.getGrantedGuestJob).not.toHaveBeenCalled();
+			expect(api.getGuestJob).not.toHaveBeenCalled();
 		},
 	);
 
@@ -353,21 +354,78 @@ describe("useGuestTrial", () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			eligible: false,
-			existingJobId: "guest-first-job",
+			job: readySnapshot({ jobId: "guest-first-job" }),
 			trialAllowance: { limit: 1, remaining: 0, resetsAt: null },
 		});
-		api.getGuestJob.mockResolvedValue(readySnapshot());
 		renderHook();
 		const trial = await settleAndRender();
 		expect(trial.canSubmit).toBe(false);
-		expect(api.getGuestJob).toHaveBeenCalledWith({ jobId: "guest-first-job" });
+		expect(trial.view.jobId).toBe("guest-first-job");
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+	});
+
+	it("uses an opaque guest hint for one fresh authorized read, even during an older poll", async () => {
+		const sockets: Socket[] = [];
+		class Socket {
+			send = vi.fn();
+			close = vi.fn();
+			onmessage?: (event: { data: string }) => void;
+			constructor(readonly url: string) {
+				sockets.push(this);
+			}
+			message(message: object) {
+				this.onmessage?.({ data: JSON.stringify({ jobId: "guest-job-1", ...message }) });
+			}
+		}
+		vi.stubGlobal("WebSocket", Socket);
+		const waiting = { ...waitingSnapshot(), eventsEnabled: true };
+		const slow = deferred<typeof waiting>();
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: waiting,
+		});
+		api.getGuestJob.mockReturnValueOnce(slow.promise).mockResolvedValue(readySnapshot());
+		await settleAndRender();
+		expect(sockets).toHaveLength(1);
+		const socket = sockets[0]!;
+		expect(socket.url).toBe(
+			"wss://app.test/api/media/jobs/guest-job-1/events?audience=guest&protocol=2",
+		);
+		const ticket = {
+			protocol: 2,
+			expiresAt: Date.now() + 60_000,
+			expiresInMs: 60_000,
+			latest: null,
+		};
+		socket.message({ type: "ready", ...ticket });
+		expect(socket.send).not.toHaveBeenCalled();
+		const hint = { type: "job-updated", eventId: "mju_" + "a".repeat(64), previewUrl: "untrusted" };
+		socket.message({ ...hint, jobId: "someone-else" });
+		await vi.advanceTimersByTimeAsync(2_499);
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		socket.message(hint);
+		socket.message(hint);
+		await settleAndRender();
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+		slow.resolve(waiting);
+		await vi.advanceTimersByTimeAsync(0);
+		const trial = await settleAndRender();
+		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		expect(trial.view.state).toBe("ready");
+		expect(socket.close).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(socket.send).not.toHaveBeenCalled();
+		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		expect(sockets).toHaveLength(1);
 	});
 
 	it("polls only while visible and nonterminal, then clears polling on unmount", async () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: waitingSnapshot(),
 		});
 		api.getGuestJob.mockResolvedValue(waitingSnapshot());
 		renderHook();
@@ -375,26 +433,61 @@ describe("useGuestTrial", () => {
 
 		await vi.advanceTimersByTimeAsync(2_500);
 		await settleAndRender();
-		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
 		visibilityState = "hidden";
+		document.dispatchEvent(new Event("visibilitychange"));
 		await vi.advanceTimersByTimeAsync(2_500);
-		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
 
 		hookRuntime.unmount();
 		visibilityState = "visible";
+		document.dispatchEvent(new Event("visibilitychange"));
 		await vi.advanceTimersByTimeAsync(5_000);
-		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads once on overdue foreground, never overlaps or restarts a terminal read", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: waitingSnapshot(),
+		});
+		const slow = deferred<ReturnType<typeof readySnapshot>>();
+		api.getGuestJob.mockReturnValueOnce(slow.promise);
+		await settleAndRender();
+		function visible(state: DocumentVisibilityState) {
+			visibilityState = state;
+			document.dispatchEvent(new Event("visibilitychange"));
+		}
+		visible("hidden");
+		await vi.advanceTimersByTimeAsync(100);
+		visible("visible");
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+		visible("hidden");
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+		visible("visible");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+		visible("hidden");
+		visible("visible");
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+		slow.resolve(readySnapshot());
+		expect((await settleAndRender()).view.state).toBe("ready");
+		visible("hidden");
+		visible("visible");
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
 	});
 
 	it("advances a waiting estimate to delayed without another poll", async () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: waitingSnapshot({ estimateExpiresAt: "2026-08-28T00:00:01.000Z" }),
 		});
-		api.getGuestJob.mockResolvedValue(
-			waitingSnapshot({ estimateExpiresAt: "2026-08-28T00:00:01.000Z" }),
-		);
 		renderHook();
 		let trial = await settleAndRender();
 		expect(trial.view.state).toBe("waiting");
@@ -402,6 +495,95 @@ describe("useGuestTrial", () => {
 		await vi.advanceTimersByTimeAsync(1_025);
 		trial = renderHook();
 		expect(trial.view.state).toBe("delayed");
+		expect(api.getGuestJob).not.toHaveBeenCalled();
+	});
+
+	it("reuses only the public selection from the same guest job", async () => {
+		const selection = {
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
+			aspectRatio: "1:1",
+		};
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: {
+				...waitingSnapshot({ linkReady: true }),
+				versionSelection: selection,
+				toolPrompt: "preset",
+			},
+		});
+		api.getGuestJob.mockResolvedValueOnce(readySnapshot({ linkReady: false, previewUrl: null }));
+		await settleAndRender();
+		await vi.advanceTimersByTimeAsync(2_500);
+		const trial = await settleAndRender();
+		expect(api.getGuestJob).toHaveBeenCalledOnce();
+		expect(api.getGuestJob.mock.calls[0]?.[0]).toEqual({ jobId: "guest-job-1", knownInput: true });
+		expect(trial.resultSelection).toEqual(selection);
+		expect(trial.resultPrompt).toBe("preset");
+		expect(trial.view).toMatchObject({ state: "ready", linkReady: false });
+		expect(trial.resultUrl).toBeNull();
+	});
+
+	it.each(["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND"])("stops polling after %s", async (code) => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: { ...waitingSnapshot(), toolPrompt: "preset" },
+		});
+		api.getGuestJob.mockRejectedValueOnce({ code });
+		await settleAndRender();
+		await vi.advanceTimersByTimeAsync(2_500);
+		const trial = await settleAndRender();
+		expect(trial.errorKey).toBe("eligibility");
+		expect(trial.view.jobId).toBeUndefined();
+		expect(trial.resultPrompt).toBeUndefined();
+		expect(trial.canSubmit).toBe(false);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps only one slow poll across the estimate deadline and resumes after a failure", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: waitingSnapshot({ estimateExpiresAt: "2026-08-28T00:00:03.000Z" }),
+		});
+		const slow = deferred<ReturnType<typeof waitingSnapshot>>();
+		api.getGuestJob
+			.mockReturnValueOnce(slow.promise)
+			.mockResolvedValue(waitingSnapshot({ stage: "EDITING" }));
+		await settleAndRender();
+		await vi.advanceTimersByTimeAsync(3_100);
+		expect(renderHook().view.state).toBe("delayed");
+		await vi.advanceTimersByTimeAsync(4_500);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
+		slow.reject(new Error("offline"));
+		expect((await settleAndRender()).errorKey).toBe("eligibility");
+		await vi.advanceTimersByTimeAsync(2_500);
+		expect(api.getGuestJob).toHaveBeenCalledTimes(2);
+		const recovered = renderHook();
+		expect(recovered.view.state).toBe("editing");
+		expect(recovered.errorKey).toBeUndefined();
+	});
+
+	it("discards a late anonymous poll after the registered result is ready", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: waitingSnapshot(),
+		});
+		const slow = deferred<ReturnType<typeof waitingSnapshot>>();
+		api.getGuestJob.mockReturnValueOnce(slow.promise);
+		await settleAndRender();
+		await vi.advanceTimersByTimeAsync(2_500);
+		api.completeGuestLinkIntent.mockResolvedValue({ mode: "RESULT", job: readySnapshot() });
+		api.getGuestAssetAccessUrl.mockResolvedValue({ url: "https://private.test/registered" });
+		expect((await settleAndRender(true)).view.state).toBe("ready");
+		expect(api.getGuestJob.mock.calls[0]![1].signal.aborted).toBe(true);
+		slow.resolve(waitingSnapshot());
+		expect((await settleAndRender(true)).view.state).toBe("ready");
+		await vi.advanceTimersByTimeAsync(5_000);
 		expect(api.getGuestJob).toHaveBeenCalledTimes(1);
 	});
 
@@ -409,11 +591,8 @@ describe("useGuestTrial", () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: readySnapshot({ resultExpiresAt: "2026-08-28T00:00:01.000Z" }),
 		});
-		api.getGuestJob.mockResolvedValue(
-			readySnapshot({ resultExpiresAt: "2026-08-28T00:00:01.000Z" }),
-		);
 		api.getGuestAssetAccessUrl.mockResolvedValue({ url: "https://private.test/inline" });
 		renderHook();
 		let trial = await settleAndRender();
@@ -428,9 +607,8 @@ describe("useGuestTrial", () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: readySnapshot({ previewUrl: null }),
 		});
-		api.getGuestJob.mockResolvedValue(readySnapshot());
 		api.getGuestAssetAccessUrl
 			.mockRejectedValueOnce(new Error("temporary signing failure"))
 			.mockResolvedValueOnce({ url: "https://private.test/recovered" });
@@ -439,20 +617,39 @@ describe("useGuestTrial", () => {
 		expect(trial.errorKey).toBe("access");
 		expect(trial.resultUrl).toBeNull();
 
-		trial.actions.retryAccess();
+		expect(api.getGuestAssetAccessUrl).not.toHaveBeenCalled();
+		await trial.actions.retryAccess();
+		expect(renderHook().errorKey).toBe("access");
+		await trial.actions.retryAccess();
 		trial = await settleAndRender();
 		expect(trial.resultUrl).toBe("https://private.test/recovered");
 		expect(trial.errorKey).toBeUndefined();
 		expect(api.getGuestAssetAccessUrl).toHaveBeenCalledTimes(2);
 	});
 
+	it("keeps an approved preview in memory and does not poll eligibility or access after success", async () => {
+		api.getGuestEligibility.mockResolvedValue({
+			...eligibleDraft(),
+			claimedDraft: null,
+			job: readySnapshot({ trialConsumed: false }),
+		});
+		const trial = await settleAndRender();
+		expect(trial.resultUrl).toBe("https://private.test/inline");
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(api.getGuestEligibility).toHaveBeenCalledExactlyOnceWith({});
+		expect(api.getGuestAssetAccessUrl).not.toHaveBeenCalled();
+		trial.actions.previewFailed();
+		expect(renderHook().resultUrl).toBeNull();
+		expect(renderHook().errorKey).toBe("access");
+		expect(api.getGuestAssetAccessUrl).not.toHaveBeenCalled();
+	});
+
 	it("requests a separate attachment URL for download", async () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: readySnapshot(),
 		});
-		api.getGuestJob.mockResolvedValue(readySnapshot());
 		api.getGuestAssetAccessUrl.mockImplementation(
 			({ disposition }: { disposition: "inline" | "attachment" }) =>
 				Promise.resolve({
@@ -464,7 +661,12 @@ describe("useGuestTrial", () => {
 		);
 		renderHook();
 		const trial = await settleAndRender();
+		expect(trial.resultUrl).toBe("https://private.test/inline");
+		expect(api.getGuestEligibility).toHaveBeenCalledTimes(1);
+		expect(api.getGuestAssetAccessUrl).not.toHaveBeenCalled();
 		await trial.actions.download();
+		expect(analytics.downloaded).toHaveBeenCalledExactlyOnceWith("guest-job-1");
+		expect(api.getGuestAssetAccessUrl).toHaveBeenCalledTimes(1);
 
 		expect(api.getGuestAssetAccessUrl).toHaveBeenLastCalledWith({
 			jobId: "guest-job-1",
@@ -494,9 +696,8 @@ describe("useGuestTrial", () => {
 		api.getGuestEligibility.mockResolvedValue({
 			...eligibleDraft(),
 			claimedDraft: null,
-			existingJobId: "guest-job-1",
+			job: readySnapshot(),
 		});
-		api.getGuestJob.mockResolvedValue(readySnapshot());
 		api.getGuestAssetAccessUrl.mockResolvedValue({ url: "https://private.test/result" });
 		api.beginGuestLinkIntent.mockResolvedValue({});
 		renderHook();
@@ -538,6 +739,38 @@ describe("useGuestTrial", () => {
 		expect(locationAssign).toHaveBeenCalledWith("/signup?redirectTo=%2Ftry");
 	});
 
+	it.each([
+		["FORBIDDEN", "REGION_EXCLUDED", "regionExcluded", false],
+		["FORBIDDEN", "REGION_UNVERIFIED", "regionUnverified", false],
+		["FORBIDDEN", "GUEST_EDIT_UNAVAILABLE", "eligibility", false],
+		["CONFLICT", "IDEMPOTENCY_CONFLICT", "eligibility", false],
+		["FORBIDDEN", "TURNSTILE_EXPIRED", "turnstile", true],
+		["TOO_MANY_REQUESTS", "RATE_LIMITED", "submit", true],
+	] as const)(
+		"skips discovery after a confirmed %s / %s",
+		async (code, message, expected, canRetry) => {
+			const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
+			api.submitGuestGeneration.mockRejectedValueOnce({
+				code,
+				message,
+				data: { code: message },
+			});
+			let trial = await settleAndRender(false, undefined, { inlineDraft });
+			await trial.actions.submit("token-one");
+			trial = renderHook(false, undefined, { inlineDraft });
+			expect(trial.errorKey).toBe(expected);
+			expect(trial.canSubmit).toBe(canRetry);
+			expect(api.getGuestEligibility).not.toHaveBeenCalled();
+			expect(api.getGuestJob).not.toHaveBeenCalled();
+			if (canRetry) {
+				api.submitGuestGeneration.mockResolvedValueOnce(waitingSnapshot());
+				await trial.actions.submit("token-two");
+				const [first, second] = api.submitGuestGeneration.mock.calls;
+				expect(second![0].idempotencyKey).toBe(first![0].idempotencyKey);
+			}
+		},
+	);
+
 	it.each([false, true])("recovers an existing inline job if available: %s", async (hasJob) => {
 		const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
 		api.submitGuestGeneration.mockRejectedValueOnce({
@@ -547,10 +780,9 @@ describe("useGuestTrial", () => {
 		api.getGuestEligibility.mockResolvedValueOnce({
 			eligible: false,
 			reason: "EXISTING_TRIAL",
-			existingJobId: hasJob ? "guest-job-1" : null,
+			job: hasJob ? waitingSnapshot() : null,
 			trialAllowance: { remaining: 0, limit: 1, resetsAt: null },
 		});
-		api.getGuestJob.mockResolvedValue(waitingSnapshot());
 
 		let trial = await settleAndRender(false, undefined, { inlineDraft });
 		await trial.actions.submit("token-one");
@@ -559,6 +791,7 @@ describe("useGuestTrial", () => {
 		expect(api.submitGuestGeneration).toHaveBeenCalledOnce();
 		expect(trial.canSubmit).toBe(false);
 		expect(trial.errorKey).toBe(hasJob ? undefined : "trialExhausted");
+		expect(api.getGuestJob).not.toHaveBeenCalled();
 		if (hasJob) expect(trial.view.jobId).toBe("guest-job-1");
 	});
 
@@ -706,7 +939,7 @@ function eligibleDraft() {
 		eligible: true,
 		reason: "AVAILABLE",
 		capabilityVersion: "guest-v12",
-		existingJobId: null,
+		job: null,
 		claimedDraft: {
 			sourceAssetId: "source-1",
 			prompt: "Keep the subject",
@@ -725,6 +958,7 @@ function readySnapshot(override: Partial<ReturnType<typeof snapshot>> = {}) {
 	return snapshot({
 		stage: "READY",
 		resultAssetId: "output-1",
+		previewUrl: "https://private.test/inline",
 		watermarked: true,
 		...override,
 	});
@@ -738,6 +972,7 @@ function snapshot(
 		estimateExpiresAt: string;
 		resultExpiresAt: string;
 		resultAssetId: string | null;
+		previewUrl: string | null;
 		watermarked: boolean;
 		trialConsumed: boolean;
 		linkReady: boolean;

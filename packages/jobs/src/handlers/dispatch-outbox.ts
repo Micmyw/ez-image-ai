@@ -1,3 +1,5 @@
+import type { OutboxSelection } from "@repo/database";
+
 import {
 	OutboxDeliveryPendingError,
 	ImageDeletionPausedError,
@@ -24,25 +26,17 @@ function deliveryErrorCode(error: unknown): string {
 }
 
 export async function dispatchOutbox(
-	input: {
-		scope?: "recovery" | "cleanup";
+	input: OutboxSelection & {
 		workerId: string;
 		limit?: number;
 		leaseSeconds?: number;
-		outputReviewEventId?: string;
-		eventIds?: string[];
 	},
 	dependencies: OutboxDependencies,
 ): Promise<{ claimed: number; delivered: number; continuations?: TaskContinuation[] }> {
 	const events = await dependencies.store.claimBatch({
-		...(input.scope === undefined ? {} : { scope: input.scope }),
-		workerId: input.workerId,
+		...input,
 		limit: Math.min(Math.max(input.limit ?? 25, 1), 100),
 		leaseSeconds: Math.min(Math.max(input.leaseSeconds ?? 60, 10), 300),
-		...(input.eventIds === undefined ? {} : { eventIds: input.eventIds }),
-		...(input.outputReviewEventId === undefined
-			? {}
-			: { outputReviewEventId: input.outputReviewEventId }),
 	});
 	let delivered = 0;
 	const continuations: TaskContinuation[] = [];
@@ -58,16 +52,13 @@ export async function dispatchOutbox(
 				error instanceof OutboxDeliveryPendingError ||
 				error instanceof ImageDeletionPausedError ||
 				error instanceof ProviderEventPhaseHeldError ||
-				((input.outputReviewEventId ||
-					input.eventIds ||
+				((input.eventIds ||
 					[
-						"JOB_CREATED",
 						"GENERATION_DISPATCH",
 						"GENERATION_FINALIZE",
 						"GENERATION_FINALIZE_RETRY",
 						"GENERATION_SETTLE",
 						"MEDIA_ASSET_VERIFY",
-						"MEDIA_ASSET_MODERATION_REQUESTED",
 					].includes(event.eventType)) &&
 					["DELIVERY_FAILED", "WORKFLOWS_DISPATCH_UNCONFIRMED"].includes(deliveryErrorCode(error)))
 			) {

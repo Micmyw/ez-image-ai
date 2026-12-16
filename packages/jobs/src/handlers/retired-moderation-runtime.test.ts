@@ -1,9 +1,6 @@
 import { TestMediaSafetyAdapter } from "@repo/ai";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
-
-import { listVerificationRecoveryCandidates } from "../orchestration/verification-recovery";
 import { createDatabaseVerifyUploadDependencies, createDatabaseDispatchStore } from "../runtime";
 
 function fixture(provider: string, status = "VERIFYING") {
@@ -39,7 +36,21 @@ function fixture(provider: string, status = "VERIFYING") {
 	});
 	const tx = {
 		$executeRaw: vi.fn(async () => 1),
-		$queryRaw: vi.fn(async () => []),
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+			sql.join("").includes('AS "hasAccountInputCopy"')
+				? [
+						{
+							...asset,
+							phaseKey: null,
+							workflowId: null,
+							epoch: null,
+							hasAccountInputCopy: false,
+							failureCount: 0,
+						},
+					]
+				: [],
+		),
+		generationJob: {},
 		mediaAsset: { findUnique: async () => asset, updateMany, update },
 		assetModerationResult: {
 			findFirst: vi.fn(async () => null),
@@ -70,10 +81,8 @@ describe("retired Sightengine moderation runtime", () => {
 		const update = vi.fn();
 		const tx = {
 			$executeRaw: vi.fn(async () => 1),
-			generationJob: {
-				findFirst: vi.fn(async () => ({ quote: { moderationDecision: "BYPASS" } })),
-				update,
-			},
+			$queryRaw: vi.fn(async () => [{ moderationDecision: "BYPASS" }]),
+			generationJob: { updateMany: update },
 			moderationReview: { findFirst: vi.fn() },
 		};
 		const database = {
@@ -118,9 +127,7 @@ describe("retired Sightengine moderation runtime", () => {
 		async (status) => {
 			const f = fixture("sightengine", status);
 			const before = structuredClone(f.asset);
-			expect(
-				await f.dependencies.verify(f.asset.id, { allowQuarantinedReverification: true }),
-			).toEqual({ outboxCommitted: false });
+			expect(await f.dependencies.verify(f.asset.id)).toEqual({ outboxCommitted: false });
 			expect(f.asset).toEqual(before);
 			expect(f.tx.mediaAsset.updateMany).not.toHaveBeenCalled();
 			expect(f.tx.mediaAsset.update).not.toHaveBeenCalled();
@@ -129,30 +136,4 @@ describe("retired Sightengine moderation runtime", () => {
 			expect(f.tx.assetModerationResult.createMany).not.toHaveBeenCalled();
 		},
 	);
-	it("excludes retired provider assets before the recovery batch limit", async () => {
-		const findMany = vi.fn(async () => []);
-		await listVerificationRecoveryCandidates(
-			{ mediaAsset: { findMany } } as never,
-			{ limit: 25, now: new Date() },
-			{
-				MEDIA_SAFETY_ADAPTER: "configured",
-				MODERATION_IMAGE_SEEAPI_ENABLED: "true",
-			},
-		);
-		expect(findMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					AND: [
-						{
-							OR: [
-								{ verificationProvider: null },
-								{ verificationProvider: { not: { contains: "sightengine" } } },
-							],
-						},
-					],
-				}),
-				take: 25,
-			}),
-		);
-	});
 });

@@ -15,9 +15,9 @@ it("hands dispatch acceptance to the managed lifetime without waiting for the ta
 	);
 	const defer = vi.fn();
 	await dispatchCommittedTask(
-		"media-admit-guest-generation",
-		{ jobId: "j", trialId: "t" },
-		"trial:t",
+		"media-deliver-events",
+		{ eventIds: ["e"] },
+		"generation-start:j:0",
 		defer,
 	);
 	expect(defer).toHaveBeenCalledOnce();

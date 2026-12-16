@@ -7,7 +7,7 @@ import { getImagePassOfferSnapshot } from "@repo/config/image-pass";
 import { IMAGE_PASS_AMOUNT_MICROS } from "@repo/config/image-pass.server";
 import {
 	createCreditGrant,
-	createGenerationOutputAssetBindingTransaction,
+	claimGenerationOutputTransferTransaction,
 	expireGuestMediaTransaction,
 	isDatabaseLockNotAvailable,
 	isDatabaseSerializationConflict,
@@ -15,10 +15,17 @@ import {
 	reserveCredits,
 	reserveImagePassForJobInTransaction,
 } from "@repo/database";
+import {
+	createWorkerDatabaseScope,
+	getRequestSqlDatabase,
+	getDatabaseClient,
+	runWithDatabaseClientConstructionObserver,
+} from "@repo/database/client";
 import { PrismaClient, type Prisma } from "@repo/database/generated-client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SettlementTransactionConflictError } from "../contracts";
+import { executeTask } from "../orchestration/executor";
 import { createDatabaseSettlementStore } from "../runtime";
 import { settleGeneration } from "./settle-generation";
 
@@ -61,6 +68,7 @@ async function fixture(
 	label: string,
 	fundingSource: "CREDITS" | "IMAGE_PASS" = "CREDITS",
 	shared?: { ownerId: string; accountId: string },
+	jobId?: string,
 ) {
 	const caseKey = `${prefix}-${process.env.MEDIA_SETTLEMENT_FRESH_READ_ENABLED === "true" ? "fresh" : "ssi"}-${label}`;
 	const ownerId = shared?.ownerId ?? caseKey;
@@ -91,6 +99,7 @@ async function fixture(
 	const job = await client.generationJob.create({
 		data: {
 			...common,
+			...(jobId ? { id: jobId } : {}),
 			quoteId: quote.id,
 			idempotencyKey: caseKey,
 			fundingSource,
@@ -230,9 +239,8 @@ async function fixture(
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-// The baseline changes only the first query back to the pre-optimization graph.
-// For credit-funded jobs the removed funding lookup used its included reservation
-// and issued no query, so this reproduces the old settlement SQL without editing runtime.ts.
+// Diagnostic only. Substitute the full graph for discovery, keeping the
+// current lock order and settlement evidence read in both measurements.
 const legacyInclude = {
 	reservation: true,
 	assets: {
@@ -260,14 +268,14 @@ function instrument(
 	legacy = false,
 	pause?: (tx: Prisma.TransactionClient) => Promise<void>,
 	afterLockSetRead?: () => void,
-	knownNewSettlementReference?: string,
+	speculativeKey?: string,
 	beforeRaw?: (tx: Prisma.TransactionClient, sql: string) => Promise<void>,
 ) {
 	const observations = {
 		attempts: 0,
 		conflicts: 0,
 		fullReads: 0,
-		skippedNewSettlementLookups: 0,
+		speculativeReads: 0,
 		lockNotAvailable: 0,
 		terminalWrites: 0,
 		fenceChecks: 0,
@@ -292,63 +300,58 @@ function instrument(
 								const value = Reflect.get(transaction, model, transactionReceiver);
 								if (model === "$queryRaw" || model === "$executeRaw")
 									return async (...args: unknown[]) => {
-										const sql = Array.isArray(args[0]) ? args[0].join("?") : "";
+										const sql = Array.isArray(args[0])
+											? args[0].join("?")
+											: (args[0] as Prisma.Sql).text;
+										const discovering =
+											sql.includes('AS "assets"') && sql.includes('FROM "generation_job"');
+										if (sql.includes('job."pricingSnapshot"')) observations.fullReads++;
+										if (
+											sql.includes('FROM "generation_job"') ||
+											sql.includes('FROM "generation_job_asset"')
+										) {
+											expect(sql).not.toMatch(/rawEnvelope|inputSnapshot/);
+										}
+										if (legacy && discovering) {
+											const row = await tx.generationJob.findFirst({
+												where: {
+													executionEngine: "legacy",
+													id: args[1] as string,
+													status: { in: ["FINALIZING", "CANCELED"] },
+												},
+												include: legacyInclude,
+											});
+											observations.fullReads++;
+											afterLockSetRead?.();
+											return row
+												? [
+														{
+															...row,
+															reservationId: row.reservation?.id ?? null,
+															accountId: row.reservation?.accountId,
+															amount: row.reservation?.amount,
+														},
+													]
+												: [];
+										}
 										stage = sql.replace(/\s+/g, " ").trim().slice(0, 160);
 										await beforeRaw?.(tx, sql);
 										if (sql.includes('FROM "media_asset"') && sql.includes("FOR UPDATE NOWAIT"))
 											observations.fenceChecks++;
+										if (speculativeKey && sql.includes("FOR UPDATE OF account")) {
+											// Diagnostic only, measure the former read of an absent ledger key.
+											await tx.$queryRaw`SELECT id FROM credit_ledger_entry WHERE "referenceKey"=${speculativeKey}`;
+											observations.speculativeReads++;
+										}
 										const result = await Reflect.apply(value, transaction, args);
+										if (sql.includes('UPDATE "generation_job" SET status=') && result === 1)
+											observations.terminalWrites++;
+										if (discovering) afterLockSetRead?.();
 										if (pause && sql.includes('FROM "credit_reservation_allocation"'))
 											await pause(tx);
 										return result;
 									};
-								if (
-									typeof model !== "string" ||
-									![
-										"generationJob",
-										"creditAccount",
-										"creditLot",
-										"creditReservation",
-										"creditReservationAllocation",
-										"creditLedgerEntry",
-									].includes(model)
-								)
-									return value;
-								return new Proxy(value, {
-									get(delegate, method, delegateReceiver) {
-										const operation = Reflect.get(delegate, method, delegateReceiver);
-										if (typeof operation !== "function") return operation;
-										return async (...args: unknown[]) => {
-											stage = `${model}.${String(method)}`;
-											if (
-												knownNewSettlementReference &&
-												model === "creditLedgerEntry" &&
-												method === "findUnique" &&
-												(args[0] as Prisma.CreditLedgerEntryFindUniqueArgs).where.referenceKey ===
-													knownNewSettlementReference
-											) {
-												// Diagnostic-only counterfactual for a freshly seeded reservation.
-												// Production and correctness cases retain the actual replay lookup.
-												observations.skippedNewSettlementLookups++;
-												return null;
-											}
-											let lockSetRead = false;
-											if (model === "generationJob" && method === "findFirst") {
-												let query = args[0] as Prisma.GenerationJobFindFirstArgs;
-												lockSetRead = Boolean(query.select);
-												if (legacy && query.select)
-													query = { where: query.where, include: legacyInclude };
-												if (query.include) observations.fullReads++;
-												args[0] = query;
-											}
-											const result = await Reflect.apply(operation, delegate, args);
-											if (model === "generationJob" && method === "updateMany")
-												observations.terminalWrites++;
-											if (lockSetRead) afterLockSetRead?.();
-											return result;
-										};
-									},
-								});
+								return value;
 							},
 						});
 						const result = await operation(wrapped);
@@ -659,24 +662,52 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 	beforeAll(() => vi.stubEnv("MEDIA_SETTLEMENT_FRESH_READ_ENABLED", fresh ? "true" : undefined));
 	beforeEach(() => vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", undefined));
 	afterAll(() => vi.unstubAllEnvs());
+	it.each(["CREDITS", "IMAGE_PASS"] as const)(
+		"settles %s and ignores a duplicate in independent SQL-only requests",
+		async (funding) => {
+			const f = await fixture("request-" + funding, funding);
+			const created = vi.fn();
+			async function settle() {
+				const scope = createWorkerDatabaseScope(connectionString, { direct: true });
+				try {
+					return await runWithDatabaseClientConstructionObserver(created, () =>
+						scope.run(() =>
+							executeTask(
+								{ taskId: "media-settle-generation", payload: { jobId: f.jobId, version: 0 } },
+								{ runId: "sql-" + f.jobId, attempt: 1, maxAttempts: 1 },
+							),
+						),
+					);
+				} finally {
+					await scope.dispose();
+				}
+			}
+			await expect(settle()).resolves.toMatchObject({ result: { outcome: "SETTLED" } });
+			await (funding === "CREDITS" ? assertOutcome : assertPassOutcome)(f, true);
+			const terminal = await financialState(f);
+			await expect(settle()).resolves.toMatchObject({ result: { outcome: "SKIPPED" } });
+			expect(await financialState(f)).toEqual(terminal);
+			expect(created).not.toHaveBeenCalled();
+		},
+	);
+
 	it("retains its selected isolation, current evidence and idempotent financial settlement", async () => {
 		const f = await fixture("correctness");
 		const { observed, observations } = instrument(client);
 		const store = createDatabaseSettlementStore(observed);
-		const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-		expect(claim).not.toBeNull();
 		await client.mediaAsset.update({ where: { id: f.assetId }, data: { status: "VERIFYING" } });
-		await store.settle(claim!);
+		await store.settleForJob(f.jobId);
 		await assertOutcome(f, false);
 		await client.mediaAsset.update({ where: { id: f.assetId }, data: { status: "READY" } });
-		await Promise.all([store.settle(claim!), store.settle(claim!)]);
+		await Promise.all([store.settleForJob(f.jobId), store.settleForJob(f.jobId)]);
 		await assertOutcome(f, true);
 		const terminal = await financialState(f);
-		await store.settle(claim!);
+		await store.settleForJob(f.jobId);
 		expect(await financialState(f)).toEqual(terminal);
 		expect(new Set(observations.isolation)).toEqual(
 			new Set([fresh ? "ReadCommitted" : "Serializable"]),
 		);
+		expect(observations.fullReads).toBeGreaterThanOrEqual(2);
 		expect(observations.fullReads).toBeLessThanOrEqual(observations.attempts);
 	});
 
@@ -689,8 +720,6 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			const snapshotRead = deferred<void>();
 			const measured = instrument(client, false, undefined, () => snapshotRead.resolve());
 			const store = createDatabaseSettlementStore(measured.observed);
-			const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-			expect(claim).not.toBeNull();
 			const before = await financialState(f);
 			const blocker = client.$transaction(
 				async (tx) => {
@@ -712,10 +741,10 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 				{ isolationLevel: "ReadCommitted", timeout: 10_000 },
 			);
 			void blocker.catch(blockerReady.reject);
-			let pending: Promise<void> | undefined;
+			let pending: Promise<unknown> | undefined;
 			try {
 				const pid = await bounded(blockerReady.promise);
-				pending = store.settle(claim!);
+				pending = store.settleForJob(f.jobId);
 				void pending.catch(snapshotRead.reject);
 				await bounded(snapshotRead.promise);
 				await bounded(waitForBlockedBy(pid));
@@ -730,7 +759,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			expect(await financialState(f)).toEqual(before);
 			const freshCredits = fresh && fundingSource === "CREDITS";
 			expect(measured.observations).toMatchObject({
-				attempts: freshCredits ? 1 : 2,
+				attempts: freshCredits ? 1 : fresh ? 3 : 2,
 				conflicts: freshCredits ? 0 : 1,
 				terminalWrites: freshCredits ? 0 : 1,
 				fenceChecks: 1,
@@ -744,12 +773,10 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 	it("keeps image-pass terminal replay free of new ledger, job or Outbox side effects", async () => {
 		const f = await fixture("pass-replay", "IMAGE_PASS");
 		const store = createDatabaseSettlementStore(client);
-		const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-		expect(claim).not.toBeNull();
-		await store.settle(claim!);
+		await store.settleForJob(f.jobId);
 		await assertPassOutcome(f, true);
 		const before = await financialState(f);
-		await store.settle(claim!);
+		await store.settleForJob(f.jobId);
 		expect(await financialState(f)).toEqual(before);
 	});
 
@@ -757,8 +784,6 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 		const f = await fixture("busy-fence");
 		const measured = instrument(client);
 		const store = createDatabaseSettlementStore(measured.observed);
-		const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-		expect(claim).not.toBeNull();
 		const before = await financialState(f);
 		const held = deferred<void>();
 		const release = deferred<void>();
@@ -773,7 +798,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 		void blocker.catch(held.reject);
 		try {
 			await bounded(held.promise);
-			await expect(bounded(store.settle(claim!))).rejects.toBeInstanceOf(
+			await expect(bounded(store.settleForJob(f.jobId))).rejects.toBeInstanceOf(
 				SettlementTransactionConflictError,
 			);
 			expect(await financialState(f)).toEqual(before);
@@ -789,7 +814,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			await blocker;
 		}
 		results.exhaustedFence = measured.observations;
-		await createDatabaseSettlementStore(client).settle(claim!);
+		await createDatabaseSettlementStore(client).settleForJob(f.jobId);
 		await assertOutcome(f, true);
 	});
 
@@ -826,9 +851,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 				cleanupAtAccount.resolve();
 		});
 		const store = createDatabaseSettlementStore(measured.observed);
-		const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-		expect(claim).not.toBeNull();
-		const settling = store.settle(claim!);
+		const settling = store.settleForJob(f.jobId);
 		void settling.catch(heldAccount.reject);
 		let cleaning: ReturnType<typeof expireGuestMediaTransaction> | undefined;
 		try {
@@ -894,9 +917,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 					: undefined,
 			);
 			const store = createDatabaseSettlementStore(measured.observed);
-			const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-			expect(claim).not.toBeNull();
-			let settling: Promise<void> | undefined;
+			let settling: Promise<unknown> | undefined;
 			let refunding: Promise<unknown> | undefined;
 			try {
 				if (order === "refund-first") {
@@ -913,10 +934,10 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 					);
 					void refunding.catch(held.reject);
 					const pid = await bounded(held.promise);
-					settling = store.settle(claim!);
+					settling = store.settleForJob(f.jobId);
 					await bounded(waitForBlockedBy(pid));
 				} else {
-					settling = store.settle(claim!);
+					settling = store.settleForJob(f.jobId);
 					void settling.catch(held.reject);
 					const pid = await bounded(held.promise);
 					refunding = refundCreditGrant(refund, client);
@@ -968,9 +989,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 				: undefined,
 		);
 		const store = createDatabaseSettlementStore(measured.observed);
-		const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-		expect(claim).not.toBeNull();
-		const settling = store.settle(claim!);
+		const settling = store.settleForJob(f.jobId);
 		void settling.catch(held.reject);
 		try {
 			await bounded(held.promise);
@@ -1097,7 +1116,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 		expect(repaired.account).toEqual(terminal.account);
 	});
 
-	it("never repairs from an outer non-active claim snapshot invalidated by moderation", async () => {
+	it("does not repair a settled job from evidence invalidated while discovering output locks", async () => {
 		const f = await fixture("non-active-claim-race");
 		await settleGeneration(
 			{ jobId: f.jobId, version: 0 },
@@ -1110,26 +1129,21 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 		const before = await financialState(f);
 		const read = deferred<void>();
 		const release = deferred<void>();
-		const database = new Proxy(client, {
-			get(target, key, receiver) {
-				if (key !== "generationJob") return Reflect.get(target, key, receiver);
-				return new Proxy(target.generationJob, {
-					get(delegate, method, delegateReceiver) {
-						if (method !== "findFirst") return Reflect.get(delegate, method, delegateReceiver);
-						return async (args: Prisma.GenerationJobFindFirstArgs) => {
-							const result = await delegate.findFirst(args);
-							read.resolve();
-							await release.promise;
-							return result;
-						};
-					},
-				});
+		let paused = false;
+		const measured = instrument(
+			client,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			async (_tx, sql) => {
+				if (paused || !sql.includes("pg_advisory_xact_lock")) return;
+				paused = true;
+				read.resolve();
+				await release.promise;
 			},
-		});
-		const claiming = createDatabaseSettlementStore(database).claimSettlement({
-			jobId: f.jobId,
-			version: 0,
-		});
+		);
+		const claiming = createDatabaseSettlementStore(measured.observed).settleForJob(f.jobId);
 		void claiming.catch(read.reject);
 		try {
 			await bounded(read.promise);
@@ -1168,12 +1182,11 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			const newMeasured = instrument(client, false, order === "fresh-first" ? pause : undefined);
 			const oldStore = createDatabaseSettlementStore(oldMeasured.observed);
 			const newStore = createDatabaseSettlementStore(newMeasured.observed);
-			const oldClaim = await oldStore.claimSettlement({ jobId: legacy.jobId, version: 0 });
-			let oldPending: Promise<void> | undefined;
+			let oldPending: Promise<unknown> | undefined;
 			let newPending: ReturnType<typeof settleGeneration> | undefined;
 			const startOld = () => {
 				vi.stubEnv("MEDIA_SETTLEMENT_FRESH_READ_ENABLED", "false");
-				const pending = oldStore.settle(oldClaim!);
+				const pending = oldStore.settleForJob(legacy.jobId);
 				vi.stubEnv("MEDIA_SETTLEMENT_FRESH_READ_ENABLED", "true");
 				return pending;
 			};
@@ -1243,15 +1256,12 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			const assetId = `${f.assetId}-late`;
 			const binding = {
 				jobId: f.jobId,
-				asset: {
-					id: assetId,
-					ownerId: f.ownerId,
-					objectKey: `tests/${f.ownerId}/late.png`,
-					mimeType: "image/png",
-					byteSize: 128n,
-					checksum: "a".repeat(64),
-					sourceUrl: "https://example.test/late.png",
-				},
+				assetId,
+				ownerId: f.ownerId,
+				objectKey: `tests/${f.ownerId}/late.png`,
+				mimeType: "image/png",
+				sourceUrl: `provider-output:${f.jobId}:1`,
+				createStagingObjectKey: (token: string) => `tests/${f.ownerId}/staging/${token}`,
 			};
 			const settling = settleGeneration(
 				{ jobId: f.jobId, version: 0 },
@@ -1262,11 +1272,11 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 			try {
 				const pid = await bounded(held.promise);
 				if (order === "binding-first")
-					await createGenerationOutputAssetBindingTransaction(binding, client);
+					await claimGenerationOutputTransferTransaction(binding, client);
 				else {
 					// Start an old SSI snapshot before the new terminal commit. The
-					// compatible no-op job UPDATE must conflict or fail eligibility.
-					bindingResult = createGenerationOutputAssetBindingTransaction(binding, client).catch(
+					// conditional job UPDATE must conflict or fail eligibility.
+					bindingResult = claimGenerationOutputTransferTransaction(binding, client).catch(
 						(error) => error,
 					);
 					await bounded(waitForBlockedBy(pid));
@@ -1300,16 +1310,73 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 	);
 
 	it.runIf(diagnostic)(
+		"settles 50 current jobs on independent request pools and verifies every final allocation",
+		async () => {
+			const rows = [];
+			for (let index = 0; index < 50; index++)
+				rows.push(await fixture("pool-" + index, "CREDITS", undefined, crypto.randomUUID()));
+			const jobs = rows.map((f) => ({
+				f,
+				scope: createWorkerDatabaseScope(connectionString, { direct: true }),
+			}));
+			try {
+				await Promise.all(
+					jobs.map(({ scope }) => scope.run(() => getRequestSqlDatabase().$queryRaw`SELECT 1`)),
+				);
+				const measurements = await Promise.all(
+					jobs.map(({ scope, f }) =>
+						scope.run(async () => {
+							const pool = getRequestSqlDatabase();
+							const attempts = vi.spyOn(pool, "$transaction");
+							const start = performance.now();
+							try {
+								const result = await createDatabaseSettlementStore(
+									getDatabaseClient(),
+								).settleForJob(f.jobId);
+								expect(result.outcome).toBe("SETTLED");
+								return {
+									settled: true,
+									attempts: attempts.mock.calls.length,
+									ms: performance.now() - start,
+								};
+							} catch (error) {
+								if (!(error instanceof SettlementTransactionConflictError)) throw error;
+								return {
+									settled: false,
+									attempts: attempts.mock.calls.length,
+									ms: performance.now() - start,
+								};
+							}
+						}),
+					),
+				);
+				results.requestPools = measurements;
+				for (const [i, row] of measurements.entries()) {
+					const f = rows[i]!;
+					expect(row.attempts).toBeGreaterThanOrEqual(1);
+					expect(row.attempts).toBeLessThanOrEqual(4);
+					await assertOutcome(f, row.settled);
+					if (!row.settled) await createDatabaseSettlementStore(client).settleForJob(f.jobId);
+					await assertOutcome(f, true);
+				}
+			} finally {
+				await Promise.all(jobs.map(({ scope }) => scope.dispose()));
+			}
+		},
+		90000,
+	);
+
+	it.runIf(diagnostic)(
 		"compares 50 independent owners with original, projected and diagnostic replay reads",
 		async () => {
 			const cohorts = {
 				original: [] as Fixture[],
 				projected: [] as Fixture[],
-				knownNewNoReplay: [] as Fixture[],
+				withSpeculativeRead: [] as Fixture[],
 			};
 			const modes = fresh
 				? (["projected"] as const)
-				: (["original", "projected", "knownNewNoReplay"] as const);
+				: (["original", "projected", "withSpeculativeRead"] as const);
 			for (const mode of modes)
 				for (let i = 0; i < 50; i++) cohorts[mode].push(await fixture(`${mode}-${i}`));
 			const measurements: Record<string, unknown> = {};
@@ -1326,23 +1393,16 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 						mode === "original",
 						undefined,
 						undefined,
-						mode === "knownNewNoReplay" ? `settle:${f.jobId}` : undefined,
+						mode === "withSpeculativeRead" ? `settle:${f.jobId}` : undefined,
 					);
 					const store = createDatabaseSettlementStore(measured.observed);
-					const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-					expect(claim).not.toBeNull();
-					jobs.push({ f, database, ...measured, store, claim: claim! });
+					jobs.push({ f, database, ...measured, store });
 				}
 				const rows = await Promise.all(
 					jobs.map(async (entry, index) => {
 						const started = performance.now();
 						try {
-							if (fresh)
-								await settleGeneration(
-									{ jobId: entry.f.jobId, version: 0 },
-									{ store: entry.store },
-								);
-							else await entry.store.settle(entry.claim);
+							await entry.store.settleForJob(entry.f.jobId);
 							return {
 								index,
 								status: "fulfilled",
@@ -1364,7 +1424,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 				);
 				await Promise.all(jobs.map(({ database }) => database.$disconnect()));
 				measurements[mode] = {
-					diagnosticOnly: mode === "knownNewNoReplay",
+					diagnosticOnly: mode === "withSpeculativeRead",
 					count: rows.length,
 					fulfilled: rows.filter((row) => row.status === "fulfilled").length,
 					conflicts: rows.reduce((sum, row) => sum + row.conflicts, 0),
@@ -1376,7 +1436,7 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 					const entry = jobs[row.index]!;
 					await assertOutcome(entry.f, row.status === "fulfilled");
 					if (row.status === "rejected")
-						await createDatabaseSettlementStore(client).settle(entry.claim);
+						await createDatabaseSettlementStore(client).settleForJob(entry.f.jobId);
 					await assertOutcome(entry.f, true);
 					if (fresh) {
 						const committed = await financialState(entry.f);
@@ -1440,10 +1500,8 @@ describe.each([false, true])("settlement on PostgreSQL with fresh-read %s", (fre
 					await release.promise;
 				});
 				const store = createDatabaseSettlementStore(measured.observed);
-				const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-				expect(claim).not.toBeNull();
 				capturing = true;
-				const pending = store.settle(claim!);
+				const pending = store.settleForJob(f.jobId);
 				void pending.catch(reached.reject);
 				let locks: unknown;
 				try {

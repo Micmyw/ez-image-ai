@@ -3,22 +3,13 @@ import {
 	IMAGE_ASPECT_RATIOS,
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
+} from "@repo/config/client";
+import {
 	imageSkuKeySchema,
 	imageGifFrameCountSchema,
 	imageGifFrameDurationMsSchema,
-} from "@repo/config/client";
+} from "@repo/config/product-schemas";
 import { z } from "zod";
-
-export const generationFieldSchema = z.object({
-	type: z.enum(["text", "select", "slider", "aspect-ratio", "count", "image-asset", "video-asset"]),
-	key: z.string().min(1),
-	label: z.string().min(1),
-	options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
-	min: z.number().optional(),
-	max: z.number().optional(),
-	step: z.number().positive().optional(),
-	required: z.boolean().optional(),
-});
 
 export const generationFormValuesSchema = z.object({
 	productKey: z.enum(EZPIC_PRODUCT_KEYS),

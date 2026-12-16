@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { usesHyperdriveDatabase, validateServerEnvironment } from "./env";
+import {
+	parseMediaEnabledProviders,
+	usesHyperdriveDatabase,
+	validateServerEnvironment,
+} from "./env";
+import type { EzPicProductKey } from "./image-product-contract";
 import { EZPIC_PRODUCT_KEYS } from "./product";
 import { assertWorkflowsConfiguration } from "./workflows";
 
@@ -370,32 +375,76 @@ export function isEzPicProductEnvironmentEnabled(
 	productKey: string,
 	input: Record<string, unknown> = process.env,
 ): boolean {
+	if (!EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS[productKey]) return true;
+	return imageModelAvailability(input)(productKey);
+}
+
+/** Each route graph uses one independently validated snapshot of its current switches. */
+export function disabledEzPicProductKeysFromEnvironment(
+	input: Record<string, unknown> = process.env,
+): ReadonlySet<string> {
+	const enabled = imageModelAvailability(input);
+	return new Set(EZPIC_PRODUCT_KEYS.filter((key) => !enabled(key)));
+}
+
+const generationSwitch = "media.generation.enabled";
+const modelSwitch = (key: EzPicProductKey) => `media.model.${key}.enabled`;
+export const IMAGE_CATALOG_SWITCH_KEYS = Object.freeze([
+	generationSwitch,
+	...EZPIC_PRODUCT_KEYS.map(modelSwitch),
+]);
+
+// Every current public image SKU executes on Kie. A contract test compares all
+// providers and SKU matrices with the dispatch graph. Quotes resolve the real route.
+export function configuredImageProductKeys(
+	input: Record<string, unknown> = process.env,
+): readonly EzPicProductKey[] {
+	if (
+		input.MEDIA_GENERATION_ENABLED !== "true" ||
+		!parseMediaEnabledProviders(input).includes("kie")
+	)
+		return [];
+	const enabled = imageModelAvailability(input);
+	return EZPIC_PRODUCT_KEYS.filter(enabled);
+}
+
+export function applyImageProductSwitches(
+	configured: readonly EzPicProductKey[],
+	disabledKeys: readonly string[],
+): readonly EzPicProductKey[] {
+	if (!disabledKeys.length) return configured;
+	if (disabledKeys.includes(generationSwitch)) return [];
+	return configured.filter((key) => !disabledKeys.includes(modelSwitch(key)));
+}
+
+const explicitImageModelSwitches = new Set([
+	"image-minimax-h3",
+	"image-nano-banana-3",
+	"image-seedream-5-5",
+	"image-gpt-image-2-5-flare",
+	"image-gpt-image-2-5-sunburst",
+	"image-gpt-image-2-6-flare",
+	"image-gpt-image-2-6-sunburst",
+	"image-seedream-4",
+]);
+
+function imageModelAvailability(input: Record<string, unknown>) {
 	const failClosed =
 		input.NODE_ENV === "production" ||
 		input.EZPIC_DEPLOYMENT_ENVIRONMENT === "staging" ||
 		input.EZPIC_DEPLOYMENT_ENVIRONMENT === "production";
-	const environmentKey = EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS[productKey];
-	if (environmentKey) {
-		try {
-			input = resolveEzPicImageModelFlags(input);
-		} catch {
-			return false;
-		}
-		return failClosed ||
-			[
-				"image-minimax-h3",
-				"image-nano-banana-3",
-				"image-seedream-5-5",
-				"image-gpt-image-2-5-flare",
-				"image-gpt-image-2-5-sunburst",
-				"image-gpt-image-2-6-flare",
-				"image-gpt-image-2-6-sunburst",
-				"image-seedream-4",
-			].includes(productKey)
-			? input[environmentKey] === "true"
-			: input[environmentKey] !== "false";
+	let flags: Record<string, unknown>;
+	try {
+		flags = readPackedImageModelFlags(input) ?? input;
+	} catch {
+		return () => false;
 	}
-	return true;
+	return (productKey: string) => {
+		const value = flags[EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS[productKey]];
+		return failClosed || explicitImageModelSwitches.has(productKey)
+			? value === "true"
+			: value !== "false";
+	};
 }
 
 export const EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS: Readonly<Record<string, string>> = Object.freeze(
@@ -445,14 +494,21 @@ export function parseEzPicImageModelFlags(value: unknown): Record<string, "true"
 	return parsed as Record<string, "true" | "false">;
 }
 
-function resolveEzPicImageModelFlags(input: Record<string, unknown>): Record<string, unknown> {
-	if (input.MEDIA_IMAGE_MODEL_FLAGS === undefined) return input;
-	const flags = parseEzPicImageModelFlags(input.MEDIA_IMAGE_MODEL_FLAGS);
+function readPackedImageModelFlags(input: Record<string, unknown>) {
+	const packed = input.MEDIA_IMAGE_MODEL_FLAGS;
+	if (packed === undefined) return undefined;
+	const flags = parseEzPicImageModelFlags(packed);
 	for (const key of imageModelFlagNames) {
-		if (input[key] !== undefined && input[key] !== flags[key])
+		const flat = input[key];
+		if (flat !== undefined && flat !== flags[key])
 			throw new Error(`MEDIA_IMAGE_MODEL_FLAGS conflicts with ${key}`);
 	}
-	return { ...input, ...flags };
+	return flags;
+}
+
+function resolveEzPicImageModelFlags(input: Record<string, unknown>): Record<string, unknown> {
+	const flags = readPackedImageModelFlags(input);
+	return flags ? { ...input, ...flags } : input;
 }
 
 /** Deployment compaction changes representation, never defaults or other controls. */

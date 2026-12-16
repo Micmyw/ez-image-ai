@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-editor", () => ({
 	createGenerationJobTransaction: vi.fn(),
-	getInitialGenerationEventIds: vi.fn(),
 	unexpiredStorageReservations: vi.fn(),
 	ensureFreeMonthlyCreditGrant: vi.fn(),
 	hasMatchingFreeMonthlyCreditGrant: vi.fn(),
@@ -18,6 +17,7 @@ vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 import { logger } from "@repo/logs";
 
 import { createFlowTiming } from "../lib/flow-timing";
+import { guardGenerationRequest } from "../lib/generation-authorization";
 import { createGenerationForUser } from "./create-generation";
 import { createQuoteForUser } from "./create-quote";
 
@@ -61,24 +61,43 @@ describe("admission timing", () => {
 				persistApproved,
 				recordDenied: vi.fn(),
 			},
-			undefined,
+			{
+				quoteId: "quote-1",
+				fingerprint: "a".repeat(64),
+				expectedCredits: "5",
+				rateLimitReceipt: (
+					await guardGenerationRequest("owner", async () => undefined, "media:quote")
+				).receipt,
+				mode: "prepare",
+			},
 			timing,
 		);
 		const reserve = vi.fn(async () => ({
-			job: { id: "job-1", status: "RESERVED", version: 0, creditsReserved: 5n },
+			job: {
+				id: "job-1",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: 5n,
+			},
 			replayed: false,
+			continuationEventIds: ["initial-dispatch"],
 		}));
 		await createGenerationForUser(
 			"owner",
 			{ quoteId: "quote-1", idempotencyKey: "same-operation" },
 			{
-				now: () => now,
-				findQuote: async () => ({
+				ownerId: "owner",
+				rateLimitReceipt: (await guardGenerationRequest("owner", async () => undefined)).receipt,
+				quote: {
 					...saved!,
 					id: "quote-1",
 					costMicros: saved!.costMicros ?? 0n,
 					pricingSnapshot: saved!.pricingSnapshot ?? {},
-				}),
+				},
+			},
+			{
+				now: () => now,
 				getRouteGraphOptions: async () => routeGraph,
 				assertAllowed: async () => undefined,
 				createGenerationJob: reserve,
@@ -90,7 +109,7 @@ describe("admission timing", () => {
 			expect.arrayContaining([
 				expect.objectContaining({ requestId: "request-1", stage: "admission.config" }),
 				expect.objectContaining({ stage: "admission.eligibility" }),
-				expect.objectContaining({ stage: "admission.waffo" }),
+				expect.objectContaining({ stage: "admission.prompt-moderation" }),
 				expect.objectContaining({ stage: "admission.quote.transaction" }),
 				expect.objectContaining({ stage: "admission.job.transaction" }),
 			]),

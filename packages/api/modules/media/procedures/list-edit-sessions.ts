@@ -1,5 +1,5 @@
-import { listImageEditSessionsForOwner } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { listImageEditSessionsForOwner } from "@repo/database/media-edit-sessions";
 
 import { protectedProcedure } from "../../../orpc/procedures";
 import { cursorInputSchema, decodeEditSessionCursor, encodeEditSessionCursor } from "../types";
@@ -7,7 +7,8 @@ import { cursorInputSchema, decodeEditSessionCursor, encodeEditSessionCursor } f
 export const listEditSessions = protectedProcedure
 	.route({ method: "GET", path: "/media/edit-sessions", tags: ["Media"] })
 	.input(cursorInputSchema)
-	.handler(async ({ context: { user }, input }) => {
+	.handler(async ({ context: { user, responseHeaders }, input }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
 		const result = await listImageEditSessionsForOwner(
 			{
 				ownerType: "USER",
@@ -15,7 +16,7 @@ export const listEditSessions = protectedProcedure
 				take: input.limit,
 				cursor: decodeEditSessionCursor(input.cursor),
 			},
-			db,
+			getSnapshotReader(),
 		);
 		const last = result.items[result.items.length - 1];
 		return {
@@ -23,7 +24,7 @@ export const listEditSessions = protectedProcedure
 				id: session.id,
 				rootAssetId: session.rootAssetId,
 				title: session.title,
-				versionCount: session._count.jobs,
+				versionCount: session.versionCount,
 				createdAt: session.createdAt.toISOString(),
 				updatedAt: session.updatedAt.toISOString(),
 			})),

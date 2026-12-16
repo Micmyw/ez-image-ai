@@ -30,6 +30,7 @@ describe("GuestResultCard", () => {
 		expect(markup).toContain(
 			'href="/photo-to-coloring-page?guestAsset=guest-output&amp;guestJob=guest-job#image-editor"',
 		);
+		expect(markup).toMatch(/<img [^>]*fetchPriority="high"/i);
 		expect(markup).not.toMatch(/US Letter|<select|<a[^>]*href="[^"]*signature/);
 	});
 	it("leaves the empty canvas uncluttered and describes where the result appears", () => {

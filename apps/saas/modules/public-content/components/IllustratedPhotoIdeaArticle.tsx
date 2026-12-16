@@ -1,8 +1,4 @@
-import { getSession } from "@auth/lib/server";
-import { RegisteredEditor } from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
+import { ImageEditorSession } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -12,7 +8,7 @@ import { EffectExampleStage } from "../../effects/components/EffectControls";
 import { EffectEditorProvider } from "../../effects/components/EffectEditorProvider";
 import { IllustratedPresetPicker } from "../../effects/components/IllustratedPresetPicker";
 import { resolveEffectPreset, type EffectPageContent } from "../../effects/lib/types";
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { blogStructuredData, serializeBlogJsonLd } from "../lib/blog-presentation";
 import type { BlogPost } from "../lib/blog-types";
 import { BlogAnalytics } from "./BlogAnalytics";
@@ -37,7 +33,7 @@ export async function IllustratedPhotoIdeaArticle({
 		recipe,
 		typeof query.preset === "string" ? query.preset : undefined,
 	);
-	return (
+	const article = (
 		<PublicPageShell
 			compact
 			title={recipe.title}
@@ -78,7 +74,7 @@ export async function IllustratedPhotoIdeaArticle({
 						<div className="illustrated-workbench-controls">
 							<IllustratedPresetPicker />
 							<Suspense fallback={<output>{t("effects.loadingEditor")}</output>}>
-								<IllustratedWorkspace searchParams={searchParams} />
+								<ImageToolWorkspace searchParams={searchParams} withSidebar={false} />
 							</Suspense>
 						</div>
 						<EffectExampleStage />
@@ -111,21 +107,5 @@ export async function IllustratedPhotoIdeaArticle({
 			</EffectEditorProvider>
 		</PublicPageShell>
 	);
-}
-
-async function IllustratedWorkspace({
-	searchParams,
-}: {
-	searchParams: Promise<PhotoIdeaSearchParams>;
-}) {
-	const session = await getSession();
-	return session && !isAnonymousUser(session.user) ? (
-		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary>
-				<RegisteredEditor searchParams={searchParams} />
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
-	) : (
-		<LandingGenerator />
-	);
+	return <ImageEditorSession>{article}</ImageEditorSession>;
 }

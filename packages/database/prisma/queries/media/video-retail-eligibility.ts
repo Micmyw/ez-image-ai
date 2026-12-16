@@ -7,15 +7,64 @@ import {
 	type VideoRetailEligibility,
 } from "@repo/config/video-pricing.server";
 
-import { findEffectivePaidSubscription } from "./billing";
+import { Prisma } from "#prisma-runtime-client";
+
+import type { SnapshotReader } from "../../client";
+import {
+	effectiveSubscriptionSql,
+	findEffectivePaidSubscription,
+	type PaidSubscription,
+} from "./effective-subscription";
+import { disabledCatalogKeysSql } from "./model-switches";
 import type { MediaDatabaseClient } from "./types";
 
-/** Cadence comes only from the effective, paid server subscription, never a checkout or UI plan. */
+/** Only the link and catalog share this read. Admission still checks eligibility under lock. */
+export async function readVideoCatalogEligibility(
+	{
+		ownerId,
+		catalogKeys,
+		checkEligibility,
+	}: { ownerId: string; catalogKeys: readonly string[]; checkEligibility: boolean },
+	client: SnapshotReader,
+	now = new Date(),
+) {
+	if (!checkEligibility && !catalogKeys.length)
+		return { disabledKeys: new Set<string>(), eligibility: undefined };
+	const subscription = checkEligibility
+		? Prisma.sql`LEFT JOIN (${effectiveSubscriptionSql({ ownerId, ownerType: "USER", now })}) paid ON true`
+		: Prisma.empty;
+	const [row] = await client.$queryRaw<
+		({ disabledKeys: string[] } & (PaidSubscription | { id: null }))[]
+	>`
+		SELECT ${disabledCatalogKeysSql(catalogKeys)} AS "disabledKeys", ${checkEligibility ? Prisma.sql`paid.*` : Prisma.sql`NULL::text AS id`}
+		FROM (VALUES (1)) anchor(n) ${subscription}`;
+	if (!row) throw new Error("VIDEO_CATALOG_UNAVAILABLE");
+	return {
+		disabledKeys: new Set(row.disabledKeys),
+		eligibility: checkEligibility
+			? videoEligibility(ownerId, row.id === null ? null : row, now)
+			: undefined,
+	};
+}
+
 export async function resolveVideoRetailEligibility(
 	ownerId: string,
-	client: MediaDatabaseClient,
+	client: SnapshotReader,
 	now = new Date(),
 ): Promise<VideoRetailEligibility> {
+	const subscription = await findEffectivePaidSubscription(
+		{ ownerType: "USER", ownerId, now },
+		client,
+	);
+	return videoEligibility(ownerId, subscription, now);
+}
+
+/** Cadence comes only from the effective, paid server subscription, never a checkout or UI plan. */
+export function videoEligibility(
+	ownerId: string,
+	subscription: PaidSubscription | null,
+	now: Date,
+): VideoRetailEligibility {
 	const standard: VideoRetailEligibility = {
 		version: VIDEO_ANNUAL_ELIGIBILITY_VERSION,
 		ownerId,
@@ -24,10 +73,6 @@ export async function resolveVideoRetailEligibility(
 		planKey: null,
 		validUntil: null,
 	};
-	const subscription = await findEffectivePaidSubscription(
-		{ ownerType: "USER", ownerId, now },
-		client,
-	);
 	if (
 		!subscription ||
 		subscription.ownerType !== "USER" ||

@@ -68,20 +68,7 @@ describe("direct leased wake client", () => {
 		expect(explicit).toHaveBeenCalledOnce();
 		expect(first.fetch).toHaveBeenCalledOnce();
 	});
-	it("falls back only for a confirmed old receiver, preserving the same request identity", async () => {
-		const fetcher = vi
-			.fn<typeof fetch>()
-			.mockResolvedValueOnce(new Response("Not found", { status: 404 }))
-			.mockResolvedValueOnce(receipt());
-		await createJobWaker({ ...config, fetch: fetcher })("media-verify-upload", {
-			assetId: "asset",
-		});
-		expect(fetcher).toHaveBeenCalledTimes(2);
-		expect(fetchUrl(fetcher.mock.calls[0]![0])).toBe("https://jobs.example/internal/wake");
-		expect(fetchUrl(fetcher.mock.calls[1]![0])).toBe(config.url);
-		expect(fetcher.mock.calls[0]![1]!.body).toBe(fetcher.mock.calls[1]![1]!.body);
-	});
-	it.each([429, 500, 302])(
+	it.each([404, 429, 500, 302])(
 		"never dispatches a second operation on ambiguous/rejected response %s",
 		async (status) => {
 			const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status }));

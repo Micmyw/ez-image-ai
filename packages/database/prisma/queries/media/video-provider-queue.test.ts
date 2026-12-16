@@ -1,6 +1,8 @@
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 const state = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("../../client", () => ({ getDatabaseClient: () => state.client }));
 vi.mock("./credits", () => ({ releaseCreditsInTransaction: vi.fn() }));
@@ -144,13 +146,15 @@ function queueFixture(
 		videoExecution: { stage: "INPUT_REVIEW", stageData: { inputReview: { status: "ALLOW" } } },
 	};
 	const tx = {
-		$executeRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
-			const statement = sql.join("");
-			if (statement.includes("pg_advisory_xact_lock")) order.push(String(values[0]));
-			else if (statement.includes("INSERT INTO media_owner_storage_fence")) {
-				expect(values).toEqual(["USER", "owner"]);
-				order.push(`media-owner-storage-fence:${String(values[0])}:${String(values[1])}`);
-			} else throw new Error("Unexpected video claim SQL");
+		$executeRaw: vi.fn(async (sql: TemplateStringsArray, ...args: unknown[]) => {
+			const { sql: statement, values } = Prisma.sql(sql, ...args);
+			expect(statement).toContain("pg_advisory_xact_lock");
+			order.push(String(values[0]));
+			if (statement.includes("INSERT INTO media_owner_storage_fence")) {
+				expect(statement).toContain("FROM locked");
+				expect(values.slice(1)).toEqual(["USER", "owner"]);
+				order.push(`media-owner-storage-fence:${String(values[1])}:${String(values[2])}`);
+			}
 			return 1;
 		}),
 		$queryRaw: vi.fn(async (sql: TemplateStringsArray) =>

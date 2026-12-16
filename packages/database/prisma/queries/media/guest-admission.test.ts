@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createGuestGenerationTransaction, getGuestJobSnapshot } from "./guest-admission";
+import { Prisma } from "#prisma-runtime-client";
+
+import { createGuestGenerationTransaction } from "./guest-admission";
+import { getGuestJobSnapshot } from "./guest-job-status";
 
 describe("guest admission credit contract", () => {
 	it.each([undefined, "unlimited", 0n, -1n])(
@@ -102,13 +105,10 @@ function guestInput(sponsorCredits: bigint) {
 		sourceAssetChecksum: hash,
 		now,
 		retentionMs: 60_000,
-		queueTtlMs: 60_000,
 		serviceTimeMs: 1_000,
 		maximumBytes: 10 * 1024 * 1024,
-		maximumGlobalQueueDepth: 25,
-		maximumActiveJobsPerGuest: 1,
-		maximumRequestsPerMinute: 10,
-		maximumRequestsPerIpPerHour: 10,
+		maximumGlobalRequestsPerMinute: 10,
+		maximumGlobalRequestsPerHour: 10,
 		abuseEvidenceTtlMs: 60_000,
 		riskBudgetMicros: 230_000n,
 		sponsorCredits,
@@ -147,6 +147,69 @@ function guestInput(sponsorCredits: bigint) {
 }
 
 describe("guest safety feedback ownership", () => {
+	it.each([
+		["AUTHENTICATED_RETRIEVAL", 60_000, "REJECTED"],
+		["CALLBACK_DIAGNOSTIC", 60_000, "FINISHING"],
+		["AUTHENTICATED_RETRIEVAL", -1, "EXPIRED"],
+	] as const)(
+		"projects a held guest edit with %s and expiry offset %i",
+		async (source, expiresIn, stage) => {
+			const now = new Date("2026-01-20T12:00:00.000Z");
+			const expiresAt = new Date(now.getTime() + expiresIn);
+			const identity = { provider: "kie", attemptId: "attempt-1", providerTaskId: "kie-task" };
+			const query = vi
+				.fn()
+				.mockResolvedValueOnce([
+					{
+						id: "job-1",
+						ownerId: "guest-1",
+						status: "NEEDS_RECONCILIATION",
+						failureCode: "RECONCILIATION_TERMINAL_UNVERIFIED",
+						trialConsumed: true,
+						expiresAt,
+						projectedDispatchAt: now,
+						estimateExpiresAt: expiresAt,
+						hasLinkIntent: false,
+						output: null,
+					},
+				])
+				.mockResolvedValueOnce([
+					{
+						jobId: "job-1",
+						id: identity.attemptId,
+						provider: identity.provider,
+						providerTaskId: identity.providerTaskId,
+						terminal: {
+							...identity,
+							version: 1,
+							source: "kie-record-info",
+							status: "FAILED",
+							verifiedAt: now.toISOString(),
+						},
+						diagnostic: {
+							...identity,
+							version: 1,
+							source,
+							observedAt: now.toISOString(),
+							message: "Sorry, but the image we created may violate OpenAI's content policies.",
+						},
+					},
+				]);
+			const result = await getGuestJobSnapshot(
+				{
+					ownerId: "guest-1",
+					jobId: "job-1",
+					now,
+					verification: { provider: "test", ruleVersion: "test", policyVersion: "test" },
+				},
+				{ $queryRaw: query } as never,
+			);
+			expect(result).toMatchObject({ stage, trialConsumed: true, approvedResult: null });
+			expect(result?.providerPolicyRejected).toBe(stage === "REJECTED" ? true : undefined);
+			expect(query).toHaveBeenCalledTimes(expiresIn > 0 ? 2 : 1);
+		},
+	);
+
 	it.each([true, false])(
 		"shows a finalizing guest output only after approval (approved=%s)",
 		async (approved) => {
@@ -155,6 +218,8 @@ describe("guest safety feedback ownership", () => {
 			const checksum = "a".repeat(64);
 			const asset = {
 				id: "output",
+				objectKey: "private/watermarked.png",
+				verificationEngine: "legacy",
 				ownerType: "USER",
 				ownerId: "guest-1",
 				kind: "OUTPUT",
@@ -188,21 +253,24 @@ describe("guest safety feedback ownership", () => {
 					},
 				],
 			};
-			const findFirst = vi.fn().mockResolvedValue({
-				id: "job-1",
-				status: "FINALIZING",
-				guestTrial: {
+			const query = vi.fn().mockResolvedValue([
+				{
+					id: "job-1",
+					status: "FINALIZING",
 					ownerId: "guest-1",
-					currentJobId: "job-1",
-					consumedJobId: "job-1",
-					eligibility: "CONSUMED",
-					linkIntents: [],
+					trialConsumed: true,
+					hasLinkIntent: false,
 					expiresAt,
 					projectedDispatchAt: now,
 					estimateExpiresAt: expiresAt,
+					output: {
+						role: "OUTPUT",
+						assetChecksum: checksum,
+						...asset,
+						evidence: asset.moderationResults[0],
+					},
 				},
-				assets: [{ role: "OUTPUT", assetChecksum: checksum, asset }],
-			});
+			]);
 			const result = await getGuestJobSnapshot(
 				{
 					ownerId: "guest-1",
@@ -210,11 +278,11 @@ describe("guest safety feedback ownership", () => {
 					now,
 					verification: { provider: "test", ruleVersion: "test", policyVersion: "test" },
 				},
-				{ generationJob: { findFirst } } as never,
+				{ $queryRaw: query } as never,
 			);
 			expect(result).toMatchObject({
 				stage: approved ? "READY" : "FINISHING",
-				resultAssetId: approved ? "output" : null,
+				approvedResult: approved ? { id: "output", objectKey: "private/watermarked.png" } : null,
 			});
 		},
 	);
@@ -222,39 +290,31 @@ describe("guest safety feedback ownership", () => {
 	it.each(["guest-1", "foreign-owner"])(
 		"only includes rejection evidence belonging to %s",
 		async (assetOwner) => {
-			const findFirst = vi.fn().mockResolvedValue({
-				id: "job-1",
-				status: "FAILED",
-				guestTrial: {
+			const query = vi.fn().mockResolvedValue([
+				{
+					id: "job-1",
+					status: "FAILED",
 					ownerId: "guest-1",
-					currentJobId: "job-1",
-					consumedJobId: "job-1",
-					eligibility: "CONSUMED",
-					linkIntents: [],
+					trialConsumed: true,
+					hasLinkIntent: false,
 					expiresAt: new Date("2026-09-17T00:00:00Z"),
 					projectedDispatchAt: new Date("2026-09-16T00:00:00Z"),
 					estimateExpiresAt: new Date("2026-09-16T00:01:00Z"),
-				},
-				assets: [
-					{
+					output: {
 						role: "OUTPUT",
-						asset: {
-							ownerType: "USER",
-							ownerId: assetOwner,
-							kind: "OUTPUT",
-							status: "QUARANTINED",
-							deletedAt: null,
-							moderationResults: [
-								{
-									status: "REJECTED",
-									reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
-									rawEnvelope: { private: true },
-								},
-							],
+						ownerType: "USER",
+						ownerId: assetOwner,
+						kind: "OUTPUT",
+						status: "QUARANTINED",
+						deletedAt: null,
+						evidence: {
+							status: "REJECTED",
+							reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED",
+							rawEnvelope: { private: true },
 						},
 					},
-				],
-			});
+				},
+			]);
 			const result = await getGuestJobSnapshot(
 				{
 					ownerId: "guest-1",
@@ -262,20 +322,20 @@ describe("guest safety feedback ownership", () => {
 					now: new Date("2026-09-16T01:00:00Z"),
 					verification: { provider: "test", ruleVersion: "test", policyVersion: "test" },
 				},
-				{ generationJob: { findFirst } } as never,
+				{ $queryRaw: query } as never,
 			);
-			expect(result?.resultAssetId).toBeNull();
+			expect(result?.approvedResult).toBeNull();
 			expect(result?.outputSafety).toEqual(
 				assetOwner === "guest-1"
 					? { status: "REJECTED", reasonCode: "SEEAPI_CONTENT_NOT_ALLOWED" }
 					: undefined,
 			);
 			expect(JSON.stringify(result)).not.toMatch(/private|rawEnvelope/);
-			expect(findFirst).toHaveBeenCalledWith(
-				expect.objectContaining({
-					where: expect.objectContaining({ id: "job-1", ownerId: "guest-1", ownerType: "USER" }),
-				}),
-			);
+			expect(query).toHaveBeenCalledOnce();
+			const [parts, ...args] = query.mock.calls[0]!;
+			const { text, values } = Prisma.sql(parts, ...args);
+			expect(text).toContain(`AND job."ownerId"=$${values.indexOf("guest-1") + 1}`);
+			expect(text).toContain(`WHERE job."id"=$${values.indexOf("job-1") + 1}`);
 		},
 	);
 	it.each([
@@ -358,41 +418,36 @@ describe("guest safety feedback ownership", () => {
 					},
 			...scenario.evidenceChanges,
 		};
-		const findFirst = vi.fn().mockResolvedValue({
-			id: "job-1",
-			status: "FAILED",
-			guestTrial: {
+		const query = vi.fn().mockResolvedValue([
+			{
+				id: "job-1",
+				status: "FAILED",
 				ownerId: "guest-1",
-				currentJobId: "job-1",
-				consumedJobId: "job-1",
-				linkIntents: [],
+				trialConsumed: true,
+				hasLinkIntent: false,
 				expiresAt,
 				projectedDispatchAt: now,
 				estimateExpiresAt: expiresAt,
-			},
-			assets: [
-				{
+				output: {
 					role: scenario.bindingRole ?? "OUTPUT",
 					assetChecksum: scenario.bindingChecksum ?? checksum,
-					asset: {
-						ownerType: "USER",
-						ownerId: "guest-1",
-						kind: "OUTPUT",
-						status: "QUARANTINED",
-						deletedAt: null,
-						checksum,
-						verificationGeneration: 2,
-						verificationAttemptCount: 2,
-						verificationProvider: "seeapi",
-						verificationProviderTaskId: "fixture-task",
-						verificationRuleVersion: "fixture-rule",
-						verificationPolicyVersion: "fixture-policy",
-						moderationResults: [evidence],
-						...scenario.assetChanges,
-					},
+					ownerType: "USER",
+					ownerId: "guest-1",
+					kind: "OUTPUT",
+					status: "QUARANTINED",
+					deletedAt: null,
+					checksum,
+					verificationGeneration: 2,
+					verificationAttemptCount: 2,
+					verificationProvider: "seeapi",
+					verificationProviderTaskId: "fixture-task",
+					verificationRuleVersion: "fixture-rule",
+					verificationPolicyVersion: "fixture-policy",
+					evidence,
+					...scenario.assetChanges,
 				},
-			],
-		});
+			},
+		]);
 		const result = await getGuestJobSnapshot(
 			{
 				ownerId: "guest-1",
@@ -404,9 +459,9 @@ describe("guest safety feedback ownership", () => {
 					policyVersion: "fixture-policy",
 				},
 			},
-			{ generationJob: { findFirst } } as never,
+			{ $queryRaw: query } as never,
 		);
-		expect(result?.resultAssetId).toBeNull();
+		expect(result?.approvedResult).toBeNull();
 		expect(result?.outputSafety).toEqual(
 			scenario.noSafety
 				? undefined

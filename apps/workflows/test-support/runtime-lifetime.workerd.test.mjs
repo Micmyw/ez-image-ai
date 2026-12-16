@@ -54,7 +54,7 @@ export function observe(client, stage) {
 `,
 	"@repo/database/client": `
 import { database, rows } from "lifetime-test-state";
-export function createRuntimeDatabaseClient(_connection, diagnostics) {
+export function createWorkerDatabaseScope(_connection, {diagnostics}) {
   const id = diagnostics.runId;
   if (rows.has(id)) throw new Error("UNEXPECTED_BUSINESS_REPLAY");
   const row = { closed: false, executions: 0, observations: [] };
@@ -64,10 +64,9 @@ export function createRuntimeDatabaseClient(_connection, diagnostics) {
     if (row.closed) throw new Error("DOUBLE_DISCONNECT");
     row.closed = true;
   } };
-  return client;
+  return {run: callback => database.run(client, callback), dispose: client.$disconnect};
 }
 export const getDatabaseClient = () => database.getStore();
-export const runWithDatabaseClient = (client, callback) => database.run(client, callback);
 `,
 	"@repo/database/media-job-notifications": `
 import { database, observe, wait } from "lifetime-test-state";
@@ -116,11 +115,12 @@ import { configure, rows } from "lifetime-test-state";
 export { ControlExecutor } from "./src/control-executor.ts";
 export { TransferExecutor } from "./src/transfer-executor.ts";
 export class PublicationHub extends DurableObject {
-  async fetch(request) {
-    const notification = await request.json();
-    return this.env.BARRIER.fetch(new Request("https://barrier.test/receipt/" + notification.jobId, {
+  async publish(notification) {
+    const response = await this.env.BARRIER.fetch(new Request("https://barrier.test/receipt/" + notification.jobId, {
       method: "POST", body: JSON.stringify(notification)
     }));
+    if (!response.ok) throw new Error("CONTROLLED_RECEIPT_FAILURE");
+    return (await response.json()).eventId;
   }
 }
 export default { fetch(request, env) {
@@ -196,7 +196,7 @@ export default { fetch(request, env) {
 						if (stage !== "receipt") return new Response(null, { status: 204 });
 						if (id === "failed-receipt") return new Response(null, { status: 503 });
 						const { eventId } = await request.json();
-						return Response.json({ persisted: true, eventId });
+						return Response.json({ eventId });
 					},
 				},
 				outboundService: () => new Response("External network forbidden", { status: 502 }),
@@ -215,6 +215,7 @@ export default { fetch(request, env) {
 		function execute(id, lane = "control") {
 			const transfer = lane === "transfer";
 			const body = JSON.stringify({
+				supportsImmediatePolling: true,
 				request: transfer
 					? { taskId: "media-finalize-generation", payload: { jobId: id, version: 0 } }
 					: { taskId: "media-verify-upload", payload: { assetId: id } },

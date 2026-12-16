@@ -1,10 +1,14 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import {
+	createWorkerDatabaseScope,
+	runWithDatabaseClientConstructionObserver,
+	db,
+} from "../../client";
 import { PrismaClient, type Prisma } from "../../generated/client";
 import {
 	claimOutboxBatch,
-	prepareWorkflowOutboxEvent,
 	prepareWorkflowOutboxDelivery,
 	beginWorkflowOutboxExecution,
 	completeWorkflowOutboxExecution,
@@ -95,6 +99,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		expect(cleaning.map((row) => row.id)).toEqual([cleanup.id]);
 		await expect(
 			claimOutboxBatch(
+				// @ts-expect-error malformed internal caller must also fail at runtime
 				{
 					workerId: "invalid",
 					scope: "cleanup",
@@ -107,30 +112,32 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		).rejects.toThrow("Invalid Outbox scope");
 	});
 
-	async function claim(id: string, now: Date, workerId = "receipt-worker") {
-		const claims = await claimOutboxBatch({ workerId, limit: 100, leaseSeconds: 60, now }, client);
+	async function claim(
+		id: string,
+		now: Date,
+		workerId = "receipt-worker",
+		scope: "recovery" | "cleanup" = "recovery",
+	) {
+		const claims = await claimOutboxBatch(
+			{ scope, workerId, limit: 100, leaseSeconds: 60, now },
+			client,
+		);
 		const event = claims.find((entry) => entry.id === id);
 		expect(event).toBeDefined();
 		return event!;
 	}
 
-	it.each(
-		([undefined, "cleanup"] as const).flatMap((scope) =>
-			["MEDIA_OBJECT_DELETE", "MEDIA_UPLOAD_CLEANUP", "MEDIA_MULTIPART_ABORT"].map((eventType) => ({
-				scope,
-				eventType,
-			})),
-		),
-	)(
-		"parks a confirmed retention wait without repeated claims and resumes the same event ($scope/$eventType)",
-		async ({ scope, eventType }) => {
+	it.each(["MEDIA_OBJECT_DELETE", "MEDIA_UPLOAD_CLEANUP", "MEDIA_MULTIPART_ABORT"])(
+		"parks a confirmed retention wait without repeated claims and resumes the same event (%s)",
+		async (eventType) => {
+			const scope = "cleanup" as const;
 			vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
 			const created = await createEvent();
 			await client.outboxEvent.update({
 				where: { id: created.id },
 				data: { eventType, aggregateType: "MEDIA_ASSET" },
 			});
-			const first = await claim(created.id, initialTime);
+			const first = await claim(created.id, initialTime, "receipt-worker", scope);
 			const retryAt = new Date(initialTime.getTime() + 3_600_000);
 			expect(
 				await deferOutboxEvent(
@@ -184,7 +191,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					client,
 				),
 			).toEqual([]);
-			const resumed = await claim(created.id, retryAt);
+			const resumed = await claim(created.id, retryAt, "receipt-worker", scope);
 			expect(resumed).toMatchObject({ id: created.id, attempts: 1 });
 			expect(
 				(await client.outboxEvent.findUniqueOrThrow({ where: { id: created.id } })).lastError,
@@ -194,6 +201,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 				await claimOutboxBatch(
 					{
 						workerId: "cleanup",
+						scope,
 						limit: 100,
 						leaseSeconds: 60,
 						now: retryAt,
@@ -233,9 +241,9 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 			actionable.push(event.id);
 		}
 		const claimedIds = [];
-		for (const _event of actionable) {
+		for (const scope of ["cleanup", "cleanup", "cleanup", "recovery"] as const) {
 			const [claimed] = await claimOutboxBatch(
-				{ workerId: "cleanup", limit: 1, leaseSeconds: 60, now: initialTime },
+				{ workerId: "cleanup", scope, limit: 1, leaseSeconds: 60, now: initialTime },
 				client,
 			);
 			claimedIds.push(claimed!.id);
@@ -254,9 +262,9 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 				lastError: "MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED",
 			},
 		});
-		const old = await claim(event.id, initialTime, "old");
+		const old = await claim(event.id, initialTime, "old", "cleanup");
 		const now = new Date(initialTime.getTime() + 60_000);
-		const current = await claim(event.id, now, "new");
+		const current = await claim(event.id, now, "new", "cleanup");
 		expect(
 			await deferOutboxEvent(
 				{
@@ -275,7 +283,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 			{ id: event.id, workerId: "new", leaseToken: current.leaseToken, now, retryAt: now },
 			client,
 		);
-		expect(await claim(event.id, now)).toMatchObject({ id: event.id });
+		expect(await claim(event.id, now, "receipt-worker", "cleanup")).toMatchObject({ id: event.id });
 	});
 
 	async function createGenerationEvents(count: number) {
@@ -295,6 +303,39 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		return ids;
 	}
 
+	it("prepares, guards, acknowledges and replays a targeted receipt without loading the query compiler", async () => {
+		const [eventId] = await createGenerationEvents(1);
+		const request = createWorkerDatabaseScope(process.env.TEST_DATABASE_URL!, { direct: true });
+		const observe = vi.fn();
+		const owner = { eventId: eventId!, workerId: "sql-worker" };
+		try {
+			await runWithDatabaseClientConstructionObserver(observe, () =>
+				request.run(async () => {
+					const { event } = await prepareWorkflowOutboxDelivery(owner, db);
+					expect(event?.id).toBe(eventId);
+					const receipt = {
+						...owner,
+						leaseToken: event!.leaseToken!,
+						timeoutSeconds: 120,
+						observeExecutionEngine: true,
+					};
+					const active = await beginWorkflowOutboxExecution(receipt, db);
+					expect(active.state).toBe("active");
+					expect(active.event?.id).toBe(eventId);
+					const guarded = { ...receipt, executionMarker: active.event!.lastError! };
+					await expect(
+						completeWorkflowOutboxExecution({ ...guarded, leaseToken: crypto.randomUUID() }, db),
+					).resolves.toBe(false);
+					await expect(completeWorkflowOutboxExecution(guarded, db)).resolves.toBe(true);
+					expect((await beginWorkflowOutboxExecution(receipt, db)).event?.status).toBe("PROCESSED");
+					expect((await prepareWorkflowOutboxDelivery(owner, db)).event).toBeNull();
+				}),
+			);
+		} finally {
+			await request.dispose();
+		}
+		expect(observe).not.toHaveBeenCalled();
+	});
 	function claimBarrier(count: number) {
 		let arrived = 0;
 		let timedOut = false;
@@ -502,7 +543,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		).toBe(false);
 	});
 
-	it("keeps explicit event provenance and legacy empty payload compatibility", async () => {
+	it("requires a matching identifier in every targeted payload", async () => {
 		const [valid, legacy, mismatch] = await createGenerationEvents(3);
 		await client.outboxEvent.update({ where: { id: legacy }, data: { payload: {} } });
 		await client.outboxEvent.update({
@@ -521,20 +562,20 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 			},
 			client,
 		);
-		expect(rows.map((row) => row.id).sort()).toEqual([valid, legacy, input.id].sort());
+		expect(rows.map((row) => row.id).sort()).toEqual([valid, input.id].sort());
 		expect(
 			await client.outboxEvent.count({
 				where: {
-					id: { in: [mismatch!, payment.id] },
+					id: { in: [legacy!, mismatch!, payment.id] },
 					status: "PENDING",
 					attempts: 0,
 					leaseToken: null,
 				},
 			}),
-		).toBe(2);
+		).toBe(3);
 	});
 
-	it.each(["targeted", "scan", "legacy-output"] as const)(
+	it.each(["targeted", "scan"] as const)(
 		"respects a caller-owned transaction and rolls back its %s claim",
 		async (selector) => {
 			const event = await createOutputEvent();
@@ -548,8 +589,9 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 								limit: 100,
 								leaseSeconds: 90,
 								now: initialTime,
-								...(selector === "targeted" ? { eventIds: [event.id] } : {}),
-								...(selector === "legacy-output" ? { outputReviewEventId: event.id } : {}),
+								...(selector === "targeted"
+									? { eventIds: [event.id] }
+									: { scope: "recovery" as const }),
 							},
 							tx,
 						);
@@ -571,7 +613,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		},
 	);
 
-	it.each(["targeted", "scan", "legacy-output"] as const)(
+	it.each(["targeted", "scan"] as const)(
 		"shares row locks with the other delivery path while %s owns an uncommitted claim",
 		async (winner) => {
 			const event = await createOutputEvent();
@@ -596,8 +638,9 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 						{
 							...common,
 							workerId: winner,
-							...(winner === "targeted" ? { eventIds: [event.id] } : {}),
-							...(winner === "legacy-output" ? { outputReviewEventId: event.id } : {}),
+							...(winner === "targeted"
+								? { eventIds: [event.id] }
+								: { scope: "recovery" as const }),
 						},
 						tx,
 					);
@@ -615,7 +658,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					{
 						...common,
 						workerId: "contender",
-						...(winner === "targeted" ? {} : { eventIds: [event.id] }),
+						...(winner === "targeted" ? { scope: "recovery" as const } : { eventIds: [event.id] }),
 					},
 					client,
 				);
@@ -689,7 +732,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 	it("allows only confirmed query recovery for a marked live moderation receipt", async () => {
 		const event = await createOutputEvent();
 		const owner = { eventId: event.id, workerId: "review-recovery", now: initialTime };
-		const prepared = await prepareWorkflowOutboxEvent(owner, client);
+		const { event: prepared } = await prepareWorkflowOutboxDelivery(owner, client);
 		const receipt = { ...owner, leaseToken: prepared!.leaseToken, timeoutSeconds: 120 };
 		const begun = await beginWorkflowOutboxExecution(receipt, client);
 		expect(
@@ -738,7 +781,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 	it("fences concurrent begins and late safe-clear/failure/ACK writes by execution generation", async () => {
 		const event = await createOutputEvent();
 		const owner = { eventId: event.id, workerId: "generation-fence", now: initialTime };
-		const prepared = await prepareWorkflowOutboxEvent(owner, client);
+		const { event: prepared } = await prepareWorkflowOutboxDelivery(owner, client);
 		const receipt = { ...owner, leaseToken: prepared!.leaseToken, timeoutSeconds: 120 };
 		const results = await Promise.all([
 			beginWorkflowOutboxExecution(receipt, client),
@@ -916,20 +959,20 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 	it("resumes a lost prepare response without replacing its token or incrementing the attempt", async () => {
 		const event = await createOutputEvent();
 		const input = { eventId: event.id, workerId: "inline-workflow", now: initialTime };
-		const first = await prepareWorkflowOutboxEvent(input, client);
+		const { event: first } = await prepareWorkflowOutboxDelivery(input, client);
 		expect(first).toMatchObject({ id: event.id, attempts: 1 });
-		const replay = await prepareWorkflowOutboxEvent(
+		const { event: replay } = await prepareWorkflowOutboxDelivery(
 			{ ...input, now: new Date(initialTime.getTime() + 1000) },
 			client,
 		);
 		expect(replay).toMatchObject({ id: event.id, attempts: 1, leaseToken: first!.leaseToken });
 		expect(
-			await prepareWorkflowOutboxEvent({ ...input, workerId: "other-workflow" }, client),
-		).toBeNull();
+			await prepareWorkflowOutboxDelivery({ ...input, workerId: "other-workflow" }, client),
+		).toMatchObject({ event: null, retryAfterMs: 90000 });
 	});
 	it("keeps a 900 second finalization fenced past the initial prepare lease and recovers its ACK", async () => {
 		const event = await createOutputEvent();
-		const first = await prepareWorkflowOutboxEvent(
+		const { event: first } = await prepareWorkflowOutboxDelivery(
 			{ eventId: event.id, workerId: "inline-workflow", now: initialTime },
 			client,
 		);
@@ -945,11 +988,11 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 		expect(begun).toMatchObject({ state: "active" });
 		const late = new Date(initialTime.getTime() + 899_000);
 		expect(
-			await prepareWorkflowOutboxEvent(
+			await prepareWorkflowOutboxDelivery(
 				{ eventId: event.id, workerId: "scanner", now: late },
 				client,
 			),
-		).toBeNull();
+		).toMatchObject({ event: null, retryAfterMs: expect.any(Number) });
 		expect(
 			await completeWorkflowOutboxExecution(
 				{ ...receipt, now: late, executionMarker: begun.event!.lastError! },
@@ -967,14 +1010,17 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 	it("fences an expired or reclaimed receipt and lets only one concurrent completion ACK", async () => {
 		const event = await createOutputEvent();
 		const input = { eventId: event.id, workerId: "inline-workflow", now: initialTime };
-		const first = await prepareWorkflowOutboxEvent(input, client);
+		const { event: first } = await prepareWorkflowOutboxDelivery(input, client);
 		const receipt = { eventId: event.id, workerId: input.workerId, leaseToken: first!.leaseToken };
 		const expired = new Date(initialTime.getTime() + 90_001);
 		expect(
 			await beginWorkflowOutboxExecution({ ...receipt, timeoutSeconds: 120, now: expired }, client),
 		).toEqual({ state: "lost", event: null });
 		expect(await completeWorkflowOutboxExecution({ ...receipt, now: expired }, client)).toBe(false);
-		const replacement = await prepareWorkflowOutboxEvent({ ...input, now: expired }, client);
+		const { event: replacement } = await prepareWorkflowOutboxDelivery(
+			{ ...input, now: expired },
+			client,
+		);
 		expect(replacement).toMatchObject({ attempts: 2 });
 		expect(replacement!.leaseToken).not.toBe(first!.leaseToken);
 		expect(
@@ -992,13 +1038,13 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 	});
 	it("shares claim ownership with the scheduled scanner under concurrent delivery", async () => {
 		const event = await createOutputEvent();
-		const [inline, scanned] = await Promise.all([
-			prepareWorkflowOutboxEvent(
+		const [{ event: inline }, scanned] = await Promise.all([
+			prepareWorkflowOutboxDelivery(
 				{ eventId: event.id, workerId: "inline", now: initialTime },
 				client,
 			),
 			claimOutboxBatch(
-				{ workerId: "scanner", limit: 100, leaseSeconds: 90, now: initialTime },
+				{ scope: "recovery", workerId: "scanner", limit: 100, leaseSeconds: 90, now: initialTime },
 				client,
 			),
 		]);
@@ -1018,19 +1064,23 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					limit: 1,
 					leaseSeconds: 60,
 					now: initialTime,
-					outputReviewEventId: id,
+					eventIds: [id],
 				},
 				client,
 			);
-		for (const id of [input.id, other.id, "missing"]) expect(await target(id)).toEqual([]);
+		expect(await target("missing")).toEqual([]);
 		expect(await target(output.id)).toMatchObject([{ id: output.id, attempts: 1 }]);
 		expect(await target(output.id)).toEqual([]);
+		expect(await client.outboxEvent.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({
+			status: "PENDING",
+			attempts: 0,
+		});
 		expect(await client.outboxEvent.findUniqueOrThrow({ where: { id: input.id } })).toMatchObject({
 			status: "PENDING",
 			attempts: 0,
 		});
 	});
-	it("claims old output events without new trace fields but rejects mismatched payload identity", async () => {
+	it("rejects missing and mismatched output identifiers", async () => {
 		const old = await createOutputEvent();
 		await client.outboxEvent.update({ where: { id: old.id }, data: { payload: {} } });
 		expect(
@@ -1040,11 +1090,11 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					limit: 1,
 					leaseSeconds: 60,
 					now: initialTime,
-					outputReviewEventId: old.id,
+					eventIds: [old.id],
 				},
 				client,
 			),
-		).toMatchObject([{ id: old.id }]);
+		).toEqual([]);
 		const mismatched = await createOutputEvent();
 		await client.outboxEvent.update({
 			where: { id: mismatched.id },
@@ -1057,7 +1107,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					limit: 1,
 					leaseSeconds: 60,
 					now: initialTime,
-					outputReviewEventId: mismatched.id,
+					eventIds: [mismatched.id],
 				},
 				client,
 			),
@@ -1073,12 +1123,12 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 					limit: 1,
 					leaseSeconds: 60,
 					now: initialTime,
-					outputReviewEventId: event.id,
+					eventIds: [event.id],
 				},
 				client,
 			),
 			claimOutboxBatch(
-				{ workerId: "scan", limit: 100, leaseSeconds: 60, now: initialTime },
+				{ scope: "recovery", workerId: "scan", limit: 100, leaseSeconds: 60, now: initialTime },
 				client,
 			),
 		]);
@@ -1091,7 +1141,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 				limit: 1,
 				leaseSeconds: 60,
 				now: new Date(initialTime.getTime() + 60001),
-				outputReviewEventId: event.id,
+				eventIds: [event.id],
 			},
 			client,
 		);
@@ -1138,6 +1188,7 @@ describe("durable Outbox completion receipts in PostgreSQL", () => {
 			const early = await claimOutboxBatch(
 				{
 					workerId: "receipt-worker",
+					scope: "recovery",
 					limit: 100,
 					leaseSeconds: 60,
 					now: new Date(retryAt.getTime() - 1),

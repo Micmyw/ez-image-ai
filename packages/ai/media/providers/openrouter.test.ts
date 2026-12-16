@@ -179,6 +179,11 @@ describe("OpenRouterProviderAdapter", () => {
 		["remote output", { data: [{ url: "https://public.example.test/result.png" }] }],
 		["malformed base64", { data: [{ b64_json: "not-valid-base64%%%" }] }],
 		[
+			"invalid trailing bits after a valid PNG header",
+			{ data: [{ b64_json: PNG_BASE64 + "AAAAAB==" }] },
+		],
+		["non-ASCII data after the header", { data: [{ b64_json: PNG_BASE64 + "AAAAAĀAA" }] }],
+		[
 			"metadata for non-raster bytes",
 			{
 				created: 1_725_000_000,

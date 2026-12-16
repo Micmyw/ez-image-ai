@@ -1,6 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { createSnapshotReader } from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { getOwnedMediaAssetReadState, listReadableMediaAssets } from "./assets";
 
@@ -125,6 +126,61 @@ describe("media asset read authorization database boundary", () => {
 				client,
 			),
 		).resolves.toEqual({ items: [], hasMore: false });
+		const reader = createSnapshotReader(safeTestDatabaseUrl(TEST_DATABASE_URL));
+		try {
+			const page = (mimeTypePrefix?: "image/" | "video/") =>
+				listReadableMediaAssets(
+					{ ownerType: "USER", ownerId, verification: activeVerification, take: 1, mimeTypePrefix },
+					reader,
+				);
+			const access = (owner = ownerId) =>
+				getOwnedMediaAssetReadState(
+					{ assetId, ownerId: owner, verification: activeVerification },
+					reader,
+				);
+			expect(await access("not-the-owner")).toBeNull();
+			expect(await access()).toEqual(
+				await getOwnedMediaAssetReadState(
+					{ assetId, ownerId, verification: activeVerification },
+					client,
+				),
+			);
+			expect((await page("image/")).items[0]).toMatchObject({
+				id: assetId,
+				byteSize: 1024n,
+				sourceJobId: null,
+			});
+			expect((await page("video/")).items).toEqual([]);
+			// A newer rejection for this object invalidates an earlier APPROVED row.
+			await client.assetModerationResult.create({
+				data: {
+					assetId,
+					assetChecksum: "a".repeat(64),
+					verificationGeneration: 1,
+					attemptNumber: 2,
+					evidenceKind: "INPUT",
+					provider: verification.provider,
+					providerTaskId: "provider-task-2",
+					ruleVersion: verification.ruleVersion,
+					policyVersion: verification.policyVersion,
+					status: "REJECTED",
+					reasonCode: "ADMIN_CONTENT_REJECTED",
+					categories: {},
+					rawEnvelope: { private: true },
+					validUntil,
+				},
+			});
+			expect(await access()).toMatchObject({
+				readable: false,
+				asset: {
+					moderationResults: [{ status: "REJECTED", reasonCode: "ADMIN_CONTENT_REJECTED" }],
+				},
+			});
+			expect(JSON.stringify(await access())).not.toContain("rawEnvelope");
+			expect(await page()).toEqual({ items: [], hasMore: false });
+		} finally {
+			await reader.$disconnect();
+		}
 	});
 });
 

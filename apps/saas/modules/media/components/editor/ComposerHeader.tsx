@@ -39,7 +39,7 @@ export function ComposerHeader() {
 						{composer("video")}
 					</button>
 				) : (
-					<Link href="/create?mode=video" className="composer-category">
+					<Link prefetch={false} href="/create?mode=video" className="composer-category">
 						<ClapperboardIcon size={17} aria-hidden="true" />
 						{composer("video")}
 					</Link>

@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 
 import { MODERATION_MAX_FAILURES } from "@repo/config";
 
+import type { SqlExecutor } from "../../client";
 import type { Prisma } from "../../generated/client";
 import { getAssetPromptRecords, getBlockedPromptRecords } from "./prompt-records";
 import type { MediaDatabaseClient, MediaTransactionClient } from "./types";
-import { getMediaDatabaseClient } from "./types";
+import { getMediaDatabaseClient, ModelTransactionRequired, type MediaMutation } from "./types";
 
 export async function getModerationIncidentNotification(incidentId: string) {
 	const client = getMediaDatabaseClient();
@@ -39,10 +40,14 @@ export interface ModerationOutcome {
 	serviceResponded?: boolean;
 }
 
+async function lockIncident(activeKey: string, tx: SqlExecutor) {
+	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`moderation-incident:${activeKey}`}, 0))`;
+}
+
 /** Called inside the same transaction as the quote/asset evidence. */
 export async function recordModerationOutcome(input: ModerationOutcome, tx: MediaDatabaseClient) {
 	const activeKey = `${input.provider}:${input.stage}`;
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`moderation-incident:${activeKey}`}, 0))`;
+	await lockIncident(activeKey, tx);
 	const existing = await tx.moderationReview.findUnique({
 		where: { targetType_targetId: { targetType: input.targetType, targetId: input.targetId } },
 	});
@@ -158,18 +163,16 @@ export async function recordModerationOutcome(input: ModerationOutcome, tx: Medi
 	return review;
 }
 
-async function enqueueIncidentAlert(tx: MediaDatabaseClient, incidentId: string, state: string) {
-	await tx.outboxEvent.upsert({
-		where: { dedupeKey: `moderation-incident:${incidentId}:${state}` },
-		create: {
-			eventType: "MODERATION_INCIDENT_ALERT",
-			aggregateType: "MODERATION_INCIDENT",
-			aggregateId: incidentId,
-			dedupeKey: `moderation-incident:${incidentId}:${state}`,
-			payload: { incidentId, state },
-		},
-		update: {},
-	});
+async function enqueueIncidentAlert(
+	tx: SqlExecutor,
+	incidentId: string,
+	state: "OPEN" | "RECOVERED",
+) {
+	await tx.$executeRaw`
+		INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
+		VALUES (gen_random_uuid()::text,'MODERATION_INCIDENT_ALERT','MODERATION_INCIDENT',${incidentId},
+			${`moderation-incident:${incidentId}:${state}`},${JSON.stringify({ incidentId, state })}::jsonb)
+		ON CONFLICT ("dedupeKey") DO NOTHING`;
 }
 
 function safeCode(value: string) {
@@ -195,7 +198,7 @@ interface TextModerationOutcomeInput {
  */
 export async function recordNewQuoteTextModerationOutcome(
 	input: { quoteId: string; moderation: TextModerationOutcomeInput["moderation"] },
-	tx: MediaDatabaseClient,
+	tx: MediaMutation,
 ) {
 	const retry = input.moderation.retry;
 	if (!retry) return;
@@ -215,25 +218,31 @@ export async function recordNewQuoteTextModerationOutcome(
 /**
  * The caller must hold the asset/prompt locks and read the review in that same
  * transaction. Those locks prevent a concurrent review or administrator decision
- * from appearing after the null check. Any historical/error/rejected outcome keeps
- * the existing exclusive protocol; there is no shared-to-exclusive lock upgrade.
+ * from appearing after the null check. Historical, error and rejected outcomes keep
+ * the exclusive protocol; there is no shared-to-exclusive lock upgrade.
  */
 export async function recordLockedAssetModerationOutcome(
 	input: ModerationOutcome & { detectorCompleted: boolean },
 	previousReview: { id: string } | null,
-	tx: MediaDatabaseClient,
+	tx: MediaMutation,
 ): Promise<void> {
 	if (
 		input.targetType !== "ASSET" ||
 		input.stage !== "IMAGE" ||
 		input.detectorCompleted !== true ||
-		input.status !== "APPROVED" ||
+		(input.status !== "APPROVED" && input.status !== "REJECTED") ||
 		input.failures !== 0 ||
 		input.serviceResponded !== true ||
 		input.bypassed ||
 		previousReview !== null
 	) {
+		if (!("moderationReview" in tx)) throw new ModelTransactionRequired();
 		await recordModerationOutcome(input, tx);
+		return;
+	}
+	if (input.status === "REJECTED") {
+		if ("moderationReview" in tx) await recordModerationOutcome(input, tx);
+		else await recordFirstRefusal(input, tx);
 		return;
 	}
 	await recordFailureFreeModerationServiceSuccess(input, tx);
@@ -241,7 +250,7 @@ export async function recordLockedAssetModerationOutcome(
 
 async function recordFailureFreeModerationServiceSuccess(
 	input: { provider: string; stage: "TEXT" | "IMAGE"; startedAt: Date },
-	tx: MediaDatabaseClient,
+	tx: SqlExecutor,
 ): Promise<void> {
 	const activeKey = `${input.provider}:${input.stage}`;
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`moderation-incident:${activeKey}`}, 0))`;
@@ -249,41 +258,86 @@ async function recordFailureFreeModerationServiceSuccess(
 	// one exists, lock that row before reading recovery/alert state. A waiter sees
 	// the updated row (or no active row), rather than recovering stale evidence.
 	const [incident] = await tx.$queryRaw<
-		Array<{
-			id: string;
-			failureCount: number;
-			lastFailureAt: Date;
-			alertedAt: Date | null;
-		}>
+		ActiveIncident[]
 	>`SELECT "id", "failureCount", "lastFailureAt", "alertedAt"
 		FROM "moderation_incident" WHERE "activeKey" = ${activeKey} FOR UPDATE`;
-	if (!incident) return;
-	let alerted = incident.alertedAt !== null;
-	if (!alerted && incident.failureCount >= MODERATION_MAX_FAILURES) {
-		const claim = await tx.moderationIncident.updateMany({
-			where: { id: incident.id, activeKey, alertedAt: null },
-			data: { alertedAt: new Date() },
-		});
-		if (claim.count === 1) {
-			alerted = true;
-			await enqueueIncidentAlert(tx, incident.id, "OPEN");
-		}
-	}
-	const startedAt = input.startedAt;
-	if (!(incident.lastFailureAt <= startedAt)) return;
-	const recovered = await tx.moderationIncident.updateMany({
-		where: { id: incident.id, activeKey, lastFailureAt: { lte: startedAt } },
-		data: { status: "RECOVERED", activeKey: null, recoveredAt: new Date() },
-	});
-	if (recovered.count === 1 && alerted) await enqueueIncidentAlert(tx, incident.id, "RECOVERED");
+	if (incident) await recoverRespondingIncident(tx, activeKey, incident, input.startedAt);
+}
+
+type ActiveIncident = {
+	id: string;
+	failureCount: number;
+	lastFailureAt: Date;
+	alertedAt: Date | null;
+};
+
+// A content refusal is a terminal detector response, never an approval.
+// Keep its exclusive lock and recheck prior decisions after any lock wait.
+async function recordFirstRefusal(
+	input: Pick<ModerationOutcome, "provider" | "stage" | "startedAt" | "targetType" | "targetId">,
+	tx: SqlExecutor,
+) {
+	const activeKey = `${input.provider}:${input.stage}`;
+	await lockIncident(activeKey, tx);
+	const [row] = await tx.$queryRaw<(ActiveIncident | { id: null })[]>`
+		SELECT i.id,i."failureCount",i."lastFailureAt",i."alertedAt"
+		FROM (SELECT 1) target LEFT JOIN moderation_incident i ON i."activeKey"=${activeKey}
+		WHERE NOT EXISTS (SELECT FROM moderation_review
+			WHERE "targetType"=${input.targetType} AND "targetId"=${input.targetId})`;
+	if (!row) throw new ModelTransactionRequired();
+	if (row.id) await recoverRespondingIncident(tx, activeKey, row, input.startedAt);
+}
+
+async function recoverRespondingIncident(
+	tx: SqlExecutor,
+	activeKey: string,
+	incident: ActiveIncident,
+	startedAt: Date,
+) {
+	// Keep the row lock and this verdict transaction even when a previous
+	// request left an open incident. Do not roll back and repeat the review.
+	const open = !incident.alertedAt && incident.failureCount >= MODERATION_MAX_FAILURES;
+	const recover = incident.lastFailureAt <= startedAt;
+	if (!open && !recover) return;
+	const updated = await tx.$executeRaw`
+		UPDATE moderation_incident SET
+			"alertedAt"=CASE WHEN ${open} THEN statement_timestamp() ELSE "alertedAt" END,
+			"recoveredAt"=CASE WHEN ${recover} THEN statement_timestamp() ELSE "recoveredAt" END,
+			status=CASE WHEN ${recover} THEN 'RECOVERED' ELSE status END,
+			"activeKey"=CASE WHEN ${recover} THEN NULL ELSE "activeKey" END
+		WHERE id=${incident.id} AND "activeKey"=${activeKey}`;
+	if (updated !== 1) throw new Error("MODERATION_INCIDENT_CHANGED");
+	if (open) await enqueueIncidentAlert(tx, incident.id, "OPEN");
+	if (recover && (open || incident.alertedAt))
+		await enqueueIncidentAlert(tx, incident.id, "RECOVERED");
 }
 
 export async function recordTextModerationOutcome(
 	input: TextModerationOutcomeInput,
-	tx: MediaDatabaseClient,
+	tx: MediaMutation,
 ) {
 	const retry = input.moderation.retry;
 	if (!retry) return;
+	if (!("moderationReview" in tx)) {
+		// A first technical success with a content refusal only needs its audit.
+		// Preserve the exclusive incident lock and read after any lock wait.
+		if (
+			input.targetType !== "TEXT_ATTEMPT" ||
+			input.moderation.decision !== "REJECT" ||
+			retry.failures !== 0
+		)
+			throw new ModelTransactionRequired();
+		return recordFirstRefusal(
+			{
+				targetType: input.targetType,
+				targetId: input.targetId,
+				provider: input.moderation.provider,
+				stage: "TEXT",
+				startedAt: new Date(retry.startedAt),
+			},
+			tx,
+		);
+	}
 	await recordModerationOutcome(
 		{
 			targetType: input.targetType,
@@ -313,36 +367,38 @@ export async function recordTextModerationOutcome(
 
 export async function assertQuoteModerationPermitted(
 	quote: { id: string; moderationDecision: string; moderationReasonCode: string },
-	tx: MediaDatabaseClient,
+	tx: MediaMutation,
 ) {
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`moderation-quote:${quote.id}`}, 0))`;
 	if (quote.moderationDecision === "ALLOW") return;
 	throw new Error("TEXT_MODERATION_EVIDENCE_INVALID");
 }
 
-/** Fence output publication against a concurrent prompt rejection. Lock before the asset lease. */
-export async function lockAssetPromptReview(
+/** Always lock the sorted output quotes before the asset. The second statement
+ * sees verdicts committed while waiting for either lock. */
+export async function lockAssetAndPromptReviews(
 	assetId: string,
-	tx: MediaDatabaseClient,
+	tx: MediaMutation,
 ): Promise<boolean> {
-	const bindings = await tx.generationJobAsset.findMany({
-		where: { assetId, role: "OUTPUT" },
-		select: { job: { select: { quoteId: true } } },
-	});
-	const quoteIds = [...new Set(bindings.map((binding) => binding.job.quoteId))].sort();
-	for (const id of quoteIds)
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`moderation-quote:${id}`}, 0))`;
-	return Boolean(
-		quoteIds.length &&
-		(await tx.moderationReview.findFirst({
-			where: {
-				targetType: "QUOTE",
-				targetId: { in: quoteIds },
-				status: { in: ["REJECTED", "BLOCKED"] },
-			},
-			select: { id: true },
-		})),
-	);
+	const [row] = await tx.$queryRaw<Array<{ quoteIds: string[] | null }>>`
+		WITH locked AS MATERIALIZED (
+			SELECT "quoteId",pg_advisory_xact_lock(hashtextextended('moderation-quote:'||"quoteId",0))
+			FROM (
+				SELECT DISTINCT j."quoteId" COLLATE "C" AS "quoteId"
+				FROM generation_job_asset b JOIN generation_job j ON j.id=b."jobId"
+				WHERE b."assetId"=${assetId} AND b.role='OUTPUT'
+				ORDER BY "quoteId"
+			) ordered
+		)
+		SELECT array_agg("quoteId") AS "quoteIds",
+			pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`},0))::text AS held
+		FROM locked`;
+	if (!row) throw new Error("MEDIA_REVIEW_LOCK_UNAVAILABLE");
+	if (!row.quoteIds?.length) return false;
+	const [denial] = await tx.$queryRaw<Array<{ id: string }>>`
+		SELECT id FROM moderation_review WHERE "targetType"='QUOTE' AND "targetId"=ANY(${row.quoteIds}::text[])
+			AND status IN ('REJECTED','BLOCKED') LIMIT 1`;
+	return !!denial;
 }
 
 export async function getAdminModerationReviewDetail(
@@ -480,10 +536,9 @@ export async function applyAdminModerationReview(
 		if (review.targetType === "QUOTE")
 			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`moderation-quote:${review.targetId}`}, 0))`;
 		if (review.targetType === "ASSET") {
-			const promptRejected = await lockAssetPromptReview(review.targetId, tx);
+			const promptRejected = await lockAssetAndPromptReviews(review.targetId, tx);
 			if (promptRejected && input.action !== "REJECT")
 				throw new Error("MODERATION_PROMPT_REJECTED");
-			await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${review.targetId}`}, 0))`;
 		}
 		if (
 			review.version !== input.version ||

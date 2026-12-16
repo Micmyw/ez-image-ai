@@ -1,10 +1,6 @@
 import { ORPCError } from "@orpc/server";
-import {
-	getOrganizationById as getOrganizationByIdFn,
-	InvitationSchema,
-	MemberSchema,
-	OrganizationSchema,
-} from "@repo/database";
+import { getOrganizationById as getOrganizationByIdFn } from "@repo/database";
+import { InvitationSchema, MemberSchema, OrganizationSchema } from "@repo/database/schema";
 import { z } from "zod";
 
 import { adminProcedure } from "../../../orpc/procedures";

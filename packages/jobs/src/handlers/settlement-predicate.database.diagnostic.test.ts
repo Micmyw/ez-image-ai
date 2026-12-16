@@ -389,9 +389,7 @@ async function runCase(mode: Mode) {
 		pair.push(measured);
 		if (mode === "full") {
 			const store = createDatabaseSettlementStore(measured.observed);
-			const claim = await store.claimSettlement({ jobId: f.jobId, version: 0 });
-			if (!claim) throw new Error("PROBE_SETTLEMENT_CLAIM_MISSING");
-			starts.push(() => store.settle(claim));
+			starts.push(() => store.settleForJob(f.jobId));
 		} else {
 			starts.push(() =>
 				measured.observed.$transaction(

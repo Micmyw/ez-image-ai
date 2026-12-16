@@ -2,8 +2,11 @@ import { gzipSync } from "node:zlib";
 
 import { expect, type Page, test } from "@playwright/test";
 
+import { addSessionCookieHint } from "./helpers/session-cookie";
+
 // Browser-only fixtures: no account writes, checkout or provider requests leave this boundary.
 async function mockCustomerReads(page: Page, signedIn = false) {
+	if (signedIn) await addSessionCookieHint(page);
 	const reads: string[] = [];
 	await page.context().route("**/*", async (route) => {
 		const url = new URL(route.request().url());
@@ -40,13 +43,9 @@ async function mockCustomerReads(page: Page, signedIn = false) {
 					version: "performance-fixture",
 					enabled: false,
 					reason: "disabled",
-					products: [],
-					upload: { mimeTypes: ["image/png"], maximumBytes: 10_485_760 },
-					queueEstimate: { kind: "capacity" },
+					disabledProducts: [],
 				},
 			});
-		if (url.pathname === "/api/rpc/media/getPublicCatalog")
-			return reply({ catalogVersion: "fixture", pricingVersion: "fixture", products: [] });
 		if (url.pathname === "/api/rpc/notifications/unreadCount") return reply({ count: 0 });
 		if (url.pathname === "/api/rpc/notifications/getPreferences") return reply({ disabled: [] });
 		if (url.pathname === "/api/rpc/payments/listPurchases") return reply([]);
@@ -98,6 +97,72 @@ function captureScripts(page: Page) {
 	};
 }
 
+for (const route of ["/", "/create"]) {
+	test(`${route} does not prefetch other pages while picking a model or browsing plans`, async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.E2E_USE_PRODUCTION_BUILD !== "true",
+			"Next only prefetches in production",
+		);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		const reads = await mockCustomerReads(page);
+		const preloads: string[] = [];
+		page.on("request", (request) => {
+			if (request.headers()["next-router-prefetch"]) preloads.push(new URL(request.url()).pathname);
+		});
+		await page.goto(route);
+		if (route === "/") {
+			const showcase = page.locator('[data-test="homepage-showcase"]');
+			await expect(showcase).toBeVisible();
+			await showcase.getByRole("button", { name: "Close previews", exact: true }).click();
+		}
+		const model = page.locator('[data-test="landing-model-trigger"]');
+		await model.click();
+		await expect(page.getByRole("button", { name: "Seedream", exact: true })).toBeVisible();
+		await page.keyboard.press("Escape");
+		const upgrade = page.locator('[data-test="header-upgrade"]');
+		await expect(upgrade).toHaveAttribute("href", "/pricing?plan=ultimate&interval=year");
+		await upgrade.click();
+		await expect(page.locator(".studio-upgrade-dialog")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.locator(".studio-upgrade-dialog")).toBeHidden();
+		for (const selector of ["#how-it-works", "#pricing", "footer"]) {
+			const section = page.locator(selector).last();
+			await section.scrollIntoViewIfNeeded();
+			await expect(section).toBeInViewport();
+		}
+		await expect(page.locator("#pricing a[href^='/pricing?plan=']").first()).toBeAttached();
+		expect(preloads).toEqual([]);
+		expect(reads).not.toContain("/api/auth/get-session");
+		expect(reads).not.toContain("/api/media/guest-capability");
+		await expect(page).toHaveURL((url) => url.pathname === route);
+	});
+}
+
+test("rejects unsupported and empty files locally before checking a guest trial", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	const reads = await mockCustomerReads(page);
+	await page.goto("/create");
+	const picker = page.locator("#landing-source-image");
+	await expect(page.locator('[data-test="landing-model-trigger"]')).toBeVisible();
+	await picker.setInputFiles({ name: "empty.png", mimeType: "image/png", buffer: Buffer.alloc(0) });
+	await expect(picker).toHaveAttribute("aria-invalid", "true");
+	const error = page.locator('[data-test="landing-source-panel"] [role="alert"]');
+	await expect(error).toBeVisible();
+	const previous = await error.innerText();
+	await picker.setInputFiles({
+		name: "other.txt",
+		mimeType: "text/plain",
+		buffer: Buffer.from("no image"),
+	});
+	await expect(error).not.toHaveText(previous);
+	expect(reads).not.toContain("/api/media/guest-capability");
+	expect(reads).not.toContain("/api/media/guest-drafts/upload");
+});
+
 test("history panel production resources and editor continuity", async ({ page }, testInfo) => {
 	test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== "true", "Checks actual production chunks");
 	await page.setViewportSize({ width: 1440, height: 1000 });
@@ -137,6 +202,60 @@ test("history panel production resources and editor continuity", async ({ page }
 	await expect(panel).toBeHidden();
 	await expect(page.getByRole("button", { name: "Image", exact: true })).toBeVisible();
 	await expect(page).toHaveURL(/\/create$/);
+});
+
+test("history filters stay in the composer and never preload private job routes", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	await mockCustomerReads(page, true);
+	const preloads: string[] = [];
+	page.on("request", (request) => {
+		const { pathname } = new URL(request.url());
+		if (pathname.startsWith("/history/") || pathname === "/api/rpc/media/getJob")
+			preloads.push(pathname);
+	});
+	const rows = Array.from({ length: 20 }, (_, index) => ({
+		id: `history-test-${index}`,
+		productKey: "image-gpt-image-2",
+		skuKey: "gpt-image-2-1k",
+		aspectRatio: "1:1",
+		outputCount: 1,
+		createdAt: "2026-11-01T00:00:00.000Z",
+		status: "SUCCEEDED",
+		version: 1,
+		creditsReserved: "5",
+		creditsCharged: "5",
+		creditsReleased: "0",
+		fundingSource: "CREDITS",
+	}));
+	await page.route("**/api/rpc/media/listJobs", (route) => {
+		const { status } = route.request().postDataJSON().json;
+		return route.fulfill({
+			json: { json: { items: status === "failed" ? [] : rows, nextCursor: null } },
+		});
+	});
+	await page.goto("/create");
+	await page.locator('.studio-sidebar a[href="/history"]').click();
+	const panel = page.locator(".studio-panel");
+	await expect(panel).toHaveRole("region");
+	await expect(panel).toHaveAccessibleName("Your history");
+	const links = panel.locator('a[href^="/history/"]');
+	await expect(links).toHaveCount(rows.length);
+	await links.first().hover();
+	await links.last().scrollIntoViewIfNeeded();
+	const filter = panel.getByRole("combobox", { name: "Filter creations" });
+	await filter.selectOption("failed");
+	await expect(panel.getByText("No creations match this filter.")).toBeVisible();
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect(panel).toHaveRole("dialog");
+	await expect(panel).toHaveAccessibleName("Your history");
+	await expect(filter).toHaveValue("failed");
+	await filter.selectOption("all");
+	await expect(links).toHaveCount(rows.length);
+	await expect(links.first()).toHaveAttribute("href", "/history/history-test-0");
+	await expect(page).toHaveURL(/\/create$/);
+	expect(preloads).toEqual([]);
 });
 
 for (const route of ["/login", "/pricing"]) {

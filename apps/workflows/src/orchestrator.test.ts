@@ -1,6 +1,19 @@
+import { scheduledTasksAt } from "@repo/jobs/orchestration/registry";
 import { describe, expect, it, vi } from "vitest";
 
-import { runTask, runPolling, runMaintenance, type DurableSteps } from "./orchestrator";
+import type { ScheduledBatch } from "./dispatch";
+import {
+	runJobsWorkflow,
+	runTask,
+	runPolling,
+	runMaintenance,
+	type DurableSteps,
+} from "./orchestrator";
+
+function batch(minute: number, scope: ScheduledBatch["scope"] = "maintenance"): ScheduledBatch {
+	const timestamp = Date.UTC(2026, 8, 19, 5, minute);
+	return { kind: "maintenance", timestamp, scope, tasks: scheduledTasksAt(timestamp)[scope] };
+}
 
 function fakeSteps() {
 	const outputs = new Map<string, unknown>();
@@ -11,6 +24,7 @@ function fakeSteps() {
 			return outputs.get(name);
 		}),
 		sleep: vi.fn(async () => undefined),
+		waitForEvent: vi.fn(async () => undefined),
 		sleepUntil: vi.fn(async () => undefined),
 	} as DurableSteps & {
 		outputs: Map<string, unknown>;
@@ -21,6 +35,27 @@ function fakeSteps() {
 }
 
 describe("durable job orchestration", () => {
+	it("waits for a paced job before acquiring an executor and checks its exact event once", async () => {
+		const step = fakeSteps();
+		const invoke = vi.fn().mockResolvedValue({ status: "ok", preparedEvent: null });
+		const notBefore = Date.now() + 10_000;
+		const request = { taskId: "media-deliver-events", payload: { eventIds: ["send"] } };
+		await runJobsWorkflow(
+			{
+				instanceId: "paced",
+				payload: { kind: "task", request, notBefore },
+			},
+			step,
+			invoke,
+		);
+		expect(step.sleepUntil).toHaveBeenCalledExactlyOnceWith("wake-continuation-due", notBefore);
+		expect(step.sleepUntil).toHaveBeenCalledBefore(invoke);
+		expect(invoke).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ taskId: "media-execute-event", payload: { eventId: "send" } }),
+			expect.anything(),
+		);
+	});
+
 	it("treats an explicit empty callback batch as completed without polling or scanning", async () => {
 		const step = fakeSteps();
 		const invoke = vi.fn().mockResolvedValue({ status: "ok", continuations: [] });
@@ -32,7 +67,6 @@ describe("durable job orchestration", () => {
 
 	it("leaves a foreign callback phase owner in charge without polling or following its dependent events", async () => {
 		const step = fakeSteps();
-		step.phaseOwnership = true;
 		const invoke = vi.fn().mockResolvedValue({
 			status: "ok",
 			continuations: [
@@ -55,7 +89,6 @@ describe("durable job orchestration", () => {
 
 	it("continues inline callback events after parent release through the existing receipt path without another scan", async () => {
 		const step = fakeSteps();
-		step.targetedEventDelivery = true;
 		let maintenanceActive = false;
 		const invoke = vi.fn(async (request) => {
 			if (request.taskId === "media-deliver-outbox") {
@@ -71,7 +104,7 @@ describe("durable job orchestration", () => {
 				};
 			}
 			expect(maintenanceActive).toBe(false);
-			if (request.taskId === "media-prepare-event") {
+			if (request.taskId === "media-execute-event") {
 				const id = request.payload.eventId;
 				return {
 					status: "ok" as const,
@@ -96,9 +129,9 @@ describe("durable job orchestration", () => {
 		await runTask(request, "maintenance", step, invoke);
 		expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
 			"media-deliver-outbox",
-			"media-prepare-event",
+			"media-execute-event",
 			"media-finalize-generation",
-			"media-prepare-event",
+			"media-execute-event",
 			"media-settle-generation",
 		]);
 		await runTask(request, "maintenance", step, invoke);
@@ -121,13 +154,13 @@ describe("durable job orchestration", () => {
 						{ eventIds: second, notBefore: 1_800_000_002_000 },
 					],
 				};
-			expect(request.taskId).toBe("media-deliver-events");
-			expect(request.payload.eventIds).toHaveLength(1);
+			expect(request.taskId).toBe("media-execute-event");
+			expect(request.trace.outboxEventId).toBe(request.payload.eventId);
 			peak = Math.max(peak, ++active);
 			await Promise.resolve();
-			delivered.push(...request.payload.eventIds);
+			delivered.push(request.payload.eventId);
 			active--;
-			return { status: "ok" as const, continuation: { eventIds: [] } };
+			return { status: "ok" as const, preparedEvent: null, continuation: { eventIds: [] } };
 		});
 		await runTask({ taskId: "media-deliver-outbox", payload: {} }, "many-callbacks", step, invoke);
 		expect(delivered).toEqual([...first, ...second]);
@@ -140,7 +173,6 @@ describe("durable job orchestration", () => {
 
 	it("lets ready callbacks progress while another polls and never treats lost ownership as completion", async () => {
 		const step = fakeSteps();
-		step.phaseOwnership = true;
 		const phaseOwner = { workflowId: "callback-run", phaseKey: "phase", epoch: 3 };
 		let releasePoll!: () => void;
 		const pending = new Promise<void>((resolve) => {
@@ -175,9 +207,9 @@ describe("durable job orchestration", () => {
 					},
 				};
 			}
-			delivered.push(...request.payload.eventIds);
+			delivered.push(request.payload.eventId);
 			if (delivered.length === 5) ready();
-			return { status: "ok" as const, continuation: { eventIds: [] } };
+			return { status: "ok" as const, preparedEvent: null, continuation: { eventIds: [] } };
 		});
 		const running = runTask(
 			{ taskId: "media-deliver-outbox", payload: {} },
@@ -210,14 +242,14 @@ describe("durable job orchestration", () => {
 						status: "ok" as const,
 						continuation: { eventIds: ["queued-event"], notBefore: 1_800_000_002_500 },
 					};
-				return { status: "ok" as const };
+				return { status: "ok" as const, preparedEvent: null };
 			});
 			const request = {
 				taskId: "media-dispatch-image-kie-nano-banana-2",
 				payload: { jobId: "job", version: 0 },
 			};
 			await runTask(request, "queued-run", step, invoke);
-			expect(stages).toEqual([request.taskId, "wait", "media-deliver-events"]);
+			expect(stages).toEqual([request.taskId, "wait", "media-execute-event"]);
 			expect(step.sleepUntil).toHaveBeenCalledExactlyOnceWith(
 				`${request.taskId}-continue-wait`,
 				1_800_000_002_500,
@@ -225,7 +257,11 @@ describe("durable job orchestration", () => {
 			expect(step.sleep).not.toHaveBeenCalled();
 			expect(invoke.mock.calls.map(([task]) => task)).toEqual([
 				request,
-				{ taskId: "media-deliver-events", payload: { eventIds: ["queued-event"] } },
+				{
+					taskId: "media-execute-event",
+					payload: { eventId: "queued-event" },
+					trace: { outboxEventId: "queued-event" },
+				},
 			]);
 
 			// Replaying cached steps preserves the same sleep identity and deadline,
@@ -247,7 +283,7 @@ describe("durable job orchestration", () => {
 			step.sleepUntil.mockRejectedValue(new Error("You can't sleep until a time in the past"));
 			const invoke = vi
 				.fn()
-				.mockResolvedValue({ status: "ok" })
+				.mockResolvedValue({ status: "ok", preparedEvent: null })
 				.mockResolvedValueOnce({
 					status: "ok",
 					continuation: { eventIds: ["queued-event"], notBefore: 1_800_000_002_500 },
@@ -262,7 +298,7 @@ describe("durable job orchestration", () => {
 			expect(step.sleepUntil).not.toHaveBeenCalled();
 			expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
 				"media-dispatch-image-kie-nano-banana-2",
-				"media-deliver-events",
+				"media-execute-event",
 			]);
 		} finally {
 			clock.mockRestore();
@@ -275,7 +311,7 @@ describe("durable job orchestration", () => {
 			step.sleepUntil.mockRejectedValue(new Error("WORKFLOW_SLEEP_UNAVAILABLE"));
 			const invoke = vi
 				.fn()
-				.mockResolvedValue({ status: "ok" })
+				.mockResolvedValue({ status: "ok", preparedEvent: null })
 				.mockResolvedValueOnce({
 					status: "ok",
 					continuation: { eventIds: ["queued-event"], notBefore: 1_800_000_002_500 },
@@ -323,7 +359,7 @@ describe("durable job orchestration", () => {
 			});
 			const invoke = vi
 				.fn()
-				.mockResolvedValue({ status: "ok" })
+				.mockResolvedValue({ status: "ok", preparedEvent: null })
 				.mockResolvedValueOnce({
 					status: "ok",
 					continuation: { eventIds: ["queued-event"], notBefore: 1_800_000_002_500 },
@@ -344,41 +380,7 @@ describe("durable job orchestration", () => {
 			expect(step.sleep).not.toHaveBeenCalled();
 			expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
 				request.taskId,
-				"media-deliver-events",
-			]);
-		} finally {
-			clock.mockRestore();
-		}
-	});
-	it("recomputes the remaining absolute delay on replay for legacy steps without sleepUntil", async () => {
-		let currentTime = 1_800_000_000_000;
-		const clock = vi.spyOn(Date, "now").mockImplementation(() => currentTime);
-		try {
-			const step = fakeSteps();
-			const legacyStep = { ...step, sleepUntil: undefined };
-			step.sleep.mockRejectedValueOnce(new Error("INTERRUPTED_BEFORE_WAIT"));
-			const invoke = vi
-				.fn()
-				.mockResolvedValue({ status: "ok" })
-				.mockResolvedValueOnce({
-					status: "ok",
-					continuation: { eventIds: ["queued-event"], notBefore: 1_800_000_002_500 },
-				});
-			const request = {
-				taskId: "media-dispatch-image-kie-nano-banana-2",
-				payload: { jobId: "job", version: 0 },
-			};
-			await runTask(request, "legacy-interrupted-wait", legacyStep, invoke);
-			expect(invoke).toHaveBeenCalledOnce();
-			currentTime = 1_800_000_100_000;
-			await runTask(request, "legacy-interrupted-wait", legacyStep, invoke);
-			expect(step.sleep).toHaveBeenCalledExactlyOnceWith(
-				`${request.taskId}-continue-wait`,
-				"2500 milliseconds",
-			);
-			expect(invoke.mock.calls.map(([task]) => task.taskId)).toEqual([
-				request.taskId,
-				"media-deliver-events",
+				"media-execute-event",
 			]);
 		} finally {
 			clock.mockRestore();
@@ -387,7 +389,7 @@ describe("durable job orchestration", () => {
 	it("retains scheduled recovery without replaying finalization when targeted wake fails", async () => {
 		const invoke = vi.fn(async (request) =>
 			request.taskId === "media-finalize-generation"
-				? { status: "ok" as const, outputReview: { waiting: true, eventIds: ["committed-event"] } }
+				? { status: "ok" as const, continuation: { eventIds: ["committed-event"] } }
 				: { status: "failed" as const },
 		);
 		expect(
@@ -403,11 +405,11 @@ describe("durable job orchestration", () => {
 		).toHaveLength(1);
 		expect(invoke.mock.calls.some(([r]) => r.taskId === "media-deliver-outbox")).toBe(false);
 	});
-	it("retains ordinary delivery for a mixed technical failure after targeting pending output siblings", async () => {
+	it("follows only the committed review and retry events on a mixed technical failure", async () => {
 		const invoke = vi.fn(async (request) =>
 			request.taskId === "media-finalize-generation"
-				? { status: "ok" as const, outputReview: { waiting: false, eventIds: ["committed-event"] } }
-				: { status: "ok" as const },
+				? { status: "ok" as const, continuation: { eventIds: ["committed-event", "retry-event"] } }
+				: { status: "ok" as const, preparedEvent: null },
 		);
 		await runTask(
 			{ taskId: "media-finalize-generation", payload: {} },
@@ -417,8 +419,12 @@ describe("durable job orchestration", () => {
 		);
 		expect(invoke.mock.calls.map(([r]) => r.taskId)).toEqual([
 			"media-finalize-generation",
-			"media-deliver-output-review",
-			"media-deliver-outbox",
+			"media-execute-event",
+			"media-execute-event",
+		]);
+		expect(invoke.mock.calls.slice(1).map(([r]) => r.payload.eventId)).toEqual([
+			"committed-event",
+			"retry-event",
 		]);
 	});
 	it("hands a pending output to targeted delivery after heavy completion, without maintenance", async () => {
@@ -430,12 +436,12 @@ describe("durable job orchestration", () => {
 				heavyActive = false;
 				return {
 					status: "ok" as const,
-					outputReview: { waiting: true, eventIds: ["actual-event"] },
+					continuation: { eventIds: ["actual-event"] },
 				};
 			}
 			expect(heavyActive).toBe(false);
 			if (request.taskId === "media-deliver-outbox") throw new Error("MAINTENANCE_OCCUPIED");
-			return { status: "ok" } as const;
+			return { status: "ok", preparedEvent: null } as const;
 		});
 		const step = fakeSteps();
 		await runTask(
@@ -446,7 +452,11 @@ describe("durable job orchestration", () => {
 		);
 		expect(invoke.mock.calls.map(([request]) => request)).toEqual([
 			{ taskId: "media-finalize-generation", payload: { jobId: "job", version: 0 } },
-			{ taskId: "media-deliver-output-review", payload: { eventId: "actual-event" } },
+			{
+				taskId: "media-execute-event",
+				payload: { eventId: "actual-event" },
+				trace: { outboxEventId: "actual-event" },
+			},
 		]);
 		expect(step.sleep).not.toHaveBeenCalled();
 		await runTask(
@@ -509,64 +519,25 @@ describe("durable job orchestration", () => {
 			expect(invoke).toHaveBeenCalledOnce();
 		},
 	);
-	it.each([true, undefined])(
-		"retains delivery after committed or legacy polling result %s",
-		async (outboxCommitted) => {
-			const invoke = vi
-				.fn()
-				.mockResolvedValue({ status: "ok" })
-				.mockResolvedValueOnce({
-					status: "ok",
-					poll: {
-						done: true,
-						waitSeconds: 0,
-						...(outboxCommitted === undefined ? {} : { outboxCommitted }),
-					},
-				});
-			await runTask({ taskId: "media-verify-upload", payload: {} }, "changed", fakeSteps(), invoke);
-			expect(invoke.mock.calls.map(([request]) => request.taskId)).toEqual([
-				"media-verify-upload",
-				"media-deliver-outbox",
-			]);
-		},
-	);
 	it.each([
 		"media-finalize-generation",
 		"media-process-provider-webhook",
 		"media-dispatch-image-kie-nano-banana-2",
-	])("delivers the next stage immediately after %s without waiting for cron", async (taskId) => {
-		const invoke = vi.fn().mockResolvedValue({ status: "ok" });
-		const step = fakeSteps();
-		await runTask({ taskId, payload: {} }, "run", step, invoke);
-		expect(invoke.mock.calls.map(([request]) => request.taskId)).toEqual([
-			taskId,
-			"media-deliver-outbox",
-		]);
-		await runTask({ taskId, payload: {} }, "run", step, invoke);
-		expect(invoke).toHaveBeenCalledTimes(2);
-	});
-
-	it("keeps a completed generation successful if immediate delivery fails, for cron recovery", async () => {
-		const invoke = vi.fn(
-			async (request) =>
-				({
-					status: request.taskId === "media-deliver-outbox" ? "failed" : "ok",
-				}) as const,
-		);
-		const result = await runTask(
-			{ taskId: "media-finalize-generation", payload: {} },
-			"run",
-			fakeSteps(),
-			invoke,
-		);
-		expect(result).toEqual({ status: "ok" });
-		expect(
-			invoke.mock.calls.filter(([request]) => request.taskId === "media-finalize-generation"),
-		).toHaveLength(1);
-		expect(invoke.mock.calls.some(([request]) => request.taskId === "media-deliver-outbox")).toBe(
-			true,
-		);
-	});
+		"media-verify-upload",
+		"media-poll-generation",
+	])(
+		"never scans unrelated events after %s, even when no continuation is supplied",
+		async (taskId) => {
+			const invoke = vi.fn().mockResolvedValue({
+				status: "ok",
+				poll: { done: true, waitSeconds: 0, outboxCommitted: true },
+			});
+			const step = fakeSteps();
+			await runTask({ taskId, payload: {} }, "run", step, invoke);
+			await runTask({ taskId, payload: {} }, "run", step, invoke);
+			expect(invoke).toHaveBeenCalledOnce();
+		},
+	);
 
 	it("polls pending image verification durably then immediately resumes finalization", async () => {
 		const step = fakeSteps();
@@ -575,9 +546,16 @@ describe("durable job orchestration", () => {
 			request.taskId === "media-verify-upload"
 				? ({
 						status: "ok",
-						poll: ++checks === 1 ? { done: false, waitSeconds: 3 } : { done: true, waitSeconds: 0 },
+						poll:
+							++checks === 1
+								? { done: false, waitSeconds: 3 }
+								: {
+										done: true,
+										waitSeconds: 0,
+										continuation: { eventIds: ["finalize"] as string[] },
+									},
 					} as const)
-				: ({ status: "ok" } as const),
+				: ({ status: "ok", preparedEvent: null } as const),
 		);
 		await runPolling(
 			{ taskId: "media-verify-upload", payload: { assetId: "asset" } },
@@ -589,8 +567,27 @@ describe("durable job orchestration", () => {
 		expect(invoke.mock.calls.map(([request]) => request.taskId)).toEqual([
 			"media-verify-upload",
 			"media-verify-upload",
-			"media-deliver-outbox",
+			"media-execute-event",
 		]);
+	});
+
+	it("replays the exact scheduled work and its final Outbox step without repeating handlers", async () => {
+		const invoke = vi.fn(async () => ({ status: "ok" as const }));
+		const step = fakeSteps();
+		const plan: ScheduledBatch = { ...batch(1), tasks: ["media-recover-payment-events"] };
+		await runMaintenance(plan, "cron", step, invoke);
+		await runMaintenance(plan, "cron", step, invoke);
+		expect(invoke).toHaveBeenCalledTimes(2);
+		expect(invoke).toHaveBeenNthCalledWith(
+			1,
+			{ taskId: "media-recover-payment-events", payload: { timestamp: plan.timestamp } },
+			expect.objectContaining({ runId: "cron:media-recover-payment-events" }),
+		);
+		expect(invoke).toHaveBeenNthCalledWith(
+			2,
+			{ taskId: "media-deliver-outbox", payload: {} },
+			expect.objectContaining({ runId: "cron" }),
+		);
 	});
 
 	it("consumes a callback continuation from the final maintenance pass without requiring another scan", async () => {
@@ -601,22 +598,52 @@ describe("durable job orchestration", () => {
 					status: "ok" as const,
 					continuations: ++scans === 2 ? [{ eventIds: ["late-finalize"] }] : [],
 				};
-			return { status: "ok" as const, continuation: { eventIds: [] } };
+			return { status: "ok" as const, preparedEvent: null, continuation: { eventIds: [] } };
 		});
-		await runMaintenance(Date.UTC(2026, 8, 19, 5, 45), "cron", fakeSteps(), invoke);
+		await runMaintenance(batch(45), "cron", fakeSteps(), invoke);
 		expect(scans).toBe(2);
 		expect(invoke.mock.calls.at(-1)?.[0]).toEqual({
-			taskId: "media-deliver-events",
-			payload: { eventIds: ["late-finalize"] },
+			taskId: "media-execute-event",
+			payload: { eventId: "late-finalize" },
+			trace: { outboxEventId: "late-finalize" },
 		});
 	});
 
+	it.each(["idle", "guest", "upload", "missing", "failed"] as const)(
+		"drains newly queued cleanup once when a negative probe precedes %s expiry",
+		async (caseName) => {
+			const tasks = ["media-expire-guest-media", "media-expire-uploads"] as const;
+			const calls: string[] = [];
+			const done = runMaintenance(
+				{ ...batch(45, "cleanup"), tasks: [...tasks] },
+				"cleanup",
+				fakeSteps(),
+				async ({ taskId }) => {
+					calls.push(taskId);
+					if (caseName === "failed" && taskId === tasks[0]) throw new Error("ambiguous");
+					const wrote =
+						(caseName === "guest" && taskId === tasks[0]) ||
+						(caseName === "upload" && taskId === tasks[1]);
+					return wrote || caseName === "missing"
+						? { status: "ok" }
+						: { status: "ok", cleanupIdle: true };
+				},
+			);
+			if (caseName === "failed") await expect(done).rejects.toThrow("MAINTENANCE_FAILED");
+			else await done;
+			expect(calls).toContain(tasks[0]);
+			expect(calls).toContain(tasks[1]);
+			expect(calls.filter((id) => id === "media-deliver-cleanup-outbox")).toHaveLength(
+				caseName === "idle" ? 0 : 1,
+			);
+		},
+	);
 	it("runs cleanup independently without a global recovery scan", async () => {
 		const invoke = vi.fn(async (_request: { taskId: string }) => ({
 			status: "ok" as const,
 			continuation: { eventIds: [] },
 		}));
-		await runMaintenance(Date.UTC(2026, 8, 19, 5, 45), "cleanup", fakeSteps(), invoke, "cleanup");
+		await runMaintenance(batch(45, "cleanup"), "cleanup", fakeSteps(), invoke);
 		expect(invoke.mock.calls.map(([request]) => request.taskId)).toEqual([
 			"media-expire-guest-media",
 			"media-expire-uploads",
@@ -633,7 +660,7 @@ describe("durable job orchestration", () => {
 			active--;
 			return { status: "ok" } as const;
 		});
-		await runMaintenance(Date.UTC(2026, 8, 19, 5, 45), "cron", fakeSteps(), invoke);
+		await runMaintenance(batch(45), "cron", fakeSteps(), invoke);
 		expect(peak).toBe(1);
 	});
 
@@ -676,11 +703,7 @@ describe("durable job orchestration", () => {
 			step,
 			invoke,
 		);
-		expect(
-			invoke.mock.calls
-				.filter(([request]) => request.taskId !== "media-deliver-outbox")
-				.map((call) => call[1].attempt),
-		).toEqual([1, 1]);
+		expect(invoke.mock.calls.map((call) => call[1].attempt)).toEqual([1, 1]);
 		expect(step.sleep).toHaveBeenCalledOnce();
 	});
 
@@ -750,14 +773,14 @@ describe("durable job orchestration", () => {
 			invoke,
 		);
 		expect(step.sleep).toHaveBeenCalledWith("poll-wait-0", "20 seconds");
-		expect(invoke).toHaveBeenCalledTimes(3);
+		expect(invoke).toHaveBeenCalledTimes(2);
 		await runPolling(
 			{ taskId: "media-poll-generation", payload: { attemptId: "a" } },
 			"run",
 			step,
 			invoke,
 		);
-		expect(invoke).toHaveBeenCalledTimes(3);
+		expect(invoke).toHaveBeenCalledTimes(2);
 	});
 
 	it("finishes other maintenance when one task fails, then reports the failure", async () => {
@@ -765,9 +788,9 @@ describe("durable job orchestration", () => {
 			async (request) =>
 				({ status: request.taskId === "media-recover-payment-events" ? "failed" : "ok" }) as const,
 		);
-		await expect(
-			runMaintenance(Date.UTC(2026, 8, 8, 0, 1), "cron", fakeSteps(), invoke),
-		).rejects.toThrow("MAINTENANCE_FAILED");
+		await expect(runMaintenance(batch(1), "cron", fakeSteps(), invoke)).rejects.toThrow(
+			"MAINTENANCE_FAILED",
+		);
 		expect(invoke.mock.calls.some(([request]) => request.taskId === "media-deliver-outbox")).toBe(
 			true,
 		);

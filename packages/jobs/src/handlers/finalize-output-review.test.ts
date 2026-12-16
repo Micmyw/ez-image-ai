@@ -19,7 +19,7 @@ describe("output PENDING handoff", () => {
 		};
 		const store = {
 			claimFinalization: async () => claim,
-			findPersistedCandidate: async () => null,
+			inspectCandidate: async () => ({ assetId: "test-target", productKey: "image-nano-banana" }),
 			recordFinalization: vi.fn(),
 			recordFinalizationRetry: vi.fn(),
 			recordFinalizationWait: vi.fn(),
@@ -66,9 +66,13 @@ describe("output PENDING handoff", () => {
 					},
 				],
 			})),
-			findPersistedCandidate: vi.fn(async () => null),
+			inspectCandidate: vi.fn(async () => ({
+				assetId: "test-target",
+				productKey: "image-nano-banana",
+			})),
 			recordFinalization: vi.fn(),
 			recordFinalizationRetry: vi.fn(),
+			recordFinalizationWait: vi.fn(),
 		};
 		const result = await finalizeMedia(
 			{ jobId: "job", version: 0 },

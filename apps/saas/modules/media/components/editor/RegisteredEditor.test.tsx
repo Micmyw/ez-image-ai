@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +5,7 @@ const mocks = vi.hoisted(() => ({
 	asset: vi.fn(),
 	draft: vi.fn(),
 	job: vi.fn(),
-	parent: vi.fn(),
+	input: vi.fn(),
 	cookies: vi.fn(),
 	workspace: vi.fn(),
 	preparation: vi.fn(),
@@ -24,45 +23,38 @@ vi.mock("@media/components/CreatorWorkspace", () => ({
 		return <div>Preparing private image</div>;
 	},
 }));
-vi.mock("@repo/database", () => ({
-	findEffectivePaidSubscription: async () => null,
-	findEligibleImageEditParentForOwner: mocks.parent,
+vi.mock("@repo/database/media-editor", () => ({
+	getEditorJobInput: mocks.input,
+	getEditorJobOutput: mocks.job,
+	getEditorReference: mocks.asset,
 	getClaimedGenerationDraft: mocks.draft,
 }));
 vi.mock("@repo/database/client", () => ({
-	db: { mediaAsset: { findFirst: mocks.asset }, generationJob: { findFirst: mocks.job } },
+	getSnapshotReader: () => ({}),
 }));
-vi.mock("@repo/database/media-image-credit-access", () => ({
-	hasSpendablePurchasedImageCredits: mocks.paidImageAccess,
+vi.mock("@repo/api/modules/media/lib/asset-authorization", () => ({
+	currentMediaAssetVerificationBoundary: () => ({ provider: "test" }),
 }));
-vi.mock("@repo/api/modules/media/lib/executable-route-graph", () => ({
-	getCurrentExecutableRouteGraphOptions: async () => ({}),
+vi.mock("@media/lib/editor-account.server", () => ({
+	getEditorAccount: async () => ({
+		account: { hasPaidImageAccess: await mocks.paidImageAccess() },
+	}),
 }));
 vi.mock("@repo/api/modules/media/lib/image-result", () => ({
 	materializeImageResultForEdit: mocks.materialize,
 }));
-vi.mock("@shared/lib/server", () => ({
-	getServerQueryClient: () => ({ prefetchQuery: async () => undefined }),
-}));
-vi.mock("@tanstack/react-query", () => ({
-	dehydrate: () => ({}),
-	HydrationBoundary: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
+vi.mock("next-intl/server", () => ({ getTranslations: async () => (key: string) => key }));
 vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
 
 import { buildColoringPrompt } from "../../../coloring/lib/coloring-prompt";
 import { RegisteredEditor } from "./RegisteredEditor";
 
+const asset = { id: "output", status: "READY", mimeType: "image/png", deletedAt: null };
 describe("selected-image tool recovery", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.paidImageAccess.mockResolvedValue(false);
-		mocks.asset.mockResolvedValue({
-			id: "output",
-			status: "READY",
-			mimeType: "image/png",
-			deletedAt: null,
-		});
+		mocks.asset.mockResolvedValue(asset);
 		mocks.cookies.mockResolvedValue({ get: () => undefined });
 		mocks.job.mockResolvedValue(null);
 	});
@@ -84,8 +76,43 @@ describe("selected-image tool recovery", () => {
 			}),
 		);
 	});
+	it.each([
+		["variation", "gpt-image-2-1k", null],
+		["print", "gpt-image-2-4k", "quality-upgrade-required"],
+	] as const)(
+		"restores an owned %s draft from configured sizes and checks access",
+		async (resultVersion, skuKey, restoreNotice) => {
+			mocks.job.mockResolvedValue({
+				asset,
+				productKey: "image-gpt-image-2",
+				inputSnapshot: { kind: "text-to-image", skuKey: "gpt-image-2-1k", aspectRatio: "3:2" },
+			});
+			renderToStaticMarkup(
+				await RegisteredEditor({
+					searchParams: Promise.resolve({ asset: "output", reuseJob: "source-job", resultVersion }),
+				}),
+			);
+			expect(mocks.workspace).toHaveBeenCalledWith(
+				expect.objectContaining({
+					restoreState: "ready",
+					restoreNotice,
+					initialDraft: {
+						productKey: "image-gpt-image-2",
+						input: expect.objectContaining({
+							kind: "image-to-image",
+							sourceAssetId: "output",
+							aspectRatio: "3:2",
+							prompt: `${resultVersion}Prompt`,
+							skuKey,
+						}),
+					},
+				}),
+			);
+		},
+	);
 	it("continues a text result with its original model, size and controls from the owned output job", async () => {
 		mocks.job.mockResolvedValue({
+			asset,
 			productKey: "image-gpt-image-2-6-sunburst",
 			inputSnapshot: {
 				kind: "text-to-image",
@@ -104,16 +131,17 @@ describe("selected-image tool recovery", () => {
 				}),
 			}),
 		);
-		expect(mocks.job).toHaveBeenCalledWith({
-			where: {
-				id: "text-job",
-				ownerType: "USER",
+		expect(mocks.job).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				jobId: "text-job",
+				assetId: "output",
 				ownerId: "owner",
-				status: { in: ["SUCCEEDED", "FINALIZING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] },
-				assets: { some: { role: "OUTPUT", assetId: "output" } },
-			},
-			select: { productKey: true, inputSnapshot: true },
-		});
+				parent: false,
+			}),
+			{},
+		);
+		expect(mocks.materialize).not.toHaveBeenCalled();
+		expect(mocks.asset).not.toHaveBeenCalled();
 		expect(mocks.workspace).toHaveBeenCalledWith(
 			expect.objectContaining({
 				parentJobId: null,
@@ -133,14 +161,8 @@ describe("selected-image tool recovery", () => {
 			}),
 		);
 	});
-	it.each([
-		null,
-		{
-			productKey: "image-gpt-image-2",
-			inputSnapshot: { kind: "image-to-image", skuKey: "gpt-image-2-4k", aspectRatio: "16:9" },
-		},
-	])("does not fall back to a different model for an invalid output origin", async (job) => {
-		mocks.job.mockResolvedValue(job);
+	it("keeps an invalid origin unavailable without asking for an import", async () => {
+		mocks.job.mockResolvedValue(null);
 		renderToStaticMarkup(
 			await RegisteredEditor({
 				searchParams: Promise.resolve({ asset: "output", reuseJob: "unavailable-job" }),
@@ -148,6 +170,72 @@ describe("selected-image tool recovery", () => {
 		);
 		expect(mocks.workspace).toHaveBeenCalledWith(
 			expect.objectContaining({ restoreState: "error", initialDraft: null }),
+		);
+	});
+	it.each([true, false])(
+		"only an in-flight direct approval requests materialization and requires a fresh binding (%s)",
+		async (ready) => {
+			const output = {
+				asset,
+				productKey: "image-gpt-image-2",
+				inputSnapshot: { kind: "image-to-image", skuKey: "gpt-image-2-1k", aspectRatio: "1:1" },
+			};
+			mocks.job
+				.mockResolvedValueOnce({ pending: true, asset: null })
+				.mockResolvedValueOnce(ready ? output : null);
+			renderToStaticMarkup(
+				await RegisteredEditor({
+					searchParams: Promise.resolve({ asset: "output", parentJob: "edit" }),
+				}),
+			);
+			expect(mocks.job).toHaveBeenCalledTimes(2);
+			expect(mocks.job).toHaveBeenCalledWith(
+				expect.objectContaining({
+					ownerId: "owner",
+					parent: true,
+					jobId: "edit",
+					assetId: "output",
+				}),
+				{},
+			);
+			expect(mocks.materialize).toHaveBeenCalledExactlyOnceWith("edit", "owner", "output");
+			expect(mocks.workspace).toHaveBeenCalledWith(
+				expect.objectContaining({
+					parentJobId: ready ? "edit" : null,
+					restoreState: ready ? "ready" : "error",
+				}),
+			);
+		},
+	);
+	it("reuses the original input with its checked reference from the same snapshot", async () => {
+		mocks.input.mockResolvedValue({
+			asset,
+			productKey: "image-gpt-image-2",
+			inputSnapshot: {
+				kind: "image-to-image",
+				prompt: "original",
+				sourceAssetId: asset.id,
+				skuKey: "gpt-image-2-1k",
+				aspectRatio: "1:1",
+			},
+		});
+		renderToStaticMarkup(
+			await RegisteredEditor({ searchParams: Promise.resolve({ reuseJob: "old-job" }) }),
+		);
+		expect(mocks.input).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ ownerId: "owner", jobId: "old-job" }),
+			{},
+		);
+		expect(mocks.asset).not.toHaveBeenCalled();
+		expect(mocks.materialize).not.toHaveBeenCalled();
+		expect(mocks.job).not.toHaveBeenCalled();
+		expect(mocks.workspace).toHaveBeenCalledWith(
+			expect.objectContaining({
+				restoreState: "ready",
+				initialDraft: expect.objectContaining({
+					input: expect.objectContaining({ prompt: "original", sourceAssetId: asset.id }),
+				}),
+			}),
 		);
 	});
 	it("offers the three approved 1K tiers to an owner without a subscription", async () => {
@@ -169,8 +257,10 @@ describe("selected-image tool recovery", () => {
 		);
 		expect(mocks.asset).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: "output", ownerType: "USER", ownerId: "owner" },
+				assetId: "output",
+				ownerId: "owner",
 			}),
+			{},
 		);
 		expect(mocks.workspace).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -188,7 +278,7 @@ describe("selected-image tool recovery", () => {
 			}),
 		);
 		expect(mocks.draft).not.toHaveBeenCalled();
-		expect(mocks.parent).not.toHaveBeenCalled();
+		expect(mocks.job).not.toHaveBeenCalled();
 		expect(html).toContain("Print selected image");
 	});
 	it.each([

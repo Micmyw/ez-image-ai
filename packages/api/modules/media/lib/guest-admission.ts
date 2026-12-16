@@ -1,16 +1,13 @@
 import { ORPCError } from "@orpc/server";
+import type { ImageAspectRatio, MediaModelInput } from "@repo/ai/media/catalog/schemas";
 import {
 	MEDIA_VERIFICATION_POLICY_VERSION,
 	MEDIA_VERIFICATION_RULE_VERSION,
-	type ImageAspectRatio,
-	type MediaModelInput,
-	type ModerationDecision,
-} from "@repo/ai";
+} from "@repo/ai/media/moderation/types";
 import {
+	IMAGE_CATALOG_SWITCH_KEYS,
 	imageModerationProviderForEnvironment,
-	type EzPicProductKey,
 	type ImageBackground,
-	type ImageOutputFormat,
 } from "@repo/config";
 import {
 	isGuestTrialModel,
@@ -18,11 +15,13 @@ import {
 	type GuestTrialSkuKey,
 } from "@repo/config/guest-trial";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
+import { db, getRequestSqlDatabase } from "@repo/database/client";
 import {
-	claimGuestGenerationDraftTransaction,
 	type ReviewedGuestClaimSource,
 	createGuestGenerationTransaction,
-	getGuestSubmissionReplay,
+	claimGuestSubmission,
+	findGuestSubmission,
+	releaseGuestSubmission,
 	fingerprintGenerationQuoteSecurityPayload,
 	type CreateGuestGenerationTransactionInput,
 	type CreateGuestGenerationTransactionResult,
@@ -30,20 +29,21 @@ import {
 	type BlockedPromptContext,
 	recordGuestAdmissionDenial,
 	recordBlockedPromptAttempt,
-} from "@repo/database";
-import { db } from "@repo/database/client";
+} from "@repo/database/media-editor";
 import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 
-import { readDraftClaimHash } from "./draft-claim-recovery";
 import { trustedGuestClientIdentity } from "./draft-client-identity";
+import { assertExactOrigin } from "./draft-security";
 import { readGuestBrowserSubject } from "./guest-browser";
 import {
 	assertGuestCapabilityVersion,
+	assertGuestProductAvailable,
+	type GuestCapabilitySnapshot,
 	hashGuestAbuseBinding,
-	loadGuestCapability,
+	hashGuestSecret,
+	resolveGuestCapability,
 	requireGuestAbuseHmac,
 } from "./guest-capability";
-import { withGuestDraftClaimTiming } from "./guest-draft-claim-timing";
 import { TextModerationError } from "./public-moderation-reason";
 import { publicToolPrompt } from "./public-tool-prompt";
 import { buildMediaQuote } from "./quote";
@@ -51,7 +51,6 @@ import {
 	createTextModerationAdapter,
 	moderateTextWithRetry,
 	TEXT_MODERATION_RULE_VERSION,
-	textModerationProviderForEnvironment,
 	type TextModerationEvidence,
 } from "./text-moderation";
 import {
@@ -72,7 +71,6 @@ export interface GuestAdmissionBoundary {
 }
 
 export interface SubmitGuestGenerationInput {
-	claimDraft?: { outputFormat?: ImageOutputFormat };
 	capabilityVersion: string;
 	productKey: GuestTrialProductKey;
 	skuKey: GuestTrialSkuKey;
@@ -83,26 +81,6 @@ export interface SubmitGuestGenerationInput {
 	idempotencyKey: string;
 	deviceId: string;
 	turnstileToken: string;
-}
-
-interface GuestSourceAsset {
-	id: string;
-	ownerType: string;
-	ownerId: string;
-	kind: string;
-	status: string;
-	retentionClass: string;
-	deleteAfter: Date | null;
-	mimeType: string;
-	byteSize: bigint;
-	checksum: string | null;
-	verificationValidUntil: Date | null;
-}
-
-interface GuestSourceBootstrap {
-	id: string;
-	claimedDraftId: string | null;
-	sourceAssetId: string | null;
 }
 
 interface GuestQuote {
@@ -124,17 +102,10 @@ interface GuestAdmissionConfig {
 	mimeTypes: readonly string[];
 	retentionMs: number;
 	abuseEvidenceTtlMs: number;
-	limits: {
-		maximumAcceptedTrialsPerSessionPerDay?: number;
-		maximumAcceptedTrialsPerDevicePerDay?: number;
-		maximumRequestsPerIpPerTenMinutes?: number;
-		maximumRequestsPerIpPerDay?: number;
-		maximumRequestsPerSubnetPerDay?: number;
-		maximumGlobalRequestsPerMinute?: number;
-		maximumGlobalRequestsPerHour?: number;
-		maximumRequestsPerMinute: number;
-		maximumRequestsPerIpPerHour?: number;
-	};
+	limits: Pick<
+		CreateGuestGenerationTransactionInput,
+		"maximumGlobalRequestsPerMinute" | "maximumGlobalRequestsPerHour"
+	>;
 	riskBudgetMicros: bigint | null;
 	abuseHmac: {
 		keyVersion: string | null;
@@ -143,17 +114,25 @@ interface GuestAdmissionConfig {
 	turnstile: { required: boolean; secretKey: string | null };
 }
 
+interface GuestAdmissionCheck {
+	source?: ReviewedGuestClaimSource;
+	denial?: "TURNSTILE_REPLAY" | "TRIAL_UNAVAILABLE";
+	leaseId: string | null;
+	capability(): {
+		snapshot: Pick<GuestCapabilitySnapshot, "version" | "disabledProducts">;
+		config: GuestAdmissionConfig;
+	};
+}
+
 interface GuestAdmissionDependencies {
-	findReplay?(
-		boundary: GuestAdmissionBoundary,
-		input: SubmitGuestGenerationInput,
-	): Promise<CreateGuestGenerationTransactionResult | null>;
 	now(): Date;
 	saasOrigin: string;
-	loadCapability(): Promise<{
-		snapshot: { version: string; products?: readonly { key: EzPicProductKey }[] };
-		config: GuestAdmissionConfig;
-	}>;
+	loadAdmission(
+		boundary: GuestAdmissionBoundary,
+		input: SubmitGuestGenerationInput,
+		browserSubjectHash: string | null,
+		mayStart: boolean,
+	): Promise<CreateGuestGenerationTransactionResult | GuestAdmissionCheck | null>;
 	resolveIdentity(headers: Headers): { ip: string; subnet: string } | null;
 	verifyTurnstile(input: {
 		token: string;
@@ -162,18 +141,6 @@ interface GuestAdmissionDependencies {
 		now: Date;
 		config: GuestAdmissionConfig;
 	}): Promise<VerifiedGuestTurnstileToken>;
-	claimSource?(
-		boundary: GuestAdmissionBoundary,
-		input: SubmitGuestGenerationInput,
-		products: readonly EzPicProductKey[],
-	): Promise<ReviewedGuestClaimSource | undefined>;
-	loadSourceAsset(assetId: string, ownerId: string): Promise<GuestSourceAsset | null>;
-	loadSourceBootstrap(input: {
-		ownerId: string;
-		promotionPeriod: string;
-		sourceAssetId: string;
-		now: Date;
-	}): Promise<GuestSourceBootstrap | null>;
 	buildQuote(input: {
 		productKey: GuestTrialProductKey;
 		input: {
@@ -185,13 +152,11 @@ interface GuestAdmissionDependencies {
 			background?: ImageBackground;
 		};
 	}): GuestQuote;
-	moderatePrompt(input: { text: string; ruleVersion: string }): Promise<ModerationDecision>;
-	moderationProvider?: TextModerationEvidence["provider"];
+	createAdapter(): ReturnType<typeof createTextModerationAdapter>;
 	recordModerationDenial?(
 		moderation: TextModerationEvidence,
 		context: BlockedPromptContext,
 	): Promise<void>;
-	transactionRecordsDenials?: boolean;
 	recordDenial(input: {
 		promotionPeriod: string;
 		reason: GuestAdmissionDenialReason;
@@ -205,60 +170,44 @@ interface GuestAdmissionDependencies {
 }
 
 export const guestAdmissionDependencies: GuestAdmissionDependencies = {
-	claimSource: async (boundary, input, allowedProductKeys) => {
-		const claimTokenHash = readDraftClaimHash(boundary.headers);
-		// A previous GET may already have consumed the cookie. Its owner-bound
-		// asset/bootstrap must then pass the ordinary admission reads below.
-		if (!claimTokenHash) return undefined;
-		let source: ReviewedGuestClaimSource | undefined;
-		await withGuestDraftClaimTiming((mark, record) =>
-			claimGuestGenerationDraftTransaction(
-				{
-					claimTokenHash,
-					userId: boundary.ownerId,
-					expectedAssetId: input.sourceAssetId,
-					allowedProductKeys,
-					selection: {
-						productKey: input.productKey,
-						input: {
-							kind: "image-to-image",
-							prompt: input.prompt,
-							skuKey: input.skuKey,
-							aspectRatio: input.aspectRatio ?? "auto",
-							...(input.background && { background: input.background }),
-							...(input.claimDraft?.outputFormat && {
-								outputFormat: input.claimDraft.outputFormat,
-							}),
-						},
-					},
-					onReviewedSource: (value) => {
-						source = value;
-					},
-				},
-				db,
-				mark,
-				record,
-			),
-		);
-		return source;
-	},
-	findReplay: (boundary, input) =>
-		getGuestSubmissionReplay(
-			{
-				...input,
-				ownerId: boundary.ownerId,
-				now: new Date(),
-				verification: {
-					provider: imageModerationProviderForEnvironment(process.env),
-					ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-					policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-				},
+	loadAdmission: async (boundary, input, browserSubjectHash, mayStart) => {
+		const submission = {
+			...input,
+			ownerId: boundary.ownerId,
+			browserSubjectHash: browserSubjectHash ?? undefined,
+			turnstileTokenHash: hashGuestSecret(input.turnstileToken),
+			now: new Date(),
+			verification: {
+				provider: imageModerationProviderForEnvironment(process.env),
+				ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 			},
-			db,
-		),
+		};
+		const client = getRequestSqlDatabase();
+		if (!mayStart) return findGuestSubmission(submission, client);
+		const result = await claimGuestSubmission(
+			{ ...submission, subjectHash: hashGuestSecret(`guest-submission:${boundary.ownerId}`) },
+			IMAGE_CATALOG_SWITCH_KEYS,
+			client,
+		);
+		if ("jobId" in result) return result;
+		if ("busy" in result) {
+			// No open transaction or provider retry. Read this exact submission once.
+			await new Promise((resolve) => setTimeout(resolve, 750));
+			const replay = await findGuestSubmission({ ...submission, now: new Date() }, client);
+			if (replay) return replay;
+			throw new ORPCError("TOO_MANY_REQUESTS", { message: "GUEST_SUBMISSION_IN_PROGRESS" });
+		}
+		const { source, denial, leaseId, switches } = result;
+		return {
+			source,
+			denial,
+			leaseId,
+			capability: () => resolveGuestCapability(process.env, switches),
+		};
+	},
 	now: () => new Date(),
 	saasOrigin: process.env.NEXT_PUBLIC_SAAS_URL ?? "",
-	loadCapability: () => loadGuestCapability(),
 	resolveIdentity: (headers) => trustedGuestClientIdentity(headers, process.env),
 	verifyTurnstile: async ({ token, hostname, clientIp, now, config }) => {
 		const verify = config.turnstile.required
@@ -274,43 +223,10 @@ export const guestAdmissionDependencies: GuestAdmissionDependencies = {
 			{ verify },
 		);
 	},
-	loadSourceAsset: (assetId, ownerId) =>
-		db.mediaAsset.findFirst({
-			where: { id: assetId, ownerType: "USER", ownerId },
-			select: {
-				id: true,
-				ownerType: true,
-				ownerId: true,
-				kind: true,
-				status: true,
-				retentionClass: true,
-				deleteAfter: true,
-				mimeType: true,
-				byteSize: true,
-				checksum: true,
-				verificationValidUntil: true,
-			},
-		}),
-	loadSourceBootstrap: ({ ownerId, promotionPeriod, sourceAssetId, now }) =>
-		db.guestSessionBootstrap.findFirst({
-			where: {
-				ownerId,
-				promotionPeriod,
-				sourceAssetId,
-				completedAt: { not: null },
-				expiresAt: { gt: now },
-			},
-			select: { id: true, claimedDraftId: true, sourceAssetId: true },
-		}),
 	buildQuote: (input) => buildMediaQuote(input),
-	moderatePrompt: async (input) => {
-		const selection = createTextModerationAdapter(process.env);
-		return selection.adapter.moderateText(input);
-	},
-	moderationProvider: undefined,
+	createAdapter: () => createTextModerationAdapter(process.env),
 	recordModerationDenial: (moderation, context) =>
 		recordBlockedPromptAttempt(moderation, context, db),
-	transactionRecordsDenials: true,
 	recordDenial: (input) => recordGuestAdmissionDenial(input, db),
 	createTransaction: (input) =>
 		createGuestGenerationTransaction(input, db, ({ productKey, inputSnapshot }) =>
@@ -321,162 +237,154 @@ export const guestAdmissionDependencies: GuestAdmissionDependencies = {
 export async function submitGuestGenerationForGuest(
 	boundary: GuestAdmissionBoundary,
 	input: SubmitGuestGenerationInput,
-	dependencySelection: GuestAdmissionDependencies | "default" = "default",
+	dependencies: GuestAdmissionDependencies = guestAdmissionDependencies,
 ): Promise<CreateGuestGenerationTransactionResult> {
-	const dependencies =
-		dependencySelection === "default" ? guestAdmissionDependencies : dependencySelection;
 	const startedAt = dependencies.now();
 	assertExactOrigin(boundary.origin, dependencies.saasOrigin);
-	const replay = await dependencies.findReplay?.(boundary, input);
-	if (replay) return replay;
+	const browserSubjectHash = readGuestBrowserSubject(boundary.headers);
 	const freeEligibility = getRequestGuestTrialEligibility().status;
-	if (input.claimDraft && freeEligibility !== "eligible")
+	const identity = dependencies.resolveIdentity(boundary.headers);
+	const eligibleDevice = isRandomDeviceId(input.deviceId);
+	const paidPreset = publicToolPrompt(input.prompt);
+	const loaded = await dependencies.loadAdmission(
+		boundary,
+		input,
+		browserSubjectHash,
+		Boolean(
+			freeEligibility === "eligible" &&
+			identity &&
+			eligibleDevice &&
+			browserSubjectHash &&
+			!paidPreset,
+		),
+	);
+	if (loaded && "jobId" in loaded) return loaded;
+	if (freeEligibility !== "eligible")
 		throw new Error(
 			freeEligibility === "excluded" ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
 		);
-	// New GTA presets require paid account funding. Accepted historical trials still replay above.
-	if (publicToolPrompt(input.prompt)) throw new Error("GUEST_PRODUCT_UNAVAILABLE");
-	const identity = dependencies.resolveIdentity(boundary.headers);
+	if (paidPreset) throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 	if (!identity) throw new Error("GUEST_TRUSTED_CLIENT_REQUIRED");
-	if (!isRandomDeviceId(input.deviceId)) throw new Error("GUEST_DEVICE_INVALID");
+	if (!eligibleDevice) throw new Error("GUEST_DEVICE_INVALID");
+	if (!browserSubjectHash) throw new Error("GUEST_BROWSER_COOKIE_REQUIRED");
+	if (!loaded) throw new Error("GUEST_RUNTIME_UNAVAILABLE");
 
-	const loaded = await dependencies.loadCapability();
-	const abuseHmac = requireGuestAbuseHmac(loaded.config);
-	if (!loaded.config.enabled || !loaded.config.promotionPeriod) {
-		return rejectGuestAdmission(
-			dependencies,
+	try {
+		return await admitGuestGeneration(
 			boundary,
 			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
+			dependencies,
 			startedAt,
-			"CAPABILITY",
-			new Error("GUEST_CAPABILITY_DISABLED"),
+			browserSubjectHash,
+			identity,
+			loaded,
 		);
+	} catch (error) {
+		// Only the holder can release an unsuccessful attempt. A lost request expires by itself.
+		if (loaded.leaseId)
+			await releaseGuestSubmission(loaded.leaseId, getRequestSqlDatabase()).catch(() => undefined);
+		throw error;
+	}
+}
+
+async function admitGuestGeneration(
+	boundary: GuestAdmissionBoundary,
+	input: SubmitGuestGenerationInput,
+	dependencies: GuestAdmissionDependencies,
+	startedAt: Date,
+	browserSubjectHash: string,
+	identity: { ip: string; subnet: string },
+	loaded: GuestAdmissionCheck,
+): Promise<CreateGuestGenerationTransactionResult> {
+	const { config, snapshot } = loaded.capability();
+	const { secretKey, keyVersion } = requireGuestAbuseHmac(config);
+	const hash = (purpose: string, value: string) =>
+		hashGuestAbuseBinding(secretKey, keyVersion, purpose, value);
+	const denialSubjectHash = hash("guest-denial-owner", boundary.ownerId);
+	const { promotionPeriod, abuseEvidenceTtlMs } = config;
+	// Only preflight denials are recorded here. The transaction owns its own denial record.
+	const reject = async (
+		reason: GuestAdmissionDenialReason,
+		error: unknown,
+		now: Date,
+	): Promise<never> => {
+		if (promotionPeriod) {
+			await dependencies
+				.recordDenial({
+					promotionPeriod,
+					reason,
+					subjectHash: denialSubjectHash,
+					now,
+					evidenceTtlMs: abuseEvidenceTtlMs,
+				})
+				.catch(() => undefined);
+		}
+		throw error instanceof Error ? error : new Error("GUEST_ADMISSION_REJECTED");
+	};
+	if (!config.enabled || !promotionPeriod) {
+		return reject("CAPABILITY", new Error("GUEST_CAPABILITY_DISABLED"), startedAt);
 	}
 	try {
-		assertGuestCapabilityVersion(input.capabilityVersion, loaded.snapshot.version);
+		assertGuestCapabilityVersion(input.capabilityVersion, snapshot.version);
 	} catch (error) {
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			startedAt,
-			"CAPABILITY",
-			error,
-		);
+		return reject("CAPABILITY", error, startedAt);
 	}
 	if (!isGuestTrialModel(input.productKey, input.skuKey)) {
 		throw new Error("GUEST_PRODUCT_UNAVAILABLE");
 	}
-	const browserSubjectHash = readGuestBrowserSubject(boundary.headers);
-	if (!browserSubjectHash) throw new Error("GUEST_BROWSER_COOKIE_REQUIRED");
-	// The original Generate request starts both operations. Drain them before
-	// releasing this request's DB client; a failed challenge never admits work.
-	const [challenge, claim] = await Promise.allSettled([
-		dependencies.verifyTurnstile({
+	assertGuestProductAvailable(snapshot, input.productKey);
+	// A snapshot can rule out a request. Only the locked transaction can admit one.
+	if (loaded.denial === "TURNSTILE_REPLAY")
+		return reject(
+			loaded.denial,
+			new ORPCError("FORBIDDEN", { message: "TURNSTILE_REPLAYED" }),
+			startedAt,
+		);
+	if (loaded.denial === "TRIAL_UNAVAILABLE")
+		return reject(loaded.denial, new Error("GUEST_TRIAL_UNAVAILABLE"), startedAt);
+	const { source } = loaded;
+	if (
+		!source ||
+		source.assetId !== input.sourceAssetId ||
+		source.ownerId !== boundary.ownerId ||
+		source.promotionPeriod !== promotionPeriod ||
+		!source.bootstrapId ||
+		!source.draftId ||
+		!source.checksum ||
+		!/^[a-f0-9]{64}$/.test(source.checksum) ||
+		!Number.isSafeInteger(source.byteSize) ||
+		source.byteSize <= 0 ||
+		source.byteSize > config.maximumBytes ||
+		!config.mimeTypes.includes(source.mimeType) ||
+		!Number.isSafeInteger(source.validUntilMs) ||
+		source.validUntilMs <= startedAt.getTime()
+	)
+		return reject("INPUT", new Error("GUEST_INPUT_UNAVAILABLE"), startedAt);
+
+	let verifiedTurnstile: VerifiedGuestTurnstileToken;
+	let now: Date;
+	try {
+		verifiedTurnstile = await dependencies.verifyTurnstile({
 			token: input.turnstileToken,
 			hostname: new URL(dependencies.saasOrigin).hostname,
 			clientIp: identity.ip,
 			now: startedAt,
-			config: loaded.config,
-		}),
-		input.claimDraft
-			? dependencies.claimSource?.(
-					boundary,
-					input,
-					loaded.snapshot.products?.map((p) => p.key) ?? [],
-				)
-			: undefined,
-	]);
-	const now = dependencies.now();
-	if (challenge.status === "rejected" || challenge.value.expiresAt <= now) {
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
-			"TURNSTILE",
-			challenge.status === "rejected"
-				? challenge.reason
-				: new ORPCError("FORBIDDEN", { message: "TURNSTILE_EXPIRED" }),
-		);
+			config,
+		});
+		now = dependencies.now();
+		if (verifiedTurnstile.expiresAt <= now)
+			throw new ORPCError("FORBIDDEN", { message: "TURNSTILE_EXPIRED" });
+	} catch (error) {
+		return reject("TURNSTILE", error, dependencies.now());
 	}
-	if (claim.status === "rejected") throw claim.reason;
-	const verifiedTurnstile = challenge.value;
-	const reviewed = claim.value;
-	const source: GuestSourceAsset | null = reviewed
-		? {
-				id: reviewed.assetId,
-				ownerType: "USER",
-				ownerId: reviewed.ownerId,
-				kind: "INPUT",
-				status: "READY",
-				retentionClass: "GUEST_TRIAL",
-				byteSize: BigInt(reviewed.byteSize),
-				mimeType: reviewed.mimeType,
-				checksum: reviewed.checksum,
-				deleteAfter: reviewed.deleteAfter ? new Date(reviewed.deleteAfter) : null,
-				verificationValidUntil: reviewed.verificationValidUntil
-					? new Date(reviewed.verificationValidUntil)
-					: null,
-			}
-		: await dependencies.loadSourceAsset(input.sourceAssetId, boundary.ownerId);
-	if (
-		(reviewed && !(new Date(reviewed.claimExpiresAt) > now)) ||
-		source?.id !== input.sourceAssetId ||
-		!isEligibleGuestSource(source, boundary.ownerId, loaded.config, now)
-	) {
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
-			"INPUT",
-			new Error("GUEST_INPUT_UNAVAILABLE"),
-		);
-	}
-	const bootstrap =
-		reviewed && reviewed.promotionPeriod === loaded.config.promotionPeriod
-			? {
-					id: reviewed.bootstrapId,
-					claimedDraftId: reviewed.draftId,
-					sourceAssetId: reviewed.assetId,
-				}
-			: await dependencies.loadSourceBootstrap({
-					ownerId: boundary.ownerId,
-					promotionPeriod: loaded.config.promotionPeriod,
-					sourceAssetId: source.id,
-					now,
-				});
-	if (!bootstrap?.claimedDraftId || bootstrap.sourceAssetId !== source.id) {
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
-			"INPUT",
-			new Error("GUEST_INPUT_UNAVAILABLE"),
-		);
+	if (source.validUntilMs <= now.getTime()) {
+		return reject("INPUT", new Error("GUEST_INPUT_UNAVAILABLE"), now);
 	}
 
 	const modelInput = {
 		kind: "image-to-image" as const,
 		prompt: input.prompt.trim(),
-		sourceAssetId: source.id,
+		sourceAssetId: source.assetId,
 		skuKey: input.skuKey,
 		aspectRatio: input.aspectRatio ?? "auto",
 		...(input.background === undefined ? {} : { background: input.background }),
@@ -487,21 +395,11 @@ export async function submitGuestGenerationForGuest(
 	});
 	if (
 		quote.productKey !== input.productKey ||
-		quote.credits !== loaded.config.sponsorCredits ||
+		quote.credits !== config.sponsorCredits ||
 		quote.credits !== GUEST_MEDIA_SPONSOR_CREDITS ||
 		quote.costMicros <= 0n
 	) {
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
-			"QUOTE",
-			new Error("GUEST_PRICE_CHANGED"),
-		);
+		return reject("QUOTE", new Error("GUEST_PRICE_CHANGED"), now);
 	}
 	const quoteBase = {
 		ownerType: "USER" as const,
@@ -517,75 +415,58 @@ export async function submitGuestGenerationForGuest(
 			quote.pricingSnapshot as CreateGuestGenerationTransactionInput["quote"]["pricingSnapshot"],
 		expiresAt: new Date(now.getTime() + GUEST_QUOTE_TTL_MS),
 	};
-	// Keep one scanner per admission so retries query the same accepted SeeAPI task.
-	const promptSelection =
-		dependencySelection === "default" ? createTextModerationAdapter(process.env) : undefined;
-	const moderation = await moderateTextWithRetry(
-		{
-			text: modelInput.prompt,
-			ruleVersion: TEXT_MODERATION_RULE_VERSION,
-		},
-		(value) =>
-			promptSelection
-				? promptSelection.adapter.moderateText(value)
-				: dependencies.moderatePrompt(value),
+	// A lost response must not mint a second review identity for the same submission.
+	const { adapter, provider } = dependencies.createAdapter();
+	const reviewKey = hash(
+		"guest-text",
+		JSON.stringify([
+			boundary.ownerId,
+			input.idempotencyKey,
+			TEXT_MODERATION_RULE_VERSION,
+			input.productKey,
+			source.checksum,
+			modelInput,
+		]),
 	);
-	const moderationProvider =
-		promptSelection?.provider ??
-		dependencies.moderationProvider ??
-		textModerationProviderForEnvironment(process.env);
+	const moderation = {
+		...(await moderateTextWithRetry(
+			{
+				text: modelInput.prompt,
+				ruleVersion: TEXT_MODERATION_RULE_VERSION,
+				idempotencyKey: "guest-text:" + reviewKey,
+			},
+			(value) => adapter.moderateText(value),
+		)),
+		provider,
+		inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quoteBase),
+	};
 	if (moderation.decision !== "ALLOW") {
 		try {
-			await dependencies.recordModerationDenial?.(
-				{
-					...moderation,
-					provider: moderationProvider,
-					inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quoteBase),
-				},
-				{
-					userId: boundary.ownerId,
-					audience: "GUEST",
-					browserSubjectHash,
-					prompt: modelInput.prompt,
-					productKey: input.productKey,
-					sourceAssetId: source.id,
-				},
-			);
+			await dependencies.recordModerationDenial?.(moderation, {
+				userId: boundary.ownerId,
+				audience: "GUEST",
+				browserSubjectHash,
+				prompt: modelInput.prompt,
+				productKey: input.productKey,
+				sourceAssetId: source.assetId,
+			});
 		} catch {
 			// Optional administrator diagnostics cannot replace the safe content decision.
 		}
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
+		return reject(
 			"CONTENT",
 			new TextModerationError({ ...moderation, decision: moderation.decision }),
+			now,
 		);
 	}
-	const sourceSessionHash = hashGuestAbuseBinding(
-		abuseHmac.secretKey,
-		abuseHmac.keyVersion,
-		"guest-source-session",
-		boundary.sessionId,
-	);
-	const deviceHash = hashGuestAbuseBinding(
-		abuseHmac.secretKey,
-		abuseHmac.keyVersion,
-		"guest-device",
-		input.deviceId,
-	);
-	const idempotencyFingerprint = hashGuestAbuseBinding(
-		abuseHmac.secretKey,
-		abuseHmac.keyVersion,
+	const sourceSessionHash = hash("guest-source-session", boundary.sessionId);
+	const deviceHash = hash("guest-device", input.deviceId);
+	const idempotencyFingerprint = hash(
 		"guest-admission-idempotency",
 		[
 			boundary.ownerId,
 			input.idempotencyKey,
-			source.id,
+			source.assetId,
 			source.checksum,
 			modelInput.prompt,
 			modelInput.skuKey,
@@ -597,167 +478,48 @@ export async function submitGuestGenerationForGuest(
 	);
 	const transactionInput = {
 		browserSubjectHash,
-		freeEligibility,
+		freeEligibility: "eligible",
 		ownerId: boundary.ownerId,
-		promotionPeriod: loaded.config.promotionPeriod,
-		capabilityVersion: loaded.snapshot.version,
+		promotionPeriod,
+		capabilityVersion: snapshot.version,
 		sourceSessionHash,
 		deviceHash,
-		ipHash: hashGuestAbuseBinding(
-			abuseHmac.secretKey,
-			abuseHmac.keyVersion,
-			"guest-ip",
-			identity.ip,
-		),
-		subnetHash: hashGuestAbuseBinding(
-			abuseHmac.secretKey,
-			abuseHmac.keyVersion,
-			"guest-subnet",
-			identity.subnet,
-		),
+		ipHash: hash("guest-ip", identity.ip),
+		subnetHash: hash("guest-subnet", identity.subnet),
 		idempotencyKey: input.idempotencyKey,
 		idempotencyFingerprint,
-		denialSubjectHash: guestDenialSubjectHash(boundary.ownerId, abuseHmac),
+		denialSubjectHash,
 		turnstile: verifiedTurnstile,
-		sourceDraftId: bootstrap.claimedDraftId,
-		sourceBootstrapId: bootstrap.id,
-		sourceAssetId: source.id,
+		sourceDraftId: source.draftId,
+		sourceBootstrapId: source.bootstrapId,
+		sourceAssetId: source.assetId,
 		sourceAssetChecksum: source.checksum,
 		now: dependencies.now(),
-		retentionMs: loaded.config.retentionMs,
+		retentionMs: config.retentionMs,
 		serviceTimeMs: GUEST_ESTIMATED_SERVICE_TIME_MS,
 		queueCapacity: GUEST_QUEUE_CAPACITY,
-		maximumBytes: loaded.config.maximumBytes,
-		maximumRequestsPerMinute: loaded.config.limits.maximumRequestsPerMinute,
-		maximumAcceptedTrialsPerSessionPerDay:
-			loaded.config.limits.maximumAcceptedTrialsPerSessionPerDay,
-		maximumAcceptedTrialsPerDevicePerDay: loaded.config.limits.maximumAcceptedTrialsPerDevicePerDay,
-		maximumGlobalRequestsPerMinute: loaded.config.limits.maximumGlobalRequestsPerMinute,
-		maximumGlobalRequestsPerHour: loaded.config.limits.maximumGlobalRequestsPerHour,
-		abuseEvidenceTtlMs: loaded.config.abuseEvidenceTtlMs,
-		riskBudgetMicros: loaded.config.riskBudgetMicros,
-		sponsorCredits: loaded.config.sponsorCredits,
+		maximumBytes: config.maximumBytes,
+		maximumGlobalRequestsPerMinute: config.limits.maximumGlobalRequestsPerMinute,
+		maximumGlobalRequestsPerHour: config.limits.maximumGlobalRequestsPerHour,
+		abuseEvidenceTtlMs,
+		riskBudgetMicros: config.riskBudgetMicros,
+		sponsorCredits: config.sponsorCredits,
 		assetModeration: {
 			provider: imageModerationProviderForEnvironment(process.env),
 			ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
 			policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
 		},
-		quote: {
-			...quoteBase,
-			moderation: {
-				...moderation,
-				provider: moderationProvider,
-				inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quoteBase),
-			},
-		},
+		quote: { ...quoteBase, moderation },
 	} satisfies CreateGuestGenerationTransactionInput;
 	try {
 		return await dependencies.createTransaction(transactionInput);
 	} catch (error) {
-		const reason = transactionDenialReason(error);
-		if (!reason) throw error;
-		if (dependencies.transactionRecordsDenials === true) throw error;
-		return rejectGuestAdmission(
-			dependencies,
-			boundary,
-			input,
-			abuseHmac,
-			loaded.config.promotionPeriod,
-			loaded.config.abuseEvidenceTtlMs,
-			now,
-			reason,
-			error,
-		);
-	}
-}
-
-async function rejectGuestAdmission(
-	dependencies: GuestAdmissionDependencies,
-	boundary: GuestAdmissionBoundary,
-	_input: SubmitGuestGenerationInput,
-	abuseHmac: { secretKey: string; keyVersion: string },
-	promotionPeriod: string | null,
-	evidenceTtlMs: number,
-	now: Date,
-	reason: GuestAdmissionDenialReason,
-	error: unknown,
-): Promise<never> {
-	if (promotionPeriod) {
-		const subjectHash = guestDenialSubjectHash(boundary.ownerId, abuseHmac);
-		await dependencies
-			.recordDenial({ promotionPeriod, reason, subjectHash, now, evidenceTtlMs })
-			.catch(() => undefined);
-	}
-	throw error instanceof Error ? error : new Error("GUEST_ADMISSION_REJECTED");
-}
-
-function guestDenialSubjectHash(
-	ownerId: string,
-	abuseHmac: { secretKey: string; keyVersion: string },
-): string {
-	return hashGuestAbuseBinding(
-		abuseHmac.secretKey,
-		abuseHmac.keyVersion,
-		"guest-denial-owner",
-		ownerId,
-	);
-}
-
-function transactionDenialReason(error: unknown): GuestAdmissionDenialReason | null {
-	if (!(error instanceof Error)) return null;
-	const reasonByCode: Partial<Record<string, GuestAdmissionDenialReason>> = {
-		GUEST_DEVICE_LIMIT: "DEVICE_LIMIT",
-		GUEST_GLOBAL_RATE_LIMIT: "GLOBAL_RATE_LIMIT",
-		GUEST_INPUT_UNAVAILABLE: "INPUT",
-		GUEST_IP_RATE_LIMIT: "IP_RATE_LIMIT",
-		GUEST_LINK_IN_PROGRESS: "TRIAL_UNAVAILABLE",
-		GUEST_OWNER_CAPACITY: "OWNER_CAPACITY",
-		GUEST_PRICE_CHANGED: "QUOTE",
-		GUEST_QUEUE_CAPACITY: "QUEUE_CAPACITY",
-		GUEST_RISK_CAPACITY: "RISK_CAPACITY",
-		GUEST_SUBNET_RATE_LIMIT: "SUBNET_RATE_LIMIT",
-		GUEST_TRIAL_UNAVAILABLE: "TRIAL_UNAVAILABLE",
-		TURNSTILE_REPLAYED: "TURNSTILE_REPLAY",
-	};
-	return reasonByCode[error.message] ?? null;
-}
-
-function isEligibleGuestSource(
-	source: GuestSourceAsset | null,
-	ownerId: string,
-	config: GuestAdmissionConfig,
-	now: Date,
-): source is GuestSourceAsset & { checksum: string } {
-	return Boolean(
-		source &&
-		source.ownerType === "USER" &&
-		source.ownerId === ownerId &&
-		source.kind === "INPUT" &&
-		source.status === "READY" &&
-		source.retentionClass === "GUEST_TRIAL" &&
-		source.deleteAfter &&
-		source.deleteAfter > now &&
-		source.verificationValidUntil &&
-		source.verificationValidUntil > now &&
-		source.byteSize <= BigInt(config.maximumBytes) &&
-		config.mimeTypes.includes(source.mimeType as (typeof config.mimeTypes)[number]) &&
-		source.checksum &&
-		/^[a-f0-9]{64}$/.test(source.checksum),
-	);
-}
-
-function assertExactOrigin(actualValue: string | null, expectedValue: string): void {
-	let actual: URL;
-	let expected: URL;
-	try {
-		if (!actualValue || !expectedValue) throw new Error("missing");
-		actual = new URL(actualValue);
-		expected = new URL(expectedValue);
-	} catch {
-		throw new Error("FORBIDDEN_ORIGIN");
-	}
-	if (actualValue !== actual.origin || actual.origin !== expected.origin) {
-		throw new Error("FORBIDDEN_ORIGIN");
+		if (
+			error instanceof Error &&
+			(error.message === "TURNSTILE_EXPIRED" || error.message === "TURNSTILE_REPLAYED")
+		)
+			throw new ORPCError("FORBIDDEN", { message: error.message });
+		throw error;
 	}
 }
 

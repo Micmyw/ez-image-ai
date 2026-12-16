@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import { setPvuvAnalyticsConsent } from "@repo/database";
+import { setPvuvAnalyticsConsent } from "@repo/database/analytics";
 import { pvuvConsentUntil } from "@repo/utils/lib/pvuv";
 import { z } from "zod";
 

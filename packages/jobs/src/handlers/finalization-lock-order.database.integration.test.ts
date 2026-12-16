@@ -215,6 +215,74 @@ function record(method: RecordMethod, seeded: Awaited<ReturnType<typeof fixture>
 	return store[method]!(seeded.claim, [seeded.result]);
 }
 
+it.each(["foreign-owner", "foreign-source", "missing-checksum", "missing-asset"] as const)(
+	"publishes no partial binding or settlement after %s",
+	async (conflict) => {
+		const { claim, result } = await fixture();
+		const store = createDatabaseFinalizationStore(client);
+		if (conflict === "foreign-owner" || conflict === "foreign-source") {
+			await client.mediaAsset.update({
+				where: { id: result.assetId },
+				data:
+					conflict === "foreign-owner"
+						? { ownerId: crypto.randomUUID() }
+						: { sourceUrl: "provider-output:foreign:0" },
+			});
+		}
+		const extra =
+			conflict === "missing-asset" ? [{ ...claim.candidates[0]!, key: "missing:1" }] : [];
+		await expect(
+			store.recordFinalization({ ...claim, candidates: [...claim.candidates, ...extra] }, [
+				{ ...result, approved: conflict === "missing-checksum" },
+				...extra.map(({ key }) => ({
+					assetId: crypto.randomUUID(),
+					candidateKey: key,
+					approved: false,
+				})),
+			]),
+		).rejects.toThrow("OUTPUT_BINDING_INVALID");
+		expect(await client.outboxEvent.count({ where: { aggregateId: claim.jobId } })).toBe(0);
+		expect(
+			await client.generationJobAsset.findFirstOrThrow({ where: { jobId: claim.jobId } }),
+		).toMatchObject({ position: 9 });
+	},
+);
+it("preserves the first retry receipt's identity, lease and due time", async () => {
+	const { claim, result } = await fixture();
+	const store = createDatabaseFinalizationStore(client);
+	const job = await client.generationJob.findUniqueOrThrow({ where: { id: claim.jobId } });
+	const due = new Date(Date.now() + 120000);
+	const leaseToken = crypto.randomUUID();
+	const event = await client.outboxEvent.create({
+		data: {
+			eventType: "GENERATION_FINALIZE_RETRY",
+			aggregateType: "GENERATION_JOB",
+			aggregateId: claim.jobId,
+			dedupeKey: `generation-finalize-retry:${claim.jobId}:moderation:1`,
+			status: "LEASED",
+			leaseToken,
+			leasedUntil: due,
+			availableAt: due,
+			payload: { jobId: job.id, version: job.version },
+		},
+	});
+	expect(
+		await store.recordFinalizationRetry(
+			claim,
+			{ code: "MODERATION_RETRYABLE", stage: "MODERATION", retryable: true },
+			[result],
+		),
+	).toMatchObject({
+		outcome: "RETRY_SCHEDULED",
+		retryCount: 1,
+		retryEvent: { id: event.id, availableAt: due.getTime() },
+	});
+	expect(await client.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).toEqual(event);
+	expect(
+		await client.generationJob.findUniqueOrThrow({ where: { id: claim.jobId } }),
+	).toMatchObject({ nextFinalizeAt: due });
+});
+
 describe.each(methods)("%s job and output-binding lock order", (method) => {
 	it("waits alongside the real transfer claim without holding the output binding", async () => {
 		const seeded = await fixture();

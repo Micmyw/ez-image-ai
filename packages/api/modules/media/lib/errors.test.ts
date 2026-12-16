@@ -8,7 +8,13 @@ describe("public media capacity errors", () => {
 		["ASSET_CONTENT_NOT_ALLOWED", "CONTENT_NOT_ALLOWED"],
 		["GUEST_PRICE_CHANGED", "PRICE_CHANGED"],
 		["JOB_NOT_FOUND", "NOT_FOUND"],
-	] as const)("preserves the existing non-capacity alias %s", (message, expected) => {
+		["ASSET_MODERATION_EVIDENCE_STALE", "ASSET_NOT_READY"],
+		["ASSET_CONTENT_CHANGED", "ASSET_NOT_READY"],
+		["INSUFFICIENT_PAID_CREDITS", "INSUFFICIENT_CREDITS"],
+		["TEXT_MODERATION_REJECT", "CONTENT_NOT_ALLOWED"],
+		["TEXT_MODERATION_REVIEW", "CONTENT_REVIEW_REQUIRED"],
+		["TEXT_MODERATION_CONFIGURATION_ERROR", "SAFETY_CHECK_UNAVAILABLE"],
+	] as const)("maps the complete domain error %s", (message, expected) => {
 		expect(stableMediaErrorCode(new Error(message))).toBe(expected);
 	});
 	it.each([
@@ -30,8 +36,24 @@ describe("public media capacity errors", () => {
 		"PROVIDER_CONCURRENT_JOB_LIMIT_REACHED_UNKNOWN",
 		"UNKNOWN_RATE_LIMITED",
 		"Bearer private-provider-payload",
+		"Error closing credit transaction after commit",
+		"Failed asset update: ASSET_NOT_READY",
+		"Quote expired",
+		"unexpected QUOTE_EXPIRED",
+		"TEXT_MODERATION_REJECT_UNKNOWN",
+		"UNKNOWN_IMAGE_PASS_INSUFFICIENT",
+		"IDEMPOTENCY_CONFLICT: not a typed conflict",
 	])("does not mistake the unknown error %s for a public admission rejection", (message) => {
 		expect(stableMediaErrorCode(new Error(message))).toBe("PROVIDER_UNAVAILABLE");
+	});
+	it("keeps a typed idempotency conflict without disclosing the detail", () => {
+		const error = Object.assign(new Error("IDEMPOTENCY_CONFLICT: private details"), {
+			code: "IDEMPOTENCY_CONFLICT",
+		});
+		expect(toMediaOrpcError(error)).toMatchObject({
+			status: 409,
+			data: { code: "IDEMPOTENCY_CONFLICT" },
+		});
 	});
 });
 

@@ -1,34 +1,62 @@
 import { getPublicConfig } from "@repo/config/client";
 
-import { IMAGE_UPLOAD_ACCEPT } from "./image-upload-formats";
-export { IMAGE_UPLOAD_ACCEPT } from "./image-upload-formats";
+import { isHeic, isSupportedImageUploadSource } from "./image-upload-formats";
+
+const imageByteLimit = getPublicConfig().uploadLimits.imageBytes;
 
 const preparedFiles = new WeakMap<File, Promise<File>>();
+// A normalized File is immutable. Keep only its digest, never the input buffer.
+const checksums = new WeakMap<File, Promise<string>>();
+
+async function digestImage(file: File, original?: ArrayBuffer) {
+	const digest = await crypto.subtle.digest("SHA-256", original ?? (await file.arrayBuffer()));
+	return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join(
+		"",
+	);
+}
+
+function checksum(file: File, original?: ArrayBuffer) {
+	const cached = checksums.get(file);
+	if (cached) return cached;
+	const pending = digestImage(file, original);
+	checksums.set(file, pending);
+	void pending.catch(() => checksums.delete(file));
+	return pending;
+}
+
+export function imageUploadChecksum(file: File) {
+	return checksum(file);
+}
+
 const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
 // Decode/canvas memory depends on pixels, independently of compressed file size.
 export const MAXIMUM_IMAGE_UPLOAD_PIXELS = 24_000_000;
 const maximumDimension = 16_384;
-function isHeic(file: File): boolean {
-	return /^(image\/hei[cf])$/i.test(file.type) || (!file.type && /\.hei[cf]$/i.test(file.name));
-}
-
-/** Selection support is conditional: HEIC still has to pass the native decoder. */
-export function isSupportedImageUploadSource(file: File): boolean {
-	return Object.hasOwn(IMAGE_UPLOAD_ACCEPT, file.type) || isHeic(file);
-}
-
 /** Finish preparation before allocating an immutable upload identity or hashing its bytes. */
 export async function prepareImageUpload(
 	file: File,
-	maximumBytes = getPublicConfig().uploadLimits.imageBytes,
+	maximumBytes = imageByteLimit,
+	options?: { checksum: boolean },
 ): Promise<File> {
 	if (!isSupportedImageUploadSource(file)) return file;
-	const byteLimit = Math.min(maximumBytes, getPublicConfig().uploadLimits.imageBytes);
+	const byteLimit = Math.min(maximumBytes, imageByteLimit);
 	if (file.size > byteLimit) throw new Error("SOURCE_IMAGE_TOO_LARGE");
 	let prepared = preparedFiles.get(file);
 	if (!prepared) {
-		prepared = normalizeImage(file)
-			.then((result) => {
+		// Ordinary signed-in uploads can send the original File without first
+		// copying the pixel payload into JS. Guests need all bytes for SHA-256.
+		const headerBytes = isHeic(file) ? 0 : file.type === "image/webp" ? 30 : 65_536;
+		const source =
+			!options?.checksum && headerBytes && file.size > headerBytes
+				? file.slice(0, headerBytes)
+				: file;
+		prepared = source
+			.arrayBuffer()
+			.then(async (buffer) => {
+				const result = await normalizeImage(file, buffer);
+				// Repairs and rotation must always hash the final encoded File.
+				if (options?.checksum && result.size <= byteLimit)
+					void checksum(result, result === file ? buffer : undefined);
 				preparedFiles.set(result, Promise.resolve(result));
 				return result;
 			})
@@ -55,8 +83,8 @@ function assertDimensions(width: number, height: number): void {
 	}
 }
 
-async function normalizeImage(file: File): Promise<File> {
-	const bytes = new Uint8Array(await file.arrayBuffer());
+async function normalizeImage(file: File, buffer: ArrayBuffer): Promise<File> {
+	const bytes = new Uint8Array(buffer);
 	const view = new DataView(bytes.buffer);
 	if (isHeic(file)) {
 		assertHeicDimensions(view);
@@ -66,17 +94,28 @@ async function normalizeImage(file: File): Promise<File> {
 	if (bytes.length >= 33 && pngSignature.every((value, index) => bytes[index] === value)) {
 		if (view.getUint32(12) !== 0x49484452) throw new Error("SOURCE_IMAGE_UNREADABLE");
 		assertDimensions(view.getUint32(16), view.getUint32(20));
-		let offset = 8;
-		while (offset + 12 <= bytes.length) {
-			const length = view.getUint32(offset);
-			if (offset + length + 12 > bytes.length) break;
-			if (view.getUint32(offset + 4) === 0x49454e44 && length === 0) return file;
+		// Jump over a large IDAT using its declared size. Read at most one
+		// suffix, starting at a chunk boundary, never search pixel bytes for IEND.
+		let chunks = view;
+		let start = 0;
+		for (let offset = 8; offset + 12 <= file.size;) {
+			if (offset + 8 > start + chunks.byteLength) {
+				start = offset;
+				chunks = new DataView(await file.slice(start).arrayBuffer());
+			}
+			const length = chunks.getUint32(offset - start);
+			if (length === 0 && chunks.getUint32(offset - start + 4) === 0x49454e44) return file;
 			offset += length + 12;
 		}
 		return encodeImage(file, file, "image/png");
 	}
-	if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-		const jpeg = inspectJpeg(view);
+	const webp =
+		bytes.length >= 30 && view.getUint32(0) === 0x52494646 && view.getUint32(8) === 0x57454250;
+	const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 ? inspectJpeg(view) : null;
+	// A long camera metadata block or a mislabeled file needs the full inspection.
+	if (bytes.length < file.size && !webp && !jpeg?.complete)
+		return normalizeImage(file, await file.arrayBuffer());
+	if (jpeg) {
 		if (jpeg.width && jpeg.height) assertDimensions(jpeg.width, jpeg.height);
 		if (jpeg.orientation > 1 && jpeg.orientationOffset !== null) {
 			if (!jpeg.width || !jpeg.height) throw new Error("SOURCE_IMAGE_UNREADABLE");
@@ -84,14 +123,14 @@ async function normalizeImage(file: File): Promise<File> {
 			view.setUint16(jpeg.orientationOffset, 1, jpeg.littleEndian);
 			return encodeImage(
 				file,
-				new Blob([bytes], { type: "image/jpeg" }),
+				new Blob([bytes, file.slice(bytes.length)], { type: "image/jpeg" }),
 				"image/jpeg",
 				jpeg.orientation,
 			);
 		}
 		return file;
 	}
-	if (bytes.length >= 30 && view.getUint32(0) === 0x52494646 && view.getUint32(8) === 0x57454250) {
+	if (webp) {
 		const chunk = view.getUint32(12);
 		if (chunk === 0x56503858) {
 			assertDimensions(
@@ -120,10 +159,14 @@ function inspectJpeg(view: DataView) {
 	let orientation = 1;
 	let orientationOffset: number | null = null;
 	let littleEndian = false;
+	let complete = false;
 	for (let offset = 2; offset + 4 <= view.byteLength;) {
 		if (view.getUint8(offset) !== 0xff) break;
 		const marker = view.getUint8(offset + 1);
-		if (marker === 0xda || marker === 0xd9) break;
+		if (marker === 0xda || marker === 0xd9) {
+			complete = true;
+			break;
+		}
 		const length = view.getUint16(offset + 2);
 		if (length < 2 || offset + 2 + length > view.byteLength) break;
 		if (
@@ -169,7 +212,7 @@ function inspectJpeg(view: DataView) {
 		}
 		offset += 2 + length;
 	}
-	return { width, height, orientation, orientationOffset, littleEndian };
+	return { width, height, orientation, orientationOffset, littleEndian, complete };
 }
 
 function assertHeicDimensions(view: DataView): void {

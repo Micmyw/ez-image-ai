@@ -31,6 +31,10 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 vi.mock("next/navigation", () => navigation);
 
+import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
+import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
+
+import ImageLibraryLayout from "../(image-library)/layout";
 import AuthenticatedLayout from "./layout";
 
 describe("authenticated layout anonymous boundary", () => {
@@ -41,13 +45,21 @@ describe("authenticated layout anonymous boundary", () => {
 		});
 	});
 
+	it("keeps registration and account gates around the image library with editor data", () => {
+		const library = ImageLibraryLayout({ children: null });
+		expect(library.type).toBe(RegisteredWorkspaceBoundary);
+		expect(library.props.imageEditor).toBe(true);
+		expect(library.props.children.type).toBe(MainAccountBoundary);
+	});
 	it("redirects an anonymous Better Auth session to the guest trial surface", async () => {
 		authServer.getSession.mockResolvedValue({
 			user: { id: "guest", isAnonymous: true },
 			session: { id: "guest-session", userId: "guest" },
 		});
 
-		await expect(AuthenticatedLayout({ children: null })).rejects.toThrow("REDIRECT:/try");
+		const boundary = AuthenticatedLayout({ children: null });
+		expect(boundary.type).toBe(RegisteredWorkspaceBoundary);
+		await expect(RegisteredWorkspaceBoundary({ children: null })).rejects.toThrow("REDIRECT:/try");
 		expect(navigation.redirect).toHaveBeenCalledWith("/try");
 	});
 });

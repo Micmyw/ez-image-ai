@@ -1,0 +1,111 @@
+{
+	"date": "2026-12-12",
+	"purpose": "首页风格与交互示意。画面由内置 ImageGen 根据本次首页改版需求生成，未调用本站的付费生成服务，也不作为某个站内模型的实测记录。",
+	"directory": "apps/saas/public/images/landing",
+	"encoding": "按组件尺寸用 sharp 缩放并编码为 WebP。文件名中的 16 位散列取自成品的 SHA-256。",
+	"artwork": [
+		{
+			"key": "orbit",
+			"purpose": "首屏太空服",
+			"prompt": "Use case: photorealistic-natural. A stunning cinematic still for a major independent science-fiction film. Wide horizontal 16:9 landscape photograph, no borders, no text. ONE woman, an original fictional 29-year-old female astronaut with a dark short windswept pixie bob, natural freckled skin, warm brown almond-shaped eyes and dark eyebrows, three quarter profile, looks up towards frame LEFT with quiet awe and focus. Her face is at 66% horizontally and 42% vertically. Close shoulder-up portrait inside a tactile weathered ivory retro-future astronaut helmet with thin vivid tangerine details, curved transparent glass bubble visor reflecting fine golden streaks, details of metal neck ring and ribbed collar. Her eyes, nose and mouth must be clear. Her face large enough to feel the expression but the helmet is framed fully widthwise and includes most of top. No visible hands. A vast otherworldly violet twilight sky on the left, with a breathtaking glowing crescent of a colossal ringed planet rising over distant blue snow ridges and clouds at dusk, subtle tiny stars. Hazy burnt orange sun grazes her cheekbone from the left, creating a luminous arc on her helmet, deep ink-black shadows to right, luminous ice-blue rim light, dramatic purple blue vs molten orange. Leftmost portion relatively dark giving space; planet arc leads to her face. Realistic optics, shot on 70mm anamorphic, real pores, tactile costume, spectacular scale, highly polished photographic editorial movie poster quality, restrained fine grain, rich film color. Her face is the unmistakable hero. Single unbroken picture. No writing, no flags, no logos, no UI, no extra people, no collage, no watermark.",
+			"files": [
+				"frames/orbit-1280.24a4f4a02de3a05e.webp",
+				"frames/orbit-160.7cef8d4c0adb6df3.webp",
+				"frames/orbit-1664.e2b82ea5adebc284.webp",
+				"frames/orbit-768.b95381f7828dbd87.webp"
+			]
+		},
+		{
+			"key": "source",
+			"purpose": "首屏原始人像示意",
+			"prompt": "Use case: identity-preserve. This is the film reference for an aligned photo comparison. Reconstruct its plain casual BEFORE photograph. Precisely match the original image aspect ratio, framing, camera angle and face placement to the pixel. Keep this SAME young adult woman's face, freckles, proportions, short dark windswept hair, mouth position and slight parting of lips, upturned chin, gaze, and expression. The nose and each eye must sit at the exact same coordinates in the new picture so the frames align. Replace the helmet, visor and suit entirely with a simple muted slate blue denim jacket over an ecru crew neck top, natural tousled short dark bob and her real ear. Replace the alien landscape and planet with an ordinary out-of-focus pale blue-gray urban harbor on a cloudy day. Flat cool overcast open shade lighting, no sun flare or studio lighting. A believable raw snapshot from an ordinary digital camera, natural textured skin, no retouching, not glamorous. Absolutely no space elements remain, no props near her face, no text, no watermark, no collage. Wide landscape 16:9 frame.",
+			"files": [
+				"frames/source-1280.9ea0504c8306bdb5.webp",
+				"frames/source-160.c6c0cb214f62c7f6.webp",
+				"frames/source-1664.9aceedecd95f431f.webp",
+				"frames/source-768.1d85ec83b9b858aa.webp"
+			]
+		},
+		{
+			"key": "reef",
+			"purpose": "水下肖像",
+			"prompt": "Use case: identity-preserve. Reference image is the exact portrait to transform. Make a luminous, hyperreal underwater fashion photograph of this same adult woman, as if by a fine-art ocean photographer with a waterproof housing. Preserve the placement and scale of her face exactly, camera angle, expression, same freckles, same lips and eyes looking up left, nose and chin at identical coordinates, and short black bob now floating in the water around her head. Replace the harbor scene and jacket completely: she floats in a dark turquoise sea surrounded by a very few glowing translucent pale peach and apricot jellyfish with beautiful long filament tentacles. Her shoulders and neck are covered by a couture pleated ice blue high collar that fans out like a delicate sea anemone. Strong shafts of turquoise light from the surface above, dappled caustics flowing across her face, a tiny stream of realistic bubbles, warmer gold highlights on the skin, soft floating particles. Her eyes must remain visible. Main jellyfish in upper middle left and upper right edge, not overlapping the center of her face. Leave the far left third as deep calm dark teal water. Elegantly minimal, lush texture, immersive film still, luminous natural skin, deep rich shadows. Wide horizontal 16:9 photo. No cartoons, no scuba gear, no text or logos, no hands, no extra limbs.",
+			"files": [
+				"frames/reef-1280.65771ce0ff929d74.webp",
+				"frames/reef-160.ce824494c9ed84a6.webp",
+				"frames/reef-1664.b4681ce754a81ad9.webp",
+				"frames/reef-768.0581a95d6346c3c1.webp"
+			]
+		},
+		{
+			"key": "ink",
+			"purpose": "红霞手绘",
+			"prompt": "Use case: style-transfer. Transform the reference portrait into an exceptionally designed original hand-inked Japanese animation film still on painted cels, atmospheric sequential art with gorgeous dynamic graphic shapes, striking palette. The character is the very SAME adult woman. Important: her upturned head, eyes, nose and jawline are at the exact same positions and size in the frame, same gaze and freckles, short bob of tousled dark hair with crisp ink outlines picked up in the strong wind. Bold graphic shadows, a few warm gold highlights, ink-blue streaks in her hair. Replace the everyday harbor with a deep crimson sunset, an enormous graphic pale cream rising sun disc off to her left, a Japanese skyline and wispy clouds in silhouette, several tiny distant cranes in flight and a few windblown red maple leaves. Give her a beautiful oversized scarlet scarf blowing far behind her neck and a midnight-blue jacket. 3-tone cel shading on her face, custom ink linework, subtle tooth of paper in the background, playful nostalgic classic 1990s animation film key art, exceptional production craft. Full bleed 16:9 wide landscape image. No typography, no lettering, no watermark, no logos, no borders, no text, no collage, no extra people.",
+			"files": [
+				"frames/ink-1280.70ff22ca5b79b7ee.webp",
+				"frames/ink-160.7bde773c78f6d387.webp",
+				"frames/ink-1664.646c2f9c61f75037.webp",
+				"frames/ink-768.14b9708915392a22.webp"
+			]
+		},
+		{
+			"key": "coast",
+			"purpose": "水彩对比底图",
+			"prompt": "Use case: photorealistic-natural. A real travel photograph, cinematic Japanese seaside summer, landscape 16:9 format. View from an elevated grassy hillside looking slightly down toward the sea in late afternoon sunlight. A short, single, scarlet vermilion and cream vintage local electric railcar with realistic glass windows is the striking main subject, in three-quarter view crossing a small arched concrete bridge over a turquoise coastal inlet from left to right, OFF CENTER LEFT, spanning from about 16% to 49% of the frame width, center height, surrounded by deep blue water. Thin overhead wires far above the roof. On the right in the distance a white lighthouse on a green rocky promontory with a cluster of tiled-roof houses, silhouettes of distant blue mountains, beautiful cobalt deep Pacific, white surf, sparkling sun path on water. Dramatic towering bright white cumulus clouds in a pure azure sky, a few small seabirds. Framing foreground of yellow and tangerine wildflowers and tall sunlit grasses along bottom edge. Sunlit honest picture with tactile details and deep shadows, brilliant saturated colors, almost too beautiful to be real but 100% live action. Magazine quality film photography, no illustration, no additional trains, no people in foreground, no printed words or readable text or logos or watermark, no frame, no collage, no steam. Let there be air around the train.",
+			"files": [
+				"frames/coast-480.1dca2b416fe5bba5.webp",
+				"variants/showcase-watercolor-before-768.34133abaa2300130.webp",
+				"variants/showcase-watercolor-before-960.c376ea051a801be6.webp"
+			]
+		},
+		{
+			"key": "paint",
+			"purpose": "水彩示意",
+			"prompt": "Use case: style-transfer. Create a stunning hand-painted WATERCOLOR travel journal illustration from this coastal railcar photograph. CRITICAL every major shape stays fixed at its exact position in the image, use a faithful trace: preserve size, framing, sky, sea, cliff, clouds, bridge, lighthouse, foreground flowers and the single red and cream train in identical positions. The same 16:9 wide composition. Make the transformation unmistakable even at thumbnail size, with dancing expressive soft-edged shapes, distinct layered ultramarine washes, light luminous cyan, lively vermilion and yellow splashes, indigo ink nib sketches that skip, water drips, paper texture, blooms of pigment, wet edges and deliberate unpainted broken white spaces in the sky and foreground. Surface has a tactile fine-grain watercolor paper texture. Sunlit and joyful. Evoke a very beautiful artist's travel diary. Use pure artistic economy, not a photo filter. Full bleed, no border, no handwriting, no logos, no typography, no signature, no split, no second image.",
+			"files": [
+				"frames/paint-480.f8320202628dfa77.webp",
+				"variants/showcase-watercolor-144.81f41b454fc737bb.webp",
+				"variants/showcase-watercolor-after-768.4653c035b74cf4f4.webp",
+				"variants/showcase-watercolor-after-960.c6217399f34c8175.webp"
+			]
+		},
+		{
+			"key": "catalog",
+			"purpose": "跑鞋棚拍示意",
+			"prompt": "Use case: precise-object-edit. Return the simple catalog source photograph of this specific citron mesh and silver running shoe. Replace the entire background scene, all the water and rocks and dramatic lighting with a plain solid soft neutral light gray seamless studio backdrop and softbox lighting. Keep this exact one shoe floating on the exact same diagonal and exact same camera position with a very soft faint natural shadow beneath the sole on the gray ground. It is absolutely critical for an aligned before/after that the sneaker stays at the EXACT SAME pixel position, size, scale and perspective, no recrop. Preserve all mesh, tread, metallic details, laces, blue loops, retain any original imperfections. Soft ordinary diffuse light. No water, no splashes, no dramatic blue highlights, no hard shadows, no text, no logos, no other objects or people. Wide single 16:9 landscape image.",
+			"files": [
+				"frames/catalog-1280.67022a0a144dd866.webp",
+				"frames/catalog-1664.49521e24c3f33235.webp",
+				"frames/catalog-768.016887fd9576d827.webp"
+			]
+		},
+		{
+			"key": "ad",
+			"purpose": "跑鞋水花广告示意",
+			"prompt": "Use case: ads-marketing. Shoot an ambitious, dramatic ultra-wide luxury footwear campaign still, 16:9 landscape. A single sculptural, unbranded technical running shoe in electric chartreuse citron mesh, ice silver reinforced overlays, cobalt lace loops and sculpted pearl foam sole with dark graphite tread; intricate real textures, vibrant color, exceptional design. Hero sneaker is airborne, entire side profile visible, toe tilted 15 degrees down pointing LEFT, heel higher to right, subtle three-quarter rotation to camera. The sneaker's bounding box is x=38% to 86% across the frame, center y=46%. No person or foot. Sparkling high-speed splash of translucent liquid water explodes beneath and curves in a crescent around the sneaker, glossy black volcanic rocks, cool cobalt blue sunlit mist, rim light from upper right, dramatic shadow, bright specular highlights with tiny droplets, palpable energy. Rocks, water and sneaker are predominantly on right; LEFT THIRD is almost empty dark desaturated midnight blue atmosphere. Background transitions from rich midnight marine to an intense blue light behind the sneaker. The photography must feel expensive, photo-real, beautiful. Single unbroken high speed studio photograph with pin sharp shoe detail. No Nike swoosh, no Adidas stripes, no brand, no letters, no text anywhere, no graphic overlays, no signature, no logos. Just this one sneaker, water, rocks and light.",
+			"files": [
+				"frames/ad-1280.75a0aa260fe21875.webp",
+				"frames/ad-1664.66975bfd79971820.webp",
+				"frames/ad-768.5e98e38360c3f7b5.webp"
+			]
+		},
+		{
+			"key": "coupe",
+			"purpose": "跑车壁纸入口",
+			"prompt": "Use case: illustration-story. Make an ORIGINAL single 16:9 horizontal illustrated luxury street car wallpaper. Graphic hand-painted airbrush and fine ink lines, 1980s neon Miami travel poster. Left third: a stylish adult man with a loose off-white open-neck linen shirt, medium brown skin and short curls in black sunglasses leaning casually with crossed arms on a glossy electric teal unbranded sports coupe. Right two thirds: low three-quarter front view of the angular vintage teal sports coupe with chrome wheels, the entire composition emphasizes the car and driver's face equally. Sky of flaming coral sunset over the ocean and some distant silhouetted palm trees, purple and pink reflections. Radiant sun behind, high contrast blue-green shadows, vivid cinematic pop art, clean dynamic lines and strong readable silhouette even when small. One unbroken full-bleed image, no collage, no license plate text, no badges, no titles or text or logos, no recognizable characters, no split. Both face and car in the middle 75 percent vertically.",
+			"files": ["frames/coupe-640.2d9d98dbdc627b19.webp"]
+		},
+		{
+			"key": "album",
+			"purpose": "修复旧照入口",
+			"prompt": "Create one new ultra-wide 16:9 cinematic photographic still for a photo restoration preview. Close overhead shot of an actual mid-century family photograph tucked into four small black corner holders on a thick dark, textured paper album. The print is a slightly rotated, worn, lightly creased black and white silver gelatin print with a fine cream deckled edge. It fills nearly the entire width and height of the shot. Inside this single photograph is a lovely unposed moment from 1962, two adults in their late 30s laughing together on a breezy sunny pier. The woman has windswept dark hair and a polka dot collar, the man has rolled shirt sleeves and a vintage aviator haircut. Frame their faces large, near one another and in the middle, light catches their eyes. A very fine diagonal white scratch and slight fading of print are visible. Warm afternoon sunlight hits one corner of the open album, shallow falloff. Real documentary life, beautiful tactile grain with subtle sepia and honey-colored light. Designed to be beautifully legible at 250 px. No typography, no dates, no writing, no watermark, no props covering the photo, no collage or comparison split.",
+			"files": ["frames/album-640.62c77765b26ef8bb.webp"]
+		},
+		{
+			"key": "winter",
+			"purpose": "节日壁纸入口",
+			"prompt": "One cinematic 16:9 widescreen film still showing a gleaming glass snow globe in the wintry blue hour of a mountain night. Tight closeup, the snow globe nearly fills the entire height of the frame, centered. Inside the luminous glass sphere a beautifully tiny hand-made red alpine chalet with a very steep snowy gable roof, warm golden glowing windows and festive wreath on a red door, miniature fir trees with Christmas string lights and crisp powdery snow, delicate airborne flecks like a just-shaken snow globe. A bright crescent reflection that catches the outline of the fine glass. Beyond it on both sides a deep dark sapphire, teal and midnight blue Scandinavian pine forest in soft focus with magical amber fairy-light bokeh, gentle snowfall. Antique brass pedestal barely visible at the very bottom. Sophisticated cinematography and real miniature set photography, tactile, richly detailed, dynamic contrast between amber and blue. Legible at 250px. No text, no inscriptions, no people, no logo, no lettering, no collage or border.",
+			"files": ["frames/winter-640.ac8bf0b3650724ea.webp"]
+		}
+	]
+}

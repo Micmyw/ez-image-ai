@@ -15,6 +15,7 @@ function bindingDouble(
 	options: {
 		metadata?: { format: string; width?: number; height?: number; fileSize?: number };
 		outputType?: string;
+		result?: Uint8Array;
 		failure?: Error;
 	} = {},
 ) {
@@ -40,7 +41,7 @@ function bindingDouble(
 			if (options.failure) throw options.failure;
 			return {
 				contentType: () => options.outputType ?? input.format,
-				image: () => stream(new Uint8Array([7, 8, 9])),
+				image: () => stream(options.result ?? new Uint8Array([7, 8, 9])),
 			};
 		},
 	};
@@ -158,6 +159,66 @@ describe("Cloudflare Images processor", () => {
 		expect(lastWhite - firstWhite).toBeGreaterThan(20);
 		expect(lastWhite - firstWhite).toBeLessThan(180);
 	});
+
+	it("marks only the expected corner of a 1K guest image, including the lettering", async () => {
+		const bytes = await sharp({
+			create: { width: 1024, height: 1024, channels: 3, background: "#808080" },
+		})
+			.png()
+			.toBuffer();
+		const processor = createCloudflareImagesProcessor(rasterizingBindingDouble());
+		const output = await processor.watermark(stream(bytes), {
+			width: 1024,
+			height: 1024,
+			contentType: "image/png",
+			contentLength: bytes.length,
+		});
+		const { data, info } = await sharp(await new Response(output).arrayBuffer())
+			.removeAlpha()
+			.raw()
+			.toBuffer({ resolveWithObject: true });
+		expect(info).toMatchObject({ width: 1024, height: 1024, channels: 3 });
+		let outside = 0,
+			dark = 0,
+			white = 0;
+		for (let i = 0; i < data.length; i += 3) {
+			const x = (i / 3) % 1024,
+				y = Math.floor(i / 3072);
+			if (x < 752 || x >= 998 || y < 924 || y >= 998) {
+				if (data[i] !== 128 || data[i + 1] !== 128 || data[i + 2] !== 128) outside++;
+			} else if (data[i]! < 80) dark++;
+			else if (data[i]! > 245) white++;
+		}
+		expect(outside).toBe(0);
+		expect(dark).toBeGreaterThan(10_000);
+		expect(white).toBeGreaterThan(500);
+	});
+
+	it.each([false, true])(
+		"compares the complete output across different chunk boundaries (modified=%s)",
+		async (modified) => {
+			const bytes = new Uint8Array(16384).fill(9);
+			const result = bytes.slice();
+			if (modified) result[result.length - 1] = 22;
+			const { binding } = bindingDouble({ result });
+			const source = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(bytes.subarray(0, 237));
+					controller.enqueue(bytes.subarray(237));
+					controller.close();
+				},
+			});
+			const output = await createCloudflareImagesProcessor(binding).watermark(source, {
+				width: 1024,
+				height: 1024,
+				contentType: "image/png",
+				contentLength: bytes.length,
+			});
+			const body = new Response(output).bytes();
+			if (modified) expect((await body).at(-1)).toBe(22);
+			else await expect(body).rejects.toMatchObject({ code: "GUEST_WATERMARK_UNCHANGED" });
+		},
+	);
 
 	it("inspects private bytes without creating a transformation", async () => {
 		const fake = bindingDouble();

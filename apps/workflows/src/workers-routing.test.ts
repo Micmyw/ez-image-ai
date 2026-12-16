@@ -26,8 +26,10 @@ vi.mock("cloudflare:workers", () => {
 vi.mock("@repo/jobs/orchestration/executor", () => ({ executeTask: mocks.execute }));
 vi.mock("@repo/jobs/orchestration/polling", () => ({ executePollingTick: mocks.poll }));
 vi.mock("@repo/database/client", () => ({
-	createRuntimeDatabaseClient: () => ({ $disconnect: mocks.disconnect }),
-	runWithDatabaseClient: (_database: unknown, operation: () => unknown) => operation(),
+	createWorkerDatabaseScope: () => ({
+		dispose: mocks.disconnect,
+		run: (operation: () => unknown) => operation(),
+	}),
 }));
 vi.mock("@repo/storage/image-processing/cloudflare-images", () => ({
 	createCloudflareImagesProcessor: () => ({}),
@@ -41,8 +43,8 @@ vi.mock("@repo/storage/lib/cloudflare-remote-media", () => ({
 
 import { GenerationTransferRequiresHeavyError } from "@repo/jobs/orchestration/contracts";
 
-import { JobsWorkflow as HybridJobsWorkflow } from "./index";
-import {
+import hybridHttp, { JobsWorkflow as HybridJobsWorkflow } from "./index";
+import workersHttp, {
 	ControlExecutor,
 	TransferExecutor,
 	JobsWorkflow,
@@ -115,6 +117,7 @@ function runtime(videoEnvironment: Record<string, string> = {}, stateless = true
 	};
 	async function send(name: string, request: TaskRequest) {
 		const body = JSON.stringify({
+			supportsImmediatePolling: true,
 			request,
 			context: {
 				attempt: 1,
@@ -154,7 +157,12 @@ function runtime(videoEnvironment: Record<string, string> = {}, stateless = true
 			} as unknown as WorkflowStep,
 		);
 	}
-	return { send, run, routed };
+	return {
+		send,
+		run,
+		routed,
+		environment: environment as unknown as WorkersEnvironment & Cloudflare.Env,
+	};
 }
 
 beforeEach(() => {
@@ -293,7 +301,7 @@ describe("Workers executor routing", () => {
 		await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
 		try {
 			await expect(worker.run(light)).resolves.toEqual({ completed: true });
-			expect(worker.routed).toEqual(["jobs-primary", "jobs-control-request", "jobs-maintenance"]);
+			expect(worker.routed).toEqual(["jobs-primary", "jobs-control-request"]);
 		} finally {
 			finish();
 			await transfer;
@@ -306,6 +314,10 @@ describe("Workers executor routing", () => {
 				await new Promise<void>((resolve) => {
 					finish = resolve;
 				});
+			if (task.taskId === "media-execute-event") {
+				expect(task.payload).toEqual({ eventId: "guest-event" });
+				return { preparedEvent: null, continuation: { eventIds: [] } };
+			}
 			return { continuation: { eventIds: [] } };
 		});
 		const worker = runtime();
@@ -317,8 +329,8 @@ describe("Workers executor routing", () => {
 		try {
 			await expect(
 				worker.run({
-					taskId: "media-admit-guest-generation",
-					payload: { jobId: "guest", trialId: "trial" },
+					taskId: "media-deliver-events",
+					payload: { eventIds: ["guest-event"] },
 				}),
 			).resolves.toEqual({ completed: true });
 			await expect(
@@ -338,7 +350,7 @@ describe("Workers executor routing", () => {
 		}
 	});
 
-	it("retains the legacy four-slot receiver while heavy and maintenance stay bounded", async () => {
+	it("bounds heavy and maintenance independently", async () => {
 		const finishes: Array<() => void> = [];
 		mocks.execute.mockImplementation(
 			() =>
@@ -351,24 +363,13 @@ describe("Workers executor routing", () => {
 		try {
 			for (const [name, task] of [
 				["jobs-primary", heavy],
-				["jobs-control", light],
 				["jobs-maintenance", maintenance],
 			] as const) {
 				active.push(worker.send(name, task));
 				await vi.waitFor(() => expect(finishes).toHaveLength(active.length));
 			}
-			for (let index = 2; index <= 4; index++) {
-				active.push(
-					worker.send("jobs-control", {
-						...light,
-						payload: { assetId: `light-${index}`, queryOnly: true },
-					}),
-				);
-				await vi.waitFor(() => expect(finishes).toHaveLength(active.length));
-			}
 			for (const [name, task] of [
 				["jobs-primary", heavy],
-				["jobs-control", light],
 				["jobs-maintenance", maintenance],
 			] as const) {
 				expect((await worker.send(name, task)).status).toBe(429);
@@ -386,9 +387,10 @@ describe("Workers executor routing", () => {
 		expect((await worker.send("jobs-transfer-request", light)).status).toBe(400);
 		expect((await worker.send("jobs-transfer-request", maintenance)).status).toBe(400);
 		expect((await worker.send("jobs-control", heavy)).status).toBe(400);
+		expect((await worker.send("jobs-primary", light)).status).toBe(400);
 		expect((await worker.send("jobs-maintenance", light)).status).toBe(400);
 		for (const task of [
-			{ taskId: "media-admit-guest-generation", payload: { jobId: "guest", trialId: "trial" } },
+			{ taskId: "media-deliver-events", payload: { eventIds: ["guest-event"] } },
 			{ taskId: "media-cancel-generation", payload: { jobId: "job", version: 0 } },
 			{ taskId: "media-delete-object", payload: { assetId: "asset", objectKey: "key" } },
 		])
@@ -397,11 +399,46 @@ describe("Workers executor routing", () => {
 		expect(mocks.disconnect).not.toHaveBeenCalled();
 	});
 
-	it("can drain old deployments without the new service binding", async () => {
-		const worker = runtime({}, false);
-		await expect(worker.run(light)).resolves.toEqual({ completed: true });
-		expect(worker.routed).toEqual(["jobs-control", "jobs-maintenance"]);
-	});
+	it.each([false, true])(
+		"fails closed on missing service bindings without invoking another runtime (hybrid=%s)",
+		async (hybrid) => {
+			const worker = runtime({}, false);
+			await expect(worker.run(light, hybrid)).rejects.toThrow();
+			expect(worker.routed).toEqual([]);
+			expect(mocks.execute).not.toHaveBeenCalled();
+			expect(mocks.container).not.toHaveBeenCalled();
+		},
+	);
+	it.each([false, true])(
+		"routes a signed wake directly to control without allocating a DO or container (hybrid=%s)",
+		async (hybrid) => {
+			const worker = runtime();
+			const body = JSON.stringify({ ...light, idempotencyKey: "wake" });
+			const make = (headers?: Headers) =>
+				new Request("https://executor/internal/wake", { method: "POST", body, headers });
+			const pending: Promise<unknown>[] = [];
+			const ctx = {
+				waitUntil: (work: Promise<unknown>) => pending.push(work),
+			} as unknown as ExecutionContext;
+			const handler = hybrid ? hybridHttp : workersHttp;
+			expect((await handler.fetch(make(), worker.environment, ctx)).status).toBe(401);
+			expect(pending).toHaveLength(0);
+			expect(
+				(
+					await handler.fetch(
+						make(await signRequest(secret, "POST", "/internal/wake", body)),
+						worker.environment,
+						ctx,
+					)
+				).status,
+			).toBe(202);
+			expect(pending).toHaveLength(1);
+			await Promise.all(pending);
+			expect(worker.routed).toEqual(["jobs-control-request"]);
+			expect(mocks.execute).toHaveBeenCalledOnce();
+			expect(mocks.container).not.toHaveBeenCalled();
+		},
+	);
 	it("uses the same stateless control service in the hybrid profile", async () => {
 		mocks.execute.mockResolvedValue({ done: true, waitSeconds: 0, continuation: { eventIds: [] } });
 		const worker = runtime();

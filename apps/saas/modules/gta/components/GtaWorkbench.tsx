@@ -2,8 +2,17 @@
 
 import { ToolComposerProvider } from "@media/lib/tool-composer-context";
 import { ToolPromptProvider, useToolPrompt } from "@media/lib/tool-prompt-context";
+import {
+	Check,
+	Download,
+	Image as ImageIcon,
+	Link2,
+	Monitor,
+	Smartphone,
+	UserRound,
+} from "lucide-react";
 import Image from "next/image";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { WallpaperScreenPreview } from "../../christmas/components/WallpaperScreenPreview";
 import {
@@ -58,7 +67,12 @@ export function GtaWorkbench({ intent, children }: { intent: GtaIntent; children
 			lockAspectRatio
 		>
 			<WallpaperResultProvider>
-				<Workbench intent={intent} settings={settings} setSettings={setSettings}>
+				<Workbench
+					intent={intent}
+					settings={settings}
+					setSettings={setSettings}
+					restored={restored}
+				>
 					{restored ? children : <p aria-busy="true">Loading the image editor…</p>}
 				</Workbench>
 			</WallpaperResultProvider>
@@ -68,15 +82,18 @@ export function GtaWorkbench({ intent, children }: { intent: GtaIntent; children
 
 function Workbench({
 	intent,
+	restored,
 	settings,
 	setSettings,
 	children,
 }: {
 	intent: GtaIntent;
+	restored: boolean;
 	settings: GtaSettings;
 	setSettings: (settings: GtaSettings) => void;
 	children: ReactNode;
 }) {
+	const workbench = useRef<HTMLDivElement>(null);
 	const editor = useToolPrompt();
 	const { result, source, selectSource } = useWallpaperPreview();
 	const accepted = result?.prompt ? gtaSettingsFromPrompt(result.prompt) : null;
@@ -162,7 +179,9 @@ function Workbench({
 		}
 	}
 	function useScene(next: GtaSettings) {
-		if (apply(next)) selectSource("example");
+		if (!apply(next)) return false;
+		selectSource("example");
+		return true;
 	}
 	function trackPreviewDownload() {
 		const generated = result && source === "result";
@@ -183,7 +202,7 @@ function Workbench({
 			<>
 				{intent === "wallpaper" && (
 					<fieldset className="gta-mode" disabled={disabled}>
-						<legend>Start with</legend>
+						<legend className="sr-only">Start with</legend>
 						{(["photo", "scene"] as const).map((mode) => (
 							<button
 								key={mode}
@@ -191,6 +210,11 @@ function Workbench({
 								aria-pressed={settings.sourceMode === mode}
 								onClick={() => apply({ ...settings, sourceMode: mode })}
 							>
+								{mode === "photo" ? (
+									<UserRound aria-hidden="true" />
+								) : (
+									<ImageIcon aria-hidden="true" />
+								)}
 								{mode === "photo" ? "Use my photo" : "Create a scene"}
 							</button>
 						))}
@@ -208,6 +232,11 @@ function Workbench({
 				<section className="gta-scenes" id="gta-scenes" aria-labelledby="gta-scenes-title">
 					<div className="gta-section-heading">
 						<h3 id="gta-scenes-title">Choose a scene</h3>
+						{intent === "wallpaper" && (
+							<p className="gta-draft-summary">
+								{scene.name} · {gtaAspectRatio(settings.format)}
+							</p>
+						)}
 					</div>
 					<div className="gta-scene-grid">
 						{GTA_SCENES.map((item) => {
@@ -215,10 +244,7 @@ function Workbench({
 								(entry) => entry.sceneId === item.id && !entry.sourceSrc,
 							)!;
 							return (
-								<article
-									key={item.id}
-									className={settings.sceneId === item.id ? "is-selected" : undefined}
-								>
+								<article key={item.id}>
 									<button
 										type="button"
 										disabled={disabled}
@@ -232,10 +258,13 @@ function Workbench({
 												alt={sample.alt}
 												width={sample.width}
 												height={sample.height}
-												sizes="(max-width: 600px) 44vw, (max-width: 1000px) 28vw, 190px"
+												sizes="(max-width: 760px) 29vw, 190px"
 											/>
 										</div>
 										<span className="gta-scene-name">{item.name}</span>
+										{intent === "wallpaper" && settings.sceneId === item.id && (
+											<Check aria-hidden="true" />
+										)}
 									</button>
 								</article>
 							);
@@ -244,7 +273,7 @@ function Workbench({
 				</section>
 				<div className="gta-options">
 					<fieldset className="gta-screen-options" disabled={disabled}>
-						<legend>Layout</legend>
+						<legend className={intent === "wallpaper" ? "sr-only" : undefined}>Layout</legend>
 						{(["phone", "desktop"] as const).map((format) => (
 							<button
 								key={format}
@@ -252,6 +281,12 @@ function Workbench({
 								aria-pressed={settings.format === format}
 								onClick={() => apply({ ...settings, format })}
 							>
+								{intent === "wallpaper" &&
+									(format === "phone" ? (
+										<Smartphone aria-hidden="true" />
+									) : (
+										<Monitor aria-hidden="true" />
+									))}
 								{format === "phone" ? "Phone · 9:16" : "Desktop · 16:9"}
 							</button>
 						))}
@@ -301,18 +336,22 @@ function Workbench({
 				)}
 			</>
 		),
-		summary: (
+		summary: intent === "loading-art" && (
 			<p className="gta-draft-summary">
-				{scene.name} · {gtaAspectRatio(settings.format)} ·{" "}
-				{intent === "loading-art" ? "Static image · PNG name export" : "Wallpaper · preview & crop"}
+				{scene.name} · {gtaAspectRatio(settings.format)} · Static image · PNG name export
 			</p>
 		),
 	};
 	return (
 		<>
-			<div className="gta-workbench" data-input-mode={settings.sourceMode}>
+			<div
+				className="gta-workbench"
+				ref={workbench}
+				tabIndex={-1}
+				data-input-mode={settings.sourceMode}
+			>
 				<section className="gta-editor" id="gta-editor" aria-labelledby="gta-editor-title">
-					<h2 id="gta-editor-title">
+					<h2 id="gta-editor-title" className={intent === "wallpaper" ? "sr-only" : undefined}>
 						{intent === "wallpaper" ? "Make your wallpaper" : "Make your loading art"}
 					</h2>
 					{error && <p role="alert">{error}</p>}
@@ -331,6 +370,7 @@ function Workbench({
 						<span className="sr-only"> — Read our content policy in a new tab</span>
 					</a>
 					<button className="gta-share" type="button" onClick={() => void share()}>
+						{intent === "wallpaper" && <Link2 size={15} aria-hidden="true" />}
 						Copy scene link
 					</button>
 					{shareMessage && <output>{shareMessage}</output>}
@@ -342,19 +382,31 @@ function Workbench({
 					)}
 				</section>
 				{intent === "wallpaper" ? (
-					<WallpaperScreenPreview
-						settings={{
-							screen:
-								source === "result" && accepted?.intent === intent
-									? accepted.settings.format
-									: settings.format,
-						}}
-						styleName={scene.name}
-						example={example}
-						examplePlaceholder={<GtaCompositionPreview intent={intent} settings={settings} />}
-						exportPrefix="gta-wallpaper"
-						onDownload={trackPreviewDownload}
-					/>
+					<div
+						className="gta-hero-art"
+						aria-busy={!restored}
+						style={
+							restored && source === "example" && example
+								? ({ "--gta-scene": `url("${example.src}")` } as CSSProperties)
+								: undefined
+						}
+					>
+						{restored && (
+							<WallpaperScreenPreview
+								settings={{
+									screen:
+										source === "result" && accepted?.intent === intent
+											? accepted.settings.format
+											: settings.format,
+								}}
+								styleName={scene.name}
+								example={example}
+								examplePlaceholder={<GtaCompositionPreview intent={intent} settings={settings} />}
+								exportPrefix="gta-wallpaper"
+								onDownload={trackPreviewDownload}
+							/>
+						)}
+					</div>
 				) : (
 					<LoadingArtPreview
 						placeholder={<GtaCompositionPreview intent={intent} settings={settings} />}
@@ -386,48 +438,59 @@ function Workbench({
 							))}
 						</fieldset>
 					</div>
-					<div className="gta-gallery-grid">
+					<div className="gta-gallery-grid" data-format={galleryFormat}>
 						{GTA_EXAMPLES.filter(
 							(item) =>
 								item.intent === "wallpaper" && item.format === galleryFormat && !item.sourceSrc,
-						).map((item) => (
-							<article key={item.id}>
-								<Image
-									src={item.src}
-									alt={item.alt}
-									width={item.width}
-									height={item.height}
-									sizes="(max-width: 600px) 90vw, (max-width: 1000px) 44vw, 350px"
-								/>
-								<h3>{GTA_SCENES.find((entry) => entry.id === item.sceneId)!.name}</h3>
-								<p>
-									{item.width} × {item.height} px
-								</p>
-								<a
-									href={item.downloadSrc}
-									download={`ezimageai-${item.id}.jpg`}
-									onClick={() =>
-										void trackGtaToolEvent("sample_download", intent, {
-											...settings,
-											sceneId: item.sceneId,
-											format: item.format,
-											sourceMode: "scene",
-										})
-									}
-								>
-									Download sample wallpaper
-								</a>
-								<button
-									type="button"
-									disabled={disabled}
-									onClick={() =>
-										useScene({ ...settings, sceneId: item.sceneId, format: item.format })
-									}
-								>
-									Use this scene
-								</button>
-							</article>
-						))}
+						).map((item) => {
+							const name = GTA_SCENES.find((entry) => entry.id === item.sceneId)!.name;
+							return (
+								<article key={item.id}>
+									<Image
+										src={item.src}
+										alt={item.alt}
+										width={item.width}
+										height={item.height}
+										sizes={
+											galleryFormat === "phone"
+												? "(max-width: 590px) 45vw, (max-width: 1000px) 30vw, 185px"
+												: "(max-width: 760px) 94vw, 580px"
+										}
+									/>
+									<h3>{name}</h3>
+									<p>
+										{item.width} × {item.height} px
+									</p>
+									<a
+										href={item.downloadSrc}
+										aria-label={`Download sample wallpaper · ${name}`}
+										download={`ezimageai-${item.id}.jpg`}
+										onClick={() =>
+											void trackGtaToolEvent("sample_download", intent, {
+												...settings,
+												sceneId: item.sceneId,
+												format: item.format,
+												sourceMode: "scene",
+											})
+										}
+									>
+										<Download size={16} aria-hidden="true" />
+									</a>
+									<button
+										type="button"
+										disabled={disabled}
+										onClick={() => {
+											if (useScene({ ...settings, sceneId: item.sceneId, format: item.format })) {
+												workbench.current?.scrollIntoView();
+												workbench.current?.focus({ preventScroll: true });
+											}
+										}}
+									>
+										Use this scene
+									</button>
+								</article>
+							);
+						})}
 					</div>
 				</section>
 			)}

@@ -633,13 +633,101 @@
 			},
 			"mobileHint": "Wische, um alle sechs Bearbeitungsbeispiele zu sehen."
 		},
+		"create": {
+			"metaTitle": "KI-Bildgenerator – Bilder aus Text erstellen",
+			"metaDescription": "Erstelle mit EzImageAI Bilder aus Text. Probiere einen Beispielprompt aus, wähle Modell und Seitenverhältnis oder füge ein Referenzfoto hinzu.",
+			"subtitle": "Beschreibe dein Wunschbild. Du kannst mit Text allein beginnen oder ein Referenzfoto hinzufügen.",
+			"examples": {
+				"title": "Beispielprompts für Bilder aus Text",
+				"description": "Wähle einen Prompt aus, um den Text im Generator zu ersetzen. Dein Modell und ein eventuell hinzugefügtes Referenzfoto bleiben ausgewählt.",
+				"portrait": {
+					"title": "Straßenporträt",
+					"alt": "Frau in blauem Mantel mit orangefarbenem Schal auf einer regennassen Pariser Straße",
+					"prompt": "Fotografiere eine Frau in einem kobaltblauen Mantel mit orangefarbenem Schal, die sich nach dem Regen auf einer Pariser Straße umblickt. Fange das warme Licht der Cafés ein und füge eine feine Filmkörnung hinzu."
+				},
+				"city": {
+					"title": "Unterwasserstadt",
+					"alt": "Ein gelbes U-Boot nähert sich leuchtenden Kuppeln in der Tiefsee",
+					"prompt": "Stell dir eine Stadt aus leuchtenden Glaskuppeln in einem Tiefseegraben vor. Zeige in einer filmischen Totalen ein winziges gelbes U-Boot und Sonnenstrahlen, die durch das türkisgrüne Wasser fallen."
+				},
+				"product": {
+					"title": "Hautpflegekampagne",
+					"alt": "Braunes Serumfläschchen neben einer Blutorange und einem grünen Blatt",
+					"prompt": "Stelle ein Serumfläschchen aus mattiertem Braunglas auf warmen Stein neben eine aufgeschnittene Blutorange. Lass die tief stehende Nachmittagssonne den Schatten eines Blattes über die Szene werfen."
+				}
+			},
+			"howItWorks": {
+				"title": "So erstellst du ein Bild aus Text",
+				"description": "Beginne mit dem Motiv und ergänze dann die Details, die dir besonders wichtig sind.",
+				"steps": {
+					"draft": {
+						"title": "Beschreibe die Szene",
+						"description": "Lege fest, wo sich dein Motiv befindet und woher das Licht kommt. Probiere es mit einem roten Segelboot auf einem stillen See im ersten Morgenlicht."
+					},
+					"signin": {
+						"title": "Wähle den Bildausschnitt",
+						"description": "Wähle ein Modell und ein verfügbares Seitenverhältnis. Im Querformat siehst du mehr vom See, im Hochformat fällt der Blick auf das Segel."
+					},
+					"generate": {
+						"title": "Erstelle und verfeinere dein Bild",
+						"description": "Melde dich an, um Bilder aus Text zu erstellen. Prüfe vor dem Start, wie viele Credits du brauchst. Ändere beim nächsten Versuch ein Detail, etwa die Tageszeit."
+					}
+				}
+			},
+			"editExamples": "Beispiele für Fotobearbeitung ansehen",
+			"referenceGuide": "So verwendest du ein Referenzbild",
+			"pricingTitle": "Credits und Tarife für die Bilderstellung",
+			"faq": {
+				"title": "Häufige Fragen zum KI-Bildgenerator",
+				"description": "Erfahre, wann du dich anmelden musst, wie Credits funktionieren und was du mit einem Referenzfoto erstellen kannst."
+			},
+			"finalCta": {
+				"eyebrow": "Text zu Bild",
+				"title": "Was möchtest du erstellen?",
+				"description": "Schreibe einen Prompt oder passe eines der Beispiele an. Du kannst auch ohne Foto ein Bild erstellen.",
+				"button": "Zurück zum Generator"
+			}
+		},
 		"imageEditorHero": {
 			"eyebrow": "Bildbearbeitung mit Prompts",
 			"title": "KI-Bildeditor <accent>ohne starre Vorlagen</accent>",
 			"subtitle": "Lade ein Bild hoch und beschreibe die gewünschte Änderung.",
 			"private": "Private Quellbilder",
 			"draftOnly": "Eine Nano Banana 2 Lite-Gastbearbeitung",
-			"promptTitle": "Fotos <accent>per Texteingabe bearbeiten</accent>"
+			"promptTitle": "KI-Bildeditor <accent>mit Texteingabe</accent>"
+		},
+		"promptGroups": {
+			"all": "Alle",
+			"portraits": "Porträts",
+			"objects": "Objekte",
+			"places": "Szenen",
+			"illustration": "Illustration"
+		},
+		"portraitReel": {
+			"group": "Porträtstil wählen",
+			"sourceAlt": "Eine Frau schaut am Hafen nach oben",
+			"orbit": {
+				"label": "Im Orbit",
+				"alt": "Dieselbe Frau im Raumhelm vor einem Ringplaneten",
+				"prompt": "Behalte mein Gesicht, meinen Ausdruck und den Kamerawinkel bei. Zeige mich in einer filmischen Nahaufnahme mit weißem Raumhelm und klarem Visier. Ein Ringplanet spiegelt sich im Glas. Warmes Abendlicht fällt vor violettem Himmel auf mein Gesicht."
+			},
+			"reef": {
+				"label": "Unter Wasser",
+				"alt": "Ein Porträt im türkisfarbenen Wasser zwischen leuchtenden Quallen",
+				"prompt": "Behalte meine Gesichtszüge und Blickrichtung bei. Zeige mich unter Wasser mit gefaltetem blauem Kragen, schwebenden Haaren, leuchtenden Quallen und wellenförmigen Lichtreflexen auf dem Gesicht. Verwende tiefe Türkistöne und warme Lichtakzente."
+			},
+			"ink": {
+				"label": "Roter Himmel",
+				"alt": "Gezeichnetes Porträt mit rotem Schal vor der Abendsonne",
+				"prompt": "Zeichne mein Porträt wie ein handgemaltes Trickfilmbild. Behalte Ausdruck, Frisur und Bildausschnitt bei. Ergänze einen wehenden roten Schal, die Abendsonne und fliegende Ahornblätter. Nutze dunkle Tuschelinien und kräftige rote Farbflächen."
+			}
+		},
+		"productScene": {
+			"title": "Vom Katalog zur Kampagne",
+			"hint": "Zum Vergleichen scrollen oder ziehen",
+			"original": "Ein neongrüner Laufschuh vor grauem Hintergrund",
+			"edited": "Derselbe Schuh über aufspritzendem Wasser",
+			"prompt": "Behalte Form, Winkel und Farben des Produkts bei. Lass es über dunklem Vulkangestein schweben. Halte die Wasserspritzer in der Luft fest und betone die Kanten mit blauem Licht."
 		},
 		"beforeAfter": {
 			"eyebrow": "Eine Quelle, eine klare Änderung",

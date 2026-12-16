@@ -53,7 +53,7 @@ export function getDraftClaimFailure(error: unknown): { recoverable: boolean; co
 
 type ClaimStage = "credential" | "catalog" | "ownership" | "preparation";
 
-export function readDraftClaimHash(headers: Headers): string | null {
+function readDraftClaimHash(headers: Headers): string | null {
 	const value = headers
 		.get("cookie")
 		?.split(";")

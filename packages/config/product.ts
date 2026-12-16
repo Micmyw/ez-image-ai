@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { ProductConfig } from "./product-schemas";
 
 export const PLAN_IDS = ["free", "creator", "ultimate", "studio"] as const;
 export const PRODUCT_MODEL_KEYS = [
@@ -250,66 +250,41 @@ export const IMAGE_SKU_KEYS_BY_PRODUCT = {
 	readonly (typeof IMAGE_SKU_KEYS)[number][]
 >;
 
-export const planIdSchema = z.enum(PLAN_IDS);
-export const productModelKeySchema = z.enum(PRODUCT_MODEL_KEYS);
-export const imageSkuKeySchema = z.enum([...IMAGE_SKU_KEYS, MOTION_LAYERS.skuKey]);
-export const catalogVersionSchema = z
-	.string()
-	.regex(/^\d{4}-\d{2}-\d{2}(?:\.\d+)?$/, "Invalid catalog version");
-export const pricingVersionSchema = z
-	.string()
-	.regex(/^\d{4}-\d{2}-\d{2}(?:\.\d+)?$/, "Invalid pricing version");
-
-export const productConfigSchema = z.object({
-	planIds: z.array(planIdSchema).min(1),
-	productKeys: z.array(productModelKeySchema).min(1),
-	catalogVersion: catalogVersionSchema,
-	pricingVersion: pricingVersionSchema,
-	brand: z.object({
-		siteName: z.string().trim().min(1),
-		siteDescription: z.string().trim().min(1),
-		supportEmail: z.email().nullable(),
-	}),
-	features: z.object({
-		mediaGeneration: z.boolean(),
-		mediaModeration: z.boolean(),
-		billing: z.boolean(),
-		errorMonitoring: z.boolean(),
-	}),
-	uploadLimits: z.object({
-		imageBytes: z.number().int().positive(),
-		videoBytes: z.number().int().positive(),
-	}),
-	enabledLocales: z.array(z.string().regex(/^[a-z]{2}(?:-[A-Z]{2})?$/)).min(1),
-	retention: z.object({
-		inputDays: z.number().int().positive(),
-		outputDays: z.number().int().positive(),
-		failedJobDays: z.number().int().positive(),
-	}),
-	circuitBreaker: z.object({
-		failureThreshold: z.number().int().positive(),
-		resetAfterSeconds: z.number().int().positive(),
-	}),
-	budgets: z.object({
-		maximumJobCostMicros: z.number().int().positive(),
-		maximumDailyUserCostMicros: z.number().int().positive(),
-	}),
-});
-
-export type ProductConfigInput = z.input<typeof productConfigSchema>;
-export type ProductConfig = z.output<typeof productConfigSchema>;
-export type PlanId = z.infer<typeof planIdSchema>;
-export type ProductModelKey = z.infer<typeof productModelKeySchema>;
-export type ImageSkuKey = z.infer<typeof imageSkuKeySchema>;
+export type PlanId = (typeof PLAN_IDS)[number];
+export type ProductModelKey = (typeof PRODUCT_MODEL_KEYS)[number];
+export type ImageSkuKey = (typeof IMAGE_SKU_KEYS)[number] | typeof MOTION_LAYERS.skuKey;
 export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
 export type ImageOutputFormat = (typeof IMAGE_OUTPUT_FORMATS)[number];
 export type ImageBackground = (typeof IMAGE_BACKGROUNDS)[number];
-export type CatalogVersion = z.infer<typeof catalogVersionSchema>;
-export type PricingVersion = z.infer<typeof pricingVersionSchema>;
+export const GIF_FRAME_LIMITS = {
+	minCount: 2,
+	maxCount: 16,
+	minDurationMs: 20,
+	maxDurationMs: 2000,
+	durationStepMs: 10,
+} as const;
 
-export const DEFAULT_PRODUCT_CONFIG = productConfigSchema.parse({
-	planIds: PLAN_IDS,
-	productKeys: EZPIC_PRODUCT_KEYS,
+export function isImageGifFrameCount(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= GIF_FRAME_LIMITS.minCount &&
+		value <= GIF_FRAME_LIMITS.maxCount
+	);
+}
+
+export function isImageGifFrameDurationMs(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		value >= GIF_FRAME_LIMITS.minDurationMs &&
+		value <= GIF_FRAME_LIMITS.maxDurationMs &&
+		value % GIF_FRAME_LIMITS.durationStepMs === 0
+	);
+}
+
+export const DEFAULT_PRODUCT_CONFIG: ProductConfig = {
+	planIds: [...PLAN_IDS],
+	productKeys: [...EZPIC_PRODUCT_KEYS],
 	catalogVersion: "2026-12-11.1",
 	pricingVersion: "2026-12-11.1",
 	brand: {
@@ -341,8 +316,4 @@ export const DEFAULT_PRODUCT_CONFIG = productConfigSchema.parse({
 		maximumJobCostMicros: 5_000_000,
 		maximumDailyUserCostMicros: 25_000_000,
 	},
-});
-
-export function parseProductConfig(input: unknown): ProductConfig {
-	return productConfigSchema.parse(input);
-}
+};

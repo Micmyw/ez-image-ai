@@ -20,7 +20,6 @@ const ready = {
 	type: "job-updated",
 	jobId: "job-a",
 	eventId,
-	version: "asset:output:g1:ready",
 };
 
 class Socket {
@@ -132,6 +131,7 @@ for (const delivery of ["ready-received", "deadline"] as const)
 					return {
 						json: async () => ({
 							job: { id: "job-a", status: "RUNNING" },
+							expectedEventId: eventId,
 							assets: [{ id: "output", preview: { url: "https://asset.example/output" } }],
 						}),
 					};
@@ -177,7 +177,7 @@ for (const delivery of ["ready-received", "deadline"] as const)
 			hasScanlessCommittedReadyReceipt({
 				jobId: "job-a",
 				eventId,
-				version: ready.version,
+				assetId: "output",
 				observation: final,
 			}),
 			delivery === "ready-received",
@@ -221,6 +221,7 @@ function observationFixture() {
 		},
 		wait: () =>
 			observer.waitForReady({
+				eventId,
 				jobId: "job-a",
 				assetId: "output",
 				visibleAt: epoch + 100,
@@ -243,7 +244,7 @@ void test("an actual READY already received before visible needs no extra timer"
 		hasScanlessCommittedReadyReceipt({
 			jobId: "job-a",
 			eventId,
-			version: ready.version,
+			assetId: "output",
 			observation: final,
 		}),
 		true,
@@ -260,8 +261,8 @@ void test("handshakes and other job, asset, or stage notifications cannot end RE
 	for (const message of [
 		{ type: "ready", jobId: "job-a" },
 		{ ...ready, jobId: "job-b" },
-		{ ...ready, version: "asset:other:g1:ready" },
-		{ ...ready, version: "asset:output:g1:reviewing" },
+		{ ...ready, eventId: `mju_${"b".repeat(64)}` },
+		{ ...ready, eventId: `mju_${"c".repeat(64)}` },
 		{ ...ready, eventId: "invalid" },
 	])
 		f.observer.record(message);
@@ -303,7 +304,7 @@ void test("a delayed timer cannot admit a post-deadline READY and final receipts
 		hasScanlessCommittedReadyReceipt({
 			jobId: "job-a",
 			eventId,
-			version: ready.version,
+			assetId: "output",
 			observation: final,
 		}),
 		false,
@@ -314,22 +315,22 @@ void test("a delayed timer cannot admit a post-deadline READY and final receipts
 	assert.equal(f.timers[0]!.cleared, true);
 });
 
-void test("final evidence requires the exact committed event ID, version and actual receipt clocks", async () => {
+void test("final evidence requires the exact committed event ID, asset and actual receipt clocks", async () => {
 	const f = observationFixture();
 	const pending = f.wait();
 	f.setTime(190);
 	f.observer.record(ready);
 	const final = await pending;
-	const check = (observation: unknown, expectedEvent = eventId, version = ready.version) =>
+	const check = (observation: unknown, expectedEvent = eventId, assetId = "output") =>
 		hasScanlessCommittedReadyReceipt({
 			jobId: "job-a",
 			eventId: expectedEvent,
-			version,
+			assetId,
 			observation,
 		});
 	assert.equal(check(final), true);
 	assert.equal(check(final, `mju_${"b".repeat(64)}`), false);
-	assert.equal(check(final, eventId, "asset:output:g2:ready"), false);
+	assert.equal(check(final, eventId, "other"), false);
 	assert.equal(check({ ...final, notifications: [{ ...ready, status: "PROCESSED" }] }), false);
 	assert.equal(check({ ...final, notifications: [{ type: "ready", jobId: "job-a" }] }), false);
 	assert.equal(check(undefined), false);

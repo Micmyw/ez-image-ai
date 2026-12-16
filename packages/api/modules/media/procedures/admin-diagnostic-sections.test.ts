@@ -61,7 +61,7 @@ describe("admin diagnostic sections", () => {
 			snapshot: {
 				enabled: true,
 				reason: null,
-				products: [{ key: "image-nano-banana-2-lite", accessHint: "guest-trial" }],
+				disabledProducts: [],
 			},
 		} as never);
 	});
@@ -117,7 +117,7 @@ describe("admin diagnostic sections", () => {
 			snapshot: {
 				enabled: true,
 				reason: null,
-				products: [{ key: "image-gpt-image-2", accessHint: "paid-account" }],
+				disabledProducts: ["image-minimax-h3", "image-gpt-image-2", "image-nano-banana-2-lite"],
 			},
 		} as never);
 		const result = await call(adminGuestDiagnostics, undefined, context);

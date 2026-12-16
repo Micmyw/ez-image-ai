@@ -10,7 +10,7 @@ import type { WorkersEnvironment } from "./workers";
 
 describe("complete Workers executor module", () => {
 	it("authenticates the stateless service before opening any database scope", async () => {
-		const control = (env as unknown as WorkersEnvironment).JOBS_CONTROL!;
+		const control = (env as unknown as WorkersEnvironment).JOBS_CONTROL;
 		const response = await control.fetch(
 			new Request("https://executor/internal/execute", { method: "POST", body: "{}" }),
 		);
@@ -21,12 +21,13 @@ describe("complete Workers executor module", () => {
 		{ taskId: "media-deliver-outbox", payload: {} },
 		{
 			taskId: "media-verify-upload",
-			payload: { assetId: "asset", allowQuarantinedReverification: true },
+			payload: { assetId: "asset", requiresGeneratedImageProcessing: true },
 		},
 	])("rejects $taskId outside its stateless control boundary", async (request) => {
-		const control = (env as unknown as WorkersEnvironment).JOBS_CONTROL!;
+		const control = (env as unknown as WorkersEnvironment).JOBS_CONTROL;
 		const body = JSON.stringify({
 			request,
+			supportsImmediatePolling: true,
 			context: { attempt: 1, maxAttempts: 5, runId: "control-route-test" },
 		});
 		const response = await control.fetch(
@@ -44,7 +45,7 @@ describe("complete Workers executor module", () => {
 		expect(response.status).toBe(400);
 	});
 	it("authenticates the stateless transfer service and refuses a paid submit", async () => {
-		const transfer = (env as unknown as WorkersEnvironment).JOBS_TRANSFER!;
+		const transfer = (env as unknown as WorkersEnvironment).JOBS_TRANSFER;
 		expect(
 			(
 				await transfer.fetch(
@@ -83,7 +84,7 @@ describe("complete Workers executor module", () => {
 			expect(response.status).toBe(401);
 		},
 	);
-	it.each(["jobs-control", "jobs-maintenance"])(
+	it.each(["jobs-maintenance", "jobs-cleanup"])(
 		"rejects a heavy transfer sent to %s using the real Durable Object identity",
 		async (name) => {
 			const jobs = (env as unknown as WorkersEnvironment).JOBS_EXECUTOR;

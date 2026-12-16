@@ -633,13 +633,101 @@
 			},
 			"mobileHint": "Desliza para explorar las seis propuestas de edición."
 		},
+		"create": {
+			"metaTitle": "Generador de imágenes con IA a partir de texto",
+			"metaDescription": "Crea imágenes a partir de texto con EzImageAI. Prueba un prompt de ejemplo, elige un modelo y una relación de aspecto o añade una foto de referencia.",
+			"subtitle": "Describe la imagen que quieres crear. Puedes empezar solo con texto o añadir una foto de referencia.",
+			"examples": {
+				"title": "Ejemplos de prompts para generar imágenes",
+				"description": "Elige un prompt para sustituir el texto del generador. Se conservarán el modelo seleccionado y la foto de referencia que hayas añadido.",
+				"portrait": {
+					"title": "Retrato callejero",
+					"alt": "Mujer con abrigo azul y bufanda naranja en una calle de París bajo la lluvia",
+					"prompt": "Fotografía a una mujer con abrigo azul cobalto y bufanda naranja que mira hacia atrás en una calle de París después de la lluvia. Añade luces cálidas de cafeterías y un sutil grano de película."
+				},
+				"city": {
+					"title": "Ciudad submarina",
+					"alt": "Un submarino amarillo se acerca a unas cúpulas luminosas en las profundidades del océano",
+					"prompt": "Imagina una ciudad de cúpulas de cristal luminosas en una fosa oceánica. Crea un gran plano general de estilo cinematográfico con un diminuto submarino amarillo y rayos de sol que atraviesan el agua turquesa."
+				},
+				"product": {
+					"title": "Campaña de cuidado facial",
+					"alt": "Frasco de sérum de color ámbar junto a una naranja sanguina y una hoja verde",
+					"prompt": "Coloca un frasco de sérum de vidrio esmerilado color ámbar sobre una piedra cálida, junto a una naranja sanguina cortada en rodajas. Haz que la luz rasante de la tarde proyecte la sombra de una hoja sobre la escena."
+				}
+			},
+			"howItWorks": {
+				"title": "Cómo generar una imagen a partir de texto",
+				"description": "Empieza por el motivo principal y añade los detalles que más te importen.",
+				"steps": {
+					"draft": {
+						"title": "Describe la escena",
+						"description": "Indica dónde está el motivo principal y de dónde viene la luz. Prueba con un velero rojo en un lago en calma al amanecer."
+					},
+					"signin": {
+						"title": "Elige el encuadre",
+						"description": "Elige un modelo y una de las relaciones de aspecto disponibles. El formato horizontal muestra más del lago y el vertical centra la atención en la vela."
+					},
+					"generate": {
+						"title": "Genera y ajusta la imagen",
+						"description": "Inicia sesión para generar imágenes a partir de texto. Comprueba el coste en créditos antes de generar la imagen. Después, prueba a cambiar un detalle, como la hora del día."
+					}
+				}
+			},
+			"editExamples": "Ver ejemplos de edición de fotos",
+			"referenceGuide": "Cómo usar una imagen de referencia",
+			"pricingTitle": "Créditos y planes para generar imágenes",
+			"faq": {
+				"title": "Preguntas frecuentes sobre el generador de imágenes con IA",
+				"description": "Descubre cuándo debes iniciar sesión, cómo funcionan los créditos y qué puedes crear con una foto de referencia."
+			},
+			"finalCta": {
+				"eyebrow": "De texto a imagen",
+				"title": "¿Qué te gustaría crear?",
+				"description": "Escribe un prompt o adapta uno de los ejemplos. Puedes generar una imagen sin subir una foto.",
+				"button": "Volver al generador"
+			}
+		},
 		"imageEditorHero": {
 			"eyebrow": "Edición de imágenes mediante instrucciones",
 			"title": "Editor de imágenes con IA <accent>sin plantillas rígidas</accent>",
 			"subtitle": "Sube una imagen y describe el cambio que quieres.",
 			"private": "Imágenes de origen privadas",
 			"draftOnly": "Una edición Nano Banana 2 Lite de invitado",
-			"promptTitle": "Edita fotos <accent>con una instrucción</accent>"
+			"promptTitle": "Editor de imágenes con IA <accent>mediante texto</accent>"
+		},
+		"promptGroups": {
+			"all": "Todo",
+			"portraits": "Retratos",
+			"objects": "Objetos",
+			"places": "Escenas",
+			"illustration": "Ilustración"
+		},
+		"portraitReel": {
+			"group": "Elige un estilo de retrato",
+			"sourceAlt": "Una mujer mira hacia arriba junto al puerto",
+			"orbit": {
+				"label": "En órbita",
+				"alt": "La misma mujer con casco espacial bajo un planeta con anillos",
+				"prompt": "Conserva mis rasgos, mi expresión y el ángulo de la cámara. Crea un primer plano cinematográfico con un casco espacial blanco de visera transparente. Refleja en el cristal un planeta con anillos. Ilumina mi cara con la luz ámbar del atardecer bajo un cielo violeta."
+			},
+			"reef": {
+				"label": "Bajo el agua",
+				"alt": "Retrato en aguas turquesas con medusas luminosas",
+				"prompt": "Conserva mis rasgos y mi mirada. Sumérgeme en agua turquesa con un cuello azul plisado, el pelo flotando, medusas luminosas y reflejos del sol sobre la cara. Combina sombras profundas con luz cálida."
+			},
+			"ink": {
+				"label": "Cielo carmesí",
+				"alt": "Retrato dibujado con bufanda roja al atardecer",
+				"prompt": "Convierte mi retrato en un fotograma de animación pintado a mano. Mantén mi expresión, mi peinado y el encuadre. Añade una bufanda roja al viento, el sol poniente y hojas de arce en el aire. Usa contornos de tinta oscura y grandes áreas de color carmesí."
+			}
+		},
+		"productScene": {
+			"title": "Del catálogo a la campaña",
+			"hint": "Desplázate o arrastra para comparar",
+			"original": "Una zapatilla verde lima sobre un fondo gris liso",
+			"edited": "La misma zapatilla suspendida sobre una salpicadura de agua",
+			"prompt": "Conserva la forma, el ángulo y los colores del producto. Suspéndelo sobre roca volcánica oscura, congela las salpicaduras de agua a su alrededor y añade una luz azul de contorno."
 		},
 		"beforeAfter": {
 			"eyebrow": "Una fuente, un cambio claro",

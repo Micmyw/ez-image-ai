@@ -38,7 +38,7 @@ describe("dispatch generation recovery boundary", () => {
 								providerModelId: "model",
 								input: { kind: "text-to-image", prompt: "A lake" },
 							}),
-							recordSubmissionStarted: async () => true,
+							consumeSubmissionPermit: async () => true,
 							recordUncertainSubmission,
 							recordRejectedSubmission,
 						} as never,
@@ -62,7 +62,7 @@ describe("dispatch generation recovery boundary", () => {
 	);
 	it("returns committed queue control without resolving an adapter or starting a submission", async () => {
 		const getProvider = vi.fn();
-		const recordSubmissionStarted = vi.fn();
+		const consumeSubmissionPermit = vi.fn();
 		const continuation = { eventIds: ["capacity-retry"], notBefore: 1_800_000_000_000 };
 		await expect(
 			dispatchGeneration(
@@ -70,7 +70,7 @@ describe("dispatch generation recovery boundary", () => {
 				{
 					store: {
 						claimDispatch: async () => ({ deferred: true, retryAfterMs: 5_000, continuation }),
-						recordSubmissionStarted,
+						consumeSubmissionPermit,
 					} as never,
 					getProvider,
 					isGenerationEnabled: () => true,
@@ -78,7 +78,7 @@ describe("dispatch generation recovery boundary", () => {
 			),
 		).resolves.toEqual({ outcome: "DEFERRED", retryAfterMs: 5_000, continuation });
 		expect(getProvider).not.toHaveBeenCalled();
-		expect(recordSubmissionStarted).not.toHaveBeenCalled();
+		expect(consumeSubmissionPermit).not.toHaveBeenCalled();
 	});
 	it("propagates a pre-claim transient failure without contacting a provider", async () => {
 		const claimDispatch = vi.fn(async () => {
@@ -124,6 +124,58 @@ describe("dispatch generation recovery boundary", () => {
 		expect(getProvider).not.toHaveBeenCalled();
 	});
 
+	it.each(["normalize", "commit"])(
+		"retains an accepted task after a %s failure and never rejects or sends it again",
+		async (stage) => {
+			const submit = vi.fn(async () => ({
+				outcome: "accepted",
+				providerTaskId: "accepted-1",
+				status: "SUCCEEDED",
+				snapshot: { providerTaskId: "accepted-1", status: "SUCCEEDED", raw: {} },
+				reconciliation: { submissionToken: "original" },
+				idempotency: { providerSupported: false },
+			}));
+			const recordUncertainSubmission = vi.fn();
+			const recordRejectedSubmission = vi.fn();
+			const recordSubmission = vi.fn(async () => {
+				throw new Error("unknown commit");
+			});
+			const normalizeResult = async () => {
+				if (stage === "normalize")
+					throw new MediaProviderError("UNSUPPORTED_INPUT", "invalid content", false);
+				return { outputs: [] };
+			};
+			const response = await dispatchGeneration(
+				{ jobId: "job", version: 0 },
+				{
+					isGenerationEnabled: () => true,
+					getProvider: () => ({ submit, normalizeResult }) as never,
+					store: {
+						claimDispatch: async () => ({ attemptId: "attempt", provider: "kie", input: {} }),
+						consumeSubmissionPermit: async () => true,
+						recordSubmission,
+						recordRejectedSubmission,
+						recordUncertainSubmission,
+					} as never,
+				},
+			);
+			expect(response).toMatchObject({ outcome: "RECONCILE" });
+			expect(recordUncertainSubmission).toHaveBeenCalledExactlyOnceWith(
+				"attempt",
+				expect.objectContaining({
+					providerTaskId: "accepted-1",
+					submissionToken: "original",
+					providerStatus: "SUCCEEDED",
+					phase: "post_send",
+				}),
+				undefined,
+			);
+			expect(recordRejectedSubmission).not.toHaveBeenCalled();
+			expect(recordSubmission).toHaveBeenCalledTimes(stage === "normalize" ? 0 : 1);
+			expect(submit).toHaveBeenCalledOnce();
+		},
+	);
+
 	it("skips a replayed payload after a prior claim instead of submitting twice", async () => {
 		const claimedDispatch = {
 			attemptId: "attempt-1",
@@ -137,7 +189,7 @@ describe("dispatch generation recovery boundary", () => {
 			.fn()
 			.mockResolvedValueOnce(claimedDispatch)
 			.mockResolvedValueOnce(null);
-		const recordSubmissionStarted = vi.fn(async () => undefined);
+		const consumeSubmissionPermit = vi.fn(async () => true);
 		const recordUncertainSubmission = vi.fn(async () => undefined);
 		const getProvider = vi.fn(() => ({
 			submit: async () => {
@@ -147,7 +199,7 @@ describe("dispatch generation recovery boundary", () => {
 		const dependencies = {
 			store: {
 				claimDispatch,
-				recordSubmissionStarted,
+				consumeSubmissionPermit,
 				recordUncertainSubmission,
 			} as never,
 			getProvider: getProvider as never,
@@ -165,7 +217,7 @@ describe("dispatch generation recovery boundary", () => {
 			},
 		);
 
-		expect(recordSubmissionStarted).toHaveBeenCalledOnce();
+		expect(consumeSubmissionPermit).toHaveBeenCalledOnce();
 		expect(recordUncertainSubmission).toHaveBeenCalledOnce();
 		expect(getProvider).toHaveBeenCalledOnce();
 	});

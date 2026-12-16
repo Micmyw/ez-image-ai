@@ -1,6 +1,8 @@
 import React, { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as guestDraft from "../../effects/lib/editor-guest-draft";
+
 const harness = vi.hoisted(() => {
 	process.env.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KEY = "test-turnstile-site-key";
 	return {
@@ -9,15 +11,11 @@ const harness = vi.hoisted(() => {
 		initialized: [] as boolean[],
 		refCursor: 0,
 		refs: [] as Array<{ current: unknown }>,
-		capabilityEffect: undefined as (() => unknown) | undefined,
-		uploadFallbackEffect: undefined as (() => unknown) | undefined,
 		preparationEffect: undefined as (() => unknown) | undefined,
 		authRestoreEffect: undefined as (() => unknown) | undefined,
 		initialFileEffect: undefined as (() => unknown) | undefined,
 		queryClient: { fetchQuery: vi.fn() },
 		getCapability: vi.fn(),
-		getFullCapability: vi.fn(),
-		getCatalog: vi.fn(),
 		prepare: vi.fn(),
 		saveAuthDraft: vi.fn(),
 		readAuthDraft: vi.fn(),
@@ -35,7 +33,7 @@ const harness = vi.hoisted(() => {
 			| import("../../effects/lib/editor-context").EffectEditorContextValue
 			| null,
 		handoff: vi.fn(),
-		prepareInline: vi.fn(async () => undefined),
+		rememberInline: vi.fn(),
 		journey: vi.fn(),
 		toolPrompt: null as null | {
 			requireReference?: boolean;
@@ -59,12 +57,8 @@ vi.mock("react", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("react")>();
 	return {
 		...actual,
-		// Run the availability effect explicitly; unrelated browser observers stay outside this harness.
+		// Run file and preparation effects explicitly, without unrelated browser observers.
 		useEffect: (effect: () => unknown, dependencies?: unknown[]) => {
-			if (dependencies?.includes(harness.queryClient)) {
-				if (dependencies.length === 3) harness.capabilityEffect = effect;
-				else harness.uploadFallbackEffect = effect;
-			}
 			const first = dependencies?.[0];
 			if (first instanceof File && dependencies?.length === 2) harness.initialFileEffect = effect;
 			if (first && typeof first === "object" && "ensure" in first && "read" in first)
@@ -116,8 +110,7 @@ vi.mock("@media/components/editor/ComposerHeader", () => ({ ComposerHeader: () =
 vi.mock("@media/components/editor/PromptIdeas", () => ({ PromptIdeas: () => null }));
 vi.mock("@media/components/guest/GuestTrialWorkspace", () => ({ GuestTrialWorkspace: () => null }));
 vi.mock("../lib/inline-guest-trial", () => ({
-	prepareInlineGuestTrial: harness.prepareInline,
-	rememberInlineGuestTrial: vi.fn(),
+	rememberInlineGuestTrial: harness.rememberInline,
 	shouldRestoreInlineGuestTrial: () => false,
 }));
 vi.mock("@media/components/ImageModelSelector", () => ({
@@ -136,7 +129,6 @@ vi.mock("@media/hooks/use-model-navigation", () => ({
 	useModelNavigation: () => ({ unavailable: false }),
 	replaceImageModelInUrl: vi.fn(),
 }));
-vi.mock("@media/lib/public-catalog-query", () => ({ publicCatalogQueryOptions: {} }));
 vi.mock("@media/lib/tool-prompt-context", () => ({
 	useToolPrompt: () => harness.toolPrompt,
 	useToolPromptBinding: harness.toolBinding,
@@ -155,14 +147,14 @@ vi.mock("../lib/use-showcase-prompt", () => ({
 }));
 vi.mock("../lib/guest-draft-client", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/guest-draft-client")>()),
-	getGuestCapability: harness.getFullCapability,
-	getGuestCapabilityPresentation: harness.getCapability,
+	getGuestCapability: harness.getCapability,
 	prepareGuestDraftUpload: harness.prepare,
-	uploadGuestDraft: harness.upload,
+	submitPreparedGuestDraft: harness.upload,
 	submitGuestDraftHandoff: harness.handoff,
 }));
 
 import { ImageOutputSettings } from "@media/components/ImageOutputSettings";
+import { imageCatalog } from "@media/lib/image-catalog";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import { readPaidTemplatePurchase } from "@payments/lib/paid-template-purchase";
 import { Button } from "@repo/ui/components/button";
@@ -172,43 +164,19 @@ import { Turnstile } from "@repo/ui/components/turnstile";
 import { LandingGenerator } from "./LandingGenerator";
 
 const source = new File(["source"], "private-source.png", { type: "image/png" });
-const product = {
-	key: "image-nano-banana-2-lite",
-	label: "Nano Banana 2 Lite",
-	description: "Guest edit",
-	credits: "5",
-	accessHint: "guest-trial",
-	aspectRatios: ["auto"],
-	skuMatrix: {
-		defaultSkuKey: "nano-banana-2-lite-1k",
-		dimensions: [],
-		cells: [
-			{
-				skuKey: "nano-banana-2-lite-1k",
-				label: "1K",
-				parameterValues: { resolution: "1k" },
-				credits: 5,
-				aspectRatios: ["auto"],
-				controls: [],
-			},
-		],
-	},
-};
-const catalogRevision = "a".repeat(64);
+const product = { key: "image-nano-banana-2-lite" };
 const compactCapability = {
 	version: "capability-v1",
 	enabled: true,
 	reason: null,
-	upload: { maximumBytes: 10 * 1024 * 1024, mimeTypes: ["image/png"] },
-	queueEstimate: { kind: "capacity" },
-	catalogRevision,
+	disabledProducts: [],
 };
-const commonImage = {
-	...product,
-	credits: 5,
-	inputKinds: ["text-to-image", "image-to-image"],
-};
-
+function withProducts(...keys: string[]) {
+	return {
+		...compactCapability,
+		disabledProducts: imageCatalog.products.map((p) => p.key).filter((key) => !keys.includes(key)),
+	};
+}
 describe("LandingGenerator verification feedback", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
@@ -216,14 +184,12 @@ describe("LandingGenerator verification feedback", () => {
 	});
 	beforeEach(() => {
 		vi.clearAllMocks();
-		harness.getCatalog.mockResolvedValue({ products: [] });
+		harness.upload.mockReset();
 		harness.queryClient.fetchQuery.mockImplementation(
-			(options?: { queryKey?: readonly unknown[] }) =>
-				options?.queryKey?.[0] === "guest-capability"
-					? options.queryKey[1] === "full"
-						? harness.getFullCapability()
-						: harness.getCapability()
-					: harness.getCatalog(),
+			(options: { queryKey: readonly unknown[] }) => {
+				expect(options.queryKey[0]).toBe("guest-capability");
+				return harness.getCapability();
+			},
 		);
 		harness.saveAuthDraft.mockResolvedValue({
 			id: "10000000-0000-4000-8000-000000000001",
@@ -233,21 +199,12 @@ describe("LandingGenerator verification feedback", () => {
 		harness.prepare.mockImplementation(
 			async (input: import("../lib/guest-draft-client").GuestUploadPreparationInput) => {
 				const checkpoint = input.checkpoint ?? {
-					fileFingerprint: "same-file",
 					preparedFile: input.file,
 					sha256: "a".repeat(64),
 					requestId: "10000000-0000-4000-8000-000000000002",
 					capabilityVersion: input.capabilityVersion,
 					intentProductKey: input.productKey,
-					intent: {
-						sessionId: "same-session",
-						assetId: "same-asset",
-						uploadUrl: "https://storage.test/upload",
-						completionToken: "c".repeat(43),
-						expiresAt: "2035-01-01T00:00:00.000Z",
-					},
-					uploaded: true,
-					sealed: true,
+					receipt: { assetId: "same-asset", expiresAt: "2035-01-01T00:00:00.000Z" },
 				};
 				input.onCheckpoint?.(checkpoint);
 				return checkpoint;
@@ -258,22 +215,13 @@ describe("LandingGenerator verification feedback", () => {
 		harness.initialized = [];
 		harness.refCursor = 0;
 		harness.refs = [];
-		harness.capabilityEffect = undefined;
-		harness.uploadFallbackEffect = undefined;
 		harness.preparationEffect = undefined;
 		harness.authRestoreEffect = undefined;
 		harness.initialFileEffect = undefined;
 		harness.effectEditor = null;
 		harness.toolPrompt = null;
 		harness.toolComposer = null;
-		harness.getCapability.mockResolvedValue({
-			version: "capability-v1",
-			enabled: true,
-			reason: null,
-			upload: { maximumBytes: 10 * 1024 * 1024, mimeTypes: ["image/png"] },
-			products: [product],
-			queueEstimate: { kind: "capacity" },
-		});
+		harness.getCapability.mockResolvedValue(withProducts(product.key));
 	});
 	it("keeps the guest preset out of generic prompt suggestions without changing its binding", () => {
 		harness.toolComposer = {
@@ -286,20 +234,6 @@ describe("LandingGenerator verification feedback", () => {
 		expect(harness.toolBinding.mock.calls.at(-1)![0].prompt).toBe("Preserve this guest edit");
 	});
 	it("submits only the selected figurine preset with the restored personal file and square canvas", async () => {
-		const capability = await harness.getCapability();
-		harness.getCapability.mockResolvedValue({
-			...capability,
-			products: [
-				{
-					...product,
-					aspectRatios: ["auto", "1:1"],
-					skuMatrix: {
-						...product.skuMatrix,
-						cells: [{ ...product.skuMatrix.cells[0], aspectRatios: ["auto", "1:1"] }],
-					},
-				},
-			],
-		});
 		harness.toolPrompt = {
 			presetOnly: true,
 			initialPrompt: "Camera figurine preset",
@@ -332,12 +266,16 @@ describe("LandingGenerator verification feedback", () => {
 			"onSubmit",
 		)({ preventDefault() {} });
 		expect(harness.upload).not.toHaveBeenCalled();
-		harness.capabilityEffect?.();
+		expect(harness.queryClient.fetchQuery).not.toHaveBeenCalled();
 		harness.authRestoreEffect?.();
 		await vi.waitFor(() =>
 			expect(findElement(renderWorkspace(false), "section")?.props["data-source-selected"]).toBe(
 				true,
 			),
+		);
+		expect(harness.queryClient.fetchQuery).toHaveBeenCalledOnce();
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
 		);
 		harness.toolPrompt = {
 			...harness.toolPrompt,
@@ -352,12 +290,7 @@ describe("LandingGenerator verification feedback", () => {
 				.applyPrompt("An arbitrary edit", { clearReference: true }),
 		).toBe(false);
 		callback<(token: string) => void>(changed, Turnstile, "onToken")("photo-proof");
-		harness.upload.mockResolvedValueOnce({
-			accessHint: "guest-trial",
-			productKey: product.key,
-			skuKey: "nano-banana-2-lite-1k",
-			claimToken: "c".repeat(43),
-		});
+		harness.upload.mockResolvedValueOnce({ handoff: "SESSION_READY", sourceAssetId: "asset" });
 		callback<(event: { preventDefault(): void }) => void>(
 			renderWorkspace(false),
 			"form",
@@ -366,22 +299,16 @@ describe("LandingGenerator verification feedback", () => {
 		await vi.waitFor(() =>
 			expect(harness.upload).toHaveBeenCalledWith(
 				expect.objectContaining({
-					file: source,
+					checkpoint: expect.objectContaining({ preparedFile: source }),
 					prompt: "Guitar figurine preset",
+					returnTo: "/photo-to-figurine?look=guitar",
 					aspectRatio: "1:1",
 					productKey: product.key,
 					skuKey: "nano-banana-2-lite-1k",
 				}),
 			),
 		);
-		await vi.waitFor(() =>
-			expect(harness.prepareInline).toHaveBeenCalledWith(
-				expect.anything(),
-				expect.anything(),
-				"/photo-to-figurine?look=guitar",
-				true,
-			),
-		);
+		await vi.waitFor(() => expect(harness.rememberInline).toHaveBeenCalledOnce());
 	});
 	it("saves the current photo and look before the visitor follows the header sign-in link", async () => {
 		harness.toolPrompt = {
@@ -418,52 +345,36 @@ describe("LandingGenerator verification feedback", () => {
 		expect(afterLogin.searchParams.get("authDraft")).toBeTruthy();
 		expect(harness.upload).not.toHaveBeenCalled();
 	});
-	it("keeps GTA preset edits local while a slow catalog is unresolved", async () => {
-		let resolveCatalog!: (catalog: unknown) => void;
-		harness.getCatalog.mockReturnValueOnce(
-			new Promise((resolve) => {
-				resolveCatalog = resolve;
-			}),
-		);
+	it("applies supported GTA preset choices immediately without a private request", () => {
 		harness.toolPrompt = { lockAspectRatio: true, returnPath: "/gta-6-wallpaper" };
-		void renderWorkspace(false);
-		harness.capabilityEffect?.();
+		let tree = renderWorkspace(false);
+		callback<(key: string) => void>(tree, harness.modelSelector, "onChange")("image-gpt-image-2");
+		renderWorkspace(false);
 		const binding = harness.toolBinding.mock.calls.at(-1)![0];
 		expect(binding.busy).toBe(false);
 		expect(binding.applyPrompt("Restored coastal scene", { aspectRatio: "16:9" })).toBe(true);
-		let tree = renderWorkspace(false);
+		tree = renderWorkspace(false);
 		expect(findElement(tree, Textarea)?.props.value).toBe("Restored coastal scene");
 		expect(findElement(tree, ImageOutputSettings)?.props.value).toBe("16:9");
-		callback<(event: { preventDefault: () => void }) => void>(
-			tree,
-			"form",
-			"onSubmit",
-		)({ preventDefault() {} });
+		expect(harness.queryClient.fetchQuery).not.toHaveBeenCalled();
 		expect(harness.upload).not.toHaveBeenCalled();
 		expect(harness.saveAuthDraft).not.toHaveBeenCalled();
-		expect(harness.prepareInline).not.toHaveBeenCalled();
-		resolveCatalog({ products: [{ ...product, inputKinds: ["text-to-image"] }] });
-		await vi.waitFor(() =>
-			expect(
-				findElement(renderWorkspace(false), harness.modelSelector)?.props.products,
-			).toHaveLength(1),
-		);
-		tree = renderWorkspace(false);
-		callback<(key: string) => void>(tree, harness.modelSelector, "onChange")(product.key);
-		renderWorkspace(false);
+		expect(harness.rememberInline).not.toHaveBeenCalled();
 		expect(
 			harness.toolBinding.mock.calls
 				.at(-1)![0]
-				.applyPrompt("Unsupported new scene", { aspectRatio: "16:9" }),
+				.applyPrompt("Unsupported", { aspectRatio: "unsupported" }),
 		).toBe(false);
 		expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
 			"Restored coastal scene",
 		);
 	});
-	it("continues rejecting ratio changes for other tools before their catalog resolves", () => {
+	it("rejects invalid ratios when the active tool has no selected SKU", () => {
 		void renderWorkspace(false);
 		expect(
-			harness.toolBinding.mock.calls.at(-1)![0].applyPrompt("Other tool", { aspectRatio: "16:9" }),
+			harness.toolBinding.mock.calls
+				.at(-1)![0]
+				.applyPrompt("Other tool", { aspectRatio: "unsupported" }),
 		).toBe(false);
 		expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
 			"Preserve this guest edit",
@@ -471,9 +382,6 @@ describe("LandingGenerator verification feedback", () => {
 	});
 	it("retains the same photo upload while a GTA scene draft excludes references", async () => {
 		harness.toolPrompt = { requireReference: true, returnPath: "/gta-6-wallpaper" };
-		harness.getCatalog.mockResolvedValue({
-			products: [{ ...product, inputKinds: ["text-to-image"] }],
-		});
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token");
 		renderWorkspace();
@@ -493,7 +401,7 @@ describe("LandingGenerator verification feedback", () => {
 		expect(findElement(tree, "section")?.props["data-source-selected"]).toBe(true);
 		expect(harness.prepare).toHaveBeenCalledOnce();
 		expect(harness.upload).not.toHaveBeenCalled();
-		expect(harness.prepareInline).not.toHaveBeenCalled();
+		expect(harness.rememberInline).not.toHaveBeenCalled();
 	});
 	it.each(["REGION_EXCLUDED", "REGION_UNVERIFIED"])(
 		"preserves the photo and prompt for sign-in instead of starting a free trial when %s",
@@ -540,19 +448,14 @@ describe("LandingGenerator verification feedback", () => {
 		},
 	);
 
-	it("shows the workspace opening stage and distinguishes a retryable claim from image review", async () => {
+	it("keeps completion busy and distinguishes a retryable claim from image review", async () => {
 		const tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("guest-token");
-		harness.upload.mockResolvedValueOnce({
-			accessHint: "guest-trial",
-			action: "/draft/continue",
-			claimToken: "c".repeat(43),
-		});
-		let rejectClaim: (error: Error) => void = () => {};
-		harness.prepareInline.mockImplementationOnce(
+		let rejectCompletion: (error: Error) => void = () => {};
+		harness.upload.mockImplementationOnce(
 			() =>
 				new Promise<undefined>((_resolve, reject) => {
-					rejectClaim = reject;
+					rejectCompletion = reject;
 				}),
 		);
 		callback<(event: { preventDefault: () => void }) => void>(
@@ -560,14 +463,14 @@ describe("LandingGenerator verification feedback", () => {
 			"form",
 			"onSubmit",
 		)({ preventDefault() {} });
-		await vi.waitFor(() => expect(harness.prepareInline).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(harness.upload).toHaveBeenCalledOnce());
 		const pending = renderWorkspace();
-		expect(visibleText(pending)).toContain("states.claiming");
+		expect(visibleText(pending)).toContain("states.verifying");
 		expect(
 			findElement(pending, Button, (props) => props["data-test"] === "landing-generate")?.props,
 		).toMatchObject({ disabled: true, loading: true });
 
-		rejectClaim(new Error("DRAFT_RETRY_REQUIRED"));
+		rejectCompletion(new Error("DRAFT_RETRY_REQUIRED"));
 		await vi.waitFor(() => {
 			const retry = renderWorkspace();
 			const trigger = findElement(
@@ -591,6 +494,7 @@ describe("LandingGenerator verification feedback", () => {
 			Textarea,
 			"onChange",
 		)({ target: { value: "" } });
+		expect(findElement(tree, Turnstile)?.props.action).toBe("guest_upload");
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("early-token");
 		tree = renderWorkspace();
 		harness.preparationEffect?.();
@@ -600,7 +504,10 @@ describe("LandingGenerator verification feedback", () => {
 			expect.objectContaining({ stage: "guest_draft_submit_started" }),
 		);
 		expect(harness.upload).not.toHaveBeenCalled();
-		expect(visibleText(renderWorkspace())).not.toContain("states.verifying");
+		tree = renderWorkspace();
+		expect(visibleText(tree)).not.toContain("states.verifying");
+		expect(findElement(tree, Turnstile)?.props.action).toBe("guest_generate");
+		callback<(token: string) => void>(tree, Turnstile, "onToken")("generate-token");
 		callback<(event: { target: { value: string } }) => void>(
 			renderWorkspace(),
 			Textarea,
@@ -609,17 +516,14 @@ describe("LandingGenerator verification feedback", () => {
 		tree = renderWorkspace();
 		harness.preparationEffect?.();
 		expect(harness.prepare).toHaveBeenCalledOnce();
-		harness.upload.mockResolvedValueOnce({
-			accessHint: "guest-trial",
-			action: "/draft/continue",
-			claimToken: "c".repeat(43),
-		});
+		harness.upload.mockResolvedValueOnce({ handoff: "SESSION_READY", sourceAssetId: "asset" });
 		callback<(event: { preventDefault: () => void }) => void>(
 			tree,
 			"form",
 			"onSubmit",
 		)({ preventDefault() {} });
-		await vi.waitFor(() => expect(harness.prepareInline).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(harness.rememberInline).toHaveBeenCalledOnce());
+		expect(findElement(renderWorkspace(), Turnstile)).toBeUndefined();
 		const click = harness.journey.mock.calls.find(
 			([event]) => event.stage === "generate_clicked",
 		)?.[0];
@@ -634,7 +538,7 @@ describe("LandingGenerator verification feedback", () => {
 			expect.objectContaining({
 				prompt: "New prompt after upload",
 				checkpoint: expect.objectContaining({
-					intent: expect.objectContaining({ sessionId: "same-session" }),
+					receipt: expect.objectContaining({ assetId: "same-asset" }),
 				}),
 			}),
 		);
@@ -662,14 +566,13 @@ describe("LandingGenerator verification feedback", () => {
 				},
 			});
 			renderWorkspace(false);
-			harness.capabilityEffect?.();
-			renderWorkspace(false);
 			harness.authRestoreEffect?.();
 			await vi.waitFor(() =>
 				expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
 					"Recovered original edit",
 				),
 			);
+			expect(harness.queryClient.fetchQuery).toHaveBeenCalledOnce();
 			callback<(token: string) => void>(
 				renderWorkspace(false),
 				Turnstile,
@@ -766,6 +669,9 @@ describe("LandingGenerator verification feedback", () => {
 	it("shows the paid offer after Generate and creates a handoff only after a purchase choice", async () => {
 		const premium = setupPaidTemplate();
 		let tree = await readyWorkspace();
+		expect(harness.queryClient.fetchQuery).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ queryKey: ["guest-capability", false], staleTime: 30_000 }),
+		);
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("paid-token");
 		tree = renderWorkspace();
 		expect(findElement(tree, harness.modelSelector)?.props.disabled).toBe(false);
@@ -776,13 +682,13 @@ describe("LandingGenerator verification feedback", () => {
 		)({ preventDefault() {} });
 		expect(findElement(renderWorkspace(), PaidTemplateDialog)?.props.open).toBe(true);
 		expect(harness.upload).not.toHaveBeenCalled();
-		const handoff = { accessHint: "paid-account", action: "/auth/handoff", claimToken: "claimed" };
+		const handoff = { handoff: "LOGIN_REQUIRED", sourceAssetId: "asset" };
 		harness.upload.mockResolvedValueOnce(handoff);
 		callback<() => void>(renderWorkspace(), PaidTemplateDialog, "onImagePass")();
 		await vi.waitFor(() => expect(harness.handoff).toHaveBeenCalledOnce());
 		expect(harness.upload).toHaveBeenCalledWith(
 			expect.objectContaining({
-				file: source,
+				checkpoint: expect.objectContaining({ preparedFile: source }),
 				productKey: premium.key,
 				prompt: "Preserve this guest edit",
 				skuKey: "nano-banana-2-1k",
@@ -794,10 +700,12 @@ describe("LandingGenerator verification feedback", () => {
 				presetId: "with-sheru",
 			}),
 		).toBe("image-pass");
-		expect(harness.handoff).toHaveBeenCalledWith(
-			handoff,
-			document,
-			"/blog/sheru-bhai-ai-photo?preset=with-sheru",
+		expect(harness.handoff).toHaveBeenCalledWith("LOGIN_REQUIRED");
+		expect(harness.upload).toHaveBeenCalledWith(
+			expect.objectContaining({
+				accountOnly: true,
+				returnTo: "/blog/sheru-bhai-ai-photo?preset=with-sheru",
+			}),
 		);
 	});
 	it("never hands a paid template to sponsored guest generation", async () => {
@@ -805,20 +713,18 @@ describe("LandingGenerator verification feedback", () => {
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("paid-token");
 		tree = renderWorkspace();
-		harness.upload.mockResolvedValueOnce({
-			accessHint: "guest-trial",
-			action: "/auth/handoff",
-			claimToken: "wrong",
-		});
+		harness.upload.mockResolvedValueOnce({ handoff: "SESSION_READY", sourceAssetId: "asset" });
 		callback<() => void>(tree, PaidTemplateDialog, "onPlans")();
 		await vi.waitFor(() =>
-			expect(harness.handoff).toHaveBeenCalledWith(
-				expect.objectContaining({ accessHint: "paid-account" }),
-				document,
-				"/blog/sheru-bhai-ai-photo?preset=with-sheru",
+			expect(harness.upload).toHaveBeenCalledWith(
+				expect.objectContaining({
+					accountOnly: true,
+					returnTo: "/blog/sheru-bhai-ai-photo?preset=with-sheru",
+				}),
 			),
 		);
-		expect(harness.prepareInline).not.toHaveBeenCalled();
+		expect(harness.handoff).not.toHaveBeenCalled();
+		expect(harness.rememberInline).not.toHaveBeenCalled();
 		expect(
 			readPaidTemplatePurchase(window.sessionStorage, {
 				effectId: "sheru-bhai-ai-photo",
@@ -827,111 +733,141 @@ describe("LandingGenerator verification feedback", () => {
 		).toBe("plans");
 	});
 
-	it("makes reference editing ready while the unrelated text catalog is still pending", async () => {
-		harness.getCatalog.mockReturnValueOnce(new Promise(() => {}));
-		renderWorkspace();
-		harness.initialFileEffect?.();
-		harness.capabilityEffect?.();
-		await vi.waitFor(() =>
-			expect(findElement(renderWorkspace(), "output")?.props["data-stage"]).toBe("ready"),
-		);
-	});
-
-	it("uses one public catalog for both inputs while the capability remains a parallel request", async () => {
-		let resolveCapability!: (value: unknown) => void;
-		harness.getCapability.mockReturnValueOnce(
-			new Promise((resolve) => {
-				resolveCapability = resolve;
-			}),
-		);
-		const textOnly = {
-			...commonImage,
-			key: "image-gpt-image-2",
-			inputKinds: ["text-to-image"],
-		};
-		const uploadOnly = {
-			...commonImage,
-			key: "image-nano-banana-2",
-			inputKinds: ["image-to-image"],
-		};
-		harness.getCatalog.mockResolvedValueOnce({
-			revision: catalogRevision,
-			products: [commonImage, textOnly, uploadOnly],
-		});
-		renderWorkspace(false);
-		harness.capabilityEffect?.();
-		expect(harness.getCapability).toHaveBeenCalledOnce();
-		expect(harness.getCatalog).toHaveBeenCalledOnce();
-		await vi.waitFor(() =>
-			expect(findElement(renderWorkspace(false), harness.modelSelector)?.props.products).toEqual([
-				expect.objectContaining({ key: product.key, accessHint: "paid-account" }),
-				expect.objectContaining({ key: textOnly.key }),
-			]),
-		);
-
-		resolveCapability(compactCapability);
-		renderWorkspace();
-		harness.initialFileEffect?.();
-		await vi.waitFor(() =>
-			expect(findElement(renderWorkspace(), harness.modelSelector)?.props.products).toEqual([
-				expect.objectContaining({ key: product.key, accessHint: "guest-trial" }),
-				expect.objectContaining({ key: uploadOnly.key, accessHint: "paid-account" }),
-			]),
-		);
-		harness.uploadFallbackEffect?.();
-		expect(findElement(renderWorkspace(), "output")?.props["data-stage"]).toBe("ready");
-		expect(harness.getFullCapability).not.toHaveBeenCalled();
-		expect(harness.getCatalog).toHaveBeenCalledOnce();
-	});
-
-	it.each(["stale", "failed", "slow"] as const)(
-		"uses the standalone handshake for an upload when the public catalog is %s",
-		async (catalogState) => {
-			vi.useFakeTimers();
+	it.each([true, false])(
+		"shows local models without querying until a file is selected (required %s)",
+		async (required) => {
+			harness.toolPrompt = { requireReference: required };
 			harness.getCapability.mockResolvedValueOnce(compactCapability);
-			const { catalogRevision: _revision, ...details } = compactCapability;
-			harness.getFullCapability.mockResolvedValueOnce({ ...details, products: [product] });
-			if (catalogState === "stale")
-				harness.getCatalog.mockResolvedValueOnce({
-					revision: "b".repeat(64),
-					products: [commonImage],
-				});
-			else if (catalogState === "failed")
-				harness.getCatalog.mockRejectedValueOnce(new Error("catalog unavailable"));
-			else harness.getCatalog.mockReturnValueOnce(new Promise(() => {}));
-
-			renderWorkspace(false);
-			harness.capabilityEffect?.();
-			await vi.advanceTimersByTimeAsync(0);
-			renderWorkspace(false);
-			harness.uploadFallbackEffect?.();
-			expect(harness.getFullCapability).not.toHaveBeenCalled();
-
-			renderWorkspace();
-			harness.initialFileEffect?.();
-			await vi.advanceTimersByTimeAsync(0);
-			renderWorkspace();
-			harness.uploadFallbackEffect?.();
-			await vi.advanceTimersByTimeAsync(500);
-			expect(harness.getFullCapability).toHaveBeenCalledOnce();
-			expect(findElement(renderWorkspace(), "output")?.props["data-stage"]).toBe("ready");
-			expect(findElement(renderWorkspace(), harness.modelSelector)?.props.products).toEqual([
-				expect.objectContaining({ key: product.key, accessHint: "guest-trial" }),
-			]);
+			const first = renderWorkspace(false);
+			expect(findElement(first, harness.modelSelector)?.props.products).toHaveLength(
+				imageCatalog.products.length,
+			);
+			choosePhoto(first);
+			expect(harness.queryClient.fetchQuery).not.toHaveBeenCalled();
+			choosePhoto(renderWorkspace(false), source);
+			expect(harness.queryClient.fetchQuery).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ queryKey: ["guest-capability", true], staleTime: 0 }),
+			);
+			await vi.waitFor(() => {
+				const current = renderWorkspace(false);
+				expect(findElement(current, "section")?.props["data-source-selected"]).toBe(true);
+				expect(findElement(current, "output")?.props["data-stage"]).toBe("ready");
+				expect(findElement(current, harness.modelSelector)?.props.products).toContainEqual(
+					expect.objectContaining({ key: product.key, accessHint: "guest-trial" }),
+				);
+			});
+			expect(harness.getCapability).toHaveBeenCalledOnce();
 		},
 	);
+	it("starts verification while reading the photo without allowing a text-only submission", async () => {
+		const file = new File(["slow"], "slow.png", { type: "image/png" });
+		const bytes = await file.arrayBuffer();
+		let finish!: (buffer: ArrayBuffer) => void;
+		const read = vi.spyOn(file, "arrayBuffer").mockReturnValueOnce(
+			new Promise<ArrayBuffer>((resolve) => {
+				finish = resolve;
+			}),
+		);
+		choosePhoto(renderWorkspace(false), file);
+		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+		const pending = renderWorkspace(false);
+		expect(findElement(pending, Turnstile)?.props.action).toBe("guest_upload");
+		expect(
+			findElement(pending, Button, (props) => props["data-test"] === "landing-generate")?.props
+				.disabled,
+		).toBe(true);
+		callback<(token: string) => void>(pending, Turnstile, "onToken")("early-token");
+		callback<(event: { preventDefault: () => void }) => void>(
+			renderWorkspace(false),
+			"form",
+			"onSubmit",
+		)({ preventDefault: vi.fn() });
+		expect(harness.journey.mock.calls.some(([event]) => event.stage === "generate_clicked")).toBe(
+			false,
+		);
+		expect(harness.prepare).not.toHaveBeenCalled();
+		finish(bytes);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
+		);
+		expect(harness.getCapability).toHaveBeenCalledOnce();
+		expect(harness.upload).not.toHaveBeenCalled();
+	});
 
+	it("waits for the replacement's fresh trial check before preparing its upload", async () => {
+		harness.getCapability.mockResolvedValueOnce({
+			...compactCapability,
+			reason: "TRIAL_AVAILABLE",
+		});
+		choosePhoto(renderWorkspace(false), source);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
+		);
+		callback<(key: string) => void>(
+			renderWorkspace(false),
+			harness.modelSelector,
+			"onChange",
+		)(product.key);
+		expect(visibleText(renderWorkspace(false))).toContain("actions.standard");
+		let resolve!: (value: unknown) => void;
+		harness.getCapability.mockReturnValueOnce(
+			new Promise((done) => {
+				resolve = done;
+			}),
+		);
+		choosePhoto(renderWorkspace(false), new File(["next"], "next.png", { type: "image/png" }));
+		expect(harness.queryClient.fetchQuery).toHaveBeenCalledTimes(2);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("checking"),
+		);
+		callback<(token: string) => void>(renderWorkspace(false), Turnstile, "onToken")("next-token");
+		renderWorkspace(false);
+		harness.preparationEffect?.();
+		expect(harness.prepare).not.toHaveBeenCalled();
+		resolve({ ...compactCapability, reason: "TRIAL_USED" });
+		await vi.waitFor(() =>
+			expect(visibleText(renderWorkspace(false))).toContain("actions.signInPhoto"),
+		);
+		harness.preparationEffect?.();
+		expect(harness.prepare).not.toHaveBeenCalled();
+		expect(harness.upload).not.toHaveBeenCalled();
+	});
+	it("ignores a late response for a removed photo after the next photo is ready", async () => {
+		let resolve!: (value: unknown) => void;
+		harness.getCapability.mockReturnValueOnce(
+			new Promise((done) => {
+				resolve = done;
+			}),
+		);
+		choosePhoto(renderWorkspace(false), source);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("checking"),
+		);
+		removePhoto(renderWorkspace(false));
+		harness.getCapability.mockResolvedValueOnce({ ...compactCapability, reason: "TRIAL_USED" });
+		choosePhoto(renderWorkspace(false), new File(["new"], "new.png", { type: "image/png" }));
+		await vi.waitFor(() =>
+			expect(visibleText(renderWorkspace(false))).toContain("actions.signInPhoto"),
+		);
+		resolve({ ...compactCapability, reason: "TRIAL_AVAILABLE" });
+		await Promise.resolve();
+		expect(visibleText(renderWorkspace(false))).toContain("actions.signInPhoto");
+		expect(harness.queryClient.fetchQuery).toHaveBeenCalledTimes(2);
+	});
 	it.each(["pending", "failed"] as const)(
-		"makes text editing ready when the upload capability is %s",
+		"makes text editing ready after removing a photo while the upload capability is %s",
 		async (capabilityStatus) => {
 			if (capabilityStatus === "pending")
 				harness.getCapability.mockReturnValueOnce(new Promise(() => {}));
 			else harness.getCapability.mockRejectedValueOnce(new Error("capability unavailable"));
-			harness.getCatalog.mockResolvedValueOnce({
-				products: [{ ...product, inputKinds: ["text-to-image"] }],
-			});
-			renderWorkspace(false);
-			harness.capabilityEffect?.();
+			choosePhoto(renderWorkspace(false), source);
+			expect(harness.getCapability).toHaveBeenCalledOnce();
+			await vi.waitFor(() =>
+				expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe(
+					capabilityStatus === "pending" ? "checking" : "failed",
+				),
+			);
+			removePhoto(renderWorkspace(false));
 			await vi.waitFor(() =>
 				expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
 			);
@@ -945,11 +881,11 @@ describe("LandingGenerator verification feedback", () => {
 				resolveCapability = resolve;
 			}),
 		);
-		harness.getCatalog.mockResolvedValueOnce({
-			products: [{ ...product, inputKinds: ["text-to-image"] }],
-		} as never);
-		renderWorkspace(false);
-		harness.capabilityEffect?.();
+		choosePhoto(renderWorkspace(false), source);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("checking"),
+		);
+		removePhoto(renderWorkspace(false));
 		await vi.waitFor(() =>
 			expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
 		);
@@ -976,11 +912,7 @@ describe("LandingGenerator verification feedback", () => {
 			"onSubmit",
 		)({ preventDefault: vi.fn() });
 		expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("handoff");
-		resolveCapability({
-			enabled: true,
-			products: [product],
-			upload: { maximumBytes: 10 * 1024 * 1024, mimeTypes: ["image/png"] },
-		});
+		resolveCapability(withProducts(product.key));
 		await Promise.resolve();
 		expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("handoff");
 	});
@@ -1027,24 +959,23 @@ describe("LandingGenerator verification feedback", () => {
 		)({ target: { value: "Keep the new studio background" } });
 		tree = renderWorkspace();
 		expect(visibleText(tree)).toContain("replaceImage");
+		expect(findElement(tree, Turnstile)).toBeFalsy();
 		expect(visibleText(tree)).not.toContain("actions.retry");
 		submit();
 		expect(harness.upload).toHaveBeenCalledTimes(1);
-		expect(harness.prepareInline).not.toHaveBeenCalled();
+		expect(harness.rememberInline).not.toHaveBeenCalled();
 		const replacement = new File(["different image"], "replacement.png", { type: "image/png" });
-		callback<(e: { target: { files: File[]; value: string } }) => void>(
-			tree,
-			"input",
-			"onChange",
-		)({ target: { files: [replacement], value: "" } });
-		await vi.waitFor(() => expect(findElement(renderWorkspace(), Turnstile)).toBeDefined());
+		choosePhoto(tree, replacement);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(), "output")?.props["data-stage"]).toBe("ready"),
+		);
 		expect(visibleText(renderWorkspace())).not.toContain("errors.contentRejected");
 		callback<(token: string) => void>(renderWorkspace(), Turnstile, "onToken")("token-two");
 		harness.upload.mockRejectedValueOnce(new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT"));
 		submit();
 		await vi.waitFor(() => expect(harness.upload).toHaveBeenCalledTimes(2));
 		expect(harness.upload.mock.calls[1]![0]).toMatchObject({
-			file: replacement,
+			checkpoint: { preparedFile: replacement },
 			prompt: "Keep the new studio background",
 		});
 	});
@@ -1055,13 +986,10 @@ describe("LandingGenerator verification feedback", () => {
 		const pending = new Promise<void>((resolve) => {
 			finish = resolve;
 		});
-		harness.upload.mockImplementationOnce(
-			async (input: { onStage: (stage: "verifying") => void }) => {
-				input.onStage("verifying");
-				await pending;
-				throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
-			},
-		);
+		harness.upload.mockImplementationOnce(async () => {
+			await pending;
+			throw new Error("GUEST_UPLOAD_COMPLETION_TIMEOUT");
+		});
 		callback<(event: { preventDefault: () => void }) => void>(
 			renderWorkspace(),
 			"form",
@@ -1093,8 +1021,7 @@ describe("LandingGenerator verification feedback", () => {
 		tree = renderWorkspace();
 		const checkpoint = {
 			requestFingerprint: "opaque-fingerprint",
-			intent: { sessionId: "same-session", assetId: "same-asset" },
-			uploaded: true,
+			receipt: { assetId: "same-asset", expiresAt: "2035-01-01T00:00:00.000Z" },
 		};
 		harness.upload.mockImplementationOnce(
 			async (input: { onCheckpoint: (value: unknown) => void }) => {
@@ -1124,7 +1051,7 @@ describe("LandingGenerator verification feedback", () => {
 		expect(harness.upload.mock.calls[1]![0]).toMatchObject({ checkpoint });
 	});
 
-	it.each(["GUEST_UPLOAD_RATE_LIMITED", "GUEST_UPLOAD_INTENT_FAILED"])(
+	it.each(["GUEST_UPLOAD_RATE_LIMITED", "GUEST_UPLOAD_PREPARATION_FAILED"])(
 		"keeps %s visible when verification supplies the next token",
 		async (failure) => {
 			let tree = await readyWorkspace();
@@ -1297,16 +1224,38 @@ describe("LandingGenerator verification feedback", () => {
 		callback<() => void>(tree, Turnstile, "onError")();
 		tree = renderWorkspace();
 		expect(visibleText(tree)).toContain("errors.turnstile");
+		const retryKey = findElement(tree, Turnstile)?.props.resetKey;
+		callback<() => void>(tree, Turnstile, "onError")();
+		tree = renderWorkspace();
+		expect(findElement(tree, Turnstile)?.props.resetKey).toBe(retryKey);
+		const retry = findElement(tree, Button, (props) => props["data-test"] === "landing-generate");
+		expect(retry?.props).toMatchObject({ type: "button", disabled: false });
+		callback<() => void>(retry, Button, "onClick")();
+		tree = renderWorkspace();
+		expect(findElement(tree, Turnstile)?.props.resetKey).not.toBe(retryKey);
+		expect(harness.prepare).not.toHaveBeenCalled();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("fresh-token");
 		expect(visibleText(renderWorkspace())).not.toContain("errors.turnstile");
 	});
 });
 
+function choosePhoto(tree: ReactNode, file?: File) {
+	callback<(event: { target: { files: File[]; value: string } }) => void>(
+		tree,
+		"input",
+		"onChange",
+	)({ target: { files: file ? [file] : [], value: "" } });
+}
+
+function removePhoto(tree: ReactNode) {
+	const button = findElement(tree, "button", (props) => props["aria-label"] === "removeImage");
+	if (typeof button?.props.onClick !== "function") throw new Error("Missing remove-photo control");
+	button.props.onClick();
+}
+
 async function readyWorkspace() {
 	void renderWorkspace();
 	harness.initialFileEffect?.();
-	expect(harness.capabilityEffect).toBeTypeOf("function");
-	await harness.capabilityEffect?.();
 	await vi.waitFor(() =>
 		expect(findElement(renderWorkspace(), harness.modelSelector)?.props.products).toHaveLength(
 			harness.effectEditor ? 2 : 1,
@@ -1322,17 +1271,7 @@ async function readyWorkspace() {
 }
 
 function setupPaidTemplate() {
-	const premium = {
-		...product,
-		key: "image-nano-banana-2",
-		accessHint: "paid-account",
-		aspectRatios: ["4:5"],
-		skuMatrix: {
-			...product.skuMatrix,
-			defaultSkuKey: "nano-banana-2-1k",
-			cells: [{ ...product.skuMatrix.cells[0], skuKey: "nano-banana-2-1k", aspectRatios: ["4:5"] }],
-		},
-	};
+	const premium = { key: "image-nano-banana-2" };
 	harness.effectEditor = {
 		effect: { id: "sheru-bhai-ai-photo", generationAccess: "paid" },
 		selectedPreset: {
@@ -1343,15 +1282,9 @@ function setupPaidTemplate() {
 		},
 		getReturnPath: () => "/blog/sheru-bhai-ai-photo?preset=with-sheru",
 		getAnalyticsContext: () => undefined,
+		guestDraft,
 	} as unknown as NonNullable<typeof harness.effectEditor>;
-	harness.getCapability.mockResolvedValue({
-		version: "capability-v1",
-		enabled: true,
-		reason: null,
-		upload: { maximumBytes: 10 * 1024 * 1024, mimeTypes: ["image/png"] },
-		products: [product, premium],
-		queueEstimate: { kind: "capacity" },
-	});
+	harness.getCapability.mockResolvedValue(withProducts(product.key, premium.key));
 	const entries = new Map<string, string>();
 	vi.stubGlobal("window", {
 		sessionStorage: {

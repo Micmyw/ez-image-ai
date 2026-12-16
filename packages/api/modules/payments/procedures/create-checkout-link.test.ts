@@ -60,6 +60,9 @@ vi.mock("@repo/database/client", () => ({
 }));
 vi.mock("@repo/logs", () => ({ logger: { error: vi.fn() } }));
 vi.mock("@repo/payments/config", () => ({ config: paymentsConfig }));
+vi.mock("@repo/payments/catalog", async () => ({
+	findPriceByPlanId: (await import("@repo/payments")).findPriceByPlanId,
+}));
 vi.mock("@repo/payments", () => ({
 	assertCheckoutRecoveryScope: vi.fn(),
 	newSubscriptionCheckoutRecovery: vi.fn(() => ({

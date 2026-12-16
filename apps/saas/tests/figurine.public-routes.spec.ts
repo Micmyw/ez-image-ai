@@ -11,16 +11,13 @@ import {
 	type TestInfo,
 } from "@playwright/test";
 
-import { getPublicProductCatalog } from "../../../packages/ai/media/catalog/public";
 import { buildFigurinePrompt } from "../modules/figurine/lib/presets";
+import { mockGuestChallenge } from "./fixtures/guest-challenge";
 
 const toolPath = "/photo-to-figurine";
-const intentPath = "/api/media/guest-drafts/upload-intents";
-const sealPath = "/api/media/guest-drafts/upload-preparations";
 const completionPath = "/api/media/guest-drafts/upload-completions";
-const submitPath = "/draft/continue/rpc/media/submitGuestGeneration";
-const uploadPath = "/__figurine-test-upload";
-const revision = "a".repeat(64);
+const submitPath = "/api/rpc/media/submitGuestGeneration";
+const uploadPath = "/api/media/guest-drafts/upload";
 const ownPhoto = resolve(__dirname, "../public/images/coloring/dog-photo.webp");
 
 test.setTimeout(150_000);
@@ -39,18 +36,14 @@ async function mockCapability(page: Page, reason: "REGION_EXCLUDED" | null = nul
 				reason:
 					reason ??
 					(route.request().headers()["x-ezpic-check-trial"] === "1" ? "TRIAL_AVAILABLE" : null),
-				upload: {
-					mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-					maximumBytes: 10 * 1024 * 1024,
-				},
-				catalogRevision: revision,
-				queueEstimate: { kind: "capacity" },
+				disabledProducts: [],
 			},
 		}),
 	);
 }
 
 test.beforeEach(async ({ page, context, baseURL }) => {
+	await mockGuestChallenge(page);
 	const origin = new URL(baseURL!).origin;
 	expect(["localhost", "127.0.0.1", "[::1]"]).toContain(new URL(origin).hostname);
 	await context.addCookies([
@@ -78,14 +71,6 @@ test.beforeEach(async ({ page, context, baseURL }) => {
 	await page.route("**/api/analytics/policy", (route) =>
 		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
 	);
-	const catalog = getPublicProductCatalog({
-		enabledProviders: new Set(["kie"]),
-		generationEnabled: true,
-		disabledProductKeys: new Set(),
-	});
-	await page.route("**/api/rpc/media/getPublicCatalog**", (route) =>
-		route.fulfill({ json: { json: { ...catalog, revision } } }),
-	);
 	await mockCapability(page);
 });
 
@@ -93,15 +78,8 @@ function watchMediaRequests(page: Page) {
 	const calls: Request[] = [];
 	page.on("request", (request) => {
 		const { pathname } = new URL(request.url());
-		if (
-			pathname === "/api/rpc/media/getPublicCatalog" ||
-			pathname === "/api/media/guest-capability"
-		)
-			return;
-		if (
-			pathname === uploadPath ||
-			/^\/(?:api\/(?:media|rpc\/media)\/|draft\/continue(?:\/|$))/.test(pathname)
-		)
+		if (pathname === "/api/media/guest-capability") return;
+		if (/^\/(?:api\/(?:media|rpc\/media)\/|draft\/continue(?:\/|$))/.test(pathname))
 			calls.push(request);
 	});
 	return calls;
@@ -285,38 +263,26 @@ test.describe("390px touch screen", () => {
 
 test("uses the uploaded image and final built-in look in exactly one guest submission after Generate", async ({
 	page,
-	baseURL,
 }, testInfo) => {
 	const calls = watchMediaRequests(page);
+	const guestReads: Request[] = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === "/api/media/guest-capability") guestReads.push(request);
+	});
 	const sourceAsset = "figurine-user-upload";
-	const uploadLocation = new URL(uploadPath, baseURL).href;
-	await page.route(`**${intentPath}`, (route) =>
+	await page.route("**" + uploadPath, (route) =>
 		route.fulfill({
 			json: {
-				sessionId: "figurine-upload-session",
+				status: "SEALED",
 				assetId: sourceAsset,
-				uploadUrl: uploadLocation,
-				completionToken: "c".repeat(43),
 				expiresAt: new Date(Date.now() + 60_000).toISOString(),
 			},
 		}),
 	);
-	await page.route(uploadLocation, (route) => route.fulfill({ status: 200, body: "" }));
-	await page.route(`**${sealPath}`, (route) => route.fulfill({ json: { status: "SEALED" } }));
 	await page.route(`**${completionPath}`, (route) =>
 		route.fulfill({
-			json: {
-				status: "READY",
-				claimToken: "d".repeat(43),
-				continueUrl: "/draft/continue",
-				accessHint: "guest-trial",
-				productKey: "image-gpt-image-2",
-				skuKey: "gpt-image-2-1k",
-			},
+			json: { status: "READY", handoff: "SESSION_READY" },
 		}),
-	);
-	await page.route("**/draft/continue", (route) =>
-		route.fulfill({ json: { status: "SESSION_READY", claimOnSubmit: true } }),
 	);
 	const expires = new Date(Date.now() + 60 * 60_000).toISOString();
 	const snapshot = {
@@ -345,6 +311,7 @@ test("uses the uploaded image and final built-in look in exactly one guest submi
 	await expect(editor.getByRole("img", { name: /preview of/i })).toHaveCount(0);
 	const upload = editor.locator("button[data-reference-upload]");
 	await expect(upload).toHaveAccessibleName(/reference image.*required/i);
+	expect(guestReads).toHaveLength(0);
 	const chooser = page.waitForEvent("filechooser");
 	await upload.click();
 	await (await chooser).setFiles(ownPhoto);
@@ -362,9 +329,11 @@ test("uses the uploaded image and final built-in look in exactly one guest submi
 	await photograph(editor, testInfo, "tool-user-image-and-selected-look");
 	const requestsFor = (path: string) =>
 		calls.filter((request) => new URL(request.url()).pathname === path);
-	await expect
-		.poll(() => calls.map((req) => new URL(req.url()).pathname))
-		.toEqual([intentPath, uploadPath, sealPath]);
+	await expect.poll(() => calls.map((req) => new URL(req.url()).pathname)).toEqual([uploadPath]);
+	expect(guestReads).toHaveLength(1);
+	expect(guestReads[0]!.headers()).toMatchObject({
+		"x-ezpic-check-trial": "1",
+	});
 	await generate.click();
 	await expect
 		.poll(() => calls.map((req) => new URL(req.url()).pathname), { timeout: 20_000 })
@@ -375,18 +344,16 @@ test("uses the uploaded image and final built-in look in exactly one guest submi
 	await expect(editor.getByRole("textbox")).toHaveCount(0);
 	const paths = calls.map((req) => new URL(req.url()).pathname);
 	expect(paths.filter((path) => path !== "/api/rpc/media/getGuestJob")).toEqual([
-		intentPath,
 		uploadPath,
-		sealPath,
 		completionPath,
-		"/draft/continue",
 		submitPath,
 	]);
-	expect(requestsFor(uploadPath)[0]!.method()).toBe("PUT");
+	expect(requestsFor(uploadPath)[0]!.method()).toBe("POST");
 	expect(requestsFor(uploadPath)[0]!.headers()["content-type"]).toBe("image/webp");
 	const photo = readFileSync(ownPhoto);
 	const sha256 = createHash("sha256").update(photo).digest("hex");
-	expect(requestsFor(intentPath).map((req) => req.postDataJSON())).toEqual([
+	const metadata = JSON.parse(requestsFor(uploadPath)[0]!.headers()["x-ezpic-upload"]!);
+	expect([metadata]).toEqual([
 		expect.objectContaining({ contentType: "image/webp", bytes: photo.length, sha256 }),
 	]);
 	const preset = {
@@ -396,16 +363,13 @@ test("uses the uploaded image and final built-in look in exactly one guest submi
 		skuKey: "gpt-image-2-1k",
 	};
 	expect(requestsFor(completionPath).map((req) => req.postDataJSON())).toEqual([
-		expect.objectContaining({ ...preset, sha256, sessionId: "figurine-upload-session" }),
+		expect.objectContaining({ ...preset, sha256, requestId: metadata.requestId }),
 	]);
-	const handoff = new URLSearchParams(requestsFor("/draft/continue")[0]!.postData() ?? "");
-	expect(handoff.get("returnTo")).toBe(`${toolPath}?look=postcard`);
-	expect(handoff.get("claimOnSubmit")).toBe("1");
+	expect(requestsFor(completionPath)[0]!.postDataJSON().returnTo).toBe(`${toolPath}?look=postcard`);
 	expect(requestsFor(submitPath).map((req) => req.postDataJSON().json)).toEqual([
 		expect.objectContaining({
 			...preset,
 			sourceAssetId: sourceAsset,
-			claimDraft: expect.any(Object),
 			idempotencyKey: expect.any(String),
 		}),
 	]);

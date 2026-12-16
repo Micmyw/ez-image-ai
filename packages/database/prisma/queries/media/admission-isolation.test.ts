@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma as SQL } from "#prisma-runtime-client";
+
+vi.mock("./generation-preflight", () => ({
+	readCurrentGenerationPolicy: async () => {
+		throw reached;
+	},
+}));
+
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database");
 	},
@@ -13,6 +22,30 @@ import type { CreateGenerationJobInput } from "./types";
 const reached = new Error("STORAGE_CHECK_REACHED");
 
 afterEach(() => vi.unstubAllEnvs());
+
+function storedQuery(quote: object) {
+	return vi.fn(async (sql: TemplateStringsArray) =>
+		sql.join("?").includes("FROM generation_quote")
+			? [{ ...quote, inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote as never) }]
+			: [{ now: new Date() }],
+	);
+}
+
+function quoteQuery(prepared: Parameters<typeof fingerprintGenerationQuoteSecurityPayload>[0]) {
+	return vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+		if (!SQL.sql(sql, ...values).text.includes("INSERT INTO generation_quote"))
+			return [{ now: new Date() }];
+		return [
+			{
+				...prepared,
+				id: "quote",
+				moderationDecision: "ALLOW",
+				moderationRuleVersion: "rule",
+				inputFingerprint: fingerprintGenerationQuoteSecurityPayload(prepared),
+			},
+		];
+	});
+}
 
 function preparedTemporaryInput(): CreateGenerationJobInput {
 	const reference = {
@@ -91,7 +124,8 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 		const prepared = input.preparedQuote!;
 		const snapshot = prepared.inputSnapshot as Record<string, any>;
 		if (name === "image pass") prepared.pricingSnapshot = { fundingSource: "IMAGE_PASS" };
-		if (name === "retired global daily budget") input.maximumGlobalDailyCostMicros = 1000n;
+		if (name === "retired global daily budget")
+			Object.assign(input, { maximumGlobalDailyCostMicros: 1000n });
 		if (name === "without current eligibility") input.validateCurrentEligibility = false;
 		if (name === "root retry")
 			input.edit = {
@@ -113,21 +147,44 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 		if (name === "unknown root context field") snapshot.editContext.futureReference = "different";
 		prepared.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(prepared);
 		const tx = {
-			$queryRaw: vi.fn(async () => [{ now: new Date() }]),
-			$executeRaw: vi.fn(),
-			generationQuote: { create: vi.fn(async ({ data }) => data) },
-			auditLog: { create: vi.fn() },
-			generationJob: {
-				findUnique: vi.fn(async () => {
-					throw reached;
-				}),
-			},
+			$queryRaw: quoteQuery(prepared),
+			$executeRaw: vi.fn().mockResolvedValue(1),
+			generationJob: { findUnique: vi.fn() },
 		};
 		const client = { $transaction: vi.fn(async (operation, _options) => operation(tx)) };
 		await expect(createGenerationJobTransaction(input, client as never)).rejects.toBe(reached);
 		expect(client.$transaction).toHaveBeenCalledOnce();
 		expect(client.$transaction.mock.calls[0]![1]).toMatchObject({ isolationLevel: expected });
 	});
+	it.each(["valid", "pass", "different", "unknown"] as const)(
+		"chooses isolation from the stored quote even with a temporary hint (%s)",
+		async (kind) => {
+			vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", "true");
+			const input = preparedTemporaryInput();
+			const stored = input.preparedQuote!;
+			delete input.preparedQuote;
+			input.storedTemporaryRoot = true;
+			if (kind === "pass") stored.pricingSnapshot = { fundingSource: "IMAGE_PASS" };
+			if (kind === "different") stored.inputSnapshot = { kind: "text-to-image", prompt: "x" };
+			if (kind === "unknown") (stored.inputSnapshot as Record<string, unknown>).future = true;
+			const tx = {
+				$queryRaw: storedQuery({
+					...stored,
+					id: stored.quoteId,
+					moderationDecision: "ALLOW",
+					moderationRuleVersion: "rule",
+				}),
+				$executeRaw: vi.fn().mockResolvedValue(1),
+				generationJob: { findUnique: vi.fn() },
+			};
+			const client = { $transaction: vi.fn(async (operation, _options) => operation(tx)) };
+			await expect(createGenerationJobTransaction(input, client as never)).rejects.toBe(reached);
+			expect(client.$transaction.mock.calls.map(([, options]) => options.isolationLevel)).toEqual(
+				kind === "valid" ? ["ReadCommitted"] : ["ReadCommitted", "Serializable"],
+			);
+		},
+	);
+
 	it.each([
 		["CREDITS", "ReadCommitted"],
 		["IMAGE_PASS", "Serializable"],
@@ -153,18 +210,10 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 				expiresAt: new Date("2099-01-01"),
 			};
 			const tx = {
-				$queryRaw: vi.fn(async () => [{ now: new Date() }]),
-				$executeRaw: vi.fn(),
-				generationQuote: {
-					create: vi.fn(async ({ data }) => data),
-					findUnique: vi.fn(),
-				},
-				auditLog: { create: vi.fn() },
-				generationJob: {
-					findUnique: vi.fn(async () => {
-						throw reached;
-					}),
-				},
+				$queryRaw: quoteQuery(prepared),
+				$executeRaw: vi.fn().mockResolvedValue(1),
+				generationQuote: { findUnique: vi.fn() },
+				generationJob: { findUnique: vi.fn() },
 			};
 			const client = { $transaction: vi.fn(async (operation, _options) => operation(tx)) };
 			await expect(
@@ -193,9 +242,13 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 			).rejects.toBe(reached);
 			expect(client.$transaction).toHaveBeenCalledOnce();
 			expect(client.$transaction.mock.calls[0]![1]).toMatchObject({ isolationLevel });
-			expect(tx.generationQuote.create).toHaveBeenCalledOnce();
+			const inserts = tx.$queryRaw.mock.calls
+				.map(([sql, ...values]) => SQL.sql(sql, ...values).text)
+				.filter((sql) => sql.includes("INSERT INTO generation_quote"));
+			expect(inserts).toHaveLength(1);
+			expect(inserts[0]).toContain("INSERT INTO audit_log");
 			expect(tx.generationQuote.findUnique).not.toHaveBeenCalled();
-			expect(tx.auditLog.create).toHaveBeenCalledOnce();
+			expect(tx.generationJob.findUnique).not.toHaveBeenCalled();
 		},
 	);
 	it("retains Serializable eligibility for an image pass even without input assets or a global-budget flag", async () => {
@@ -221,19 +274,9 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 			moderationRuleVersion: "rule",
 		};
 		const tx = {
-			$queryRaw: vi.fn(async () => [{ now: new Date() }]),
-			$executeRaw: vi.fn(),
-			generationQuote: {
-				findUnique: vi.fn(async () => ({
-					...quote,
-					inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote as never),
-				})),
-			},
-			generationJob: {
-				findUnique: vi.fn(async () => {
-					throw reached;
-				}),
-			},
+			$queryRaw: storedQuery(quote),
+			$executeRaw: vi.fn().mockResolvedValue(1),
+			generationJob: { findUnique: vi.fn() },
 		};
 		const isolation: string[] = [];
 		const client = {
@@ -265,7 +308,7 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 			),
 		).rejects.toBe(reached);
 		expect(isolation).toEqual(["ReadCommitted", "Serializable"]);
-		expect(tx.generationJob.findUnique).toHaveBeenCalledOnce();
+		expect(tx.generationJob.findUnique).not.toHaveBeenCalled();
 	});
 	it.each([
 		[{ kind: "text-to-image", prompt: "reviewed" }, [], ["ReadCommitted"]],
@@ -320,22 +363,9 @@ describe("admission isolation preserves existing asset binding protocol", () => 
 				moderationRuleVersion: "rule",
 			};
 			const tx = {
-				$queryRaw: vi.fn(async () => [{ now: new Date() }]),
-				$executeRaw: vi.fn(),
-				generationQuote: {
-					findUnique: vi.fn(async () => ({
-						...quote,
-						inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote as never),
-					})),
-				},
+				$queryRaw: storedQuery(quote),
+				$executeRaw: vi.fn().mockResolvedValue(1),
 				generationJob: { findUnique: vi.fn(async () => null) },
-				subscription: { findMany: vi.fn(async () => []) },
-				billingPeriod: { fields: { paidAmount: "paidAmount" } },
-				storageUsageReservation: {
-					aggregate: vi.fn(async () => {
-						throw reached;
-					}),
-				},
 			};
 			const isolation: string[] = [];
 			const client = {

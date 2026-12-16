@@ -6,6 +6,16 @@ export const KIE_CHARGED_POLICY_REJECTION_CODE = "PROVIDER_POLICY_REJECTED_CHARG
 export const KIE_POLICY_REJECTION_BILLING_POLICY = "charge-quoted-credits-v1";
 export const KIE_SENSITIVE_REJECTION_MESSAGE =
 	"The input or output was flagged as sensitive. Please try again with different inputs.";
+const KIE_OPENAI_REJECTION_MESSAGE =
+	"Sorry, but the image we created may violate OpenAI's content policies.";
+export const kiePolicyRejectionMessage = z.enum([
+	KIE_SENSITIVE_REJECTION_MESSAGE,
+	KIE_OPENAI_REJECTION_MESSAGE,
+]);
+
+export function isKiePolicyRejectionCode(code: string | null) {
+	return code === KIE_ZERO_COST_REJECTION_CODE || code === KIE_CHARGED_POLICY_REJECTION_CODE;
+}
 
 // This is deliberately narrower than a generic 400/FAILED or providerCharged=false.
 // Dashboard evidence is an audited administrator attestation, never a webhook assertion.
@@ -17,14 +27,27 @@ export const kieZeroCostRejectionEvidenceSchema = z
 		taskId: z.string().trim().min(1).max(512),
 		model: z.string().trim().min(1).max(256).optional(),
 		state: z.literal("fail"),
-		failCode: z.literal("400"),
-		failMsg: z.literal(KIE_SENSITIVE_REJECTION_MESSAGE),
+		failCode: z.enum(["400", "422"]),
+		failMsg: kiePolicyRejectionMessage,
 		consumptionField: z.enum(["creditsConsumed", "consumeCredits"]),
 		consumedCredits: z.literal(0),
 		outputCount: z.literal(0),
 		observedAt: z.iso.datetime(),
 	})
 	.superRefine((value, context) => {
+		// The two additional pairs were observed on authenticated GPT Image 2 edit records.
+		const originalPair =
+			value.failCode === "400" && value.failMsg === KIE_SENSITIVE_REJECTION_MESSAGE;
+		const gptEditRetrieval =
+			value.source === "record-info" && value.model === "gpt-image-2-image-to-image";
+		const gptEditMessage =
+			value.failCode === "422" ? KIE_SENSITIVE_REJECTION_MESSAGE : KIE_OPENAI_REJECTION_MESSAGE;
+		if (!originalPair && !(gptEditRetrieval && value.failMsg === gptEditMessage)) {
+			context.addIssue({
+				code: "custom",
+				message: "Unsupported Kie rejection for this model and evidence source",
+			});
+		}
 		if (
 			(value.source === "record-info" && value.consumptionField !== "creditsConsumed") ||
 			(value.source === "dashboard-log" &&
@@ -52,15 +75,20 @@ export function hasKieChargeOrOutputEvidence(snapshot: unknown): boolean {
 }
 
 /** Reject unknown result shapes instead of treating an unrecognized output key as no output. */
-export function isKieRejectionWithoutOutput(resultJson: unknown, taskId: string): boolean {
+export function isKieRejectionWithoutOutput(
+	resultJson: unknown,
+	taskId: string,
+	failCode = "400",
+	failMsg: string = KIE_SENSITIVE_REJECTION_MESSAGE,
+): boolean {
 	if (resultJson === null || resultJson === undefined || resultJson === "") return true;
 	if (typeof resultJson !== "string") return false;
 	try {
 		const parsed = z
 			.strictObject({
-				code: z.literal(400).optional(),
+				code: z.literal(Number(failCode)).optional(),
 				task_id: z.literal(taskId).optional(),
-				message: z.literal(KIE_SENSITIVE_REJECTION_MESSAGE).optional(),
+				message: z.literal(failMsg).optional(),
 				resultUrls: z.array(z.never()).optional(),
 			})
 			.safeParse(JSON.parse(resultJson));

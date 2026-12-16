@@ -132,7 +132,20 @@
 			"editor-outfit-v1": "文字请求被拒后尝试穿搭人像（v1）",
 			"newCohortPaid": "注册满 7 天的新客中首次实付人数 / 同期新客数",
 			"homepage-headline-v1": "首页主标题（v1）",
-			"prompt": "用提示词编辑照片"
+			"homepage-headline-v2": "首页主标题（v2）",
+			"nsfw": {
+				"title": "图片生成中的 NSFW 触发情况",
+				"browsers": "去重浏览器数",
+				"attempts": "生成尝试次数",
+				"total": "合计",
+				"triggered": "触发",
+				"clear": "未触发",
+				"unknown": "无法确定",
+				"basis": "只统计首次看到标题后 7 天内尝试生成图片的浏览器，含游客。任务创建前的拦截由浏览器上报，任务结果取自服务端。明确触发过一次 NSFW 就算触发。单次成功出图才算该次未触发，浏览器则需全部尝试成功。其余归为无法确定，不计入占比。"
+			},
+			"headlineControl": "A · AI Image Editor No Restrictions",
+			"prompt": "B · Edit Photos With a Prompt",
+			"promptV2": "B · AI Image Editor With a Prompt"
 		},
 		"checkoutDiagnostics": {
 			"title": "订单支付诊断",

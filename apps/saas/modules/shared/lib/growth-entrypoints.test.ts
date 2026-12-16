@@ -26,11 +26,13 @@ describe("authenticated growth event entrypoints", () => {
 
 	it("wires compare, successful private download, Edit Again, and session open interactions", () => {
 		const result = source("modules/media/components/editor/EditorResultPanel.tsx");
+		const preview = source("modules/media/components/editor/InlineOutputPreview.tsx");
 		const slider = source("modules/media/components/editor/BeforeAfterSlider.tsx");
 		const timeline = source("modules/media/components/editor/EditVersionTimeline.tsx");
 
 		expect(slider).toContain("onCompared");
-		expect(result).toContain(".resultCompared(");
+		expect(result).toContain("<InlineOutputPreview");
+		expect(preview).toMatch(/onCompared=[\s\S]*\.resultCompared\(/);
 		expect(result).toMatch(/getAccessUrl[\s\S]*\.resultDownloaded\([\s\S]*location\.assign/);
 		expect(result).toContain(".editAgainStarted(");
 		expect(timeline).toContain(".editAgainStarted(");

@@ -86,8 +86,6 @@ describe("guest media configuration", () => {
 			expect(config).not.toHaveProperty("queueTtlMs");
 			expect(Object.keys(config.limits).some((name) => /PerIp|PerSubnet/.test(name))).toBe(false);
 			expect(config.limits).toMatchObject({
-				maximumAcceptedTrialsPerSessionPerDay: 1,
-				maximumAcceptedTrialsPerDevicePerDay: 1,
 				maximumGlobalRequestsPerMinute: 3,
 				maximumGlobalRequestsPerHour: 30,
 			});
@@ -106,12 +104,10 @@ describe("guest media configuration", () => {
 			expect(config.limits).toMatchObject({
 				maximumGlobalRequestsPerMinute: 3,
 				maximumGlobalRequestsPerHour: 30,
-				maximumAcceptedTrialsPerSessionPerDay: 1,
-				maximumAcceptedTrialsPerDevicePerDay: 1,
 			});
 		},
 	);
-	it("supports explicitly unlimited guest budgets without removing daily quotas or security controls", () => {
+	it("supports explicitly unlimited guest budgets without removing rate limits or security controls", () => {
 		const environment = {
 			...productionEnvironment,
 			GUEST_RISK_BUDGET_MICROS: "unlimited",
@@ -123,7 +119,7 @@ describe("guest media configuration", () => {
 			enabled: true,
 			riskBudgetMicros: null,
 			productionEvidence: { hardBudgetMicros: null },
-			limits: { maximumAcceptedTrialsPerSessionPerDay: 1 },
+			limits: { maximumGlobalRequestsPerMinute: 3 },
 			turnstile: { required: true },
 		});
 		expect(
@@ -150,13 +146,14 @@ describe("guest media configuration", () => {
 		).toMatchObject({ enabled: false, reason: "GUEST_CONFIGURATION_INVALID" });
 	});
 
-	it("uses one lifetime trial with five sponsor credits", () => {
-		expect(getGuestMediaConfig(developmentEnvironment, true)).toMatchObject({
-			sponsorCredits: 5n,
-			limits: {
-				maximumAcceptedTrialsPerSessionPerDay: 1,
-				maximumAcceptedTrialsPerDevicePerDay: 1,
-			},
+	it("exposes only live trial limits, with five sponsor credits", () => {
+		const config = getGuestMediaConfig(developmentEnvironment, true);
+		expect(config.sponsorCredits).toBe(5n);
+		expect(config.limits).toEqual({
+			maximumGlobalRequestsPerMinute: 3,
+			maximumGlobalRequestsPerHour: 30,
+			maximumOutstandingBootstraps: 25,
+			maximumTemporaryPrincipals: 100,
 		});
 	});
 	it("allows an audited initial key immediately but never a future-dated activation", () => {
@@ -200,8 +197,6 @@ describe("guest media configuration", () => {
 			retentionMs: 24 * 60 * 60 * 1_000,
 			riskBudgetMicros: 350_000n,
 			limits: {
-				maximumAcceptedTrialsPerSessionPerDay: 1,
-				maximumAcceptedTrialsPerDevicePerDay: 1,
 				maximumGlobalRequestsPerMinute: 3,
 				maximumGlobalRequestsPerHour: 30,
 				maximumOutstandingBootstraps: 25,
@@ -242,7 +237,7 @@ describe("guest media configuration", () => {
 			enabled: true,
 			reason: null,
 			limits: {
-				maximumRequestsPerMinute: 3,
+				maximumGlobalRequestsPerMinute: 3,
 			},
 		});
 	});

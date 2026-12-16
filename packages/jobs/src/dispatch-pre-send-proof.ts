@@ -1,4 +1,4 @@
-import type { GenerationSubmissionPreparation, ImagePhaseOwner } from "@repo/database";
+import type { GenerationSubmissionPreparation } from "@repo/database";
 
 import type { DispatchClaim } from "./contracts";
 
@@ -47,15 +47,6 @@ function immutableJsonCopy(value: unknown, ancestors = new Set<object>()): unkno
 	}
 }
 
-function sameOwner(left: ImagePhaseOwner | undefined, right: ImagePhaseOwner | undefined): boolean {
-	return left
-		? !!right &&
-				left.phaseKey === right.phaseKey &&
-				left.workflowId === right.workflowId &&
-				left.epoch === right.epoch
-		: right === undefined;
-}
-
 /** A request-owned store never accepts a serialized, copied or another store's claim. */
 export function createDispatchPreSendProofs() {
 	const committed = new WeakMap<DispatchClaim, GenerationSubmissionPreparation>();
@@ -66,15 +57,15 @@ export function createDispatchPreSendProofs() {
 			committed.set(immutable, Object.freeze({ ...prepared }));
 			return immutable;
 		},
-		consume(
-			claim: DispatchClaim,
-			attemptId: string,
-			phaseOwner: ImagePhaseOwner | undefined,
-		): GenerationSubmissionPreparation | undefined {
+		consume(claim: DispatchClaim): GenerationSubmissionPreparation | undefined {
 			const prepared = committed.get(claim);
 			// Consume synchronously before any database I/O, including failed/unknown checks.
 			committed.delete(claim);
-			return prepared && prepared.attemptId === attemptId && sameOwner(claim.phaseOwner, phaseOwner)
+			return prepared &&
+				prepared.attemptId === claim.attemptId &&
+				prepared.attemptNumber === claim.attemptNumber &&
+				prepared.provider === claim.provider &&
+				prepared.providerModelId === claim.providerModelId
 				? prepared
 				: undefined;
 		},

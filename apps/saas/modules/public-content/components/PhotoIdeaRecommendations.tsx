@@ -26,7 +26,7 @@ export function PhotoIdeaRecommendations({
 		<section className="photo-idea-recommendations container" data-photo-ideas-recommendations="">
 			<div className="photo-idea-recommendations-heading">
 				<h2>{t("photoIdeas.recommended")}</h2>
-				<Link href="/blog?category=photo-ideas">
+				<Link prefetch={false} href="/blog?category=photo-ideas">
 					{t("photoIdeas.explore")} <span aria-hidden="true">↗</span>
 				</Link>
 			</div>

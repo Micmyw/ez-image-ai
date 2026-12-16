@@ -22,6 +22,8 @@
 - Kie 普通请求支持 1K、2K、4K 和 8K。Auto 背景支持 JPEG、PNG 和 WebP 参考图，指定透明或不透明背景时使用 PNG 或 JPEG。透明输出使用 PNG。模型的普通调用未提供思考深度控制。
 - 杯子原图来自站长的 EZimg 项目，生成记录中的提示词为 “A single pale green ceramic teacup on a cream tabletop, soft window light, square still-life product photo. No words or lettering.” 原始 JPEG 为 1024 × 1024，与该项目的 `sites/ezimg.app/assets/banana3-studio-cup-original.jpg` 逐字节相同。SHA-256 为 `b1e232101ffeddcbdd08abf9b74c6c58467ebd8ec60052ed2e6a9edcb43123f2`。网页展示 768 × 768 WebP，并提供完整 JPEG。其余可回填的提示词是新编写的练习。
 
+- 2026-12-12 为模型页使用 ImageGen 新制了四张视觉示意图，存放在 `apps/saas/public/images/models/nano-banana-3/`。主视觉 `glass-banana.webp` 为 1200 × 800，人像 `prism-portrait.webp`、浮岛 `sakura-island.webp` 和跑鞋 `aqua-runner.webp` 各为 540 × 360，四张共 196,676 字节。配套提示词供用户在编辑器中继续改写，使用 3:2、1K 和 JPEG。图片未经本站 Nano Banana 3 生成验收，不能作为该模型的实测结果。茶杯仍沿用上面的原图、原始提示词及 1:1 构图。
+
 ## 模型特性复核
 
 Google DeepMind 的《Nano Banana 3》用局部改图、按十六进制色值指定颜色、换文字保留排版和在上一张图上继续修改来说明精细编辑。本站给出的操作是上传一张参考图，用文字指定改动和需要保留的部分，再用结果做下一次编辑。四语分别示范肥皂标签改字、蜂蜜标签纠错、还原海报上的西语重音，以及把工作室海报标题改成法语并保持单行排版。

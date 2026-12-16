@@ -1,4 +1,5 @@
-import { countAllUsers, getUsers, UserSchema } from "@repo/database";
+import { countAllUsers, getUsers } from "@repo/database";
+import { UserSchema } from "@repo/database/schema";
 import { z } from "zod";
 
 import { adminProcedure } from "../../../orpc/procedures";

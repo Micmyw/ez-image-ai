@@ -8,8 +8,6 @@ import {
 import type { GenerationSubmissionPreparation, ImagePhaseOwner } from "@repo/database";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
-
 import type { DispatchClaim } from "./contracts";
 import { createDispatchPreSendProofs } from "./dispatch-pre-send-proof";
 import { dispatchGeneration } from "./handlers/dispatch-generation";
@@ -28,6 +26,7 @@ function fixture() {
 	const job = {
 		id: "job",
 		version: 4,
+		rowVersion: "100",
 		status: "DISPATCH_QUEUED",
 		executionEngine: "legacy",
 		ownerType: "USER",
@@ -77,44 +76,49 @@ function fixture() {
 		owner: undefined as (ImagePhaseOwner & { leasedUntil: Date }) | undefined,
 		commitFailure: 0,
 		transactionCount: 0,
+		readInput: undefined as (() => unknown) | undefined,
 		internalClaim: undefined as unknown,
 		beforeAttemptLock: undefined as (() => Promise<void>) | undefined,
 		beforePrepare: undefined as (() => void) | undefined,
 	};
+	const prepare = vi.fn();
 	const query = vi.fn(
 		async (sql: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
 			const statement = sql.join("?");
-			if (statement.includes('UPDATE "generation_attempt" AS attempt')) {
+			if (statement.includes("AS review")) return state.readInput ? [state.readInput()] : [];
+			if (statement.includes('AS "disabled"'))
+				return ["RESERVED", "DISPATCH_QUEUED"].includes(job.status)
+					? [{ ...structuredClone(job), ...job.quote, existing: null, disabled: false, now }]
+					: [];
+			if (statement.includes("INSERT INTO generation_attempt AS a")) {
 				state.beforePrepare?.();
 				if (
-					values[5] !== job.id ||
-					values[6] !== job.version ||
-					values[7] !== JSON.stringify(job.inputSnapshot) ||
-					values[8] !== JSON.stringify(job.pricingSnapshot)
+					values[0] !== job.id ||
+					values[1] !== job.version ||
+					values[2] !== job.status ||
+					values[3] !== job.rowVersion
 				)
 					return [];
+				job.status = "SUBMITTING";
+				job.version++;
+				prepare();
 				Object.assign(attempt, {
+					id: values[4],
 					status: "SUBMISSION_UNCERTAIN",
 					uncertainSubmission: true,
-					submittedAt: values[0],
-					nextReconcileAt: values[1],
-					requestSnapshot: JSON.parse(values[2] as string),
+					submittedAt: values[8],
+					nextReconcileAt: values[9],
+					requestSnapshot: JSON.parse(values[10] as string),
 				});
+				if (values[17])
+					state.owner = {
+						phaseKey: values[14] as string,
+						workflowId: values[15] as string,
+						epoch: 1,
+						leasedUntil: new Date(now.getTime() + Number(values[16])),
+					};
 				return [{ attemptRowVersion: state.attemptRowVersion, jobRowVersion: state.jobRowVersion }];
 			}
-			if (statement.includes("FROM (SELECT 1) anchor")) return [{ now, ...state.owner }];
-			if (statement.includes('SELECT "phaseKey"'))
-				return state.owner && state.owner.leasedUntil > new Date() ? [state.owner] : [];
-			if (statement.includes('AS "current"'))
-				return [
-					{
-						current:
-							!!state.owner &&
-							state.owner.phaseKey === values[3] &&
-							state.owner.workflowId === values[4] &&
-							state.owner.epoch === values[5],
-					},
-				];
 			if (statement.includes('AS "canSend"')) {
 				const liveOwner =
 					state.owner && state.owner.leasedUntil > new Date() ? state.owner : undefined;
@@ -158,35 +162,8 @@ function fixture() {
 	);
 	const tx = {
 		$queryRaw: query,
-		$executeRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
-			if (sql.join("?").includes('INSERT INTO "media_workflow_phase_owner"'))
-				state.owner = {
-					phaseKey: values[0] as string,
-					workflowId: values[4] as string,
-					epoch: values[5] as number,
-					leasedUntil: values[6] as Date,
-				};
-			return 1;
-		}),
-		generationJob: {
-			findFirst: vi.fn(async () =>
-				["RESERVED", "DISPATCH_QUEUED"].includes(job.status)
-					? {
-							...job,
-							inputSnapshot: structuredClone(job.inputSnapshot),
-							pricingSnapshot: structuredClone(job.pricingSnapshot),
-							attempts: [],
-						}
-					: null,
-			),
-			updateMany: vi.fn(async () => {
-				job.status = "SUBMITTING";
-				job.version += 1;
-				return { count: 1 };
-			}),
-		},
+		$executeRaw: vi.fn(async () => 1),
 		generationAttempt: {
-			create: vi.fn(async () => attempt),
 			findUniqueOrThrow: vi.fn(async () => ({
 				...attempt,
 				job: { inputSnapshot: job.inputSnapshot },
@@ -197,7 +174,6 @@ function fixture() {
 				return attempt;
 			}),
 		},
-		runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
 	};
 	const database = {
 		$transaction: vi.fn(async (operation: (client: typeof tx) => Promise<unknown>) => {
@@ -244,6 +220,7 @@ function fixture() {
 		job,
 		attempt,
 		state,
+		prepare,
 		tx,
 		database,
 		options,
@@ -271,6 +248,7 @@ function minimaxReferenceFixture(seedream55 = false) {
 		objectKey: "users/temporary-references/v1/owner/asset_01J5ABCD1234EFGH5678JKLMNP",
 		checksum: "a".repeat(64),
 		deletedAt: null,
+		verificationEngine: "legacy",
 		deleteAfter: validUntil,
 		verificationValidUntil: validUntil,
 		verificationProvider: "test",
@@ -321,10 +299,11 @@ function minimaxReferenceFixture(seedream55 = false) {
 		quote: { costMicros: seedream55 ? 25_200n : 11_500n, moderationDecision: "ALLOW" },
 	});
 	Object.assign(f.attempt, { providerModelId: h3Route.providerModelId });
-	Object.assign(f.tx, {
-		generationJobAsset: {
-			findFirst: vi.fn(async () => ({ assetChecksum: asset.checksum, asset })),
-		},
+	f.state.readInput = () => ({
+		...asset,
+		assetChecksum: asset.checksum,
+		now: new Date(),
+		review: asset.moderationResults[0],
 	});
 	const createSignedReadUrl = vi.fn(async () => "https://private.test/input.png");
 	const inspectPrivateImageDimensions = vi.fn(async () => ({ width: 1200, height: 678 }));
@@ -387,7 +366,7 @@ describe("MiniMax reference dispatch inspection", () => {
 				});
 			} else {
 				await expect(result).rejects.toThrow("INPUT_TOO_LARGE");
-				expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+				expect(f.prepare).not.toHaveBeenCalled();
 				expect(f.createSignedReadUrl).not.toHaveBeenCalled();
 				expect(f.fetch).not.toHaveBeenCalled();
 				expect(f.attempt.uncertainSubmission).toBe(false);
@@ -400,7 +379,7 @@ describe("MiniMax reference dispatch inspection", () => {
 		await expect(dispatchGeneration({ jobId: "job", version: 4 }, f.dependencies)).rejects.toThrow(
 			"IMAGE_INPUT_TYPE_UNSUPPORTED",
 		);
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		expect(f.prepare).not.toHaveBeenCalled();
 		expect(f.createSignedReadUrl).not.toHaveBeenCalled();
 		expect(f.fetch).not.toHaveBeenCalled();
 	});
@@ -429,7 +408,7 @@ describe("MiniMax reference dispatch inspection", () => {
 				dispatchGeneration({ jobId: "job", version: 4 }, f.dependencies),
 			).resolves.toEqual({ outcome: "REJECTED" });
 			expect(f.recordRejectedSubmission).toHaveBeenCalledWith(
-				"attempt",
+				f.attempt.id,
 				{
 					code: "UNSUPPORTED_INPUT",
 					message: expect.any(String),
@@ -447,7 +426,7 @@ describe("MiniMax reference dispatch inspection", () => {
 		f.asset.width = null;
 		f.asset.height = null;
 		f.inspectPrivateImageDimensions.mockImplementation(async () => {
-			expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+			expect(f.prepare).not.toHaveBeenCalled();
 			expect(f.job.status).toBe("DISPATCH_QUEUED");
 			expect(f.state.transactionCount).toBe(1);
 			return { width: 1200, height: 678 };
@@ -464,7 +443,7 @@ describe("MiniMax reference dispatch inspection", () => {
 			expectedSha256: f.asset.checksum,
 			maximumBytes: 20_000_000,
 		});
-		expect(f.tx.generationAttempt.create).toHaveBeenCalledOnce();
+		expect(f.prepare).toHaveBeenCalledOnce();
 		expect(f.fetch).toHaveBeenCalledOnce();
 	});
 
@@ -484,7 +463,7 @@ describe("MiniMax reference dispatch inspection", () => {
 			const result = dispatchGeneration({ jobId: "job", version: 4 }, f.dependencies);
 			if (change === "pending") await expect(result).resolves.toEqual({ outcome: "SKIPPED" });
 			else await expect(result).rejects.toThrow();
-			expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+			expect(f.prepare).not.toHaveBeenCalled();
 			expect(f.fetch).not.toHaveBeenCalled();
 			expect(f.attempt.uncertainSubmission).toBe(false);
 		},
@@ -519,7 +498,7 @@ describe("MiniMax reference dispatch inspection", () => {
 		await expect(dispatchGeneration({ jobId: "job", version: 4 }, f.dependencies)).resolves.toEqual(
 			{ outcome: "SKIPPED" },
 		);
-		expect(f.tx.generationAttempt.create).not.toHaveBeenCalled();
+		expect(f.prepare).not.toHaveBeenCalled();
 		expect(f.createSignedReadUrl).not.toHaveBeenCalled();
 		expect(f.fetch).not.toHaveBeenCalled();
 		expect(f.recordRejectedSubmission).not.toHaveBeenCalled();
@@ -545,7 +524,12 @@ describe("same-request committed dispatch preparation", () => {
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		const statements = f.tx.$queryRaw.mock.calls.map(([sql]) => sql.join("?"));
 		expect(
-			statements.filter((sql) => sql.includes('UPDATE "generation_attempt" AS attempt')),
+			statements.filter(
+				(sql) =>
+					sql.includes("INSERT INTO generation_attempt AS a") &&
+					sql.includes("UPDATE generation_job") &&
+					sql.includes("INSERT INTO media_workflow_phase_owner"),
+			),
 		).toHaveLength(1);
 		const check = statements.findIndex((sql) => sql.includes('AS "canSend"'));
 		expect(statements[check - 1]).toContain("FOR UPDATE");
@@ -565,9 +549,7 @@ describe("same-request committed dispatch preparation", () => {
 			"COMMIT_RESPONSE_LOST",
 		);
 		const leaked = f.state.internalClaim as DispatchClaim;
-		await expect(
-			f.store.recordSubmissionStarted(leaked.attemptId, leaked.phaseOwner, leaked),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(leaked)).resolves.toBe(false);
 		await expect(dispatchGeneration({ jobId: "job", version: 4 }, f.dependencies)).resolves.toEqual(
 			{ outcome: "SKIPPED" },
 		);
@@ -579,12 +561,8 @@ describe("same-request committed dispatch preparation", () => {
 		const f = fixture();
 		const claim = await f.claim();
 		f.state.commitFailure = 2;
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).rejects.toThrow("COMMIT_RESPONSE_LOST");
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(claim)).rejects.toThrow("COMMIT_RESPONSE_LOST");
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		expect(f.submit).not.toHaveBeenCalled();
 		expect(f.attempt.requestSnapshot.submissionPhase).toBe("pre_send");
 	});
@@ -599,25 +577,17 @@ describe("same-request committed dispatch preparation", () => {
 		expect(f.recordUncertainSubmission).toHaveBeenCalledOnce();
 	});
 
-	it("rejects copies and cross-store claims instead of entering the legacy writer", async () => {
+	it("rejects copied and cross-store claims", async () => {
 		const f = fixture();
 		const claim = await f.claim();
 		const copied = structuredClone(claim);
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, copied),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(copied)).resolves.toBe(false);
 		const otherStore = createDatabaseDispatchStore(f.database as never, f.options);
-		await expect(
-			otherStore.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(otherStore.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		expect(f.tx.generationAttempt.findUniqueOrThrow).not.toHaveBeenCalled();
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBeUndefined();
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 	});
 
 	it("consumes before waiting for the attempt lock and reads owner after that wait", async () => {
@@ -628,10 +598,8 @@ describe("same-request committed dispatch preparation", () => {
 			new Promise<void>((resolve) => {
 				release = resolve;
 			});
-		const first = f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim);
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBe(false);
+		const first = f.store.consumeSubmissionPermit(claim);
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		f.state.owner = {
 			...owner,
 			workflowId: "replacement",
@@ -646,15 +614,11 @@ describe("same-request committed dispatch preparation", () => {
 		const f = fixture();
 		const claim = await f.claim();
 		vi.setSystemTime(new Date(now.getTime() + 120_000));
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-		).resolves.toBeUndefined();
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
 		const expired = fixture();
 		const old = await expired.claim();
 		vi.setSystemTime(new Date(now.getTime() + 700_000));
-		await expect(
-			expired.store.recordSubmissionStarted(old.attemptId, old.phaseOwner, old),
-		).resolves.toBe(false);
+		await expect(expired.store.consumeSubmissionPermit(old)).resolves.toBe(false);
 	});
 
 	it.each(["attempt", "job"] as const)(
@@ -667,31 +631,29 @@ describe("same-request committed dispatch preparation", () => {
 				f.state.jobRowVersion = "102";
 				f.job.inputSnapshot.prompt = "A different instruction";
 			}
-			await expect(
-				f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
-			).resolves.toBe(false);
+			await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 			expect(f.attempt.submittedAt).toEqual(now);
 			expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		},
 	);
 
-	it("retains the complete historical writer only when no proof was supplied", async () => {
+	it("rejects an attempt ID without a proof without reading or rewriting the attempt", async () => {
 		const f = fixture();
 		const claim = await f.claim();
 		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner),
-		).resolves.toBeUndefined();
-		expect(f.tx.generationAttempt.findUniqueOrThrow).toHaveBeenCalledOnce();
-		expect(f.tx.generationAttempt.update).toHaveBeenCalledOnce();
-		await expect(
-			f.store.recordSubmissionStarted(claim.attemptId, claim.phaseOwner, claim),
+			// @ts-expect-error An attempt ID alone must never authorize dispatch.
+			f.store.consumeSubmissionPermit(claim.attemptId),
 		).resolves.toBe(false);
+		expect(f.tx.generationAttempt.findUniqueOrThrow).not.toHaveBeenCalled();
+		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
+		await expect(f.store.consumeSubmissionPermit(claim)).resolves.toBe(true);
 	});
 
 	it("rejects job snapshot changes during the original preparation before issuing a proof", async () => {
 		const f = fixture();
 		f.state.beforePrepare = () => {
 			f.job.inputSnapshot.prompt = "changed while preparing";
+			f.job.rowVersion = "102";
 		};
 		await expect(f.claim()).rejects.toThrow("GENERATION_SUBMISSION_PREPARATION_CHANGED");
 		expect(f.submit).not.toHaveBeenCalled();
@@ -750,9 +712,20 @@ describe("immutable dispatch claim capabilities", () => {
 			},
 		])
 			expect(mutate).toThrow(TypeError);
-		expect(f.proofs.consume(frozen, "attempt", owner)).toEqual(f.prepared);
-		expect(f.proofs.consume(frozen, "attempt", owner)).toBeUndefined();
+		expect(f.proofs.consume(frozen)).toEqual(f.prepared);
+		expect(f.proofs.consume(frozen)).toBeUndefined();
 	});
+	it.each(["attemptId", "attemptNumber", "provider", "providerModelId"] as const)(
+		"discards a proof bound to another %s",
+		(field) => {
+			const { claim, prepared, proofs } = capability();
+			const frozen = proofs.register(claim, {
+				...prepared,
+				[field]: field === "attemptNumber" ? 2 : "different",
+			});
+			expect(proofs.consume(frozen)).toBeUndefined();
+		},
+	);
 	it.each([
 		new Date(),
 		new Map(),

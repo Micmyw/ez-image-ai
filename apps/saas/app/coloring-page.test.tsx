@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 vi.mock("@auth/lib/server", () => ({ getSession: session }));
+vi.mock("next/headers", () => ({
+	headers: async () =>
+		new Headers({ "x-next-intl-locale": "en", cookie: "better-auth.session_token=test" }),
+}));
 vi.mock("@shared/lib/base-url", () => ({ getBaseUrl: () => "https://www.ezpic.test" }));
 vi.mock("@shared/components/studio/StudioShell", () => ({
 	StudioShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -35,16 +39,8 @@ vi.mock("../modules/public-content/components/PublicFooterLinks", () => ({
 }));
 vi.mock("../modules/coloring/components/ColoringExample", () => ({ ColoringExample: () => null }));
 vi.mock("../modules/coloring/components/GuestColoringSource", () => ({
-	GuestColoringSource: ({
-		assetId,
-		jobId,
-		registered,
-	}: {
-		assetId: string;
-		jobId: string;
-		registered: boolean;
-	}) => (
-		<div data-guest-source={assetId} data-guest-job={jobId} data-registered={String(registered)} />
+	GuestColoringSource: ({ assetId, jobId }: { assetId: string; jobId: string }) => (
+		<div data-guest-source={assetId} data-guest-job={jobId} />
 	),
 }));
 vi.mock("next-intl/server", () => ({ getTranslations: async () => (key: string) => key }));
@@ -84,7 +80,8 @@ describe("photo to coloring page", () => {
 			);
 			expect(html).toContain('data-guest-source="selected-result"');
 			expect(html).toContain('data-guest-job="selected-job"');
-			expect(html).toContain(`data-registered="${registered}"`);
+			// Registered readers still need the exact guest job and asset grant.
+			expect(html.includes("data-account-boundary")).toBe(registered);
 			expect(html).not.toContain("data-account-editor");
 		},
 	);

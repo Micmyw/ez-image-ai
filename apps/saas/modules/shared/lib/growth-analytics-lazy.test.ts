@@ -23,6 +23,30 @@ function deferred<T>() {
 const event = { name: "source_upload_started", properties: { status: "started" } };
 
 describe("homepage growth analytics module boundary", () => {
+	it("sends the pre-job category to the site without broadcasting it to the window", async () => {
+		const dispatch = vi.fn();
+		const send = vi.fn().mockResolvedValue(undefined);
+		const tracker = createBrowserGrowthAnalyticsDispatcher({
+			getCookie: () => "consent=true; consent_version=2",
+			dispatch,
+			sendExternal: send,
+		});
+		const observation = {
+			name: "generation_journey_observed_v1",
+			properties: {
+				journey: {
+					version: 1,
+					stage: "generation_failed_observed",
+					reason: "nsfw_rejected",
+					actionRef: "6d4d1ea9-00c7-41e9-891b-be44e97016e1",
+					publicModel: "image-gpt-image-2",
+				},
+			},
+		};
+		expect(await tracker.track(observation)).toBe("sent");
+		expect(send).toHaveBeenCalledWith(observation);
+		expect(dispatch).not.toHaveBeenCalled();
+	});
 	it.each(["", "false"])(
 		"does not load or retain old optional context before consent=%s",
 		async (consent) => {

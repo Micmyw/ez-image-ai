@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-	buildGenerationInput,
-	generationFieldSchema,
-	generationFormValuesSchema,
-} from "./form-schema";
+import { buildGenerationInput, generationFormValuesSchema } from "./form-schema";
 
 describe("generation form schema", () => {
 	it("preserves GIF controls and rejects unsupported frame counts and mixed formats", () => {
@@ -28,21 +24,6 @@ describe("generation form schema", () => {
 			expect(() => buildGenerationInput({ ...gif, ...changed })).toThrow();
 		}
 	});
-	it.each(["text", "select", "slider", "aspect-ratio", "count", "image-asset", "video-asset"])(
-		"accepts the supported %s field",
-		(type) =>
-			expect(
-				generationFieldSchema.safeParse({ type, key: "prompt", label: "Prompt" }).success,
-			).toBe(true),
-	);
-
-	it("rejects fields outside the finite public schema", () => {
-		expect(
-			generationFieldSchema.safeParse({ type: "provider", key: "provider", label: "Provider" })
-				.success,
-		).toBe(false);
-	});
-
 	it("builds only an image-to-image edit input", () => {
 		expect(
 			buildGenerationInput({

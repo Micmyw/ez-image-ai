@@ -1,27 +1,17 @@
 import { Container, getContainer } from "@cloudflare/containers";
-import { workflowInstanceId } from "@repo/jobs/orchestration/auth";
-import { workerServiceForTask } from "@repo/jobs/orchestration/worker-executors";
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 
 import { ContainerActivity } from "./activity";
-import { createExecutorInvoker } from "./invoke";
-import { handleJobEventsRequest, isJobEventsRequest } from "./job-events";
-import { createWakeContinuationScheduler, handleWake, handlePhaseWake } from "./wake";
+import { createJobsInvoker } from "./invoke";
+import { jobsFetch } from "./jobs-http";
+import { runScheduledMaintenance } from "./scheduled";
 export { ControlExecutor } from "./control-executor";
 export { TransferExecutor } from "./transfer-executor";
 export { MediaJobEvents } from "./media-job-events";
 import { runVideoMaintenance, type VideoRuntimeEnvironment } from "./video-runtime";
 export { VideoGenerationWorkflowV1 } from "./video-generation-v1";
-import { handleDispatch, type JobsParams } from "./dispatch";
-import {
-	runMaintenance,
-	runContinuation,
-	runPolling,
-	runTask,
-	waitForDueTime,
-	withTargetedEventDelivery,
-	type DurableSteps,
-} from "./orchestrator";
+import type { JobsParams } from "./dispatch";
+import { runJobsWorkflow, type DurableSteps } from "./orchestrator";
 
 export class JobsContainer extends Container<Cloudflare.Env> {
 	defaultPort = 8080;
@@ -31,14 +21,6 @@ export class JobsContainer extends Container<Cloudflare.Env> {
 	private activity = new ContainerActivity();
 
 	override async fetch(request: Request): Promise<Response> {
-		if (new URL(request.url).pathname === "/internal/wake")
-			return handleWake(
-				request,
-				this.env.WORKFLOWS_DISPATCH_SECRET,
-				containerInvoker(this.env),
-				(work) => this.ctx.waitUntil(work),
-				createWakeContinuationScheduler(this.env.JOBS),
-			);
 		if (!this.activity.enter()) return new Response("Busy", { status: 429 });
 		try {
 			return await this.containerFetch(request);
@@ -90,85 +72,24 @@ function runtimeEnvironment(env: Cloudflare.Env): Record<string, string> {
 
 export class JobsWorkflow extends WorkflowEntrypoint<Cloudflare.Env, JobsParams> {
 	override async run(event: WorkflowEvent<JobsParams>, step: WorkflowStep) {
-		const invoke = containerInvoker(this.env);
-		// Adapter narrows SDK duration template types while retaining actual durable
-		// step methods. No timers or nested steps are hidden in callbacks.
-		const steps = withTargetedEventDelivery(
-			step as unknown as DurableSteps,
-			event.payload.kind === "maintenance" ? undefined : event.payload.executionVersion,
-		);
-		if (event.payload.kind === "continuation" && event.payload.notBefore !== undefined)
-			await waitForDueTime(steps, "wake-continuation-due", event.payload.notBefore);
-		if (event.payload.kind === "maintenance")
-			await runMaintenance(
-				event.payload.timestamp,
-				event.instanceId,
-				steps,
-				invoke,
-				event.payload.scope,
-			);
-		else if (event.payload.kind === "continuation")
-			await runContinuation(event.payload.request, event.instanceId, steps, invoke);
-		else if (
-			["media-poll-generation", "media-verify-upload"].includes(event.payload.request.taskId)
-		)
-			await runPolling(event.payload.request, event.instanceId, steps, invoke);
-		else await runTask(event.payload.request, event.instanceId, steps, invoke);
-		return { completed: true };
+		return runJobsWorkflow(event, step as unknown as DurableSteps, containerInvoker(this.env));
 	}
 }
 
 function containerInvoker(env: Cloudflare.Env) {
-	return createExecutorInvoker(
-		env.WORKFLOWS_DISPATCH_SECRET,
-		(request) => {
-			const service = workerServiceForTask(request);
-			return service && env[service]
-				? env[service]
-				: getContainer(env.JOBS_RUNTIME, "jobs-primary");
-		},
-		(request) =>
-			["media-finalize-generation", "media-archive-output"].includes(request.taskId) &&
-			env.JOBS_TRANSFER
-				? getContainer(env.JOBS_RUNTIME, "jobs-primary")
-				: undefined,
-	);
+	return createJobsInvoker(env, () => getContainer(env.JOBS_RUNTIME, "jobs-primary"));
 }
 
 export default {
-	fetch(request, env) {
-		if (isJobEventsRequest(request)) return handleJobEventsRequest(request, env);
-		if (new URL(request.url).pathname === "/internal/phase-wake")
-			return handlePhaseWake(request, env.WORKFLOWS_DISPATCH_SECRET, env.JOBS);
-		if (new URL(request.url).pathname === "/internal/wake")
-			return getContainer(env.JOBS_RUNTIME, "jobs-primary").fetch(request);
-		return handleDispatch(request, env.WORKFLOWS_DISPATCH_SECRET, env.JOBS);
-	},
-	async scheduled(controller, env) {
-		const videoRecovery = runVideoMaintenance(env as Cloudflare.Env & VideoRuntimeEnvironment);
-		const timestamp = Math.floor(controller.scheduledTime / 60_000) * 60_000;
-		const results = await Promise.allSettled([
-			videoRecovery,
-			workflowInstanceId({ maintenance: timestamp }).then((id) =>
-				env.JOBS.createBatch([
-					{
-						id,
-						params: { kind: "maintenance", timestamp },
-						retention: { successRetention: "1 day", errorRetention: "7 days" },
-					},
-				]),
-			),
-			workflowInstanceId({ cleanup: timestamp }).then((id) =>
-				env.JOBS.createBatch([
-					{
-						id,
-						params: { kind: "maintenance", timestamp, scope: "cleanup" },
-						retention: { successRetention: "1 day", errorRetention: "7 days" },
-					},
-				]),
-			),
-		]);
-		if (results.some((result) => result.status === "rejected"))
-			throw new Error("SCHEDULED_RECOVERY_FAILED");
+	fetch: jobsFetch(containerInvoker),
+	scheduled(controller, env, ctx) {
+		// Start direct video recovery independently of legacy maintenance.
+		return runScheduledMaintenance(
+			controller.scheduledTime,
+			env,
+			runVideoMaintenance(env as Cloudflare.Env & VideoRuntimeEnvironment),
+			ctx,
+			() => runtimeEnvironment(env),
+		);
 	},
 } satisfies ExportedHandler<Cloudflare.Env>;

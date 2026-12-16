@@ -1,22 +1,19 @@
+import { mediaModelInputSchema } from "@repo/ai/media/catalog/schemas";
 import {
-	getCatalogEntry,
-	getCatalogImageSpecCell,
-	mediaModelInputSchema,
 	MEDIA_VERIFICATION_POLICY_VERSION,
 	MEDIA_VERIFICATION_RULE_VERSION,
-	type MediaModelInput,
 	type ModerationDecision,
-} from "@repo/ai";
+} from "@repo/ai/media/moderation/types";
 import {
 	DEFAULT_PRODUCT_CONFIG,
 	EZPIC_PRODUCT_KEYS,
 	imageModerationProviderForEnvironment,
 	productModelKeySchema,
-	type ImageAspectRatio,
-	type ImageSkuKey,
-	type ProductModelKey,
+	isEzPicProductKey,
 } from "@repo/config";
-import { recordTextModerationOutcome } from "@repo/database";
+import { db } from "@repo/database/client";
+import { quoteEditContext } from "@repo/database/image-edit-context";
+import { recordTextModerationOutcome } from "@repo/database/media-editor";
 import {
 	claimGenerationRetryRequest,
 	completeGenerationRetryRequest,
@@ -30,21 +27,22 @@ import {
 	type GenerationRetryEditContext,
 	type GenerationRetryOperation,
 	type GenerationRetryRequestClaim,
-} from "@repo/database";
-import { db } from "@repo/database/client";
+} from "@repo/database/media-editor";
 import {
 	generationFundingSource,
 	type GenerationFundingSource,
 } from "@repo/database/media-image-passes";
 import type { CreateModeratedGenerationQuoteInput } from "@repo/database/media-quotes";
-import { resolveDatabaseDispatchRoute } from "@repo/jobs";
-import { dispatchJob } from "@repo/jobs/orchestration/client";
-import { logger } from "@repo/logs";
+import type { RequestDefer } from "@repo/utils/request-lifecycle";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
-import { dispatchCreatedJobBestEffort } from "../lib/dispatch-created-job";
+import {
+	dispatchCreatedGeneration,
+	startCreatedGenerationDispatch,
+} from "../lib/dispatch-created-job";
 import { stableMediaErrorCode, toMediaOrpcError } from "../lib/errors";
+import { createFlowTiming } from "../lib/flow-timing";
 import { assertGenerationAllowed } from "../lib/generation-authorization";
 import { buildMediaQuote } from "../lib/quote";
 import { maximumMediaStorageBytes } from "../lib/storage-limits";
@@ -62,7 +60,7 @@ interface RetryGenerationSource {
 	id: string;
 	productKey: string;
 	serviceClass: "STANDARD" | "GUEST_SLOW";
-	quote: { inputSnapshot: unknown; pricingSnapshot?: unknown };
+	quote: { credits: bigint; inputSnapshot: unknown; pricingSnapshot: unknown };
 	assets: Array<{ assetId: string; assetChecksum: string }>;
 	editSessionId: string | null;
 	parentJobId: string | null;
@@ -114,7 +112,7 @@ export interface RetryGenerationDependencies {
 		errorCode: string;
 	}): Promise<boolean>;
 	getJob(jobId: string): Promise<{ id: string; status: string } | null>;
-	dispatch(input: { jobId: string; version: number; replayed: boolean }): Promise<unknown>;
+	dispatch: typeof dispatchCreatedGeneration;
 }
 
 const defaultDependencies: RetryGenerationDependencies = {
@@ -130,11 +128,21 @@ const defaultDependencies: RetryGenerationDependencies = {
 				status: "FAILED",
 				serviceClass: "STANDARD",
 			},
-			include: {
+			select: {
+				id: true,
+				productKey: true,
+				serviceClass: true,
+				fundingSource: true,
+				editSessionId: true,
+				parentJobId: true,
 				imagePassReservation: { select: { status: true } },
-				assets: { where: { role: "INPUT" }, orderBy: [{ position: "asc" }, { id: "asc" }] },
-				quote: true,
-				editSession: true,
+				assets: {
+					where: { role: "INPUT" },
+					orderBy: [{ position: "asc" }, { id: "asc" }],
+					select: { assetId: true, assetChecksum: true },
+				},
+				quote: { select: { credits: true, inputSnapshot: true, pricingSnapshot: true } },
+				editSession: { select: { ownerType: true, ownerId: true, rootAssetId: true } },
 			},
 		}),
 	assertAllowed: (input) => assertGenerationAllowed(input),
@@ -165,21 +173,14 @@ const defaultDependencies: RetryGenerationDependencies = {
 	failRequest: (input) => failGenerationRetryRequest(input, db),
 	getJob: (jobId) =>
 		db.generationJob.findUnique({ where: { id: jobId }, select: { id: true, status: true } }),
-	dispatch: (input) =>
-		dispatchCreatedJobBestEffort(
-			{ ...input, serviceClass: "STANDARD" },
-			{
-				resolveRoute: resolveDatabaseDispatchRoute,
-				dispatch: dispatchJob,
-				warn: (message, details) => logger.warn(message, details),
-			},
-		),
+	dispatch: dispatchCreatedGeneration,
 };
 
 export async function retryGenerationForUser(
 	userId: string,
 	input: { jobId: string; idempotencyKey: string; fundingSource?: GenerationFundingSource },
 	dependencies: RetryGenerationDependencies = defaultDependencies,
+	defer?: RequestDefer,
 ): Promise<{ jobId: string; status: string; replayed: boolean }> {
 	let claim = await dependencies.resumeRequest({
 		ownerType: "USER",
@@ -196,13 +197,10 @@ export async function retryGenerationForUser(
 		if (!source || source.serviceClass !== "STANDARD") throw new Error("NOT_FOUND");
 		if (source.fundingSource === "IMAGE_PASS" && source.imagePassReservation?.status !== "RELEASED")
 			throw new Error("IMAGE_PASS_UNAVAILABLE");
-		const sourceProductKey = productModelKeySchema.parse(source.productKey);
-		const sourceInput = mediaModelInputSchema.parse(
+		const productKey = source.productKey;
+		if (!isEzPicProductKey(productKey)) throw new Error("MODEL_DISABLED");
+		const normalizedInput = mediaModelInputSchema.parse(
 			retrySourceInputSnapshot(source.quote.inputSnapshot),
-		);
-		const { productKey, input: normalizedInput } = migrateLegacyImageRetry(
-			sourceProductKey,
-			sourceInput,
 		);
 		const editContext = retryEditContextForSource(userId, source, normalizedInput);
 		const currentQuote = buildMediaQuote({
@@ -219,6 +217,9 @@ export async function retryGenerationForUser(
 					}
 				: {}),
 		});
+		// Retry has no new price confirmation. A different credit amount requires a new draft.
+		if (input.fundingSource !== "IMAGE_PASS" && currentQuote.credits !== source.quote.credits)
+			throw new Error("PRICE_CHANGED");
 		selection = dependencies.createAdapter();
 		const operation: GenerationRetryOperation = {
 			sourceJobId: source.id,
@@ -345,8 +346,8 @@ export async function retryGenerationForUser(
 			expectedAssetModerationRuleVersion: operation.assetModerationRuleVersion,
 			expectedAssetModerationPolicyVersion: operation.assetModerationPolicyVersion,
 			maximumDailyCostMicros: BigInt(DEFAULT_PRODUCT_CONFIG.budgets.maximumDailyUserCostMicros),
-
 			maximumStorageBytes: maximumMediaStorageBytes(),
+			validateCurrentEligibility: true,
 			...(operation.editContext ? { edit: operation.editContext } : {}),
 		});
 		jobCreated = true;
@@ -356,13 +357,7 @@ export async function retryGenerationForUser(
 			quoteId: quote.id,
 			resultJobId: created.job.id,
 		});
-		await dependencies
-			.dispatch({
-				jobId: created.job.id,
-				version: created.job.version,
-				replayed: created.replayed,
-			})
-			.catch(() => undefined);
+		await startCreatedGenerationDispatch(created, createFlowTiming(), defer, dependencies.dispatch);
 		return { jobId: created.job.id, status: created.job.status, replayed: created.replayed };
 	} catch (error) {
 		const errorCode = stableMediaErrorCode(error);
@@ -402,54 +397,17 @@ export async function retryGenerationForUser(
 	}
 }
 
-const LEGACY_IMAGE_RETRY_TARGETS = {
-	"image-fast": {
-		productKey: "image-nano-banana-2-lite",
-		skuKey: "nano-banana-2-lite-1k",
-		defaultAspectRatio: "auto",
-	},
-	"image-quality": {
-		productKey: "image-gpt-image-2",
-		skuKey: "gpt-image-2-2k",
-		defaultAspectRatio: "1:1",
-	},
-} as const satisfies Record<
-	"image-fast" | "image-quality",
-	{
-		productKey: ProductModelKey;
-		skuKey: ImageSkuKey;
-		defaultAspectRatio: ImageAspectRatio;
-	}
->;
-
 function retrySourceInputSnapshot(inputSnapshot: unknown): unknown {
-	if (!isRecord(inputSnapshot) || !("editContext" in inputSnapshot)) return inputSnapshot;
+	if (!isRecord(inputSnapshot)) return inputSnapshot;
 	const { editContext: _editContext, ...modelInput } = inputSnapshot;
+	// The original submission digest is quote metadata. Leave other unknown keys,
+	// including temporary-reference receipts, for the strict model schema to reject.
+	if (
+		typeof modelInput.submissionFingerprint === "string" &&
+		/^[a-f0-9]{64}$/.test(modelInput.submissionFingerprint)
+	)
+		delete modelInput.submissionFingerprint;
 	return modelInput;
-}
-
-function migrateLegacyImageRetry(
-	productKey: ProductModelKey,
-	input: MediaModelInput,
-): { productKey: ProductModelKey; input: MediaModelInput } {
-	const target =
-		productKey === "image-fast" || productKey === "image-quality"
-			? LEGACY_IMAGE_RETRY_TARGETS[productKey]
-			: undefined;
-	if (!target) return { productKey, input };
-	if (input.kind !== "image-to-image") throw new Error("NOT_FOUND");
-
-	const targetCell = getCatalogImageSpecCell(getCatalogEntry(target.productKey), target.skuKey);
-	if (!targetCell) throw new Error("MODEL_DISABLED");
-	const requestedAspectRatio = input.aspectRatio;
-	const aspectRatio =
-		requestedAspectRatio && targetCell.aspectRatios.includes(requestedAspectRatio)
-			? requestedAspectRatio
-			: target.defaultAspectRatio;
-	return {
-		productKey: target.productKey,
-		input: { ...input, skuKey: target.skuKey, aspectRatio },
-	};
 }
 
 function retryEditContextForSource(
@@ -499,51 +457,6 @@ function retryEditContextForSource(
 	};
 }
 
-type QuoteEditContext =
-	| { kind: "ROOT"; rootAssetId: string }
-	| { kind: "ROOT_RETRY"; editSessionId: string; rootAssetId: string }
-	| { kind: "CHILD"; parentJobId: string; editSessionId: string; sourceAssetId: string };
-
-function quoteEditContext(inputSnapshot: unknown): QuoteEditContext | null {
-	if (!isRecord(inputSnapshot)) return null;
-	const value = inputSnapshot.editContext;
-	if (value === undefined) return null;
-	if (!isRecord(value)) throw new Error("NOT_FOUND");
-	if (value.kind === "ROOT" && typeof value.rootAssetId === "string" && value.rootAssetId) {
-		return { kind: "ROOT", rootAssetId: value.rootAssetId };
-	}
-	if (
-		value.kind === "ROOT_RETRY" &&
-		typeof value.editSessionId === "string" &&
-		value.editSessionId &&
-		typeof value.rootAssetId === "string" &&
-		value.rootAssetId
-	) {
-		return {
-			kind: "ROOT_RETRY",
-			editSessionId: value.editSessionId,
-			rootAssetId: value.rootAssetId,
-		};
-	}
-	if (
-		value.kind === "CHILD" &&
-		typeof value.parentJobId === "string" &&
-		value.parentJobId &&
-		typeof value.editSessionId === "string" &&
-		value.editSessionId &&
-		typeof value.sourceAssetId === "string" &&
-		value.sourceAssetId
-	) {
-		return {
-			kind: "CHILD",
-			parentJobId: value.parentJobId,
-			editSessionId: value.editSessionId,
-			sourceAssetId: value.sourceAssetId,
-		};
-	}
-	throw new Error("NOT_FOUND");
-}
-
 function retryQuoteInputSnapshot(
 	normalizedInput: ReturnType<typeof mediaModelInputSchema.parse>,
 	editContext: GenerationRetryEditContext | undefined,
@@ -572,9 +485,9 @@ export const retryGeneration = protectedProcedure
 			idempotencyKey: z.string().trim().min(8).max(128),
 		}),
 	)
-	.handler(async ({ context: { user }, input }) => {
+	.handler(async ({ context: { user, defer }, input }) => {
 		try {
-			return await retryGenerationForUser(user.id, input);
+			return await retryGenerationForUser(user.id, input, defaultDependencies, defer);
 		} catch (error) {
 			throw toMediaOrpcError(error);
 		}

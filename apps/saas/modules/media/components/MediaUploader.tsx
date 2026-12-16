@@ -14,10 +14,12 @@ import {
 } from "react";
 import { useDropzone } from "react-dropzone";
 
-import { type MediaUploadItem, useMediaUpload } from "../hooks/use-media-upload";
-import { IMAGE_UPLOAD_ACCEPT, isSupportedImageUploadSource } from "../lib/prepare-image-upload";
-import type { TemporaryReferenceReceipt } from "../lib/temporary-reference-upload";
-import { getFileFingerprint } from "../lib/upload-state";
+import {
+	type MediaUploadItem,
+	type PendingUpload,
+	useMediaUpload,
+} from "../hooks/use-media-upload";
+import { IMAGE_UPLOAD_ACCEPT, imageSelectionError } from "../lib/image-upload-formats";
 
 const publicProductConfig = getPublicConfig();
 
@@ -26,9 +28,7 @@ export function filterEzPicImageFiles(
 	maximumImageBytes = publicProductConfig.uploadLimits.imageBytes,
 ): File[] {
 	const limit = Math.min(maximumImageBytes, publicProductConfig.uploadLimits.imageBytes);
-	return files.filter(
-		(file) => file.size > 0 && file.size <= limit && isSupportedImageUploadSource(file),
-	);
+	return files.filter((file) => !imageSelectionError(file, limit));
 }
 
 export interface PhotoPicker {
@@ -37,12 +37,8 @@ export interface PhotoPicker {
 
 export interface MediaUploaderProps {
 	pickerRef?: Ref<PhotoPicker>;
-	value?: string[];
-	onChange: (assetIds: string[], reference?: TemporaryReferenceReceipt) => void;
-	temporaryReference?: boolean;
-	onPendingChange?: (pending: boolean) => void;
-	onUploadChange?: (item: MediaUploadItem | null) => void;
-	multiple?: boolean;
+	onChange: (item: MediaUploadItem | null) => void;
+	onPendingChange?: (pending: PendingUpload) => void;
 	maximumImageBytes?: number;
 	compact?: boolean;
 	uploadLabel?: string;
@@ -54,12 +50,9 @@ export function MediaUploader({
 	pickerRef,
 	onChange,
 	onPendingChange,
-	onUploadChange,
-	multiple = true,
 	maximumImageBytes = publicProductConfig.uploadLimits.imageBytes,
 	compact = false,
 	uploadLabel,
-	temporaryReference = false,
 	presentation = "default",
 	initialReferenceFile,
 }: MediaUploaderProps) {
@@ -67,8 +60,13 @@ export function MediaUploader({
 	const fileErrors = useTranslations("home.generator.fileErrors");
 	const studio = useTranslations("studio");
 	const imageByteLimit = Math.min(maximumImageBytes, publicProductConfig.uploadLimits.imageBytes);
-	const uploader = useMediaUpload(onChange, temporaryReference, imageByteLimit);
-	const addFiles = uploader.addFiles;
+	const { item, upload, pause, retry, remove } = useMediaUpload(imageByteLimit);
+	const notified = useRef<MediaUploadItem | null | undefined>(undefined);
+	useEffect(() => {
+		if (notified.current === item) return;
+		notified.current = item;
+		onChange(item);
+	}, [item, onChange]);
 	const restoredFile = useRef<File | null>(null);
 	const manuallySelected = useRef(false);
 	const afterPick = useRef<(() => void) | undefined>(undefined);
@@ -85,39 +83,42 @@ export function MediaUploader({
 			if (canceled || manuallySelected.current || restoredFile.current === initialReferenceFile)
 				return;
 			restoredFile.current = initialReferenceFile;
-			if (uploader.items.length === 0) {
-				onPendingChange?.(true);
-				addFiles([initialReferenceFile]);
+			if (!item) {
+				onPendingChange?.("blocked");
+				void upload(initialReferenceFile);
 			}
 		});
 		return () => {
 			canceled = true;
 		};
-	}, [initialReferenceFile, addFiles, onPendingChange, uploader.items.length]);
-	const pending = uploader.items.some((item) => item.status !== "uploaded");
+	}, [initialReferenceFile, upload, onPendingChange, item]);
+	const pending =
+		!item || item.status === "uploaded"
+			? null
+			: item.status === "uploading"
+				? item.request
+				: "blocked";
 	useEffect(() => onPendingChange?.(pending), [onPendingChange, pending]);
-	const selectedUpload = uploader.items[0] ?? null;
-	useEffect(() => onUploadChange?.(selectedUpload), [onUploadChange, selectedUpload]);
 	const addImageFiles = useCallback(
 		(files: File[]) => {
 			const apply = afterPick.current;
 			afterPick.current = undefined;
-			const acceptedFiles = filterEzPicImageFiles(files, imageByteLimit);
-			if (acceptedFiles.length) {
+			const [file] = filterEzPicImageFiles(files, imageByteLimit);
+			if (file) {
 				manuallySelected.current = true;
-				onPendingChange?.(true);
+				onPendingChange?.("blocked");
 				apply?.();
-				addFiles(multiple ? acceptedFiles : acceptedFiles.slice(0, 1));
+				void upload(file);
 			}
 		},
-		[addFiles, imageByteLimit, multiple, onPendingChange],
+		[upload, imageByteLimit, onPendingChange],
 	);
 	const { getInputProps, getRootProps, isDragActive, open } = useDropzone({
 		onDrop: addImageFiles,
 		onFileDialogCancel: () => {
 			afterPick.current = undefined;
 		},
-		multiple,
+		multiple: false,
 		maxSize: imageByteLimit,
 		accept: IMAGE_UPLOAD_ACCEPT,
 	});
@@ -145,7 +146,7 @@ export function MediaUploader({
 	return (
 		<div className="composer-uploader space-y-3">
 			<div
-				hidden={!multiple && uploader.items.length > 0}
+				hidden={!!item}
 				{...getRootProps({
 					role: "button",
 					onClick: () => {
@@ -181,92 +182,72 @@ export function MediaUploader({
 					</p>
 				)}
 			</div>
-			{presentation === "composer" && uploader.items.length === 0 && (
+			{presentation === "composer" && !item && (
 				<p className="composer-upload-hint">
 					{t("limit", { megabytes: Math.round(imageByteLimit / 1024 / 1024) })}
 				</p>
 			)}
 			<ul className="space-y-2" aria-live="polite">
-				{uploader.items.map((item) => {
-					const id = getFileFingerprint(item.file);
-					return (
-						<li
-							key={id}
-							className={
-								compact
-									? "gap-2 p-2 grid grid-cols-2 rounded-md border"
-									: "gap-3 p-3 flex items-center rounded-md border"
-							}
-						>
-							{item.previewUrl && !compact && (
-								<img src={item.previewUrl} alt="" className="size-12 rounded object-cover" />
-							)}
-							<div className={compact ? "min-w-0 col-span-2" : "min-w-0 flex-1"}>
-								<p className="truncate">{item.file.name}</p>
-								<p className="text-sm text-muted-foreground">
-									{t(`status.${item.status}`)} · {item.progress}%
+				{item && (
+					<li
+						className={
+							compact
+								? "gap-2 p-2 grid grid-cols-2 rounded-md border"
+								: "gap-3 p-3 flex items-center rounded-md border"
+						}
+					>
+						<div className={compact ? "min-w-0 col-span-2" : "min-w-0 flex-1"}>
+							<p className="truncate">{item.file.name}</p>
+							<p className="text-sm text-muted-foreground">{t(`status.${item.status}`)}</p>
+							{item.error && (
+								<p role="alert" className="text-sm break-words text-destructive">
+									{item.error === "SOURCE_IMAGE_UNREADABLE"
+										? fileErrors("read")
+										: item.error === "SOURCE_IMAGE_HEIC_UNSUPPORTED"
+											? fileErrors("heicUnsupported")
+											: item.error === "SOURCE_IMAGE_DIMENSIONS_TOO_LARGE"
+												? fileErrors("dimensions")
+												: item.error === "SOURCE_IMAGE_TOO_LARGE"
+													? fileErrors("size", {
+															megabytes: Math.round(imageByteLimit / 1024 / 1024),
+														})
+													: item.error}
 								</p>
-								{item.error && (
-									<p role="alert" className="text-sm break-words text-destructive">
-										{item.error === "SOURCE_IMAGE_UNREADABLE"
-											? fileErrors("read")
-											: item.error === "SOURCE_IMAGE_HEIC_UNSUPPORTED"
-												? fileErrors("heicUnsupported")
-												: item.error === "SOURCE_IMAGE_DIMENSIONS_TOO_LARGE"
-													? fileErrors("dimensions")
-													: item.error === "SOURCE_IMAGE_TOO_LARGE"
-														? fileErrors("size", {
-																megabytes: Math.round(imageByteLimit / 1024 / 1024),
-															})
-														: item.error}
-									</p>
-								)}
-							</div>
-							{item.status === "uploading" && (
-								<Button
-									size={compact ? "sm" : undefined}
-									className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
-									type="button"
-									variant="outline"
-									onClick={() => uploader.pause(id)}
-								>
-									{t("pause")}
-								</Button>
 							)}
-							{item.status === "paused" && (
-								<Button
-									size={compact ? "sm" : undefined}
-									className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
-									type="button"
-									variant="outline"
-									onClick={() => uploader.resume(id)}
-								>
-									{t("resume")}
-								</Button>
-							)}
-							{item.status === "error" && (
-								<Button
-									size={compact ? "sm" : undefined}
-									className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
-									type="button"
-									variant="outline"
-									onClick={() => uploader.retry(id)}
-								>
-									{t("retry")}
-								</Button>
-							)}
+						</div>
+						{item.status === "uploading" && (
 							<Button
 								size={compact ? "sm" : undefined}
 								className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
 								type="button"
-								variant="ghost"
-								onClick={() => void uploader.remove(id)}
+								variant="outline"
+								onClick={pause}
 							>
-								{t("remove")}
+								{t("pause")}
 							</Button>
-						</li>
-					);
-				})}
+						)}
+						{(item.status === "paused" || item.status === "error") && (
+							<Button
+								size={compact ? "sm" : undefined}
+								className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
+								type="button"
+								variant="outline"
+								onClick={retry}
+							>
+								{item.status === "paused" ? t("resume") : t("retry")}
+							</Button>
+						)}
+						<Button
+							size={compact ? "sm" : undefined}
+							className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
+							type="button"
+							variant="ghost"
+							onClick={remove}
+						>
+							{t("remove")}
+						</Button>
+					</li>
+				)}
 			</ul>
 		</div>
 	);

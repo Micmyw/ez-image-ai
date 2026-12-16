@@ -23,7 +23,7 @@ import {
 import { loadUserPlanEntitlement } from "../media/lib/plan-entitlement";
 import { enforceMediaRateLimit } from "../media/lib/rate-limit";
 import { mediaUploadLimits } from "../media/lib/storage-limits";
-import { completeOwnedUploadSession } from "../media/procedures/complete-upload-session";
+import { sealVideoUpload } from "./seal-upload";
 
 type User = { id: string; role?: string | null };
 type InputType = "image/jpeg" | "image/png" | "image/webp";
@@ -138,9 +138,7 @@ export async function createVideoUpload(
 export async function completeVideoUpload(user: User, input: { sessionId: string }) {
 	// Completion already checks owner, session and engine before any storage work.
 	// Disabling new admissions never strands already admitted uploads.
-	await completeOwnedUploadSession(input, user.id, {
-		expectedVerificationEngine: "video-workflow-v1",
-	});
+	await sealVideoUpload(input, user.id, "video");
 	const completed = await getVideoUploadSession(user.id, input.sessionId);
 	if (!completed?.asset.checksum || !completed.asset.storageEtag || !completed.asset.finalizedAt)
 		throw new Error("VIDEO_INPUT_NOT_SEALED");

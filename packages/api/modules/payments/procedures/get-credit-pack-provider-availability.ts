@@ -1,24 +1,10 @@
-import { creditPackKeySchema } from "@repo/config";
-import { db } from "@repo/database/client";
-import { getCreditPackProviderProductId, isPaymentProviderCheckoutAvailable } from "@repo/payments";
+import { CREDIT_PACK_KEYS, creditPackKeySchema } from "@repo/config";
+import { getCreditPackProviderProductId } from "@repo/payments/catalog";
 import { z } from "zod";
 
 import { publicProcedure } from "../../../orpc/procedures";
+import { checkoutOptions } from "../checkout-options";
 import { resolveCreditPackProviderAvailability } from "../provider-availability";
-
-const creditPackProviderSchema = z.enum(["paypal", "waffo"]);
-
-const capabilitiesSchema = z.object({
-	checkout: z.boolean(),
-	portal: z.boolean(),
-	cancellation: z.boolean(),
-	seatUpdates: z.boolean(),
-	webhooks: z.boolean(),
-});
-
-export const creditPackProviderAvailabilityInputSchema = z
-	.object({ packKey: creditPackKeySchema })
-	.strict();
 
 export const getCreditPackProviderAvailability = publicProcedure
 	.route({
@@ -28,35 +14,35 @@ export const getCreditPackProviderAvailability = publicProcedure
 		summary: "List available credit-pack payment providers",
 		description: "Lists server-authorized PayPal and Waffo credit-pack checkout options",
 	})
-	.input(creditPackProviderAvailabilityInputSchema)
+	.input(z.object({}).strict())
 	.output(
 		z.object({
 			providers: z.array(
 				z.object({
-					name: creditPackProviderSchema,
-					capabilities: capabilitiesSchema,
+					packKey: creditPackKeySchema,
+					name: z.enum(["paypal", "waffo"]),
 				}),
 			),
 		}),
 	)
-	.handler(async ({ input }) => {
-		const providers = await resolveCreditPackProviderAvailability(input, {
-			isCheckoutAvailable: (provider) => isPaymentProviderCheckoutAvailable(provider),
-			getProviderProductId: (provider) => getCreditPackProviderProductId(provider, input.packKey),
-			findBillingPlan: (provider, providerProductId) =>
-				db.billingPlan.findUnique({
-					where: {
-						provider_providerPriceId: {
-							provider,
-							providerPriceId: providerProductId,
-						},
+	.handler(async ({ context: { responseHeaders } }) => {
+		responseHeaders?.set("Cache-Control", "no-store");
+		const options = checkoutOptions(CREDIT_PACK_KEYS, getCreditPackProviderProductId);
+		const packs = await Promise.all(
+			CREDIT_PACK_KEYS.map(async (packKey) => {
+				const providers = await resolveCreditPackProviderAvailability(
+					{ packKey },
+					{
+						...options,
+						getProviderProductId: (provider) => options.priceId(provider, packKey),
 					},
-				}),
-		});
-		return {
-			providers: providers.flatMap((provider) => {
-				if (provider.name !== "paypal" && provider.name !== "waffo") return [];
-				return [{ name: provider.name, capabilities: provider.capabilities }];
+				);
+				return providers.flatMap(({ name, capabilities }) =>
+					capabilities.checkout && (name === "paypal" || name === "waffo")
+						? [{ packKey, name }]
+						: [],
+				);
 			}),
-		};
+		);
+		return { providers: packs.flat() };
 	});

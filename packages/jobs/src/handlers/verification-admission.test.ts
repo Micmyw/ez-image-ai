@@ -3,13 +3,8 @@ import {
 	MEDIA_VERIFICATION_POLICY_VERSION,
 	MEDIA_VERIFICATION_RULE_VERSION,
 } from "@repo/ai";
-import {
-	MEDIA_VERIFICATION_OBSERVATION_SELECT,
-	type MediaVerificationAdmission,
-} from "@repo/database";
+import { type MediaVerificationAdmission } from "@repo/database";
 import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@repo/database/client", () => ({ db: {} }));
 
 import { unmanagedLegacyTask } from "../orchestration/legacy-task-ownership";
 import { createDatabaseVerifyUploadDependencies } from "../runtime";
@@ -31,27 +26,41 @@ function fixture(status: "READY" | "VERIFYING") {
 		verificationLeaseToken: null,
 		verificationLeasedUntil: null,
 	};
-	const findUnique = vi.fn(async () => asset);
-	const claimRead = vi.fn(async () => ({
-		...asset,
-		mimeType: "image/png",
-		verificationProviderTaskId: null,
-	}));
-	const lock = vi.fn(async () => 0);
-	const query = vi.fn(async (sql: TemplateStringsArray) =>
-		sql.join("?").includes('SELECT "phaseKey"')
+	const claimRead = vi.fn(async () =>
+		asset.verificationEngine !== "legacy"
 			? []
-			: [{ matched: true, eventIds: ["durable-event"] }],
+			: [
+					{
+						...asset,
+						mimeType: "image/png",
+						verificationProviderTaskId: null,
+						phaseKey: null,
+						workflowId: null,
+						epoch: null,
+						hasAccountInputCopy: false,
+						failureCount: 0,
+					},
+				],
 	);
-	const ownerQuery = vi.fn(async () => []);
+	const lock = vi.fn(async () => 0);
+	const query = vi.fn(async (sql: TemplateStringsArray) => {
+		const statement = sql.join("?");
+		if (statement.includes("FROM media_asset WHERE id=")) {
+			expect(statement).toContain('"verificationSubmissionUncertain"');
+			expect(statement).not.toMatch(/objectKey|checksum|inputSnapshot/);
+			return [{ ...asset }];
+		}
+		return statement.includes('SELECT "phaseKey"')
+			? []
+			: [{ matched: true, eventIds: ["durable-event"] }];
+	});
 	const transaction = vi.fn(async (operation: (tx: unknown) => unknown) =>
 		operation({
 			$executeRaw: lock,
-			$queryRaw: ownerQuery,
-			mediaAsset: { findUnique: claimRead },
+			$queryRaw: claimRead,
 		}),
 	);
-	const db = { mediaAsset: { findUnique }, $queryRaw: query, $transaction: transaction };
+	const db = { $queryRaw: query, $transaction: transaction };
 	const safety = new TestMediaSafetyAdapter("ALLOW");
 	const moderate = vi.spyOn(safety, "moderateImage");
 	const deps = createDatabaseVerifyUploadDependencies(db as never, {
@@ -59,7 +68,7 @@ function fixture(status: "READY" | "VERIFYING") {
 		moderationProvider: "seeapi",
 		safety,
 	});
-	return { asset, db, findUnique, claimRead, lock, query, ownerQuery, transaction, moderate, deps };
+	return { asset, db, claimRead, lock, query, transaction, moderate, deps };
 }
 
 describe("in-process verification admission reuse", () => {
@@ -74,11 +83,7 @@ describe("in-process verification admission reuse", () => {
 		expect(
 			await verifyUpload({ assetId: f.asset.id, queryOnly: true }, f.deps, admission),
 		).toMatchObject({ verificationObservation: { status: "READY", eventIds: ["durable-event"] } });
-		expect(f.findUnique).toHaveBeenCalledExactlyOnceWith({
-			where: { id: f.asset.id },
-			select: MEDIA_VERIFICATION_OBSERVATION_SELECT,
-		});
-		expect(f.query).toHaveBeenCalledTimes(2);
+		expect(f.query).toHaveBeenCalledTimes(3);
 		expect(f.transaction).not.toHaveBeenCalled();
 		expect(f.moderate).not.toHaveBeenCalled();
 	});
@@ -92,12 +97,10 @@ describe("in-process verification admission reuse", () => {
 		expect(await verifyUpload({ assetId: f.asset.id, queryOnly: true }, f.deps, admission)).toEqual(
 			{ outboxCommitted: false },
 		);
-		expect(f.findUnique).toHaveBeenCalledOnce();
-		expect(f.query).not.toHaveBeenCalled();
+		expect(f.query).toHaveBeenCalledOnce();
 		expect(f.transaction).toHaveBeenCalledOnce();
 		expect(f.lock).toHaveBeenCalledOnce();
 		expect(f.claimRead).toHaveBeenCalledOnce();
-		expect(f.ownerQuery).toHaveBeenCalledOnce();
 		expect(f.lock.mock.invocationCallOrder[0]).toBeLessThan(
 			f.claimRead.mock.invocationCallOrder[0]!,
 		);
@@ -113,7 +116,7 @@ describe("in-process verification admission reuse", () => {
 		expect(
 			await f.deps.verify("different-asset", { queryOnly: true, admission: { asset: f.asset } }),
 		).toEqual({ outboxCommitted: false });
-		expect(f.query).not.toHaveBeenCalled();
+		expect(f.query).toHaveBeenCalledOnce();
 		expect(f.claimRead).toHaveBeenCalledOnce();
 		expect(f.moderate).not.toHaveBeenCalled();
 	});

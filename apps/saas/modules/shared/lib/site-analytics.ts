@@ -1,6 +1,6 @@
 import { analyticsPageLocation, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
 import { browserAnalyticsPrivacySignal } from "@repo/utils/lib/analytics-policy";
-import { generationDiagnosticsSchema } from "@repo/utils/lib/generation-diagnostics";
+import { readBrowserGenerationDiagnostics } from "@repo/utils/lib/growth-analytics-browser";
 
 export interface SiteAnalyticsOptions {
 	browser: Window;
@@ -283,14 +283,12 @@ export function startSiteAnalytics(options: SiteAnalyticsOptions): void {
 	browser.addEventListener("ezpic:growth-event", (event) => {
 		if (!replayAllowed()) return;
 		const detail = (event as CustomEvent).detail;
-		const parsed = generationDiagnosticsSchema.safeParse(detail?.properties?.generation);
-		if (
-			["generation_input_observed", "generation_action_observed"].includes(detail?.name) &&
-			parsed.success
-		) {
-			for (const [key, value] of Object.entries(parsed.data))
+		if (["generation_input_observed", "generation_action_observed"].includes(detail?.name)) {
+			const generation = readBrowserGenerationDiagnostics(detail.properties?.generation);
+			if (!generation) return;
+			for (const [key, value] of Object.entries(generation))
 				call(browser.clarity, "set", `generation_${key}`, String(value));
-			call(browser.clarity, "event", `${parsed.data.mediaKind}_${parsed.data.phase}`);
+			call(browser.clarity, "event", `${generation.mediaKind}_${generation.phase}`);
 		} else {
 			const name = (
 				{

@@ -40,16 +40,16 @@ globalThis.FinalizationRegistry = class extends NativeFinalizationRegistry {
 let glue;
 try {
 	glue = await import(
-		pathToFileURL(path.join(runtime, "query_compiler_fast_bg.postgresql.mjs")).href
+		pathToFileURL(path.join(runtime, "query_compiler_small_bg.postgresql.mjs")).href
 	);
 } finally {
 	globalThis.FinalizationRegistry = NativeFinalizationRegistry;
 }
 const wasmPath = fileURLToPath(
-	new URL("../prisma/generated-worker/internal/query_compiler_fast_bg.wasm", import.meta.url),
+	new URL("../prisma/generated-worker/internal/query_compiler_small_bg.wasm", import.meta.url),
 );
 const module = new WebAssembly.Module(await readFile(wasmPath));
-const instance = new WebAssembly.Instance(module, { "./query_compiler_fast_bg.js": glue });
+const instance = new WebAssembly.Instance(module, { "./query_compiler_small_bg.js": glue });
 glue.__wbg_set_wasm(instance.exports);
 instance.exports.__wbindgen_start();
 const Constructor = glue.QueryCompiler;

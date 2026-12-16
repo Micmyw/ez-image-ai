@@ -1,4 +1,4 @@
-import { isImageContentRejection, type ModerationDecision } from "@repo/ai";
+import { isImageContentRejection, type ModerationDecision } from "@repo/ai/media/moderation/types";
 import type { PublicModerationReason } from "@repo/config/client";
 import { z } from "zod";
 

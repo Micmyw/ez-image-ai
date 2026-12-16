@@ -9,6 +9,7 @@ import {
 } from "./contracts";
 import { getJobDispatchBinding } from "./dispatch-binding";
 
+const encoder = new TextEncoder();
 type DispatchConfiguration = { url: string; secret: string; fetch?: typeof fetch };
 
 async function send(config: DispatchConfiguration, url: URL, body: string, timeoutMs: number) {
@@ -26,12 +27,14 @@ async function send(config: DispatchConfiguration, url: URL, body: string, timeo
 
 export interface DispatchOptions {
 	idempotencyKey?: string;
+	/** Initial sleep for a single committed event, independent of dispatch identity. */
+	notBefore?: number;
 	requireCompletion?: boolean;
 	timeoutMs?: number;
 	trace?: TaskTrace;
 }
 
-export interface WakeOptions extends Omit<DispatchOptions, "requireCompletion"> {
+export interface WakeOptions extends Omit<DispatchOptions, "requireCompletion" | "notBefore"> {
 	/** The callback transaction's current phase owner. Never supplied by the browser. */
 	phaseOwner?: ImagePhaseOwner;
 }
@@ -54,10 +57,10 @@ export function createJobDispatcher(config: DispatchConfiguration) {
 			taskId,
 			payload,
 			idempotencyKey,
+			notBefore: options.notBefore,
 			...(options.trace ? { trace: options.trace } : {}),
 		});
-		if (new TextEncoder().encode(body).byteLength > MAX_DISPATCH_BYTES)
-			throw new Error("BODY_TOO_LARGE");
+		if (encoder.encode(body).byteLength > MAX_DISPATCH_BYTES) throw new Error("BODY_TOO_LARGE");
 		const response = await send(config, url, body, options.timeoutMs ?? 15_000);
 		// Acceptance means Workflows persisted the instance. A 2xx proxy page or
 		// malformed response must not acknowledge an Outbox event.
@@ -81,7 +84,6 @@ export function createJobDispatcher(config: DispatchConfiguration) {
 
 /** Only leased read/reconcile operations can enter without a new Workflow. */
 export function createJobWaker(config: DispatchConfiguration) {
-	const fallback = createJobDispatcher(config);
 	return async (
 		taskId: string,
 		payload: Record<string, unknown>,
@@ -102,15 +104,8 @@ export function createJobWaker(config: DispatchConfiguration) {
 			...(phaseOwner ? { phaseOwner } : {}),
 			...(options.trace ? { trace: options.trace } : {}),
 		});
-		if (new TextEncoder().encode(body).byteLength > MAX_DISPATCH_BYTES)
-			throw new Error("BODY_TOO_LARGE");
+		if (encoder.encode(body).byteLength > MAX_DISPATCH_BYTES) throw new Error("BODY_TOO_LARGE");
 		const response = await send(config, url, body, options.timeoutMs ?? 3_000);
-		if (response.status === 404 && !phaseOwner) {
-			// Receiver-first upgrade: a confirmed missing endpoint alone selects
-			// the legacy read-only Workflow. Uncertain responses are never replayed.
-			await fallback(taskId, payload, { ...options, idempotencyKey });
-			return;
-		}
 		if (response.status !== 202) throw new Error("WORKFLOWS_WAKE_REJECTED");
 		const result = (await response.json()) as {
 			accepted?: unknown;

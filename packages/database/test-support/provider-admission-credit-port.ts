@@ -26,6 +26,7 @@ const bigintColumns = new Set([
 	"revokedReleasedAmount",
 	"total",
 	"bytes",
+	"byteSize",
 ]);
 
 /** SQL-only adapter for the bounded text-job/credit paths under test. This maps
@@ -60,11 +61,11 @@ export class CreditAdmissionPostgresFixture {
 				PRIMARY KEY ("ownerType", "ownerId")
 			);
 			CREATE TABLE ${this.table("credit_account")} (
-				id text PRIMARY KEY, "ownerType" text NOT NULL, "ownerId" text NOT NULL,
+				id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType" NOT NULL, "ownerId" text NOT NULL,
 				"spendableCredits" bigint NOT NULL DEFAULT 0 CHECK ("spendableCredits">=0),
 				"reservedCredits" bigint NOT NULL DEFAULT 0 CHECK ("reservedCredits">=0),
 				"creditDebt" bigint NOT NULL DEFAULT 0 CHECK ("creditDebt">=0), version integer NOT NULL DEFAULT 0,
-				"freeGenerationCount" integer NOT NULL DEFAULT 0,
+				"freeGenerationCount" integer NOT NULL DEFAULT 0, "updatedAt" timestamptz NOT NULL DEFAULT now(),
 				UNIQUE ("ownerType", "ownerId")
 			);
 			CREATE TABLE ${this.table("credit_lot")} (
@@ -75,7 +76,7 @@ export class CreditAdmissionPostgresFixture {
 				"createdAt" timestamptz NOT NULL DEFAULT now()
 			);
 			CREATE TABLE ${this.table("generation_quote")} (
-				id text PRIMARY KEY, "ownerType" text NOT NULL, "ownerId" text NOT NULL,
+				id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType" NOT NULL, "ownerId" text NOT NULL,
 				"submittedByUserId" text NOT NULL, "productKey" text NOT NULL,
 				"catalogVersion" text NOT NULL, "pricingVersion" text NOT NULL,
 				credits bigint NOT NULL, "costMicros" bigint NOT NULL, "inputSnapshot" jsonb NOT NULL,
@@ -85,7 +86,7 @@ export class CreditAdmissionPostgresFixture {
 				"inputFingerprint" text NOT NULL
 			);
 			CREATE TABLE ${this.table("generation_job")} (
-				id text PRIMARY KEY, "ownerType" text NOT NULL, "ownerId" text NOT NULL,
+				id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType" NOT NULL, "ownerId" text NOT NULL,
 				"submittedByUserId" text NOT NULL, "quoteId" text NOT NULL UNIQUE REFERENCES ${this.table("generation_quote")}(id),
 				"idempotencyKey" text NOT NULL, "productKey" text NOT NULL,
 				"catalogVersion" text NOT NULL, "pricingVersion" text NOT NULL,
@@ -103,7 +104,7 @@ export class CreditAdmissionPostgresFixture {
 				"jobId" text NOT NULL UNIQUE REFERENCES ${this.table("generation_job")}(id),
 				amount bigint NOT NULL, "settledAmount" bigint NOT NULL DEFAULT 0,
 				"releasedAmount" bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'ACTIVE',
-				"createdAt" timestamptz NOT NULL DEFAULT now()
+				"createdAt" timestamptz NOT NULL DEFAULT now(), "updatedAt" timestamptz NOT NULL DEFAULT now()
 			);
 			CREATE TABLE ${this.table("credit_reservation_allocation")} (
 				id text PRIMARY KEY, "reservationId" text NOT NULL REFERENCES ${this.table("credit_reservation")}(id),
@@ -118,30 +119,38 @@ export class CreditAdmissionPostgresFixture {
 				"lotId" text REFERENCES ${this.table("credit_lot")}(id), type text NOT NULL,
 				amount bigint NOT NULL, "referenceKey" text NOT NULL UNIQUE, metadata jsonb NOT NULL
 			);
-			CREATE TABLE ${this.table("generation_job_asset")} ("jobId" text, "assetId" text, role text);
-			CREATE TABLE ${this.table("subscription")} (id text PRIMARY KEY, "ownerType" text, "ownerId" text);
+			CREATE TABLE ${this.table("generation_job_asset")} (id text, "jobId" text, "assetId" text, role text);
+            CREATE TABLE ${this.table("image_edit_session")} (id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType", "ownerId" text, "rootAssetId" text, "updatedAt" timestamptz);
+            CREATE TABLE ${this.table("image_pass_reservation")} (id text PRIMARY KEY, "jobId" text, "ownerId" text, status text);
+			CREATE TABLE ${this.table("billing_plan")} (id text PRIMARY KEY, metadata jsonb, name text, "productKind" text);
+			CREATE TABLE ${this.table("subscription")} (
+				id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType", "ownerId" text, "planId" text, provider text,
+				status text, "currentPeriodStart" timestamptz, "currentPeriodEnd" timestamptz, "graceEndsAt" timestamptz,
+				"refundTerminationRequestedAt" timestamptz, "updatedAt" timestamptz
+			);
 			CREATE TABLE ${this.table("credit_pack_fulfillment")} (
-				id text PRIMARY KEY, "grantReferenceKey" text, "ownerType" text, "ownerId" text,
+				id text PRIMARY KEY, "grantReferenceKey" text, "ownerType" "${this.schema}"."OwnerType", "ownerId" text,
 				"paidAmountMicros" bigint
 			);
 			CREATE TABLE ${this.table("billing_period")} (
-				id text PRIMARY KEY, "grantReferenceKey" text, "subscriptionId" text, "paidAmount" bigint
+				id text PRIMARY KEY, "grantReferenceKey" text, "subscriptionId" text, "paidAmount" bigint,
+				"refundedAmount" bigint,"providerInvoiceId" text, status text, "startsAt" timestamptz, "endsAt" timestamptz
 			);
 			CREATE TABLE ${this.table("storage_usage_reservation")} (
-				id text PRIMARY KEY, "ownerType" text, "ownerId" text, bytes bigint,
+				id text PRIMARY KEY, "ownerType" "${this.schema}"."OwnerType", "ownerId" text, bytes bigint,
 				status text, "referenceKey" text, "expiresAt" timestamptz
 			);
 			CREATE TABLE ${this.table("outbox_event")} (
 				id text PRIMARY KEY, "eventType" text NOT NULL, "aggregateType" text NOT NULL,
 				"aggregateId" text NOT NULL, "dedupeKey" text NOT NULL UNIQUE, payload jsonb NOT NULL,
-				status text NOT NULL DEFAULT 'PENDING', "availableAt" timestamptz NOT NULL DEFAULT now()
+				status text NOT NULL DEFAULT 'PENDING', "availableAt" timestamptz NOT NULL DEFAULT now(), "leasedUntil" timestamptz
 			);
 		`);
 	}
 
 	async reset() {
 		await this.pool.query(
-			`TRUNCATE ${this.table("credit_account")}, ${this.table("generation_quote")}, ${this.table("outbox_event")}, ${this.table("generation_job_asset")}, ${this.table("subscription")}, ${this.table("credit_pack_fulfillment")}, ${this.table("billing_period")}, ${this.table("storage_usage_reservation")}, ${this.table("media_owner_storage_fence")} CASCADE`,
+			`TRUNCATE ${this.table("credit_account")}, ${this.table("generation_quote")}, ${this.table("outbox_event")}, ${this.table("generation_job_asset")}, ${this.table("subscription")}, ${this.table("billing_plan")}, ${this.table("credit_pack_fulfillment")}, ${this.table("billing_period")}, ${this.table("storage_usage_reservation")}, ${this.table("media_owner_storage_fence")} CASCADE`,
 		);
 	}
 
@@ -275,16 +284,6 @@ export class CreditAdmissionPostgresFixture {
 			creditReservation: model("credit_reservation"),
 			creditReservationAllocation: model("credit_reservation_allocation"),
 			creditLedgerEntry: model("credit_ledger_entry"),
-			// These bounded admission suites exercise owners without subscriptions.
-			// Subscription eligibility and generated ORM relations have separate tests.
-			subscription: {
-				findMany: ({ where }: { where: { ownerType: string; ownerId: string } }) =>
-					query(
-						`SELECT * FROM ${this.table("subscription")} WHERE "ownerType"=$1 AND "ownerId"=$2`,
-						[where.ownerType, where.ownerId],
-					),
-			},
-			billingPeriod: { fields: { paidAmount: "paidAmount" } },
 			storageUsageReservation: {
 				aggregate: async ({
 					where,
@@ -333,27 +332,7 @@ export class CreditAdmissionPostgresFixture {
 					return rows[0]?.count;
 				},
 			},
-			generationJobAsset: {
-				findMany: ({ where }: { where: { jobId: string; role: string } }) =>
-					query(
-						`SELECT "assetId" FROM ${this.table("generation_job_asset")} WHERE "jobId"=$1 AND role=$2`,
-						[where.jobId, where.role],
-					),
-			},
-			outboxEvent: {
-				...model("outbox_event"),
-				findMany: ({ where }: { where: { AND: Array<Row> } }) => {
-					const scope = where.AND[0] as {
-						aggregateType: string;
-						aggregateId: string;
-						eventType: { in: string[] };
-					};
-					return query(
-						`SELECT id FROM ${this.table("outbox_event")} WHERE "aggregateType"=$1 AND "aggregateId"=$2 AND "eventType"=ANY($3::text[]) AND status IN ('PENDING','LEASED') ORDER BY "availableAt",id LIMIT 100`,
-						[scope.aggregateType, scope.aggregateId, scope.eventType.in],
-					);
-				},
-			},
+			outboxEvent: model("outbox_event"),
 		};
 	}
 }

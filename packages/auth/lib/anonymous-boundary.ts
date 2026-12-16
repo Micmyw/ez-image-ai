@@ -48,6 +48,11 @@ export function runAnonymousBootstrapIdentity<T>(email: string, operation: () =>
 	return anonymousBootstrapIdentity.run({ email }, operation);
 }
 
+/** Restricted to the server-created, claim-bound Better Auth request. */
+export function isAnonymousBootstrap(): boolean {
+	return anonymousBootstrapIdentity.getStore() !== undefined;
+}
+
 export function getAnonymousBootstrapEmail(): string {
 	const email = anonymousBootstrapIdentity.getStore()?.email;
 	if (!email) throw new Error("GUEST_BOOTSTRAP_CONTEXT_REQUIRED");

@@ -1,11 +1,14 @@
 import { call, ORPCError } from "@orpc/server";
 import { MOTION_LAYERS } from "@repo/config";
+import { runWithMediaJobEvents } from "@repo/jobs/realtime/context";
+import { imageResultNotification } from "@repo/jobs/realtime/image-result";
 import { imageResultFixture } from "@repo/jobs/realtime/image-result.fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getSession: vi.fn(),
 	getStatus: vi.fn(),
+	heldRejection: vi.fn(),
 	inputSafety: vi.fn(),
 	result: vi.fn(async () => null as ReturnType<typeof imageResultFixture> | null),
 	database: {},
@@ -15,9 +18,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.getSession } } }));
 vi.mock("@repo/database/client", () => ({
 	db: mocks.database,
+	getSnapshotReader: () => mocks.database,
 }));
 vi.mock("@repo/database/media-job-status", () => ({
 	getOwnedGenerationJobStatus: mocks.getStatus,
+	hasOwnedHeldKiePolicyRejection: mocks.heldRejection,
 	getOwnedJobInputSexualContentConfirmation: mocks.inputSafety,
 }));
 vi.mock("@repo/jobs/realtime/image-result", async () => ({
@@ -47,6 +52,7 @@ const asset = (id: string, status = "READY") => ({
 	durationMillis: null,
 	objectKey: `private/${id}`,
 	checksum: "a".repeat(64),
+	verificationEngine: "legacy",
 	verificationGeneration: 1,
 	verificationAttemptCount: 1,
 	verificationProvider: boundary.provider,
@@ -95,15 +101,43 @@ const baseJob = {
 	createdAt: new Date("2026-08-25T00:00:00.000Z"),
 	updatedAt: new Date("2026-08-25T00:01:00.000Z"),
 	reservation: { settledAmount: 17n, releasedAmount: 0n },
-	_count: { attempts: 0 },
-	attempts: [{ progress: 100, status: "SUCCEEDED", uncertainSubmission: false }],
+	attempt: { progress: 100, status: "SUCCEEDED", uncertainSubmission: false },
 	assets: [
 		{ role: "INPUT", position: 0, asset: asset("asset-input") },
 		{ role: "OUTPUT", position: 0, asset: asset("asset-output") },
 	],
 };
 
+function importedOutput(receipt: ReturnType<typeof imageResultFixture>) {
+	const output = asset(receipt.assetId);
+	output.verificationProviderTaskId = receipt.submission.moderationTaskId;
+	output.moderationResults[0]!.providerTaskId = receipt.submission.moderationTaskId;
+	return output;
+}
+
 describe("getJob", () => {
+	it.each([
+		[false, false],
+		[false, true],
+		[true, false],
+		[true, true],
+	] as const)(
+		"advertises job events only when switched on (%s) and bound (%s)",
+		async (enabled, bound) => {
+			vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", String(enabled));
+			try {
+				mocks.getStatus.mockResolvedValue(baseJob);
+				const binding = bound ? { idFromName: vi.fn(), get: vi.fn() } : undefined;
+				const result = await runWithMediaJobEvents(binding, () =>
+					call(getJob, { jobId: baseJob.id }, { context: { headers: new Headers() } }),
+				);
+				expect(result.eventsEnabled).toBe(enabled && bound);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
 	it.each([
 		["FINALIZING", false, 0],
 		["SUCCEEDED", true, 0],
@@ -139,6 +173,38 @@ describe("getJob", () => {
 			expect(mocks.sign).toHaveBeenCalledTimes(count);
 		},
 	);
+	it.each([true, false])(
+		"reports the image outcome independently of an open reservation (verified rejection=%s)",
+		async (verified) => {
+			mocks.getStatus.mockResolvedValue({
+				...baseJob,
+				status: "NEEDS_RECONCILIATION",
+				failureCode: "RECONCILIATION_TERMINAL_UNVERIFIED",
+				assets: [],
+				reservation: { status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n },
+			});
+			mocks.heldRejection.mockResolvedValue(verified);
+			const result = await call(
+				getJob,
+				{ jobId: "job-1" },
+				{ context: { headers: new Headers() } },
+			);
+			expect(result).toMatchObject({
+				status: verified ? "FAILED" : "NEEDS_RECONCILIATION",
+				failureCode: verified
+					? "PROVIDER_POLICY_REJECTED_BILLING_PENDING"
+					: "RECONCILIATION_TERMINAL_UNVERIFIED",
+				failureReason: verified ? "CONTENT_NOT_ALLOWED" : null,
+				moderationBilling: null,
+				creditsReserved: "17",
+				creditsCharged: "0",
+				creditsReleased: "0",
+				canRetry: false,
+				canCancel: false,
+				assets: [],
+			});
+		},
+	);
 
 	it("shows approved callback output before asset import or settlement", async () => {
 		const receipt = imageResultFixture();
@@ -149,21 +215,381 @@ describe("getJob", () => {
 			...baseJob,
 			status: "PROVIDER_RUNNING",
 			assets: [],
-			attempts: [
-				{
-					id: "attempt-1",
-					providerTaskId: "remote-1",
-					status: "RUNNING",
-					uncertainSubmission: false,
-				},
-			],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+				uncertainSubmission: false,
+			},
 			reservation: { settledAmount: 0n, releasedAmount: 0n },
 		});
 		const result = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
 		expect(result.status).toBe("FINALIZING");
-		expect(result.assets[0]?.preview.url).toContain("/api/media/original?result=");
+		expect(result.assets[0]?.preview?.url).toContain("/api/media/original?result=");
 		expect(JSON.stringify(result)).not.toContain("tempfile.aiquickdraw.com");
 		expect(result.creditsCharged).toBe("0");
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+	it.each(["SUCCEEDED", "FINALIZING"])(
+		"serves the stored original without reading the callback hub during %s",
+		async (status) => {
+			const receipt = imageResultFixture();
+			vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+			vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+			const output = importedOutput(receipt);
+			output.objectKey = `provider-original-v1/users/user-1/assets/${output.id}/original.png`;
+			mocks.getStatus.mockResolvedValue({
+				...baseJob,
+				status,
+				assets: [{ role: "OUTPUT", position: 0, asset: output }],
+				attempt: {
+					directReview: true,
+					id: "attempt-1",
+					providerTaskId: "remote-1",
+					status: "SUCCEEDED",
+				},
+			});
+			const result = await call(
+				getJob,
+				{ jobId: "job-1" },
+				{ context: { headers: new Headers() } },
+			);
+			expect(result.assets).toHaveLength(1);
+			expect(result.assets[0]).toMatchObject({ id: receipt.assetId, byteSize: "128", width: 64 });
+			const url = new URL(result.assets[0]!.preview!.url);
+			expect(url.searchParams.get("key")).toBe(output.objectKey);
+			expect(url.searchParams.has("result")).toBe(false);
+			expect(mocks.result).not.toHaveBeenCalled();
+			expect(mocks.sign).not.toHaveBeenCalled();
+		},
+	);
+	it.each([
+		"RESERVED",
+		"DISPATCH_QUEUED",
+		"SUBMITTING",
+		"FAILED",
+		"NEEDS_RECONCILIATION",
+		"CANCELED",
+		"SUCCEEDED",
+	])("never probes the delivery hub for %s without a pending result", async (status) => {
+		mocks.getStatus.mockResolvedValue({
+			...baseJob,
+			status,
+			assets: [],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+			},
+		});
+		const result = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
+		expect(result.assets).toEqual([]);
+		expect(mocks.result).not.toHaveBeenCalled();
+	});
+	it("does not wake the hub for accepted attempts without a signed review", async () => {
+		mocks.getStatus.mockResolvedValue({
+			...baseJob,
+			status: "PROVIDER_RUNNING",
+			assets: [],
+			attempt: {
+				id: "attempt-1",
+				provider: "kie",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+				directReview: false,
+			},
+		});
+		const result = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
+		expect(result.assets).toEqual([]);
+		expect(mocks.result).not.toHaveBeenCalled();
+		expect(result).not.toHaveProperty("directReview");
+	});
+	it("checks the owner before consulting the hub and detects approval without a job version change", async () => {
+		const receipt = imageResultFixture();
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+		const pending = {
+			...baseJob,
+			status: "PROVIDER_RUNNING",
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+			},
+			assets: [],
+		};
+		mocks.getStatus.mockImplementation(async () => {
+			expect(mocks.result).toHaveBeenCalledTimes(mocks.getStatus.mock.calls.length - 1);
+			return pending;
+		});
+		const read = () => call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
+		const first = await read();
+		expect(first.assets).toEqual([]);
+		mocks.result.mockResolvedValueOnce(receipt);
+		const second = await read();
+		expect(second.version).toBe(first.version);
+		expect(second.assets[0]?.id).toBe(receipt.assetId);
+		expect(second.observedAt).toBeGreaterThanOrEqual(first.observedAt);
+	});
+	it("refreshes a stored preview from current authorization without another hub read or image remount", async () => {
+		const receipt = imageResultFixture();
+		const output = importedOutput(receipt);
+		const stored = {
+			...baseJob,
+			assets: [{ role: "OUTPUT", asset: output }],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "SUCCEEDED",
+			},
+		};
+		const input = {
+			jobId: stored.id,
+			previews: [
+				{ version: imageResultNotification(receipt).eventId, expiresAt: Date.now() + 20_000 },
+			],
+		};
+		mocks.getStatus.mockResolvedValue(stored);
+		mocks.sign.mockResolvedValueOnce("fresh-signature");
+		const first = await call(getJob, input, { context: { headers: new Headers() } });
+		expect(first.assets[0]).toMatchObject({
+			contentVersion: input.previews[0]!.version,
+			preview: { url: "fresh-signature" },
+			visibleUntil: validUntil.toISOString(),
+		});
+		const second = await call(
+			getJob,
+			{
+				...input,
+				previews: [{ version: `mju_${"b".repeat(64)}`, expiresAt: Date.now() + 90_000 }],
+			},
+			{ context: { headers: new Headers() } },
+		);
+		expect(second.assets[0]?.contentVersion).toBe(input.previews[0]!.version);
+		expect(mocks.getStatus).toHaveBeenCalledTimes(2);
+		expect(mocks.result).not.toHaveBeenCalled();
+		expect(mocks.sign).toHaveBeenCalledTimes(2);
+	});
+	it("only suppresses signatures for an authorized unchanged output within its current lifetime", async () => {
+		const context = { headers: new Headers() };
+		const read = (previews?: false | { version: string; expiresAt: number }[]) =>
+			call(getJob, { jobId: baseJob.id, previews }, { context });
+		mocks.getStatus.mockResolvedValue(baseJob);
+		const first = (await read()).assets[0]!;
+		const known = [
+			{ version: first.contentVersion, expiresAt: Date.parse(first.preview!.expiresAt) },
+		];
+		const repeated = await read(known);
+		expect(repeated.assets).toEqual([{ ...first, preview: null }]);
+		expect((await read(false)).assets[0]?.preview).toBeNull();
+		expect(mocks.sign).toHaveBeenCalledTimes(1);
+		const shortened = { ...asset(first.id), deleteAfter: new Date(Date.now() + 80_000) };
+		mocks.getStatus.mockResolvedValueOnce({
+			...baseJob,
+			assets: [{ role: "OUTPUT", asset: shortened }],
+		});
+		const shorter = (await read(known)).assets[0]!;
+		expect(Date.parse(shorter.preview!.expiresAt)).toBeLessThanOrEqual(
+			shortened.deleteAfter.getTime(),
+		);
+		mocks.getStatus.mockResolvedValueOnce({
+			...baseJob,
+			assets: [{ role: "OUTPUT", asset: { ...asset(first.id), objectKey: "private/other" } }],
+		});
+		const changed = (await read(known)).assets[0]!;
+		expect(changed.contentVersion).not.toEqual(first.contentVersion);
+		expect(changed.preview?.url).toBeTruthy();
+		mocks.getStatus.mockResolvedValueOnce({ ...baseJob, promptRejected: true });
+		expect((await read(known)).assets).toEqual([]);
+		expect(mocks.getStatus).toHaveBeenCalledTimes(6);
+		expect(mocks.sign).toHaveBeenCalledTimes(3);
+	});
+	it("reauthorizes the same direct result before and after import and signs again on demand", async () => {
+		const receipt = imageResultFixture();
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+		const job = {
+			...baseJob,
+			status: "FINALIZING",
+			assets: [],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+			},
+		};
+		const context = { headers: new Headers() };
+		const request = {
+			jobId: job.id,
+			previews: [
+				{ version: imageResultNotification(receipt).eventId, expiresAt: Date.now() + 60_000 },
+			],
+		};
+		mocks.getStatus.mockResolvedValue(job);
+		mocks.result.mockResolvedValueOnce(receipt);
+		expect((await call(getJob, request, { context })).assets[0]?.preview).toBeNull();
+		expect((await call(getJob, request, { context })).assets).toEqual([]);
+		mocks.getStatus.mockResolvedValue({
+			...job,
+			assets: [{ role: "OUTPUT", asset: importedOutput(receipt) }],
+		});
+		expect((await call(getJob, request, { context })).assets[0]?.preview).toBeNull();
+		expect(
+			(await call(getJob, { jobId: job.id }, { context })).assets[0]?.preview?.url,
+		).toBeTruthy();
+		expect(mocks.result).toHaveBeenCalledTimes(2);
+		expect(mocks.getStatus).toHaveBeenCalledTimes(4);
+		expect(mocks.sign).toHaveBeenCalledTimes(1);
+	});
+	it("rejects retired or unbounded preview hints", async () => {
+		for (const hints of [
+			{ previewedAssetId: "x", previewedVersion: "x" },
+			{
+				previews: Array.from({ length: MOTION_LAYERS.count + 1 }, () => ({
+					version: "a".repeat(64),
+					expiresAt: Date.now() + 50_000,
+				})),
+			},
+			{ previews: [{ version: "a".repeat(64), expiresAt: 1, url: "private" }] },
+		]) {
+			await expect(
+				call(getJob, { jobId: baseJob.id, ...hints }, { context: { headers: new Headers() } }),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		}
+		expect(mocks.getStatus).not.toHaveBeenCalled();
+	});
+	it("falls back to the current receipt before import even with a preview hint", async () => {
+		const receipt = imageResultFixture();
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+		mocks.result.mockResolvedValueOnce(receipt);
+		mocks.getStatus.mockResolvedValue({
+			...baseJob,
+			status: "PROVIDER_RUNNING",
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "RUNNING",
+			},
+			assets: [],
+		});
+		const result = await call(
+			getJob,
+			{ jobId: "job-1", previews: [{ version: "e".repeat(64), expiresAt: Date.now() + 90_000 }] },
+			{ context: { headers: new Headers() } },
+		);
+		expect(mocks.result).toHaveBeenCalledExactlyOnceWith("job-1", "approved");
+		expect(result.assets[0]?.contentVersion).toBe(imageResultNotification(receipt).eventId);
+		expect(JSON.stringify(result)).not.toContain(receipt.submission.moderationTaskId);
+		expect(result.assets[0]?.preview?.url).toContain("/api/media/original?result=");
+	});
+	it.each([
+		[null, null, 1],
+		["review-1", "review-1", 1],
+		["other", null, 0],
+		["other", "review-1", 0],
+		["review-1", "other", 0],
+	] as const)(
+		"checks a pending asset's task %s and latest review %s before sharing an early result",
+		async (verificationProviderTaskId, providerTaskId, count) => {
+			const receipt = imageResultFixture();
+			vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+			vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+			mocks.result.mockResolvedValueOnce(receipt);
+			const output = {
+				...asset(receipt.assetId, "VERIFYING"),
+				verificationProviderTaskId,
+				moderationResults: providerTaskId ? [{ status: "PENDING", providerTaskId }] : [],
+			};
+			mocks.getStatus.mockResolvedValue({
+				...baseJob,
+				status: "FINALIZING",
+				assets: [{ role: "OUTPUT", asset: output }],
+				attempt: {
+					directReview: true,
+					id: "attempt-1",
+					providerTaskId: "remote-1",
+					status: "SUCCEEDED",
+				},
+			});
+			const result = await call(
+				getJob,
+				{
+					jobId: "job-1",
+					previews: [
+						{ version: imageResultNotification(receipt).eventId, expiresAt: Date.now() + 90_000 },
+					],
+				},
+				{ context: { headers: new Headers() } },
+			);
+			expect(result.assets).toHaveLength(count);
+			expect(mocks.sign).not.toHaveBeenCalled();
+		},
+	);
+	it("never signs beyond the stored output lifetime", async () => {
+		const receipt = imageResultFixture();
+		const deleteAfter = new Date(Date.now() + 60_000);
+		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", "https://app.test");
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "s".repeat(32));
+		mocks.result.mockResolvedValueOnce(receipt);
+		mocks.getStatus.mockResolvedValue({
+			...baseJob,
+			assets: [{ role: "OUTPUT", asset: { ...importedOutput(receipt), deleteAfter } }],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "SUCCEEDED",
+			},
+		});
+		const result = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
+		expect(result.assets[0]).toMatchObject({
+			visibleUntil: deleteAfter.toISOString(),
+		});
+		expect(Date.parse(result.assets[0]!.preview!.expiresAt)).toBeLessThanOrEqual(
+			deleteAfter.getTime(),
+		);
+		expect(mocks.result).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ verificationValidUntil: new Date(0) },
+		{ verificationEngine: "video-workflow-v1" },
+		{ verificationEngine: undefined },
+		{ ownerId: "foreign" },
+		{ deletedAt: new Date() },
+		{ deleteAfter: new Date(0) },
+		{ moderationResults: [{ status: "REJECTED" }] },
+		{ verificationGeneration: 2 },
+	])("does not let a preview hint or callback restore a revoked output (%j)", async (changes) => {
+		const receipt = imageResultFixture();
+		mocks.result.mockResolvedValueOnce(receipt);
+		mocks.getStatus.mockResolvedValue({
+			...baseJob,
+			assets: [{ role: "OUTPUT", asset: { ...importedOutput(receipt), ...changes } }],
+			attempt: {
+				directReview: true,
+				id: "attempt-1",
+				providerTaskId: "remote-1",
+				status: "SUCCEEDED",
+			},
+		});
+		const result = await call(
+			getJob,
+			{
+				jobId: "job-1",
+				previews: [
+					{ version: imageResultNotification(receipt).eventId, expiresAt: Date.now() + 90_000 },
+				],
+			},
+			{ context: { headers: new Headers() } },
+		);
+		expect(result.assets).toEqual([]);
 		expect(mocks.sign).not.toHaveBeenCalled();
 	});
 	it("reads owner-scoped state and includes an authorized preview in one response", async () => {
@@ -181,10 +607,14 @@ describe("getJob", () => {
 		});
 		expect(result).toMatchObject({
 			requestId: "request-1",
-			displayVersion: expect.any(String),
 			observedAt: expect.any(Number),
 		});
-		expect(mocks.getStatus).toHaveBeenCalledExactlyOnceWith("job-1", "user-1", mocks.database);
+		expect(mocks.getStatus).toHaveBeenCalledExactlyOnceWith(
+			"job-1",
+			"user-1",
+			mocks.database,
+			undefined,
+		);
 	});
 	it.each(["PENDING", "REJECTED", "ERROR", "REVIEW", "BYPASSED"])(
 		"does not sign %s as approved",
@@ -235,13 +665,15 @@ describe("getJob", () => {
 		).toEqual([]);
 		expect(mocks.sign).not.toHaveBeenCalled();
 	});
-	it("changes displayVersion on revocation even without job.version changing", async () => {
+	it("removes the preview after revocation even when the job version is unchanged", async () => {
 		mocks.getStatus.mockResolvedValue(baseJob);
 		const before = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
 		mocks.getStatus.mockResolvedValue({ ...baseJob, assets: [] });
 		const after = await call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } });
 		expect(after.version).toBe(before.version);
-		expect(after.displayVersion).not.toBe(before.displayVersion);
+		expect(before.assets).toHaveLength(1);
+		expect(after.assets).toEqual([]);
+		expect(after.observedAt).toBeGreaterThanOrEqual(before.observedAt);
 	});
 	it.each(["GENERATION_TIMEOUT", "GENERATION_SERVICE_UNAVAILABLE"])(
 		"returns %s with retry only after credits settle",
@@ -346,12 +778,92 @@ describe("getJob", () => {
 	});
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mocks.result.mockReset();
 		mocks.getSession.mockResolvedValue({
 			user: { id: "user-1" },
 			session: { id: "session-1" },
 		} as never);
 	});
 
+	it("projects the earlier review or retention deadline for an approved comparison only", async () => {
+		const source = asset("asset-input");
+		const deleteAfter = new Date("2098-01-01T00:00:00Z");
+		const poll = () =>
+			call(getJob, { jobId: "job-1", knownInput: true }, { context: { headers: new Headers() } });
+		for (const change of [{ deleteAfter }, {}]) {
+			mocks.getStatus.mockResolvedValueOnce({
+				...baseJob,
+				assets: [{ role: "INPUT", asset: { ...source, ...change } }],
+			});
+			expect((await poll()).inputAssets).toEqual([
+				{
+					id: source.id,
+					kind: "INPUT",
+					mimeType: "image/png",
+					visibleUntil: (change.deleteAfter ?? validUntil).getTime(),
+				},
+			]);
+		}
+		for (const change of [
+			{ moderationResults: [] },
+			{ verificationGeneration: 2 },
+			{ verificationValidUntil: new Date(0) },
+			{ checksum: "b".repeat(64) },
+			{ deletedAt: new Date(0) },
+		]) {
+			mocks.getStatus.mockResolvedValueOnce({
+				...baseJob,
+				assets: [
+					{ role: "INPUT", asset: { ...source, ...change } },
+					{ role: "OUTPUT", asset: asset("asset-output") },
+				],
+			});
+			const result = await poll();
+			expect(result.inputAssets).toEqual([]);
+			expect(result.inputReferenceState).toBe("UNAVAILABLE");
+			expect(result.assets).toHaveLength(1);
+		}
+	});
+	it("omits only immutable details on an authorized repeat read and still hides revoked assets", async () => {
+		const poll = () =>
+			call(getJob, { jobId: "job-1", knownInput: true }, { context: { headers: new Headers() } });
+		mocks.getStatus
+			.mockResolvedValueOnce(baseJob)
+			.mockResolvedValueOnce({
+				...baseJob,
+				assets: [{ role: "OUTPUT", asset: { ...asset("asset-output"), deletedAt: new Date(0) } }],
+			})
+			.mockResolvedValueOnce(null);
+		const update = await poll();
+		expect(mocks.getStatus).toHaveBeenCalledWith("job-1", "user-1", mocks.database, true);
+		expect(update).not.toHaveProperty("input");
+		expect(update).not.toHaveProperty("skuKey");
+		expect(JSON.stringify(update)).not.toContain("Private prompt");
+		expect(update.assets).toHaveLength(1);
+		const revoked = await poll();
+		expect(revoked.assets).toEqual([]);
+		expect(revoked.inputAssets).toEqual([]);
+		expect(revoked.version).toBe(update.version);
+		await expect(poll()).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+	it.each([
+		["text-to-image", true],
+		["image-to-image", false],
+	])("keeps %s retry eligibility on compact reads", async (kind, canRetry) => {
+		mocks.getStatus.mockResolvedValueOnce({
+			...baseJob,
+			status: "FAILED",
+			assets: [],
+			inputSnapshot: { kind, skuKey: "gpt-image-2-4k" },
+		});
+		const result = await call(
+			getJob,
+			{ jobId: "job-1", knownInput: true },
+			{ context: { headers: new Headers() } },
+		);
+		expect(result.canRetry).toBe(canRetry);
+		expect(result).not.toHaveProperty("input");
+	});
 	it("preserves terminal job charges after the test ledger is archived", async () => {
 		mocks.getStatus.mockResolvedValue({
 			...baseJob,
@@ -401,7 +913,7 @@ describe("getJob", () => {
 			expect(JSON.stringify(result)).not.toMatch(
 				/must-not-leak|providerModelId|providerCostMicros|objectKey|assetChecksum/,
 			);
-			expect(mocks.getStatus).toHaveBeenCalledWith("job-1", "user-1", mocks.database);
+			expect(mocks.getStatus).toHaveBeenCalledWith("job-1", "user-1", mocks.database, undefined);
 		},
 	);
 
@@ -409,15 +921,13 @@ describe("getJob", () => {
 		mocks.getStatus.mockResolvedValue({
 			...baseJob,
 			status: "PROVIDER_RUNNING",
-			attempts: [
-				{
-					progress: 42,
-					status: "RUNNING",
-					uncertainSubmission: false,
-					provider: "replicate",
-					providerTaskId: "task-1",
-				},
-			],
+			attempt: {
+				progress: 42,
+				status: "RUNNING",
+				uncertainSubmission: false,
+				provider: "replicate",
+				providerTaskId: "task-1",
+			},
 		} as never);
 
 		await expect(
@@ -427,7 +937,7 @@ describe("getJob", () => {
 		mocks.getStatus.mockResolvedValue({
 			...baseJob,
 			status: "SUBMITTING",
-			attempts: [{ progress: null, status: "SUBMITTING", uncertainSubmission: false }],
+			attempt: { progress: null, status: "SUBMITTING", uncertainSubmission: false },
 		} as never);
 		await expect(
 			call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } }),
@@ -440,15 +950,13 @@ describe("getJob", () => {
 			mocks.getStatus.mockResolvedValue({
 				...baseJob,
 				status: "PROVIDER_RUNNING",
-				attempts: [
-					{
-						progress: 42,
-						status: "RUNNING",
-						uncertainSubmission: false,
-						provider,
-						providerTaskId: "private-task",
-					},
-				],
+				attempt: {
+					progress: 42,
+					status: "RUNNING",
+					uncertainSubmission: false,
+					provider,
+					providerTaskId: "private-task",
+				},
 			});
 			const result = await call(
 				getJob,
@@ -463,7 +971,7 @@ describe("getJob", () => {
 	it.each(["RESERVED", "DISPATCH_QUEUED"])(
 		"allows %s cancellation before any supplier submission",
 		async (status) => {
-			mocks.getStatus.mockResolvedValue({ ...baseJob, status, attempts: [] });
+			mocks.getStatus.mockResolvedValue({ ...baseJob, status, attempt: null });
 			await expect(
 				call(getJob, { jobId: "job-1" }, { context: { headers: new Headers() } }),
 			).resolves.toMatchObject({ canCancel: true });
@@ -474,16 +982,14 @@ describe("getJob", () => {
 		mocks.getStatus.mockResolvedValue({
 			...baseJob,
 			status: "PROVIDER_RUNNING",
-			attempts: [
-				{
-					progress: 42,
-					status: "RUNNING",
-					uncertainSubmission: false,
-					provider: "replicate",
-					providerTaskId: "task-1",
-				},
-			],
-			_count: { attempts: 1 },
+			attempt: {
+				progress: 42,
+				status: "RUNNING",
+				uncertainSubmission: false,
+				provider: "replicate",
+				providerTaskId: "task-1",
+				unresolved: true,
+			},
 		} as never);
 
 		await expect(
@@ -527,7 +1033,7 @@ describe("getJob", () => {
 			mocks.getStatus.mockResolvedValue({
 				...baseJob,
 				status: "FAILED",
-				attempts: [],
+				attempt: null,
 				failureCode: "NO_USABLE_OUTPUT",
 				reservation: { settledAmount: 0n, releasedAmount: 17n },
 				assets: [
@@ -572,7 +1078,8 @@ describe("getJob", () => {
 		await expect(
 			call(getJob, { jobId: "job-other" }, { context: { headers: new Headers() } }),
 		).rejects.toBeInstanceOf(ORPCError);
-		expect(mocks.getStatus).toHaveBeenCalledWith("job-other", "user-1", mocks.database);
+		expect(mocks.getStatus).toHaveBeenCalledWith("job-other", "user-1", mocks.database, undefined);
+		expect(mocks.result).not.toHaveBeenCalled();
 	});
 
 	it("does not expose an asset binding owned by another tenant", async () => {

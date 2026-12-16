@@ -1,10 +1,4 @@
-import {
-	createRouteGraphSnapshot,
-	getCatalogEntry,
-	MEDIA_VERIFICATION_POLICY_VERSION,
-	MEDIA_VERIFICATION_RULE_VERSION,
-	type CatalogRoute,
-} from "@repo/ai";
+import { createRouteGraphSnapshot, getCatalogEntry, type CatalogRoute } from "@repo/ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { deleteStorageObject } from "./handlers/cleanup-storage-object";
@@ -351,19 +345,19 @@ describe("provider runtime registration", () => {
 	it("atomically requeues a late database kill-switch block without creating a provider attempt", async () => {
 		const transaction = {
 			$executeRaw: vi.fn(async () => 0),
-			generationJob: {
-				findFirst: vi.fn(async () => ({
+			$queryRaw: vi.fn(async () => [
+				{
 					id: "job_1",
 					version: 7,
 					status: "DISPATCH_QUEUED",
 					productKey: "image-nano-banana-2-lite",
-					attempts: [],
-					assets: [],
-					quote: { costMicros: 20_000n, moderationDecision: "ALLOW" },
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			runtimeConfigOverride: { findFirst: vi.fn(async () => ({ id: "override_1" })) },
+
+					costMicros: 20_000n,
+					moderationDecision: "ALLOW",
+					disabled: true,
+				},
+			]),
+			generationJob: { updateMany: vi.fn(async () => ({ count: 1 })) },
 			outboxEvent: { upsert: vi.fn(async () => ({})) },
 		};
 		const store = createDatabaseDispatchStore(
@@ -398,19 +392,19 @@ describe("provider runtime registration", () => {
 	it("blocks a queued GPT Image 2 job when its production launch switch is disabled", async () => {
 		const transaction = {
 			$executeRaw: vi.fn(async () => 0),
-			generationJob: {
-				findFirst: vi.fn(async () => ({
+			$queryRaw: vi.fn(async () => [
+				{
 					id: "job_gpt_image_2",
 					version: 4,
 					status: "DISPATCH_QUEUED",
 					productKey: "image-gpt-image-2",
-					attempts: [],
-					assets: [],
-					quote: { costMicros: 50_000n, moderationDecision: "ALLOW" },
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
+
+					costMicros: 50_000n,
+					moderationDecision: "ALLOW",
+					disabled: false,
+				},
+			]),
+			generationJob: { updateMany: vi.fn(async () => ({ count: 1 })) },
 			outboxEvent: { upsert: vi.fn(async () => ({})) },
 		};
 		const store = createDatabaseDispatchStore(
@@ -438,19 +432,19 @@ describe("provider runtime registration", () => {
 	it("blocks a queued Nano Banana 2 Lite job when production omits its launch switch", async () => {
 		const transaction = {
 			$executeRaw: vi.fn(async () => 0),
-			generationJob: {
-				findFirst: vi.fn(async () => ({
+			$queryRaw: vi.fn(async () => [
+				{
 					id: "job_nano_banana_2_lite",
 					version: 5,
 					status: "DISPATCH_QUEUED",
 					productKey: "image-nano-banana-2-lite",
-					attempts: [],
-					assets: [],
-					quote: { costMicros: 20_000n, moderationDecision: "ALLOW" },
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-			runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
+
+					costMicros: 20_000n,
+					moderationDecision: "ALLOW",
+					disabled: false,
+				},
+			]),
+			generationJob: { updateMany: vi.fn(async () => ({ count: 1 })) },
 			outboxEvent: { upsert: vi.fn(async () => ({})) },
 		};
 		const store = createDatabaseDispatchStore(
@@ -538,46 +532,16 @@ function routeResolutionDatabase(job: ReturnType<typeof frozenRouteJob>) {
 		auditLog: { create: vi.fn(async () => ({})) },
 	};
 	return {
-		generationJob: { findUnique: vi.fn(async () => ({ ...job, attempts: [] })) },
-		runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
+		$queryRaw: vi.fn(async () => [{ ...job, ...job.quote, existing: null }]),
 		$transaction: async (callback: (tx: typeof transaction) => unknown) => callback(transaction),
 	};
 }
 
 function dispatchDatabase(job: ReturnType<typeof frozenRouteJob>) {
-	const verificationValidUntil = new Date(Date.now() + 60_000);
-	const asset = {
-		id: "asset_01J5ABCD1234EFGH5678JKLMNP",
-		status: "READY",
-		checksum: "input-checksum",
-		kind: "IMAGE",
-		objectKey: "users/user_1/assets/input.png",
-		verificationValidUntil,
-		verificationProvider: "test",
-		verificationRuleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-		verificationPolicyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-		verificationGeneration: 1,
-		verificationAttemptCount: 1,
-		verificationProviderTaskId: "verification-task",
-		moderationResults: [
-			{
-				status: "APPROVED",
-				verificationGeneration: 1,
-				attemptNumber: 1,
-				assetChecksum: "input-checksum",
-				evidenceKind: "IMAGE",
-				provider: "test",
-				providerTaskId: "verification-task",
-				ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-				policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-				validUntil: verificationValidUntil,
-			},
-		],
-	};
 	const transaction = {
 		$executeRaw: vi.fn(async () => 0),
+		$queryRaw: vi.fn(async () => [{ ...job, ...job.quote, existing: null, disabled: false }]),
 		generationJob: {
-			findFirst: vi.fn(async () => ({ ...job, attempts: [] })),
 			findUnique: vi.fn(async () => ({ ...job, attempts: [] })),
 			updateMany: vi.fn(async () => ({ count: 1 })),
 		},
@@ -589,16 +553,6 @@ function dispatchDatabase(job: ReturnType<typeof frozenRouteJob>) {
 			update: vi.fn(async () => ({})),
 			updateMany: vi.fn(async () => ({ count: 1 })),
 		},
-		generationJobAsset: {
-			findFirst: vi.fn(async () => ({
-				jobId: job.id,
-				assetId: asset.id,
-				role: "INPUT",
-				assetChecksum: asset.checksum,
-				asset,
-			})),
-		},
-		runtimeConfigOverride: { findFirst: vi.fn(async () => null) },
 		outboxEvent: { upsert: vi.fn(async () => ({})) },
 		auditLog: { create: vi.fn(async () => ({})) },
 	};

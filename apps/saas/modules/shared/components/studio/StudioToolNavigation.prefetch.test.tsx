@@ -31,16 +31,6 @@ vi.mock("next/navigation", () => ({
 	useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("next/link", () => ({ default: "a" }));
-vi.mock("@tanstack/react-query", () => ({
-	useQuery: () => ({
-		data: {
-			products: [
-				{ key: "image-gpt-image-2", skuMatrix: { cells: [{}] } },
-				{ key: "image-nano-banana-pro", skuMatrix: { cells: [{}] } },
-			],
-		},
-	}),
-}));
 vi.mock("@media/components/ImageModelIcon", () => ({ ImageModelIcon: () => null }));
 vi.mock("@media/hooks/use-model-navigation", () => ({
 	useRequestedImageModel: () => null,
@@ -50,7 +40,6 @@ vi.mock("@media/lib/editor-recovery", () => ({
 	DEFAULT_EDITOR_PRODUCT_KEY: "image-nano-banana-2-lite",
 	isEditorProductKey: () => true,
 }));
-vi.mock("@media/lib/public-catalog-query", () => ({ publicCatalogQueryOptions: {} }));
 vi.mock("@repo/ui/components/popover", () => ({
 	Popover: "div",
 	PopoverContent: "div",

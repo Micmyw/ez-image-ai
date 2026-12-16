@@ -4,10 +4,9 @@ import { TestMediaSafetyAdapter } from "@repo/ai";
 import { openInspectedRemoteMedia } from "@repo/storage";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FinalizationClaim, FinalizationStore } from "../contracts";
+import type { FinalizationClaim } from "../contracts";
 
 const boundary = vi.hoisted(() => ({ claim: vi.fn(), reserve: vi.fn(), complete: vi.fn() }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
 vi.mock("@repo/database", async () => ({
 	...(await vi.importActual<typeof import("@repo/database")>("@repo/database")),
 	claimGenerationOutputTransferTransaction: boundary.claim,
@@ -27,8 +26,7 @@ describe("provider output format detection", () => {
 	it("refuses a direct foreign-engine transfer before any remote inspection or storage claim", async () => {
 		const inspect = vi.fn();
 		const dependencies = createFinalizationDependencies(process.env, {
-			database: { generationJob: { findUnique: async () => null } } as never,
-			store: { findPersistedCandidate: vi.fn() } as unknown as FinalizationStore,
+			database: { $queryRaw: async () => [] } as never,
 			safety: new TestMediaSafetyAdapter("ALLOW"),
 			storage: { openInspectedRemoteMedia: inspect },
 		});
@@ -68,27 +66,18 @@ describe("provider output format detection", () => {
 	] as const)(
 		"binds %s output selection %j to %s (accepted=%s)",
 		async (productKey, selection, mimeType, accepted) => {
-			const readJob = vi.fn(async () => ({
-				id: "test-job",
-				productKey,
-				inputSnapshot: { skuKey: "gpt-image-2-6-flare-1k", aspectRatio: "1:1", ...selection },
-			}));
+			const readJob = vi.fn(async () => [
+				{
+					matches: true,
+					objectKey: "stored",
+					mimeType,
+					productKey,
+					inputSnapshot: { skuKey: "gpt-image-2-6-flare-1k", aspectRatio: "1:1", ...selection },
+				},
+			]);
 			const inspect = vi.fn();
 			const dependencies = createFinalizationDependencies(process.env, {
-				database: {
-					generationJob: { findUnique: readJob },
-					mediaAsset: {
-						findUnique: async () => ({
-							ownerType: "USER",
-							ownerId: "test-owner",
-							kind: "OUTPUT",
-							sourceUrl: "provider-output:candidate",
-							mimeType,
-							status: "VERIFYING",
-						}),
-					},
-				} as never,
-				store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
+				database: { $queryRaw: readJob } as never,
 				safety: new TestMediaSafetyAdapter("ALLOW"),
 				storage: { openInspectedRemoteMedia: inspect },
 			});
@@ -112,11 +101,7 @@ describe("provider output format detection", () => {
 				expect(boundary.claim).not.toHaveBeenCalled();
 			}
 			expect(inspect).not.toHaveBeenCalled();
-			expect(readJob).toHaveBeenNthCalledWith(
-				1,
-				expect.objectContaining({ select: { id: true, productKey: true } }),
-			);
-			expect(readJob).toHaveBeenCalledTimes(productKey === "image-nano-banana" ? 1 : 2);
+			expect(readJob).toHaveBeenCalledOnce();
 		},
 	);
 	it("passes the frozen requested GIF count into immutable promotion and recovery", async () => {
@@ -132,9 +117,10 @@ describe("provider output format detection", () => {
 		const promote = vi.fn(async () => persisted);
 		const dependencies = createFinalizationDependencies(process.env, {
 			database: {
-				generationJob: {
-					findUnique: async () => ({
-						id: "job",
+				$queryRaw: async () => [
+					{
+						matches: true,
+						objectKey: null,
 						productKey: "image-gpt-image-2-6-sunburst",
 						inputSnapshot: {
 							skuKey: "gpt-image-2-6-sunburst-1k",
@@ -142,11 +128,9 @@ describe("provider output format detection", () => {
 							outputFormat: "gif",
 							frameCount: 4,
 						},
-					}),
-				},
-				mediaAsset: { findUnique: async () => null },
+					},
+				],
 			} as never,
-			store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
 			verification: { verify: vi.fn() },
 			storage: {
 				openInspectedRemoteMedia: async () => ({
@@ -190,19 +174,8 @@ describe("provider output format detection", () => {
 		});
 		const dependencies = createFinalizationDependencies(process.env, {
 			database: {
-				generationJob: { findUnique: async () => ({ id: "test-job" }) },
-				mediaAsset: {
-					findUnique: async () => ({
-						ownerType: "USER",
-						ownerId: "test-owner",
-						kind: "OUTPUT",
-						sourceUrl: "provider-output:candidate-1",
-						status: "VERIFYING",
-						mimeType: "image/jpeg",
-					}),
-				},
+				$queryRaw: async () => [{ matches: true, objectKey: "stored", mimeType: "image/jpeg" }],
 			} as never,
-			store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
 			safety: new TestMediaSafetyAdapter("ALLOW"),
 			storage: { openInspectedRemoteMedia: inspect },
 		});
@@ -238,11 +211,7 @@ describe("provider output format detection", () => {
 				mediaKind: "image",
 			} as FinalizationClaim;
 			const dependencies = createFinalizationDependencies(process.env, {
-				database: {
-					generationJob: { findUnique: async () => ({ id: "test-job" }) },
-					mediaAsset: { findUnique: async () => null },
-				} as never,
-				store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
+				database: { $queryRaw: async () => [{ matches: true, objectKey: null }] } as never,
 				safety: new TestMediaSafetyAdapter("ALLOW"),
 				storage: {
 					openInspectedRemoteMedia: (url, options) =>
@@ -303,11 +272,7 @@ describe("provider output format detection", () => {
 				return persisted;
 			});
 			const dependencies = createFinalizationDependencies(process.env, {
-				database: {
-					generationJob: { findUnique: async () => ({ id: "job" }) },
-					mediaAsset: { findUnique: async () => null },
-				} as never,
-				store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
+				database: { $queryRaw: async () => [{ matches: true, objectKey: null }] } as never,
 				verification: { verify: vi.fn() },
 				storage: {
 					openInspectedRemoteMedia: async () => opened,
@@ -338,11 +303,7 @@ describe("provider output format detection", () => {
 		const source = Readable.from([Buffer.from("89504e470d0a1a0a", "hex")]);
 		boundary.claim.mockRejectedValue(new Error("DATABASE_UNAVAILABLE"));
 		const dependencies = createFinalizationDependencies(process.env, {
-			database: {
-				generationJob: { findUnique: async () => ({ id: "job" }) },
-				mediaAsset: { findUnique: async () => null },
-			} as never,
-			store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
+			database: { $queryRaw: async () => [{ matches: true, objectKey: null }] } as never,
 			verification: { verify: vi.fn() },
 			storage: {
 				openInspectedRemoteMedia: async () => ({
@@ -383,15 +344,9 @@ describe("provider output format detection", () => {
 			outputReviewEventId: "committed-first-review",
 		});
 		const verify = vi.fn();
-		const existing = vi.fn(async () => null);
-		const readAsset = vi.fn(async () => null);
+		const readTarget = vi.fn();
 		const dependencies = createFinalizationDependencies(process.env, {
-			deferOutputReview: true,
-			database: {
-				generationJob: { findUnique: async () => ({ id: "job" }) },
-				mediaAsset: { findUnique: readAsset },
-			} as never,
-			store: { findPersistedCandidate: existing } as unknown as FinalizationStore,
+			database: { $queryRaw: readTarget } as never,
 			verification: { verify },
 			storage: {
 				openInspectedRemoteMedia: async () => ({
@@ -420,7 +375,7 @@ describe("provider output format detection", () => {
 						trust: "untrusted-transfer-candidate",
 					},
 				},
-				{ persistedCandidateChecked: true },
+				{ assetId: "asset-test", productKey: "image-nano-banana" },
 			),
 		).resolves.toMatchObject({
 			approved: false,
@@ -428,8 +383,7 @@ describe("provider output format detection", () => {
 			outputReviewEventId: "committed-first-review",
 		});
 		expect(verify).not.toHaveBeenCalled();
-		expect(existing).not.toHaveBeenCalled();
-		expect(readAsset).toHaveBeenCalledOnce();
+		expect(readTarget).not.toHaveBeenCalled();
 		expect(source.destroyed).toBe(true);
 		expect(boundary.claim).toHaveBeenCalledWith(
 			expect.objectContaining({ deferOutputReview: true }),
@@ -440,59 +394,40 @@ describe("provider output format detection", () => {
 			expect.anything(),
 		);
 	});
-	it.each([false, true])(
-		"retains legacy review and recovers deferred=%s without reopening provider output",
-		async (deferOutputReview) => {
-			boundary.claim.mockResolvedValue({
-				outcome: "COMPLETED",
-				asset: { status: "VERIFYING" },
-				outputReviewEventId: "persisted-first-review",
-			});
-			const inspect = vi.fn();
-			const verify = vi.fn(async () => undefined);
-			const dependencies = createFinalizationDependencies(process.env, {
-				deferOutputReview,
-				database: {
-					generationJob: { findUnique: async () => ({ id: "job" }) },
-					mediaAsset: {
-						findUnique: async () => ({
-							ownerType: "USER",
-							ownerId: "test",
-							kind: "OUTPUT",
-							sourceUrl: "provider-output:candidate",
-							mimeType: "image/png",
-							status: "VERIFYING",
-						}),
-						findUniqueOrThrow: async () => ({ status: "READY" }),
+	it("recovers the committed review without reopening provider output or reviewing inline", async () => {
+		boundary.claim.mockResolvedValue({
+			outcome: "COMPLETED",
+			asset: { status: "VERIFYING" },
+			outputReviewEventId: "persisted-first-review",
+		});
+		const inspect = vi.fn();
+		const verify = vi.fn(async () => ({ outboxCommitted: false }));
+		const dependencies = createFinalizationDependencies(process.env, {
+			database: {
+				$queryRaw: async () => [{ matches: true, objectKey: "stored", mimeType: "image/png" }],
+				mediaAsset: { findUniqueOrThrow: async () => ({ status: "READY" }) },
+			} as never,
+			verification: { verify },
+			storage: { openInspectedRemoteMedia: inspect },
+		});
+		await expect(
+			dependencies.persistCandidate(
+				{ jobId: "job", ownerId: "test", mediaKind: "image" } as FinalizationClaim,
+				{
+					key: "candidate",
+					output: {
+						kind: "remote-url",
+						url: "https://replicate.delivery/expired.png",
+						trust: "untrusted-transfer-candidate",
 					},
-				} as never,
-				store: { findPersistedCandidate: async () => null } as unknown as FinalizationStore,
-				verification: { verify },
-				storage: { openInspectedRemoteMedia: inspect },
-			});
-			await expect(
-				dependencies.persistCandidate(
-					{ jobId: "job", ownerId: "test", mediaKind: "image" } as FinalizationClaim,
-					{
-						key: "candidate",
-						output: {
-							kind: "remote-url",
-							url: "https://replicate.delivery/expired.png",
-							trust: "untrusted-transfer-candidate",
-						},
-					},
-				),
-			).resolves.toMatchObject(
-				deferOutputReview
-					? {
-							approved: false,
-							moderationPending: true,
-							outputReviewEventId: "persisted-first-review",
-						}
-					: { approved: true },
-			);
-			expect(inspect).not.toHaveBeenCalled();
-			expect(verify).toHaveBeenCalledTimes(deferOutputReview ? 0 : 1);
-		},
-	);
+				},
+			),
+		).resolves.toMatchObject({
+			approved: false,
+			moderationPending: true,
+			outputReviewEventId: "persisted-first-review",
+		});
+		expect(inspect).not.toHaveBeenCalled();
+		expect(verify).not.toHaveBeenCalled();
+	});
 });

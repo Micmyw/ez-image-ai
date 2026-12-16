@@ -1,14 +1,12 @@
-import { z } from "zod";
-
 import { isGptImage26Sku } from "./image-generation-pricing";
 import {
 	EZPIC_PRODUCT_KEYS,
-	IMAGE_ASPECT_RATIOS,
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
 	IMAGE_SKU_KEYS_BY_PRODUCT,
 	MOTION_LAYERS,
-	imageSkuKeySchema,
+	isImageGifFrameCount,
+	isImageGifFrameDurationMs,
 	type ImageAspectRatio,
 	type ImageBackground,
 	type ImageOutputFormat,
@@ -48,12 +46,6 @@ export interface ParsedImageSelection {
 	frameCount?: number;
 	frameDurationMs?: number;
 }
-
-export const imageAspectRatioSchema = z.enum(IMAGE_ASPECT_RATIOS);
-export const imageOutputFormatSchema = z.enum(IMAGE_OUTPUT_FORMATS);
-export const imageBackgroundSchema = z.enum(IMAGE_BACKGROUNDS);
-export const imageGifFrameCountSchema = z.number().int().min(2).max(16);
-export const imageGifFrameDurationMsSchema = z.number().int().min(20).max(2000).multipleOf(10);
 
 function gptImage26Selection(variant: "flare" | "sunburst"): ImageProductSelectionContract {
 	return {
@@ -536,40 +528,39 @@ export function parseImageSelection(
 ): ParsedImageSelection | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const input = value as Record<string, unknown>;
-	const skuKey = imageSkuKeySchema.safeParse(input.skuKey);
-	const aspectRatio = imageAspectRatioSchema.safeParse(input.aspectRatio);
-	if (!skuKey.success || !aspectRatio.success) return null;
-	if (skuKey.data === MOTION_LAYERS.skuKey) {
+	const { skuKey, aspectRatio, outputFormat, background } = input;
+	if (typeof skuKey !== "string") return null;
+	if (skuKey === MOTION_LAYERS.skuKey) {
 		if (
 			productKey !== MOTION_LAYERS.productKey ||
 			input.kind !== "image-to-image" ||
 			input.prompt !== MOTION_LAYERS.prompt ||
-			aspectRatio.data !== "auto" ||
+			aspectRatio !== "auto" ||
 			["background", "outputFormat", "strength", "frameCount", "frameDurationMs"].some(
 				(key) => input[key] !== undefined,
 			)
 		)
 			return null;
-		return { skuKey: skuKey.data, aspectRatio: "auto" };
+		return { skuKey, aspectRatio };
 	}
-	const cell = getImageSkuSelectionContract(productKey, skuKey.data);
-	if (!cell?.aspectRatios.includes(aspectRatio.data)) return null;
-
-	const selection: ParsedImageSelection = {
-		skuKey: skuKey.data,
-		aspectRatio: aspectRatio.data,
-	};
-	if (input.outputFormat !== undefined) {
-		const outputFormat = imageOutputFormatSchema.safeParse(input.outputFormat);
-		const control = cell.controls.find((candidate) => candidate.key === "outputFormat");
-		if (!outputFormat.success || !control?.options.includes(outputFormat.data)) return null;
-		selection.outputFormat = outputFormat.data;
+	const cell = getImageSkuSelectionContract(productKey, skuKey);
+	const ratio = cell?.aspectRatios.find((value) => value === aspectRatio);
+	if (!cell || !ratio) return null;
+	const selection: ParsedImageSelection = { skuKey: cell.skuKey, aspectRatio: ratio };
+	if (outputFormat !== undefined) {
+		const format = IMAGE_OUTPUT_FORMATS.find((value) => value === outputFormat);
+		if (
+			!format ||
+			!cell.controls.some((c) => c.key === "outputFormat" && c.options.includes(format))
+		)
+			return null;
+		selection.outputFormat = format;
 	}
-	if (input.background !== undefined) {
-		const background = imageBackgroundSchema.safeParse(input.background);
-		const control = cell.controls.find((candidate) => candidate.key === "background");
-		if (!background.success || !control?.options.includes(background.data)) return null;
-		selection.background = background.data;
+	if (background !== undefined) {
+		const mode = IMAGE_BACKGROUNDS.find((value) => value === background);
+		if (!mode || !cell.controls.some((c) => c.key === "background" && c.options.includes(mode)))
+			return null;
+		selection.background = mode;
 	}
 	if (
 		productKey === "image-nano-banana-3" &&
@@ -588,11 +579,11 @@ export function parseImageSelection(
 		if (selection.background === "transparent" && format !== "png") return null;
 		if (format === "gif") {
 			if (selection.aspectRatio !== "1:1") return null;
-			const frames = imageGifFrameCountSchema.safeParse(input.frameCount ?? 9);
-			const duration = imageGifFrameDurationMsSchema.safeParse(input.frameDurationMs ?? 200);
-			if (!frames.success || !duration.success) return null;
-			selection.frameCount = frames.data;
-			selection.frameDurationMs = duration.data;
+			const frames = input.frameCount ?? 9;
+			const duration = input.frameDurationMs ?? 200;
+			if (!isImageGifFrameCount(frames) || !isImageGifFrameDurationMs(duration)) return null;
+			selection.frameCount = frames;
+			selection.frameDurationMs = duration;
 		} else if (input.frameCount !== undefined || input.frameDurationMs !== undefined) return null;
 	} else if (input.frameCount !== undefined || input.frameDurationMs !== undefined) return null;
 	return selection;

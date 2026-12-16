@@ -14,7 +14,7 @@ import {
 } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
 
-import "../../../modules/magi-2/studio.css";
+import styles from "../../../modules/magi-2/studio.module.css";
 
 export async function generateMetadata({ searchParams }: PublicMetadataProps) {
 	const search = await searchParams;
@@ -50,9 +50,9 @@ export default async function MagiPage({ searchParams }: PublicMetadataProps) {
 	);
 	return (
 		<StudioShell>
-			<main className="magi-page" lang={locale}>
-				<div className="magi-container">
-					<header className="magi-header">
+			<main className={styles.page} lang={locale}>
+				<div className={styles.container}>
+					<header className={styles.header}>
 						<h1>
 							{beforeName}
 							<strong>MAGI-2</strong>
@@ -67,7 +67,7 @@ export default async function MagiPage({ searchParams }: PublicMetadataProps) {
 						initialJobId={initialJobId}
 						plan={magiStudioPlan()}
 					/>
-					<section className="magi-faq" aria-labelledby="magi-questions">
+					<section className={styles.faq} aria-labelledby="magi-questions">
 						<h2 id="magi-questions">{copy.faq}</h2>
 						<div>
 							{[copy.about, copy.how, copy.reference, copy.sound, copy.credits, copy.privacy].map(

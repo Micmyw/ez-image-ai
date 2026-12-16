@@ -93,14 +93,20 @@ The receipt freezes both review rule and policy version. The original URL is del
 owner; this is not a claim of cryptographic byte equality. No URL hash is stored
 as an image checksum.
 
-`/api/media/original` GET/HEAD goes directly through the canonical website Worker
-and existing request scope, avoiding OpenNext. Its one current-authority SQL read runs
-after source headers are ready (after watermarking for guests), so revocation during
-source setup denies delivery without adding a second database read. The new receipt path streams the
-approved provider original without waiting for the complete body or its SHA-256.
-Guest delivery still produces the required watermark. Browser preview, download
-and edit actions use the approved result; edit actions can materialize the input
-reference on demand without R2 completion, another review or settlement.
+`/api/media/original` handles GET and HEAD in the canonical website Worker. Both
+require a valid signature, current review policy and a fresh authorization read.
+For a short-lived review receipt, HEAD checks the permitted source authority locally
+and returns metadata without fetching bytes, watermarking or guessing the length.
+An imported asset with a recorded size and checksum can provide its length and ETag.
+
+For receipt GET, authorization runs after source headers are ready or after guest
+watermarking. Revocation during setup denies delivery. The first inline account
+preview can stream before background hashing and archival. Its one-use hint is
+held in hub memory only. Downloads, repeat visits and reads without that hint
+check access before opening the source as well. Reuse an archived copy only for
+the same approved binding, source, size and checksum. Guests may share a pending
+watermarked render, never a clean original. Edit actions can materialize an
+approved input on demand without waiting for archive or settlement.
 
 ## Background storage and accounting
 
@@ -137,22 +143,17 @@ URLs have the new short lifetime, while guest retention remains unchanged.
 
 ## Rollout and verification boundary
 
-No database migration, secret rotation or additional feature switch is introduced.
-Use the existing provider-original delivery setting and existing Kie/SeeAPI keys.
-Deploy the delivery-hub receiver and all receipt consumers first, then the updated
-jobs/website producers. Older jobs keep V1 callbacks; new jobs carry signed V2
-context plus a persisted `directOutputReview` marker. On rollback stop new
-producers and retain the receipt, original gateway, and marked-attempt consumers
-until accepted tasks and signed URLs drain.
+The callback feature uses the existing provider-original delivery setting and
+Kie/SeeAPI keys. With direct review enabled and the webhook secret configured,
+eligible image requests carry signed V2 context and a persisted `directOutputReview`
+marker. When direct delivery is disabled, the current submitter signs only the
+attempt identity. A callback without valid review context cannot issue a preview
+receipt. Accepted direct reviews must still recover their recorded task.
 
-For the two existing Git build targets, deploy the website receiver/readers first
-while the old jobs Worker continues to produce V1 callbacks. Its missing-receipt
-reads safely use the existing asset path. Then deploy the jobs Worker, which
-updates its delivery-hub receiver and V2 producers together. Cancel the first
-automatically queued jobs build while the website deploys, then launch the jobs
-build for that same commit after the website version is confirmed. Keep the Git
-trigger filters unchanged. Do not stop live generation or alter runtime feature
-settings for this sequencing.
+The current image protocol requires a coordinated release. Follow the migration,
+drain and rollback steps in the [image generation record](evidence/image-generation-worker-cpu-2026-12-12.md).
+Keep callback, review, delivery and settlement available to accepted jobs during the
+drain. Do not mix website and jobs builds from different protocols.
 
 Focused local checks include direct-URL operation order, special-format conversion,
 deterministic replay, approval while database work is blocked, immediate streamed

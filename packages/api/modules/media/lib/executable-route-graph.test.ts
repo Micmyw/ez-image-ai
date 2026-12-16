@@ -1,114 +1,116 @@
-import { createExecutableRouteGraph, getPublicProductCatalog } from "@repo/ai";
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/ai", async (importOriginal) => {
-	const ai = await importOriginal<typeof import("@repo/ai")>();
-	return { ...ai, getPublicProductCatalog: vi.fn(ai.getPublicProductCatalog) };
-});
-
 import {
-	getCurrentExecutableRouteGraphOptions,
-	getCurrentPublicCatalogProjection,
-} from "./executable-route-graph";
+	createExecutableRouteGraph,
+	configuredRouteGraphOptionsFromEnvironment,
+	getExecutableCatalogEntry,
+	listCatalogEntries,
+} from "@repo/ai";
+import {
+	applyImageProductSwitches,
+	configuredImageProductKeys,
+	EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS,
+	EZPIC_PRODUCT_KEYS,
+	getImageProductSelectionContract,
+	IMAGE_CATALOG_SWITCH_KEYS,
+	IMAGE_SKU_CREDIT_COSTS,
+	mediaProviderKeySchema,
+	PRODUCT_CREDIT_COSTS,
+} from "@repo/config";
+import { GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
+import { describe, expect, it } from "vitest";
 
-const ENVIRONMENT = {
+const providers = mediaProviderKeySchema.options;
+const env = {
+	NODE_ENV: "production",
 	MEDIA_GENERATION_ENABLED: "true",
-	MEDIA_ENABLED_PROVIDERS: "kie,fal",
+	MEDIA_ENABLED_PROVIDERS: "kie",
+	...Object.fromEntries(
+		Object.values(EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS).map((key) => [key, "true"]),
+	),
 };
 
-describe("current executable media route graph", () => {
-	it("keeps configured routes visible to an API process without worker credentials", async () => {
-		const options = await getCurrentExecutableRouteGraphOptions(
-			{ runtimeConfigOverride: { findMany: async () => [] } } as never,
-			ENVIRONMENT,
-		);
+describe("image availability without the provider graph", () => {
+	it.each([...providers, providers.join(","), ""])(
+		"matches the full catalog and all enabled tiers for %s",
+		(enabled) => {
+			for (const certified of ["true", "false"]) {
+				const environment = {
+					...env,
+					MEDIA_ENABLED_PROVIDERS: enabled,
+					MEDIA_OPENROUTER_IMAGE_ROUTES_CERTIFIED: certified,
+				};
+				const options = configuredRouteGraphOptionsFromEnvironment(environment);
+				const graph = createExecutableRouteGraph(options);
+				const keys = configuredImageProductKeys(environment);
+				expect(keys).toEqual(
+					EZPIC_PRODUCT_KEYS.filter((key) => graph.getEntry(key)?.imageSpecMatrix),
+				);
+				for (const key of keys) {
+					const entry = graph.getEntry(key)!;
+					const matrix = getImageProductSelectionContract(key)!;
+					expect(entry.credits).toBe(PRODUCT_CREDIT_COSTS[key]);
+					expect(entry.credits).toBe(IMAGE_SKU_CREDIT_COSTS[matrix.defaultSkuKey]);
+					expect(entry.imageSpecMatrix?.defaultSkuKey).toBe(matrix.defaultSkuKey);
+					expect(
+						entry.imageSpecMatrix?.cells.map(({ skuKey, credits }) => ({ skuKey, credits })),
+					).toEqual(
+						matrix.cells.map(({ skuKey }) => ({ skuKey, credits: IMAGE_SKU_CREDIT_COSTS[skuKey] })),
+					);
+				}
+			}
+		},
+	);
 
-		expect(createExecutableRouteGraph(options).getEntry("image-nano-banana-2-lite")).toBeDefined();
+	it("pins each sponsored tier to its public default and configured cost", () => {
+		const keys = configuredImageProductKeys(env);
+		expect(keys).toEqual(EZPIC_PRODUCT_KEYS);
+		for (const { productKey, skuKey } of GUEST_TRIAL_MODELS) {
+			expect(getImageProductSelectionContract(productKey)?.defaultSkuKey).toBe(skuKey);
+			expect(IMAGE_SKU_CREDIT_COSTS[skuKey]).toBe(PRODUCT_CREDIT_COSTS[productKey]);
+		}
 	});
 
-	it("removes a model disabled by an active database override before it is advertised or quoted", async () => {
-		const findMany = vi.fn(async () => [{ configKey: "media.model.image-gpt-image-2.enabled" }]);
-		const options = await getCurrentExecutableRouteGraphOptions(
-			{ runtimeConfigOverride: { findMany } } as never,
-			ENVIRONMENT,
-		);
-
-		expect(findMany).toHaveBeenCalledOnce();
-		expect(createExecutableRouteGraph(options).getEntry("image-gpt-image-2")).toBeUndefined();
-		expect(createExecutableRouteGraph(options).getEntry("image-nano-banana-2-lite")).toBeDefined();
-		expect(createExecutableRouteGraph(options).getEntry("video-fast")).toBeDefined();
+	it("respects global, individual, packed and malformed switches without carrying previous access forward", () => {
+		const all = configuredImageProductKeys(env);
+		expect(IMAGE_CATALOG_SWITCH_KEYS).toHaveLength(EZPIC_PRODUCT_KEYS.length + 1);
+		expect(applyImageProductSwitches(all, ["media.generation.enabled"])).toEqual([]);
+		expect(configuredImageProductKeys({ ...env, MEDIA_GENERATION_ENABLED: "false" })).toEqual([]);
+		expect(configuredImageProductKeys({ ...env, MEDIA_IMAGE_MODEL_FLAGS: "{" })).toEqual([]);
+		const { MEDIA_GENERATION_ENABLED, MEDIA_ENABLED_PROVIDERS, NODE_ENV, ...flags } = env;
+		for (const key of EZPIC_PRODUCT_KEYS) {
+			const other = all.filter((value) => value !== key);
+			const off = `media.model.${key}.enabled`;
+			const flag = EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS[key]!;
+			expect(IMAGE_CATALOG_SWITCH_KEYS).toContain(off);
+			expect(applyImageProductSwitches(all, [off])).toEqual(other);
+			expect(configuredImageProductKeys({ ...env, [flag]: "false" })).toEqual(other);
+			expect(
+				configuredImageProductKeys({
+					MEDIA_GENERATION_ENABLED,
+					MEDIA_ENABLED_PROVIDERS,
+					NODE_ENV,
+					MEDIA_IMAGE_MODEL_FLAGS: JSON.stringify({ ...flags, [flag]: "false" }),
+				}),
+			).toEqual(other);
+		}
+		expect(applyImageProductSwitches(all, [])).toEqual(EZPIC_PRODUCT_KEYS);
 	});
 
-	it("removes every product when the global database kill switch is active", async () => {
-		const options = await getCurrentExecutableRouteGraphOptions(
-			{
-				runtimeConfigOverride: {
-					findMany: async () => [{ configKey: "media.generation.enabled" }],
-				},
-			} as never,
-			ENVIRONMENT,
-		);
-
-		expect(createExecutableRouteGraph(options).entries).toEqual([]);
-	});
-
-	it("shares one public projection across reads with equal current switches", async () => {
-		const findMany = vi.fn(async () => []);
-		const database = { runtimeConfigOverride: { findMany } } as never;
-		const [catalogRead, uploadRead] = await Promise.all([
-			getCurrentPublicCatalogProjection(database, ENVIRONMENT),
-			getCurrentPublicCatalogProjection(database, {
-				...ENVIRONMENT,
-				MEDIA_ENABLED_PROVIDERS: "fal,kie",
-			}),
-		]);
-
-		expect(findMany).toHaveBeenCalledTimes(2);
-		expect(getPublicProductCatalog).toHaveBeenCalledOnce();
-		expect(catalogRead).toBe(uploadRead);
-		const image = catalogRead.ezPicProducts.find((product) => product.key === "image-gpt-image-2");
-		if (!image) throw new Error("Expected the shared GPT Image 2 matrix");
-		expect(image.skuMatrix).toBe(
-			catalogRead.catalog.products.find((product) => product.key === image.key)?.skuMatrix,
-		);
-		const aspects = image.skuMatrix.cells[0]?.aspectRatios;
-		const controlOptions = image.skuMatrix.cells[0]?.controls[0]?.options;
-		const resolutionOption = image.skuMatrix.dimensions[0]?.options[0];
-		expect(aspects?.length).toBeGreaterThan(0);
-		expect(controlOptions?.length).toBeGreaterThan(0);
-		expect(resolutionOption?.key).toBe("1k");
-		expect(Object.isFrozen(aspects)).toBe(true);
-		expect(Object.isFrozen(controlOptions)).toBe(true);
-		expect(Object.isFrozen(resolutionOption)).toBe(true);
-	});
-
-	it("revalidates overrides even with a warm projection and revises only changed public data", async () => {
-		const findMany = vi.fn<() => Promise<Array<{ configKey: string }>>>().mockResolvedValue([]);
-		const database = { runtimeConfigOverride: { findMany } } as never;
-		const enabled = await getCurrentPublicCatalogProjection(database, ENVIRONMENT);
-		findMany.mockResolvedValueOnce([{ configKey: "media.model.image-gpt-image-2.enabled" }]);
-		const disabled = await getCurrentPublicCatalogProjection(database, ENVIRONMENT);
-		expect(disabled.catalog.revision).not.toBe(enabled.catalog.revision);
-		expect(disabled.catalog.products).not.toContainEqual(
-			expect.objectContaining({ key: "image-gpt-image-2" }),
-		);
-		expect(disabled.ezPicProducts).not.toContainEqual(
-			expect.objectContaining({ key: "image-gpt-image-2" }),
-		);
-
-		findMany.mockResolvedValueOnce([{ configKey: "media.generation.enabled" }]);
-		const killed = await getCurrentPublicCatalogProjection(database, ENVIRONMENT);
-		expect(killed.catalog.products).toEqual([]);
-		expect(killed.ezPicProducts).toEqual([]);
-		expect(killed.catalog.revision).not.toBe(disabled.catalog.revision);
-
-		findMany.mockRejectedValueOnce(new Error("database unavailable"));
-		await expect(getCurrentPublicCatalogProjection(database, ENVIRONMENT)).rejects.toThrow(
-			"database unavailable",
-		);
-		expect((await getCurrentPublicCatalogProjection(database, ENVIRONMENT)).catalog.revision).toBe(
-			enabled.catalog.revision,
-		);
-	});
+	it.each(["kie", "fal", "kie,fal", ""])(
+		"resolves single entries identically to the full graph with %s",
+		(enabled) => {
+			const options = {
+				...configuredRouteGraphOptionsFromEnvironment({ ...env, MEDIA_ENABLED_PROVIDERS: enabled }),
+				disabledProductKeys: new Set(["image-gpt-image-2"]),
+			};
+			const all = createExecutableRouteGraph(options);
+			for (const { key } of listCatalogEntries()) {
+				expect(getExecutableCatalogEntry(key, options), key).toEqual(all.getEntry(key));
+				expect(
+					getExecutableCatalogEntry(key, { ...options, generationEnabled: false }),
+					key,
+				).toBeUndefined();
+			}
+			expect(getExecutableCatalogEntry("toString" as never, options)).toBeUndefined();
+		},
+	);
 });

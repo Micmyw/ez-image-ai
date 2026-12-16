@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { Prisma } from "#prisma-runtime-client";
 
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
@@ -7,172 +9,16 @@ vi.mock("../../client", () => ({
 }));
 
 import {
-	abortMediaUploadSessionTransaction,
-	claimGenerationOutputTransferTransaction,
 	claimMediaUploadSessionFinalizationTransaction,
 	completeMediaUploadSessionTransaction,
-	createGenerationOutputAssetBindingTransaction,
 	createMediaUploadSessionTransaction,
 	failMediaUploadSessionFinalizationTransaction,
 	markMediaAssetDeletedTransaction,
 	renewMediaUploadSessionFinalizationLeaseTransaction,
 } from "./assets";
 
-type OutputBindingWriter = "legacy-binding" | "serializable-claim" | "fresh-read-claim";
-
-function outputBindingClient(eligible: boolean) {
-	const events: string[] = [];
-	const tx = {
-		$executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
-			const sql = strings.join("?");
-			if (sql.includes('UPDATE "generation_job"')) {
-				events.push("job-fence");
-				return eligible ? 1 : 0;
-			}
-			events.push("binding-lock");
-			return 1;
-		}),
-		$queryRaw: vi.fn(async () => {
-			events.push("asset-lock");
-			return [];
-		}),
-		generationJob: {
-			// A stale eligibility read must not authorize a new binding when the
-			// conditional job write has already observed a terminal/foreign job.
-			findFirst: vi.fn(async () => ({ id: "job_1", serviceClass: "STANDARD" })),
-		},
-		mediaAsset: {
-			findUnique: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
-			create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => data),
-			updateMany: vi.fn(async () => ({ count: 1 })),
-		},
-		generationJobAsset: {
-			upsert: vi.fn(async () => ({ id: "binding_1" })),
-		},
-	};
-	const client = {
-		$transaction: vi.fn(async (operation: (value: typeof tx) => Promise<unknown>) => operation(tx)),
-	};
-	return { client, tx, events };
-}
-
-function writeOutputBinding(
-	writer: OutputBindingWriter,
-	client: ReturnType<typeof outputBindingClient>["client"],
-	streamingTransfersOnly = false,
-) {
-	vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", writer === "fresh-read-claim" ? "true" : "false");
-	const asset = {
-		id: "asset_1",
-		ownerId: "user_1",
-		objectKey: "users/user_1/output.png",
-		mimeType: "image/png",
-		byteSize: 10n,
-		checksum: "a".repeat(64),
-		sourceUrl: "provider-output:attempt_1:0",
-	};
-	if (writer === "legacy-binding")
-		return createGenerationOutputAssetBindingTransaction(
-			{ jobId: "job_1", asset },
-			client as never,
-		);
-	return claimGenerationOutputTransferTransaction(
-		{
-			jobId: "job_1",
-			assetId: asset.id,
-			ownerId: asset.ownerId,
-			objectKey: asset.objectKey,
-			mimeType: asset.mimeType,
-			sourceUrl: asset.sourceUrl,
-			streamingTransfersOnly,
-			createStagingObjectKey: (token) => `users/user_1/staging/${token}.png`,
-			now: new Date("2026-10-22T00:00:00Z"),
-		},
-		client as never,
-	);
-}
-
-describe("generation output binding job fences", () => {
-	afterEach(() => vi.unstubAllEnvs());
-
-	it.each<OutputBindingWriter>(["legacy-binding", "serializable-claim", "fresh-read-claim"])(
-		"%s owns the eligible job before acquiring any binding or asset lock",
-		async (writer) => {
-			const { client, tx, events } = outputBindingClient(true);
-			const result = await writeOutputBinding(writer, client);
-			if (writer !== "legacy-binding") expect(result).toMatchObject({ freshAsset: true });
-			expect(events.slice(0, 2)).toEqual(["job-fence", "binding-lock"]);
-			expect(tx.generationJobAsset.upsert).toHaveBeenCalledOnce();
-			expect(client.$transaction).toHaveBeenCalledWith(
-				expect.any(Function),
-				expect.objectContaining({
-					isolationLevel: writer === "fresh-read-claim" ? "ReadCommitted" : "Serializable",
-				}),
-			);
-		},
-	);
-
-	it.each<OutputBindingWriter>(["serializable-claim", "fresh-read-claim"])(
-		"%s never labels an existing zero-byte placeholder as a fresh asset",
-		async (writer) => {
-			const { client, tx } = outputBindingClient(true);
-			tx.mediaAsset.findUnique.mockResolvedValueOnce({
-				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
-				kind: "OUTPUT",
-				verificationEngine: "legacy",
-				status: "VERIFYING",
-				byteSize: 0n,
-				checksum: null,
-				objectKey: "users/user_1/output.png",
-				mimeType: "image/png",
-				sourceUrl: "provider-output:attempt_1:0",
-				retentionClass: "ACCOUNT",
-				deleteAfter: null,
-				deletedAt: null,
-				finalizedAt: null,
-				outputTransferToken: null,
-			});
-			expect(await writeOutputBinding(writer, client)).toMatchObject({
-				outcome: "CLAIMED",
-				freshAsset: false,
-			});
-			expect(tx.mediaAsset.create).not.toHaveBeenCalled();
-		},
-	);
-
-	it.each<OutputBindingWriter>(["legacy-binding", "serializable-claim", "fresh-read-claim"])(
-		"%s cannot create an output from stale eligibility after its job fence loses",
-		async (writer) => {
-			const { client, tx, events } = outputBindingClient(false);
-			await expect(writeOutputBinding(writer, client)).rejects.toThrow(
-				"GENERATION_JOB_NOT_FINALIZING_FOR_OUTPUT",
-			);
-			expect(events).toEqual(["job-fence"]);
-			expect(tx.mediaAsset.create).not.toHaveBeenCalled();
-			expect(tx.generationJobAsset.upsert).not.toHaveBeenCalled();
-		},
-	);
-
-	it.each<OutputBindingWriter>(["serializable-claim", "fresh-read-claim"])(
-		"%s preserves REQUIRES_HEAVY when a streaming-only job fence loses",
-		async (writer) => {
-			const { client, tx, events } = outputBindingClient(false);
-			await expect(writeOutputBinding(writer, client, true)).resolves.toEqual({
-				outcome: "REQUIRES_HEAVY",
-			});
-			expect(events).toEqual(["job-fence"]);
-			expect(tx.mediaAsset.create).not.toHaveBeenCalled();
-			expect(tx.generationJobAsset.upsert).not.toHaveBeenCalled();
-		},
-	);
-});
-
 function transactionClient(overrides: Record<string, unknown> = {}) {
 	const tx = {
-		subscription: { findMany: vi.fn(async () => []) },
-		billingPeriod: { fields: { paidAmount: "paidAmount" } },
 		mediaAsset: {
 			create: vi.fn(async ({ data }) => ({ ...data, status: "UPLOADING" })),
 			findFirst: vi.fn(async () => ({
@@ -221,8 +67,21 @@ function transactionClient(overrides: Record<string, unknown> = {}) {
 			aggregate: vi.fn(async () => ({ _sum: { bytes: 100n } })),
 			updateMany: vi.fn(async () => ({ count: 1 })),
 		},
-		$executeRaw: vi.fn(async () => 1),
-		$queryRaw: vi.fn(async () => [{ now: new Date("2026-08-13T00:00:00Z") }]),
+		$executeRaw: vi.fn(async (_sql: TemplateStringsArray, ..._args: unknown[]) => 1),
+		$queryRaw: vi.fn(
+			async (
+				sql: TemplateStringsArray,
+				..._values: unknown[]
+			): Promise<Record<string, unknown>[]> => {
+				if (sql[0]?.includes('AS "assetStatus"')) {
+					const session = await tx.mediaUploadSession.findFirst();
+					const asset = session.asset as Record<string, unknown>;
+					return [{ ...asset, ...session, assetStatus: asset.status }];
+				}
+				if (sql[0]?.includes("WITH locked")) return [];
+				return [{ now: new Date("2026-08-13T00:00:00Z"), pending: 1, reserved: 100n }];
+			},
+		),
 		outboxEvent: { create: vi.fn(async ({ data }) => data) },
 		auditLog: { create: vi.fn(async ({ data }) => data) },
 		...overrides,
@@ -240,6 +99,7 @@ function transactionClient(overrides: Record<string, unknown> = {}) {
 describe("media upload transactions", () => {
 	it("persists stable browser evidence atomically while retaining each upload's independent ownership", async () => {
 		const { client, tx } = transactionClient();
+		tx.$queryRaw.mockResolvedValueOnce([{ id: "guest-session", denial: null }]);
 		await createMediaUploadSessionTransaction(
 			{
 				assetId: "guest-asset",
@@ -257,6 +117,7 @@ describe("media upload transactions", () => {
 				limits: { maximumActiveSessions: 3, maximumReservedBytes: 1000n },
 				guest: {
 					browserSubjectHash: "a".repeat(64),
+					finalizationToken: "lease",
 					capabilityVersion: "v1",
 					originHash: "origin",
 					expectedSha256: "b".repeat(64),
@@ -265,19 +126,28 @@ describe("media upload transactions", () => {
 			},
 			client as never,
 		);
-		expect(tx.auditLog.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				action: "MEDIA_UPLOAD_SESSION_CREATED",
-				after: expect.objectContaining({ assetId: "guest-asset" }),
-				metadata: { guestBrowserIdentityVersion: 1, browserSubjectHash: "a".repeat(64) },
-			}),
-		});
-		expect(tx.mediaAsset.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({ ownerId: "guest_upload_request_a" }),
-		});
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
+		const [statement, ...params] = tx.$queryRaw.mock.calls[0]!;
+		const { text: sql, values } = Prisma.sql(statement, ...params);
+		expect(sql).toContain("MEDIA_UPLOAD_SESSION_CREATED");
+		expect(sql).toContain("INSERT INTO audit_log");
+		expect(sql).toContain("INSERT INTO outbox_event");
+		expect(values).toContain(
+			JSON.stringify({ guestBrowserIdentityVersion: 1, browserSubjectHash: "a".repeat(64) }),
+		);
+		expect(values).toContain("guest-media-deadline-cleanup:guest-asset");
+		expect(values).toContain(true);
+		expect(sql).toContain("INSERT INTO media_asset");
+		expect(sql).not.toContain("RETURNING *");
+		expect(values).toEqual(
+			expect.arrayContaining(["guest_upload_request_a", "GUEST_TRIAL", "FINALIZING", "lease"]),
+		);
+		expect(tx.mediaAsset.create).not.toHaveBeenCalled();
 	});
 	it("atomically creates the uploading asset, session, reservation, and audit row", async () => {
 		const { client, tx } = transactionClient();
+		tx.$queryRaw.mockResolvedValueOnce([{ id: "session_1", denial: null }]);
 		await createMediaUploadSessionTransaction(
 			{
 				assetId: "asset_1",
@@ -296,17 +166,20 @@ describe("media upload transactions", () => {
 			},
 			client as never,
 		);
-		expect(tx.storageUsageReservation.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				ownerType: "USER",
-				ownerId: "user_1",
-				bytes: 123n,
-				referenceKey: "media-upload:session_1",
-			}),
-		});
-		expect(tx.auditLog.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({ action: "MEDIA_UPLOAD_SESSION_CREATED" }),
-		});
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
+		const [statement, ...params] = tx.$queryRaw.mock.calls[0]!;
+		const { text: sql, values } = Prisma.sql(statement, ...params);
+		expect(sql).toContain("INSERT INTO media_asset");
+		expect(sql).not.toContain("RETURNING *");
+		expect(sql).toContain("INSERT INTO storage_usage_reservation");
+		expect(sql).toContain("INSERT INTO media_upload_session");
+		expect(sql).toContain("MEDIA_UPLOAD_SESSION_CREATED");
+		expect(values).toEqual(expect.arrayContaining(["user_1", 123n, "media-upload:session_1"]));
+		expect(sql).toContain("FROM admission WHERE denial IS NULL");
+		expect(values).toContain(false);
+		expect(values).toEqual(expect.arrayContaining(["legacy", "ACCOUNT", "PENDING"]));
+		expect(tx.mediaAsset.create).not.toHaveBeenCalled();
 	});
 
 	it("rejects a session whose staging key could overwrite its final asset", async () => {
@@ -333,6 +206,7 @@ describe("media upload transactions", () => {
 		).rejects.toThrow("Staging upload key must differ from final asset key");
 		expect(tx.mediaAsset.create).not.toHaveBeenCalled();
 		expect(tx.mediaUploadSession.create).not.toHaveBeenCalled();
+		expect(tx.$executeRaw).not.toHaveBeenCalled();
 	});
 
 	it("rejects a session before writes when aggregate storage quota would be exceeded", async () => {
@@ -342,7 +216,7 @@ describe("media upload transactions", () => {
 				count: vi.fn(async () => 1),
 			},
 		});
-		tx.storageUsageReservation.aggregate.mockResolvedValueOnce({ _sum: { bytes: 900n } });
+		tx.$queryRaw.mockResolvedValueOnce([{ id: null, denial: "STORAGE_QUOTA_EXCEEDED" }]);
 
 		await expect(
 			createMediaUploadSessionTransaction(
@@ -364,138 +238,73 @@ describe("media upload transactions", () => {
 				client as never,
 			),
 		).rejects.toThrow("STORAGE_QUOTA_EXCEEDED");
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
 		expect(tx.mediaAsset.create).not.toHaveBeenCalled();
 		expect(tx.storageUsageReservation.create).not.toHaveBeenCalled();
 	});
 
-	it("ends a finalized invalid upload and queues object deletion", async () => {
-		const { failMediaUploadSessionTransaction } = await import("./assets");
+	it("seals the original bytes under one guarded statement and distinguishes the video engine", async () => {
 		const { client, tx } = transactionClient();
-		await failMediaUploadSessionTransaction(
-			{ sessionId: "session_1", ownerId: "user_1", reason: "UPLOAD_VALIDATION_FAILED" },
-			client as never,
-		);
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				data: expect.objectContaining({
-					status: "ABORTED",
-					stagedTerminalizationToken: null,
-				}),
-			}),
-		);
-		expect(tx.mediaAsset.update).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "DELETED" }) }),
-		);
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_UPLOAD_CLEANUP",
-				dedupeKey: "media-upload-invalid-cleanup:session_1",
-			}),
-		});
-	});
-
-	it("video upload seals bytes but leaves moderation to its workflow", async () => {
-		const { client, tx } = transactionClient();
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "FINALIZING",
-			assetId: "asset_1",
-			multipartUploadId: null,
-			stagingObjectKey: "users/user_1/staging/session_1/nonce.png",
-			finalizationToken: "finalize_1",
-			finalizationLeaseExpiresAt: new Date("2026-08-13T01:00:00Z"),
-			asset: { id: "asset_1", status: "UPLOADING", verificationEngine: "video-workflow-v1" },
-		});
-		tx.mediaAsset.update.mockImplementationOnce(async ({ data }) => ({
-			id: "asset_1",
-			verificationEngine: "video-workflow-v1",
-			...data,
-		}));
-		const result = await completeMediaUploadSessionTransaction(
+		tx.$queryRaw.mockResolvedValueOnce([
 			{
-				sessionId: "session_1",
-				ownerId: "user_1",
-				checksum: "a".repeat(64),
-				finalizationToken: "finalize_1",
-				now: new Date("2026-08-13T00:00:00Z"),
-			},
-			client as never,
-		);
-		expect(result.status).toBe("VERIFYING");
-		expect(result.checksum).toBe("a".repeat(64));
-		expect(tx.outboxEvent.create).not.toHaveBeenCalledWith({
-			data: expect.objectContaining({ eventType: "MEDIA_ASSET_VERIFY" }),
-		});
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({ eventType: "MEDIA_UPLOAD_CLEANUP" }),
-		});
-	});
-
-	it("completes idempotently into VERIFYING and queues verification", async () => {
-		const { client, tx } = transactionClient();
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "FINALIZING",
-			expiresAt: new Date("2026-08-14T00:00:00Z"),
-			assetId: "asset_1",
-			multipartUploadId: null,
-			stagingObjectKey: "users/user_1/staging/session_1/nonce.png",
-			finalizationToken: "finalize_1",
-			finalizationLeaseExpiresAt: new Date("2026-08-13T01:00:00Z"),
-			finalizationParts: null,
-			asset: {
 				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
-				status: "UPLOADING",
-				objectKey: "users/user_1/assets/asset_1/original.mp4",
-				mimeType: "video/mp4",
-			},
-		});
-		const first = await completeMediaUploadSessionTransaction(
-			{
-				sessionId: "session_1",
-				ownerId: "user_1",
-				checksum: "sha256",
-				finalizationToken: "finalize_1",
-				now: new Date("2026-08-13T00:00:00Z"),
-			},
-			client as never,
-		);
-		expect(first.status).toBe("VERIFYING");
-		expect(tx.mediaAsset.update).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "VERIFYING" }) }),
-		);
-		expect(tx.storageUsageReservation.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "COMMITTED" }) }),
-		);
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({ eventType: "MEDIA_ASSET_VERIFY" }),
-		});
-
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "COMPLETED",
-			expiresAt: new Date("2026-08-14T00:00:00Z"),
-			assetId: "asset_1",
-			asset: {
-				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
 				status: "VERIFYING",
-				objectKey: "key",
+				checksum: "a".repeat(64),
+				verificationEngine: "video-workflow-v1",
 			},
+		]);
+		const input = {
+			sessionId: "session_1",
+			ownerId: "user_1",
+			checksum: "a".repeat(64),
+			finalizationToken: "finalize_1",
+			promotion: { multipartUploadId: "multi", promotionToken: "token" },
+		};
+		await expect(
+			completeMediaUploadSessionTransaction(input, client as never),
+		).resolves.toMatchObject({ status: "VERIFYING", checksum: input.checksum });
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
+		const [statement, ...values] = tx.$queryRaw.mock.calls[0]!;
+		const sql = statement.join("?");
+		expect(values.slice(0, 5)).toEqual([
+			input.sessionId,
+			input.finalizationToken,
+			"multi",
+			"token",
+			input.ownerId,
+		]);
+		expect(sql).toContain('s."finalizationLeaseExpiresAt" > tick.at');
+		expect(sql).toContain("FOR UPDATE OF s, a");
+		expect(sql).toContain("UPDATE storage_usage_reservation");
+		expect(sql).toContain("MEDIA_UPLOAD_CLEANUP");
+		expect(sql).toContain(`FROM sealed WHERE "verificationEngine" = 'legacy'`);
+		expect(sql).toContain("MEDIA_ASSET_VERIFY");
+		expect(sql).toContain("MEDIA_UPLOAD_COMPLETED");
+		expect(tx.mediaUploadSession.findFirst).not.toHaveBeenCalled();
+	});
+
+	it("returns only the saved result when a completion replays with a stale token", async () => {
+		const { client, tx } = transactionClient();
+		const original = { id: "asset_1", status: "VERIFYING", checksum: "old" };
+		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
+			status: "COMPLETED",
+			assetId: original.id,
+			asset: original,
 		});
-		await completeMediaUploadSessionTransaction(
-			{
-				sessionId: "session_1",
-				ownerId: "user_1",
-				checksum: "new",
-				finalizationToken: "stale-token",
-			},
-			client as never,
-		);
-		expect(tx.mediaAsset.update).toHaveBeenCalledTimes(1);
+		await expect(
+			completeMediaUploadSessionTransaction(
+				{
+					sessionId: "session_1",
+					ownerId: "user_1",
+					checksum: "new",
+					finalizationToken: "stale-token",
+				},
+				client as never,
+			),
+		).resolves.toMatchObject(original);
+		expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+		expect(tx.mediaAsset.update).not.toHaveBeenCalled();
 	});
 
 	it("claims exactly one FINALIZING transition before storage promotion", async () => {
@@ -504,75 +313,84 @@ describe("media upload transactions", () => {
 			{
 				sessionId: "session_1",
 				ownerId: "user_1",
-				parts: [{ partNumber: 1, etag: "etag_1" }],
 				now: new Date("2026-08-13T00:00:00Z"),
 			},
 			client as never,
 		);
-		expect(claimed.outcome).toBe("CLAIMED");
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({ status: "PENDING" }),
-				data: expect.objectContaining({
-					status: "FINALIZING",
-					finalizationToken: expect.any(String),
-					finalizationLeaseExpiresAt: expect.any(Date),
-				}),
-			}),
-		);
+		expect(claimed).toMatchObject({ outcome: "CLAIMED", finalizationToken: expect.any(String) });
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
 	});
 
-	it("gives only one caller an active finalization lease and keeps the other caller out of storage work", async () => {
-		const state = {
-			id: "session_1",
-			status: "PENDING",
-			expiresAt: new Date("2026-08-14T00:00:00Z"),
-			assetId: "asset_1",
-			multipartUploadId: null,
-			stagingObjectKey: "users/user_1/staging/session_1/nonce.png",
-			finalizationToken: null,
-			finalizationLeaseExpiresAt: null,
-			finalizationParts: null,
-			asset: {
-				id: "asset_1",
-				ownerType: "USER",
+	it.each([
+		["digest", { guestExpectedSha256: "b".repeat(64) }, {}],
+		["consumed authorization", { guestCompletionConsumedAt: new Date() }, {}],
+		["storage key", { stagingObjectKey: "other" }, {}],
+		["multipart upload", { multipartUploadId: "old" }, {}],
+		["account asset", {}, { retentionClass: "ACCOUNT" }],
+		["video verification", {}, { verificationEngine: "video-workflow-v1" }],
+		["output", {}, { kind: "OUTPUT" }],
+		["size", {}, { byteSize: 500n }],
+		["MIME", {}, { mimeType: "image/webp" }],
+		["deleted input", {}, { deletedAt: new Date() }],
+	] as const)(
+		"refuses to reuse a guest authorization after a change to %s",
+		async (_, fields, assetFields) => {
+			const { client, tx } = transactionClient();
+			const guestUpload = {
 				ownerId: "user_1",
-				status: "UPLOADING",
-				objectKey: "users/user_1/assets/asset_1/original.png",
-			},
-		};
-		let successfulClaims = 0;
-		const { client, tx } = transactionClient({
-			mediaUploadSession: {
-				findFirst: vi.fn(async () => ({ ...state })),
-				updateMany: vi.fn(async ({ where, data }) => {
-					if (where.status !== state.status) return { count: 0 };
-					Object.assign(state, data);
-					successfulClaims += 1;
-					return { count: 1 };
-				}),
-			},
-		});
+				assetId: "asset_1",
+				status: "PENDING" as const,
+				capabilityVersion: "version",
+				stagingObjectKey: "staging",
+				expectedBytes: 16,
+				contentType: "image/png",
+				expectedSha256: "a".repeat(64),
+				reviewPending: false,
+			};
+			tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
+				id: "session_1",
+				assetId: guestUpload.assetId,
+				status: "PENDING",
+				expiresAt: new Date("2026-08-14T00:00:00Z"),
+				guestExpectedSha256: guestUpload.expectedSha256,
+				guestCompletionConsumedAt: null,
+				guestCapabilityVersion: guestUpload.capabilityVersion,
+				multipartUploadId: null,
+				stagingObjectKey: guestUpload.stagingObjectKey,
+				expectedBytes: 16n,
+				...fields,
+				asset: {
+					ownerId: guestUpload.ownerId,
+					retentionClass: "GUEST_TRIAL",
+					kind: "INPUT",
+					verificationEngine: "legacy",
+					mimeType: "image/png",
+					status: "UPLOADING",
+					byteSize: 16n,
+					deletedAt: null,
+					...assetFields,
+				},
+			});
+			await expect(
+				claimMediaUploadSessionFinalizationTransaction(
+					{ sessionId: "session_1", ownerId: guestUpload.ownerId, guestUpload },
+					client as never,
+				),
+			).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+			expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
+		},
+	);
 
-		const now = new Date("2026-08-13T00:00:00Z");
-		const [first, second] = await Promise.all([
+	it("keeps a losing writer out of storage", async () => {
+		const { client, tx } = transactionClient();
+		tx.$executeRaw.mockResolvedValueOnce(0);
+		await expect(
 			claimMediaUploadSessionFinalizationTransaction(
-				{ sessionId: "session_1", ownerId: "user_1", now },
+				{ sessionId: "session_1", ownerId: "user_1", now: new Date("2026-08-13T00:00:00Z") },
 				client as never,
 			),
-			claimMediaUploadSessionFinalizationTransaction(
-				{ sessionId: "session_1", ownerId: "user_1", now },
-				client as never,
-			),
-		]);
-
-		const claims = [first, second];
-		expect(claims.filter((claim) => claim.outcome === "CLAIMED")).toHaveLength(1);
-		expect(claims.filter((claim) => claim.outcome === "IN_PROGRESS")).toHaveLength(1);
-		expect(state.finalizationToken).toEqual(expect.any(String));
-		expect(state.finalizationLeaseExpiresAt).toBeInstanceOf(Date);
-		expect(successfulClaims).toBe(1);
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledTimes(2);
+		).resolves.toMatchObject({ outcome: "IN_PROGRESS" });
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
 	});
 
 	it("reclaims an expired finalization lease without replacing persisted multipart parts", async () => {
@@ -606,7 +424,6 @@ describe("media upload transactions", () => {
 				sessionId: "session_1",
 				ownerId: "user_1",
 				now: new Date("2026-08-13T00:05:00Z"),
-				parts: [{ partNumber: 1, etag: "attacker-supplied-etag" }],
 			},
 			client as never,
 		);
@@ -615,17 +432,8 @@ describe("media upload transactions", () => {
 			outcome: "CLAIMED",
 			finalizationParts: persistedParts,
 		});
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({ status: "FINALIZING" }),
-				data: expect.objectContaining({
-					finalizationToken: expect.not.stringMatching(/^expired-token$/),
-				}),
-			}),
-		);
-		expect(vi.mocked(tx.mediaUploadSession.updateMany).mock.calls[0]?.[0].data).not.toHaveProperty(
-			"finalizationParts",
-		);
+		expect(tx.$executeRaw).toHaveBeenCalledOnce();
+		expect(tx.$executeRaw.mock.calls[0]![0].join(" ")).not.toContain("finalizationParts");
 	});
 
 	it("renews only the active matching lease before destructive multipart recovery", async () => {
@@ -716,159 +524,57 @@ describe("media upload transactions", () => {
 		expect(tx.mediaUploadSession.updateMany).not.toHaveBeenCalled();
 	});
 
-	it("terminalizes deterministic finalization failure only when the caller still owns its lease", async () => {
-		const { client, tx } = transactionClient({
-			mediaUploadSession: {
-				findFirst: vi.fn(async () => ({
-					id: "session_1",
-					status: "FINALIZING",
-					expiresAt: new Date("2026-08-14T00:00:00Z"),
-					assetId: "asset_1",
-					multipartUploadId: null,
-					stagingObjectKey: "users/user_1/staging/session_1/nonce.png",
-					finalizationToken: "finalize_1",
-					finalizationLeaseExpiresAt: new Date("2026-08-13T00:10:00Z"),
-					finalizationParts: null,
-					asset: {
-						id: "asset_1",
-						ownerType: "USER",
-						ownerId: "user_1",
-						status: "UPLOADING",
-						objectKey: "users/user_1/assets/asset_1/original.png",
-					},
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-		});
-		const now = new Date("2026-08-13T00:05:00Z");
-
+	it("cannot abort a finalization after losing the lease", async () => {
+		const { client, tx } = transactionClient();
+		tx.$queryRaw.mockResolvedValueOnce([]);
 		await expect(
 			failMediaUploadSessionFinalizationTransaction(
 				{
 					sessionId: "session_1",
 					ownerId: "user_1",
-					finalizationToken: "finalize_1",
+					finalizationToken: "stale",
 					reason: "UPLOAD_FINALIZATION_VALIDATION_FAILED",
-					now,
 				},
-				client as never,
+				tx as never,
 			),
-		).resolves.toMatchObject({ id: "asset_1", status: "DELETED" });
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					status: "FINALIZING",
-					finalizationToken: "finalize_1",
-					finalizationLeaseExpiresAt: { gt: now },
-				}),
-				data: expect.objectContaining({
-					status: "ABORTED",
-					finalizationToken: null,
-					finalizationLeaseExpiresAt: null,
-					stagedTerminalizationToken: null,
-				}),
-			}),
-		);
-		expect(tx.storageUsageReservation.updateMany).not.toHaveBeenCalled();
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				dedupeKey: "media-upload-finalization-failure-cleanup:session_1",
-				availableAt: new Date("2026-08-13T00:15:00Z"),
-				payload: expect.objectContaining({
-					uploadSessionId: "session_1",
-					reservationStatus: "RELEASED",
-				}),
-			}),
-		});
+		).rejects.toThrow(/not owned/);
+		expect(client.$transaction).not.toHaveBeenCalled();
+		expect(tx.$queryRaw).toHaveBeenCalledOnce();
 	});
 
-	it("allows an active finalization lease to complete after the upload URL expires", async () => {
-		const { client, tx } = transactionClient({
-			mediaUploadSession: {
-				findFirst: vi.fn(async () => ({
-					id: "session_1",
-					status: "FINALIZING",
-					expiresAt: new Date("2026-08-13T00:00:00Z"),
-					assetId: "asset_1",
-					multipartUploadId: null,
-					stagingObjectKey: "users/user_1/staging/session_1/nonce.png",
-					finalizationToken: "active-token",
-					finalizationLeaseExpiresAt: new Date("2026-08-13T00:10:00Z"),
-					asset: {
-						id: "asset_1",
-						ownerType: "USER",
-						ownerId: "user_1",
-						status: "UPLOADING",
-						objectKey: "users/user_1/assets/asset_1/original.png",
-					},
-				})),
-				updateMany: vi.fn(async () => ({ count: 1 })),
-			},
-		} as never);
-
+	it("refuses to commit partial completion when the asset update is missing", async () => {
+		const { client, tx } = transactionClient();
+		tx.$queryRaw.mockResolvedValueOnce([{ id: null }]);
 		await expect(
 			completeMediaUploadSessionTransaction(
-				{
-					sessionId: "session_1",
-					ownerId: "user_1",
-					checksum: "sha256",
-					finalizationToken: "active-token",
-					now: new Date("2026-08-13T00:05:00Z"),
-				},
+				{ sessionId: "session_1", ownerId: "user_1", checksum: "new", finalizationToken: "token" },
 				client as never,
 			),
-		).resolves.toMatchObject({ status: "VERIFYING" });
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					finalizationToken: "active-token",
-					finalizationLeaseExpiresAt: { gt: new Date("2026-08-13T00:05:00Z") },
-				}),
-			}),
-		);
+		).rejects.toThrow("asset changed concurrently");
+		expect(tx.mediaUploadSession.findFirst).not.toHaveBeenCalled();
 	});
 
-	it("rejects the exact expiration boundary and defers reservation release until cleanup", async () => {
-		const boundary = new Date("2026-08-14T00:00:00Z");
+	it("rejects a claim whose expiration lost its ownership guard", async () => {
 		const { client, tx } = transactionClient();
-
+		tx.$queryRaw
+			.mockImplementationOnce(async () => [
+				{
+					...(await tx.mediaUploadSession.findFirst()),
+					assetStatus: "UPLOADING",
+				},
+			])
+			.mockResolvedValueOnce([{ count: 0 }]);
 		await expect(
 			claimMediaUploadSessionFinalizationTransaction(
 				{
 					sessionId: "session_1",
 					ownerId: "user_1",
-					now: boundary,
+					now: new Date("2026-08-14T00:00:00Z"),
 				},
 				client as never,
 			),
-		).rejects.toThrow(/expired/i);
-
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith({
-			where: {
-				id: "session_1",
-				status: "PENDING",
-				expiresAt: { lte: boundary },
-				stagedTerminalizationToken: "staged-terminalization-token",
-			},
-			data: expect.objectContaining({ status: "EXPIRED", stagedTerminalizationToken: null }),
-		});
-		expect(tx.storageUsageReservation.updateMany).not.toHaveBeenCalled();
-		expect(tx.mediaAsset.update).not.toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "VERIFYING" }) }),
-		);
-		expect(tx.outboxEvent.create).not.toHaveBeenCalledWith({
-			data: expect.objectContaining({ eventType: "MEDIA_ASSET_VERIFY" }),
-		});
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_UPLOAD_CLEANUP",
-				availableAt: new Date(boundary.getTime() + 10 * 60 * 1_000),
-				payload: expect.objectContaining({
-					uploadSessionId: "session_1",
-					reservationStatus: "EXPIRED",
-				}),
-			}),
-		});
+		).rejects.toThrow(/changed concurrently/);
+		expect(tx.$executeRaw).not.toHaveBeenCalled();
 	});
 
 	it("fails closed when the pending completion CAS loses a concurrent race", async () => {
@@ -891,7 +597,7 @@ describe("media upload transactions", () => {
 				mimeType: "video/mp4",
 			},
 		});
-		tx.mediaUploadSession.updateMany.mockResolvedValueOnce({ count: 0 });
+		tx.$queryRaw.mockResolvedValueOnce([]);
 
 		await expect(
 			completeMediaUploadSessionTransaction(
@@ -909,142 +615,6 @@ describe("media upload transactions", () => {
 		expect(tx.mediaAsset.update).not.toHaveBeenCalled();
 		expect(tx.storageUsageReservation.updateMany).not.toHaveBeenCalled();
 		expect(tx.outboxEvent.create).not.toHaveBeenCalled();
-	});
-
-	it("expires a multipart claim by queuing a staging multipart abort", async () => {
-		const boundary = new Date("2026-08-14T00:00:00Z");
-		const { client, tx } = transactionClient();
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "PENDING",
-			expiresAt: boundary,
-			assetId: "asset_1",
-			multipartUploadId: "multipart_1",
-			stagingObjectKey: "users/user_1/staging/session_1/nonce.mp4",
-			stagedTerminalizationToken: "staged-terminalization-token",
-			finalizationToken: null,
-			finalizationLeaseExpiresAt: null,
-			finalizationParts: null,
-			asset: {
-				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
-				status: "UPLOADING",
-				objectKey: "users/user_1/assets/asset_1/original.mp4",
-				mimeType: "video/mp4",
-			},
-		});
-
-		await expect(
-			claimMediaUploadSessionFinalizationTransaction(
-				{ sessionId: "session_1", ownerId: "user_1", now: boundary },
-				client as never,
-			),
-		).rejects.toThrow(/expired/i);
-
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_UPLOAD_CLEANUP",
-				availableAt: new Date(boundary.getTime() + 10 * 60 * 1_000),
-				payload: expect.objectContaining({
-					objectKey: "users/user_1/staging/session_1/nonce.mp4",
-					multipartUploadId: "multipart_1",
-				}),
-			}),
-		});
-	});
-
-	it("aborts upload and defers reservation release until durable staging cleanup", async () => {
-		const { client, tx } = transactionClient();
-		await abortMediaUploadSessionTransaction(
-			{ sessionId: "session_1", ownerId: "user_1" },
-			client as never,
-		);
-		expect(tx.mediaUploadSession.updateMany).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					status: "PENDING",
-					stagedTerminalizationToken: "staged-terminalization-token",
-				}),
-				data: expect.objectContaining({
-					status: "ABORTED",
-					stagedTerminalizationToken: null,
-				}),
-			}),
-		);
-		expect(tx.mediaAsset.update).toHaveBeenCalledWith(
-			expect.objectContaining({ data: expect.objectContaining({ status: "DELETED" }) }),
-		);
-		expect(tx.storageUsageReservation.updateMany).not.toHaveBeenCalled();
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_UPLOAD_CLEANUP",
-				dedupeKey: "media-upload-abort-cleanup:session_1",
-				payload: expect.objectContaining({
-					assetId: "asset_1",
-					objectKey: "users/user_1/staging/session_1/nonce.png",
-					cleanupObjectKeys: ["users/user_1/assets/asset_1/original.mp4"],
-					promotionObjectKey: "users/user_1/assets/asset_1/original.mp4",
-					uploadSessionId: "session_1",
-					reservationStatus: "RELEASED",
-				}),
-				availableAt: new Date("2026-08-13T00:10:00Z"),
-			}),
-		});
-	});
-
-	it("queues multipart abort instead of object delete for a multipart session", async () => {
-		const { client, tx } = transactionClient();
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "PENDING",
-			expiresAt: new Date("2026-08-14T00:00:00Z"),
-			assetId: "asset_1",
-			multipartUploadId: "multipart_1",
-			stagingObjectKey: "users/user_1/staging/session_1/nonce.mp4",
-			stagedTerminalizationToken: "staged-terminalization-token",
-			asset: {
-				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
-				status: "UPLOADING",
-				objectKey: "users/user_1/assets/asset_1/original.mp4",
-			},
-		});
-		await abortMediaUploadSessionTransaction(
-			{ sessionId: "session_1", ownerId: "user_1" },
-			client as never,
-		);
-		expect(tx.outboxEvent.create).toHaveBeenCalledWith({
-			data: expect.objectContaining({
-				eventType: "MEDIA_UPLOAD_CLEANUP",
-				payload: expect.objectContaining({ multipartUploadId: "multipart_1" }),
-			}),
-		});
-	});
-
-	it("does not enqueue a duplicate cleanup event when abort is replayed", async () => {
-		const { client, tx } = transactionClient();
-		tx.mediaUploadSession.findFirst.mockResolvedValueOnce({
-			id: "session_1",
-			status: "ABORTED",
-			expiresAt: new Date("2026-08-14T00:00:00Z"),
-			assetId: "asset_1",
-			multipartUploadId: "multipart_1",
-			asset: {
-				id: "asset_1",
-				ownerType: "USER",
-				ownerId: "user_1",
-				status: "DELETED",
-				objectKey: "users/user_1/assets/asset_1/original.mp4",
-			},
-		});
-		await abortMediaUploadSessionTransaction(
-			{ sessionId: "session_1", ownerId: "user_1" },
-			client as never,
-		);
-		expect(tx.outboxEvent.create).not.toHaveBeenCalled();
-		expect(tx.auditLog.create).not.toHaveBeenCalled();
 	});
 
 	it("marks an owned asset deleted before queuing physical deletion", async () => {

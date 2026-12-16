@@ -312,6 +312,7 @@ export const purchase = mysqlTable(
 	(table) => [
 		uniqueIndex("purchase_provider_subscriptionId_uidx").on(table.provider, table.subscriptionId),
 		index("purchase_subscriptionId_idx").on(table.subscriptionId),
+		index("purchase_userId_idx").on(table.userId),
 		check(
 			"purchase_exactly_one_owner",
 			sql`(${table.organizationId} IS NOT NULL) <> (${table.userId} IS NOT NULL)`,
@@ -403,6 +404,7 @@ export const subscription = mysqlTable(
 		),
 		uniqueIndex("subscription_purchaseId_uidx").on(table.purchaseId),
 		index("subscription_owner_status_idx").on(table.ownerType, table.ownerId, table.status),
+		index("subscription_planId_idx").on(table.planId),
 		index("subscription_provider_status_createdAt_idx").on(
 			table.provider,
 			table.status,
@@ -504,6 +506,7 @@ export const paymentCheckoutIntent = mysqlTable(
 			table.providerOrderId,
 		),
 		uniqueIndex("payment_checkout_intent_activeScopeKey_uidx").on(table.activeScopeKey),
+		index("payment_checkout_intent_billingPlanId_idx").on(table.billingPlanId),
 		index("payment_checkout_intent_owner_plan_status_idx").on(
 			table.ownerType,
 			table.ownerId,

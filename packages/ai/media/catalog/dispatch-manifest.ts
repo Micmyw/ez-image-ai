@@ -289,11 +289,15 @@ const staticDispatchRoutes = new Map(
 if (staticDispatchRoutes.size !== STATIC_DISPATCH_ROUTE_MANIFEST.length) {
 	throw new Error("Static dispatch route manifest has duplicate tuples");
 }
-if (
-	new Set(STATIC_DISPATCH_ROUTE_MANIFEST.map((route) => route.taskId)).size !==
-	staticDispatchRoutes.size
-) {
+const routesByTaskId = new Map<string, StaticDispatchRoute>(
+	STATIC_DISPATCH_ROUTE_MANIFEST.map((route) => [route.taskId, route]),
+);
+if (routesByTaskId.size !== staticDispatchRoutes.size) {
 	throw new Error("Static dispatch route manifest has duplicate task IDs");
+}
+
+export function dispatchRouteForTask(taskId: string) {
+	return routesByTaskId.get(taskId);
 }
 
 export function staticDispatchRouteFor(

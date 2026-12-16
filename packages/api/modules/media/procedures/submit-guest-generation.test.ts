@@ -1,6 +1,9 @@
 import { call } from "@orpc/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@repo/storage", () => ({
+	createSignedReadUrl: vi.fn(async () => "https://storage.test/short-lived"),
+}));
 vi.mock("@repo/auth", () => ({
 	auth: { api: { getSession: vi.fn() } },
 }));
@@ -24,11 +27,17 @@ describe("submitGuestGeneration", () => {
 			trialId: "trial-1",
 			jobId: "job-1",
 			stage: "READY",
+			created: false,
 			projectedDispatchAt: new Date("2035-01-01T00:00:00Z"),
 			estimateExpiresAt: new Date("2035-01-01T00:01:00Z"),
 			resultExpiresAt: new Date("2035-01-02T00:00:00Z"),
-			resultAssetId: "output",
-			watermarked: true,
+			approvedResult: {
+				id: "output",
+				objectKey: "private/object.png",
+				verificationValidUntil: new Date("2035-01-02T00:00:00Z"),
+				deleteAfter: new Date("2035-01-02T00:00:00Z"),
+				resultExpiresAt: new Date("2035-01-02T00:00:00Z"),
+			},
 			trialConsumed: true,
 			linkReady: true,
 			inputPrompt: `${header}\n\nCustomer name and private supplemental prompt`,
@@ -37,6 +46,9 @@ describe("submitGuestGeneration", () => {
 			context: { headers: new Headers() },
 		});
 		expect(result.toolPrompt).toBe(header);
+		expect(result.previewUrl).toBe("https://storage.test/short-lived");
+		expect(JSON.stringify(result)).not.toMatch(/objectKey|private\/object/);
+		expect(dispatchJob).not.toHaveBeenCalled();
 		expect(JSON.stringify(result)).not.toMatch(/Customer name|private supplemental|inputPrompt/);
 	});
 	it("keeps an admitted response when optional defer registration throws", async () => {
@@ -97,11 +109,12 @@ describe("submitGuestGeneration", () => {
 			trialId: "trial-1",
 			jobId: "job-1",
 			stage: "WAITING",
+			created: true,
+			eventId: "event-1",
 			projectedDispatchAt: new Date("2026-08-28T00:00:00.000Z"),
 			estimateExpiresAt: new Date("2026-08-28T00:01:00.000Z"),
 			resultExpiresAt: new Date("2026-08-29T00:00:00.000Z"),
-			resultAssetId: null,
-			watermarked: false,
+			approvedResult: null,
 			trialConsumed: false,
 			linkReady: true,
 		});
@@ -114,9 +127,9 @@ describe("submitGuestGeneration", () => {
 		});
 		const result = await call(submitGuestGeneration, validInput(), { context: { headers } });
 		expect(dispatchJob).toHaveBeenCalledWith(
-			"media-admit-guest-generation",
-			{ jobId: "job-1", trialId: "trial-1" },
-			expect.objectContaining({ idempotencyKey: "guest-admission:trial-1", timeoutMs: 1000 }),
+			"media-deliver-events",
+			{ eventIds: ["event-1"] },
+			expect.objectContaining({ idempotencyKey: "generation-start:job-1:0", timeoutMs: 1000 }),
 		);
 
 		expect(result).toEqual({
@@ -148,23 +161,35 @@ describe("submitGuestGeneration", () => {
 				origin: "https://app.ezpic.test",
 			}),
 			validInput(),
-			expect.anything(),
 		);
 	});
 
-	it("reports a spent trial as a recoverable conflict without starting another job", async () => {
-		vi.mocked(submitGuestGenerationForGuest).mockRejectedValueOnce(
-			new Error("GUEST_TRIAL_UNAVAILABLE"),
-		);
-		await expect(
-			call(submitGuestGeneration, validInput(), { context: { headers: new Headers() } }),
-		).rejects.toMatchObject({
-			code: "CONFLICT",
-			status: 409,
-			data: { code: "GUEST_TRIAL_UNAVAILABLE" },
-		});
-		expect(dispatchJob).not.toHaveBeenCalled();
-	});
+	it.each([
+		["GUEST_TRIAL_UNAVAILABLE", "CONFLICT", 409, "GUEST_TRIAL_UNAVAILABLE"],
+		["IDEMPOTENCY_CONFLICT", "CONFLICT", 409, "IDEMPOTENCY_CONFLICT"],
+		["FREE_REGION_EXCLUDED", "FORBIDDEN", 403, "REGION_EXCLUDED"],
+		["FREE_REGION_UNVERIFIED", "FORBIDDEN", 403, "REGION_UNVERIFIED"],
+		["GUEST_INPUT_UNAVAILABLE", "FORBIDDEN", 403, "GUEST_EDIT_UNAVAILABLE"],
+		["GUEST_DEVICE_INVALID", "FORBIDDEN", 403, "GUEST_EDIT_UNAVAILABLE"],
+		["GUEST_IP_RATE_LIMIT", "TOO_MANY_REQUESTS", 429, "RATE_LIMITED"],
+		["GUEST_RISK_CAPACITY", "TOO_MANY_REQUESTS", 429, "RATE_LIMITED"],
+	] as const)(
+		"returns a bounded public response for %s without dispatching",
+		async (reason, code, status, message) => {
+			vi.mocked(submitGuestGenerationForGuest).mockRejectedValueOnce(new Error(reason));
+			await expect(
+				call(submitGuestGeneration, validInput(), { context: { headers: new Headers() } }),
+			).rejects.toMatchObject({
+				code,
+				status,
+				message,
+				...(message === "RATE_LIMITED" || message === "GUEST_EDIT_UNAVAILABLE"
+					? {}
+					: { data: { code: message } }),
+			});
+			expect(dispatchJob).not.toHaveBeenCalled();
+		},
+	);
 
 	it("does not dispatch when the guest admission transaction fails", async () => {
 		vi.mocked(submitGuestGenerationForGuest).mockRejectedValueOnce(new Error("ADMISSION_FAILED"));

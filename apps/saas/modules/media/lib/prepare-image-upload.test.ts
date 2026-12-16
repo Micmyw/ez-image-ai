@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
+import { crc32 } from "node:zlib";
 
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-	uploadGuestDraft,
+	prepareGuestDraftUpload,
+	submitPreparedGuestDraft,
 	type GuestDraftUploadCheckpoint,
 } from "../../landing/lib/guest-draft-client";
-import { prepareImageUpload } from "./prepare-image-upload";
+import { imageUploadChecksum, prepareImageUpload } from "./prepare-image-upload";
 
 let completePng: Buffer;
 let damagedFile: File;
@@ -86,6 +88,30 @@ describe("truncated PNG upload preparation", () => {
 				.toBuffer(),
 		).resolves.toHaveLength(64 * 64 * 4);
 	});
+	it("shares the original read between inspection, hashing and guest retries without charging account-only previews", async () => {
+		const file = new File([new Uint8Array(completePng)], "valid.png", { type: "image/png" });
+		const reads = vi.spyOn(file, "arrayBuffer");
+		const hashes = vi.spyOn(crypto.subtle, "digest");
+		const preview = await prepareImageUpload(file, undefined, { checksum: true });
+		const expected = createHash("sha256").update(completePng).digest("hex");
+		expect(await Promise.all([imageUploadChecksum(preview), imageUploadChecksum(file)])).toEqual([
+			expected,
+			expected,
+		]);
+		expect(reads).toHaveBeenCalledOnce();
+		expect(hashes).toHaveBeenCalledOnce();
+		await prepareImageUpload(new File([file], "account.png", { type: file.type }));
+		expect(hashes).toHaveBeenCalledOnce();
+	});
+
+	it("hashes only the final bytes after repairing an image", async () => {
+		const preview = await prepareImageUpload(damagedFile, undefined, { checksum: true });
+		expect(preview).not.toBe(damagedFile);
+		expect(await imageUploadChecksum(preview)).toBe(
+			createHash("sha256").update(completePng).digest("hex"),
+		);
+	});
+
 	it("retains a complete PNG without decoding or re-encoding", async () => {
 		const file = new File([new Uint8Array(completePng)], "complete.png", { type: "image/png" });
 		expect(await prepareImageUpload(file)).toBe(file);
@@ -108,27 +134,19 @@ describe("truncated PNG upload preparation", () => {
 		let checkpoint: GuestDraftUploadCheckpoint | null = null;
 		let completionCalls = 0;
 		const fetcher = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
-			if (typeof url === "string" && url.endsWith("upload-intents"))
+			if (typeof url === "string" && url.endsWith("/upload"))
 				return Response.json({
-					sessionId: "session",
+					status: "SEALED",
 					assetId: "asset",
-					uploadUrl: "https://storage.test/upload",
-					completionToken: "b".repeat(43),
 					expiresAt: "2035-01-01T00:00:00.000Z",
 				});
-			if (typeof url === "string" && url.endsWith("upload-preparations"))
-				return Response.json({ status: "SEALED" });
 			if (++completionCalls <= 2) return new Response("unknown", { status: 503 });
 			return Response.json({
 				status: "READY",
-				claimToken: "c".repeat(43),
-				continueUrl: "/draft/continue",
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				accessHint: "guest-trial",
+				handoff: "SESSION_READY",
 			});
 		});
-		const uploadFile = vi.fn().mockResolvedValue(undefined);
+
 		const input = {
 			capabilityVersion: "v1",
 			productKey: "image-nano-banana-2-lite" as const,
@@ -141,30 +159,137 @@ describe("truncated PNG upload preparation", () => {
 				checkpoint = value;
 			},
 		};
-		await expect(uploadGuestDraft(input, { fetcher, uploadFile })).rejects.toThrow(
-			"GUEST_UPLOAD_COMPLETION_FAILED",
-		);
+		const sealed = await prepareGuestDraftUpload(input, { fetcher });
+		await expect(
+			submitPreparedGuestDraft({ ...input, checkpoint: sealed }, { fetcher }),
+		).rejects.toThrow("GUEST_UPLOAD_COMPLETION_FAILED");
 		expect(completionCalls).toBe(2);
-		expect(checkpoint).toMatchObject({ uploaded: true, sealed: true });
-		await uploadGuestDraft({ ...input, checkpoint }, { fetcher, uploadFile });
-		const intent = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
+		expect(checkpoint).toMatchObject({ receipt: { assetId: "asset" } });
+		await submitPreparedGuestDraft({ ...input, checkpoint: checkpoint! }, { fetcher });
+		const intent = JSON.parse(
+			new Headers(fetcher.mock.calls[0]![1]!.headers).get("x-ezpic-upload")!,
+		);
 		expect(intent.bytes).toBe(completePng.length);
 		expect(intent.sha256).toBe(createHash("sha256").update(completePng).digest("hex"));
-		expect(uploadFile).toHaveBeenCalledOnce();
-		expect(await uploadFile.mock.calls[0]![1].arrayBuffer()).toEqual(
+
+		expect(await (fetcher.mock.calls[0]![1]!.body as File).arrayBuffer()).toEqual(
 			await (await prepareImageUpload(damagedFile)).arrayBuffer(),
 		);
 		expect(
-			fetcher.mock.calls.filter(
-				([url]) => typeof url === "string" && url.endsWith("upload-intents"),
-			),
-		).toHaveLength(1);
-		expect(
-			fetcher.mock.calls.filter(
-				([url]) => typeof url === "string" && url.endsWith("upload-preparations"),
-			),
+			fetcher.mock.calls.filter(([url]) => typeof url === "string" && url.endsWith("/upload")),
 		).toHaveLength(1);
 		expect(completionCalls).toBe(3);
+	});
+});
+
+describe("large photo inspection", () => {
+	it("jumps to the next PNG chunk and rejects an IEND inside an unfinished chunk", async () => {
+		// Insert a valid ancillary chunk before IDAT. Its payload ends in a
+		// complete fake IEND, which must not hide a truncation.
+		const chunk = Buffer.alloc(100_012);
+		chunk.writeUInt32BE(chunk.length - 12);
+		chunk.write("teSt", 4);
+		completePng.subarray(-12).copy(chunk, chunk.length - 16);
+		chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+		const bytes = Buffer.concat([completePng.subarray(0, 33), chunk, completePng.subarray(33)]);
+		const file = new File([new Uint8Array(bytes)], "large.png", { type: "image/png" });
+		const read = vi.spyOn(file, "arrayBuffer");
+		const slices = vi.spyOn(file, "slice");
+		expect(await prepareImageUpload(file)).toBe(file);
+		expect(slices.mock.calls).toEqual([[0, 65_536], [33 + chunk.length]]);
+		expect(read).not.toHaveBeenCalled();
+		expect(decode).not.toHaveBeenCalled();
+
+		const cut = new File([file.slice(0, 33 + chunk.length - 4)], "cut.png", { type: file.type });
+		expect(await prepareImageUpload(cut)).not.toBe(cut);
+		expect(encode).toHaveBeenCalledOnce();
+	});
+
+	it("preserves multi-IDAT PNGs and hashes the full guest file", async () => {
+		const bytes = await sharp(completePng).resize(512).png({ compressionLevel: 0 }).toBuffer();
+		expect(bytes.lastIndexOf("IDAT")).toBeGreaterThan(65_536);
+		const file = new File([new Uint8Array(bytes)], "many.png", { type: "image/png" });
+		const slices = vi.spyOn(file, "slice");
+		expect(await prepareImageUpload(file)).toBe(file);
+		expect(slices).toHaveBeenCalledTimes(2);
+		expect(decode).not.toHaveBeenCalled();
+		const guest = new File([file], "guest.png", { type: file.type });
+		const read = vi.spyOn(guest, "arrayBuffer");
+		await prepareImageUpload(guest, undefined, { checksum: true });
+		expect(await imageUploadChecksum(guest)).toBe(createHash("sha256").update(bytes).digest("hex"));
+		expect(read).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		["jpeg", 65_536],
+		["webp", 30],
+	] as const)(
+		"reads the %s header only for signed-in uploads and hashes the entire guest photo",
+		async (format, size) => {
+			const encoded = await sharp(completePng)[format]().toBuffer();
+			const file = new File([new Uint8Array(encoded), new Uint8Array(100_000)], "photo", {
+				type: `image/${format}`,
+			});
+			const read = vi.spyOn(file, "arrayBuffer");
+			const slice = vi.spyOn(file, "slice");
+			expect(await prepareImageUpload(file)).toBe(file);
+			expect(read).not.toHaveBeenCalled();
+			expect(slice).toHaveBeenCalledExactlyOnceWith(0, size);
+			const guest = new File([file], "guest", { type: file.type });
+			const guestRead = vi.spyOn(guest, "arrayBuffer");
+			await prepareImageUpload(guest, undefined, { checksum: true });
+			expect(await imageUploadChecksum(guest)).toBe(
+				createHash("sha256")
+					.update(new Uint8Array(await file.arrayBuffer()))
+					.digest("hex"),
+			);
+			expect(guestRead).toHaveBeenCalledOnce();
+		},
+	);
+
+	it.each([false, true])(
+		"preserves the full decoder input for rotated JPEGs, long metadata %s",
+		async (long) => {
+			const jpeg = await sharp(completePng).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+			// A legal comment can push EXIF and the frame header beyond the first 64 KiB.
+			const comment = long
+				? Buffer.concat([Buffer.from([255, 254, 255, 255]), Buffer.alloc(65_533)])
+				: Buffer.alloc(0);
+			const bytes = Buffer.concat([
+				jpeg.subarray(0, 2),
+				comment,
+				jpeg.subarray(2),
+				Buffer.alloc(80_000),
+			]);
+			const file = new File([new Uint8Array(bytes)], "phone.jpg", { type: "image/jpeg" });
+			const read = vi.spyOn(file, "arrayBuffer");
+			encode.mockImplementation((callback: (blob: Blob) => void) =>
+				callback(new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" })),
+			);
+			await prepareImageUpload(file);
+			expect(read).toHaveBeenCalledTimes(long ? 1 : 0);
+			const decoderInput = createObjectUrl.mock.calls[0]![0] as Blob;
+			const decoded = Buffer.from(await decoderInput.arrayBuffer());
+			expect(decoded.length).toBe(bytes.length);
+			expect((await sharp(decoded).metadata()).orientation).toBe(1);
+			const changed = decoded.findIndex((byte: number, index: number) => byte !== bytes[index]);
+			expect(bytes[changed]).toBe(6);
+			decoded[changed] = 6;
+			expect(decoded.equals(bytes)).toBe(true);
+			expect(transform).toHaveBeenCalledOnce();
+		},
+	);
+
+	it("does not trust a misleading MIME type or allow oversized dimensions past the header", async () => {
+		const png = new Uint8Array(completePng);
+		new DataView(png.buffer).setUint32(16, 100_000);
+		const mislabeled = new File([png, new Uint8Array(100_000)], "photo.webp", {
+			type: "image/webp",
+		});
+		await expect(prepareImageUpload(mislabeled)).rejects.toThrow(
+			"SOURCE_IMAGE_DIMENSIONS_TOO_LARGE",
+		);
+		expect(decode).not.toHaveBeenCalled();
 	});
 });
 

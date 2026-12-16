@@ -9,7 +9,12 @@ const fixture = vi.hoisted(() => ({
 		queryFn: () => unknown;
 		enabled: boolean;
 		retry: boolean;
-		refetchInterval: (query: { state: { data?: { pricingValidUntil?: string | null } } }) => number;
+		staleTime: (query: {
+			state: { dataUpdatedAt: number; data?: { pricingValidUntil?: string | null } };
+		}) => number;
+		refetchInterval: (query: {
+			state: { data?: { pricingValidUntil?: string | null } };
+		}) => number | false;
 		refetchIntervalInBackground: boolean;
 	} | null,
 	cleanups: [] as Array<() => void>,
@@ -22,7 +27,9 @@ vi.mock("react", () => ({
 }));
 vi.mock("@auth/hooks/use-session", () => ({ useSession: () => ({ user: fixture.user }) }));
 vi.mock("@shared/lib/orpc-query-utils", () => ({
-	orpc: { payments: { key: () => [["payments"]] } },
+	orpc: {
+		payments: { listPurchases: { queryKey: () => [["payments", "listPurchases"], { input: {} }] } },
+	},
 }));
 vi.mock("@tanstack/react-query", async (original) => ({
 	...(await original<typeof import("@tanstack/react-query")>()),
@@ -32,8 +39,10 @@ vi.mock("@tanstack/react-query", async (original) => ({
 		return {};
 	},
 }));
-vi.mock("./api", () => ({
-	videoApi: { availability: vi.fn(async () => ({ available: true })), catalog: vi.fn() },
+vi.mock("@shared/lib/orpc-client", () => ({
+	orpcClient: {
+		videoV1: { availability: vi.fn(async () => ({ available: true })), catalog: vi.fn() },
+	},
 }));
 
 import { videoApi } from "./api";
@@ -73,15 +82,45 @@ describe("video navigation query", () => {
 			expect(fixture.options?.enabled).toBe(false);
 		},
 	);
-	it("refreshes a visible page and the known qualification expiry", () => {
+	it("does not keep server-rendered availability fresh past a qualification deadline", () => {
 		useVideoAvailability();
-		expect(fixture.options?.refetchInterval({ state: {} })).toBe(30_000);
+		const now = Date.now();
+		for (const seconds of [-1, 5, 60]) {
+			const state = {
+				dataUpdatedAt: now,
+				data: { pricingValidUntil: new Date(now + seconds * 1000).toISOString() },
+			};
+			expect(fixture.options!.staleTime({ state })).toBe(
+				Math.min(30_000, Math.max(0, seconds * 1000)),
+			);
+		}
+	});
+	it("wakes only at a known future qualification expiry", () => {
+		vi.useFakeTimers();
+		useVideoAvailability();
+		expect(fixture.options?.refetchInterval({ state: {} })).toBe(false);
+		expect(
+			fixture.options?.refetchInterval({
+				state: { data: { pricingValidUntil: new Date(0).toISOString() } },
+			}),
+		).toBe(false);
 		expect(
 			fixture.options?.refetchInterval({
 				state: { data: { pricingValidUntil: new Date(Date.now() + 5_000).toISOString() } },
 			}),
 		).toBe(5_025);
 		expect(fixture.options?.refetchIntervalInBackground).toBe(false);
+	});
+	it("does not refetch for a public offer, initial personal badge or organization purchase", () => {
+		const client = fixture.client!;
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		useVideoAvailability();
+		client.setQueryData([["payments", "getImagePassOffer"]], { available: true });
+		client.setQueryData([["payments", "listPurchases"], { input: {} }], []);
+		const organization = [["payments", "listPurchases"], { input: { organizationId: "org" } }];
+		client.setQueryData(organization, []);
+		client.setQueryData(organization, [{ id: "changed-subscription" }]);
+		expect(invalidate).not.toHaveBeenCalled();
 	});
 	it.each(["success", "invalidate"])(
 		"refreshes this owner's availability on payment %s",

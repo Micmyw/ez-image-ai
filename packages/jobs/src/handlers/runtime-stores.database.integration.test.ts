@@ -35,7 +35,8 @@ import {
 	deferOutboxEvent,
 	getSubmittedGenerationContinuation,
 } from "@repo/database";
-import { PrismaClient } from "@repo/database/generated-client";
+import { PrismaClient, type Prisma } from "@repo/database/generated-client";
+import { hasOwnedHeldKiePolicyRejection } from "@repo/database/media-job-status";
 import { MediaValidationError } from "@repo/storage";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -45,7 +46,6 @@ import { providerCapacityForTestRequests } from "../../../database/test-support/
 import { DispatchAdmissionBlockedError, ProviderEventPhaseHeldError } from "../contracts";
 import {
 	createDatabaseDispatchStore,
-	createDatabaseGuestAdmissionDependencies,
 	createFinalizationDependencies,
 	createDatabaseFinalizationStore,
 	createDatabaseProviderEventStore,
@@ -457,7 +457,7 @@ describe("production media runtime stores", () => {
 	it("re-delivers the same committed event after lost acceptance without another provider attempt", async () => {
 		const seeded = await seedReservedJob("image-nano-banana-2-lite");
 		const event = await client.outboxEvent.findFirstOrThrow({
-			where: { aggregateId: seeded.jobId, eventType: "JOB_CREATED" },
+			where: { aggregateId: seeded.jobId, eventType: "GENERATION_DISPATCH" },
 		});
 		let now = await databaseNow();
 		let loseResponse = true;
@@ -524,14 +524,18 @@ describe("production media runtime stores", () => {
 				});
 			},
 		};
-		expect(await dispatchOutbox({ workerId: "lost-response-1" }, dependencies)).toEqual({
+		expect(
+			await dispatchOutbox({ scope: "recovery", workerId: "lost-response-1" }, dependencies),
+		).toEqual({
 			claimed: 1,
 			delivered: 0,
 		});
 		const retry = await client.outboxEvent.findUniqueOrThrow({ where: { id: event.id } });
 		expect(retry).toMatchObject({ status: "PENDING", attempts: 0 });
 		now = new Date(retry.availableAt.getTime() + 1);
-		expect(await dispatchOutbox({ workerId: "lost-response-2" }, dependencies)).toEqual({
+		expect(
+			await dispatchOutbox({ scope: "recovery", workerId: "lost-response-2" }, dependencies),
+		).toEqual({
 			claimed: 1,
 			delivered: 1,
 		});
@@ -871,14 +875,9 @@ describe("production media runtime stores", () => {
 		await seedRejectedOutputAsset(first.jobId, "SEEAPI_CONTENT_NOT_ALLOWED");
 		await seedRejectedOutputAsset(second.jobId, "SEXUAL_CONTENT");
 		const store = createDatabaseSettlementStore(client);
-		const claims = await Promise.all(
-			[first, second].map((job) =>
-				store.claimSettlement({ jobId: job.jobId, version: job.version }),
-			),
-		);
-		expect(claims.every(Boolean)).toBe(true);
-		await Promise.all(claims.map((claim) => store.settle(claim!)));
-		await Promise.all(claims.map((claim) => store.settle(claim!)));
+		const settle = () => Promise.all([first, second].map((job) => store.settleForJob(job.jobId)));
+		expect(await settle()).toEqual([{ outcome: "SETTLED" }, { outcome: "SETTLED" }]);
+		expect(await settle()).toEqual([{ outcome: "SKIPPED" }, { outcome: "SKIPPED" }]);
 		const jobs = await client.generationJob.findMany({
 			where: { id: { in: [first.jobId, second.jobId] } },
 			include: { reservation: true },
@@ -1010,13 +1009,13 @@ describe("production media runtime stores", () => {
 				{ attemptId: target.attemptId, providerTaskId: "wrong-task" },
 				client,
 			),
-		).toBe("invalid");
+		).toEqual({ status: "invalid" });
 		expect(
 			await wakeKieGenerationAttempt(
 				{ attemptId: target.attemptId, providerTaskId: attempt.providerTaskId! },
 				client,
 			),
-		).toBe("ready");
+		).toEqual({ status: "ready" });
 		const after = await client.generationAttempt.findUniqueOrThrow({
 			where: { id: target.attemptId },
 		});
@@ -1031,7 +1030,7 @@ describe("production media runtime stores", () => {
 				{ attemptId: target.attemptId, providerTaskId: attempt.providerTaskId! },
 				client,
 			),
-		).toBe("terminal");
+		).toEqual({ status: "terminal" });
 	});
 
 	it("active polling becomes due promptly and stops for terminal or manual-recovery jobs", async () => {
@@ -1095,7 +1094,11 @@ describe("production media runtime stores", () => {
 		expect(job.attempts[1]?.provider).not.toBe(claim!.provider);
 		expect(
 			await client.outboxEvent.count({
-				where: { aggregateId: seeded.jobId, eventType: "GENERATION_DISPATCH" },
+				where: {
+					aggregateId: seeded.jobId,
+					eventType: "GENERATION_DISPATCH",
+					dedupeKey: `generation-dispatch:${seeded.jobId}:2`,
+				},
 			}),
 		).toBe(1);
 	});
@@ -1146,6 +1149,113 @@ describe("production media runtime stores", () => {
 		expect(auditCount).toBe(0);
 	});
 
+	it.each(["changed", "missing"])(
+		"rejects a %s frozen route under the dispatch lock even after a valid executor hint",
+		async (condition) => {
+			const { jobId } = await seedReservedJob("image-nano-banana-2-lite");
+			const intent = await client.outboxEvent.findFirstOrThrow({
+				where: { aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
+			});
+			const [event] = await claimOutboxBatch(
+				{
+					eventIds: [intent.id],
+					workerId: "route-projection",
+					limit: 1,
+					leaseSeconds: 90,
+					now: new Date(intent.availableAt.getTime() + 1),
+				},
+				client,
+			);
+			expect(event?.dispatchHint).toEqual(["kie", "nano-banana-2-lite"]);
+			expect(event?.payload).toEqual({ jobId, version: 0 });
+			const resolveDispatchRoute = vi.fn(async () => null);
+			const trigger = vi.fn(async (_taskId: string, _payload: Record<string, unknown>) => {});
+			await deliverOutboxEvent(event!, { trigger, resolveDispatchRoute });
+			expect(resolveDispatchRoute).not.toHaveBeenCalled();
+			const pinned = {
+				jobId,
+				version: 0,
+				provider: "kie" as const,
+				providerModelId: "nano-banana-2-lite",
+			};
+			expect(trigger).toHaveBeenCalledExactlyOnceWith(
+				"media-dispatch-image-kie-nano-banana-2-lite",
+				pinned,
+			);
+			if (condition === "missing") {
+				await client.$executeRaw`UPDATE generation_job SET "pricingSnapshot"="pricingSnapshot"-'routeGraph' WHERE id=${jobId}`;
+			} else {
+				await client.$executeRaw`UPDATE generation_job SET "pricingSnapshot"=jsonb_set("pricingSnapshot",'{routeGraph,graphFingerprint}','"changed"'::jsonb) WHERE id=${jobId}`;
+			}
+			expect(await createTestDispatchStore().claimDispatch(pinned)).toBeNull();
+			expect(await client.generationAttempt.findMany({ where: { jobId } })).toMatchObject([
+				{
+					status: "NEEDS_RECONCILIATION",
+					submittedAt: null,
+					uncertainSubmission: false,
+					providerTaskId: null,
+					requestSnapshot: { routeUnavailable: true },
+				},
+			]);
+			expect(await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).toMatchObject({
+				status: "ACTIVE",
+			});
+			expect(await client.generationJob.findUnique({ where: { id: jobId } })).toMatchObject({
+				status: "NEEDS_RECONCILIATION",
+				failureCode: "QUOTED_ROUTE_UNAVAILABLE",
+			});
+		},
+	);
+
+	it("refuses a job edited during input authorization even when timestamps and public version are unchanged", async () => {
+		const { jobId } = await seedReservedJob("image-nano-banana-2-lite");
+		const workflowId = crypto.randomUUID();
+		const store = createTestDispatchStore({
+			workflowId,
+			afterInputAuthorization: async () => {
+				await client.$executeRaw`UPDATE generation_job SET "inputSnapshot"=jsonb_set("inputSnapshot",'{prompt}','"changed"'::jsonb) WHERE id=${jobId}`;
+			},
+		});
+		await expect(store.claimDispatch({ jobId, version: 0 })).rejects.toThrow(
+			"GENERATION_SUBMISSION_PREPARATION_CHANGED",
+		);
+		expect(await client.generationAttempt.count({ where: { jobId } })).toBe(0);
+		expect(await client.mediaWorkflowPhaseOwner.count({ where: { workflowId } })).toBe(0);
+		expect(await client.generationJob.findUnique({ where: { id: jobId } })).toMatchObject({
+			version: 0,
+			status: "RESERVED",
+		});
+	});
+
+	it("rolls the prepared attempt and owner back when the guest campaign is disabled before consumption", async () => {
+		const guest = await seedGuestDispatchJob();
+		const workflowId = crypto.randomUUID();
+		const store = createTestDispatchStore({
+			workflowId,
+			environment: guest.environment,
+			afterInputAuthorization: async () => {
+				await revertRuntimeConfigOverride(guest.overrideId, "task4-guest-test", client);
+			},
+		});
+		await expect(store.claimDispatch({ jobId: guest.jobId, version: 0 })).rejects.toThrow(
+			"GUEST_RISK_COMMIT_FAILED",
+		);
+		expect(await client.generationAttempt.count({ where: { jobId: guest.jobId } })).toBe(0);
+		expect(await client.mediaWorkflowPhaseOwner.count({ where: { workflowId } })).toBe(0);
+		expect(await client.generationJob.findUnique({ where: { id: guest.jobId } })).toMatchObject({
+			version: 0,
+			status: "DISPATCH_QUEUED",
+		});
+		expect(await client.guestMediaTrial.findUnique({ where: { id: guest.trialId } })).toMatchObject(
+			{ riskState: "HELD", consumedJobId: null },
+		);
+		expect(
+			await client.guestRiskBudgetBucket.findFirst({
+				where: { promotionPeriod: guest.promotionPeriod },
+			}),
+		).toMatchObject({ reservedMicros: 20_000n, consumedMicros: 0n });
+	});
+
 	it("persists a stable pre-send fingerprint without signed input material", async () => {
 		const seeded = await seedReservedImageEditJob();
 		const signedUrl =
@@ -1159,8 +1269,8 @@ describe("production media runtime stores", () => {
 			where: { id: claim.attemptId },
 			select: { requestSnapshot: true },
 		});
-		await store.recordSubmissionStarted(claim.attemptId);
-		await store.recordSubmissionStarted(claim.attemptId);
+		await expect(store.consumeSubmissionPermit(claim)).resolves.toBe(true);
+		await expect(store.consumeSubmissionPermit(claim)).resolves.toBe(false);
 		const after = await client.generationAttempt.findUniqueOrThrow({
 			where: { id: claim.attemptId },
 			select: { requestSnapshot: true },
@@ -1302,25 +1412,15 @@ describe("production media runtime stores", () => {
 		);
 		const active = await seedGuestDispatchJob();
 		const waiting = await seedGuestDispatchJob();
-		await client.generationJob.update({
-			where: { id: waiting.jobId },
-			data: { status: "RESERVED", version: 0 },
-		});
-		const dependencies = createDatabaseGuestAdmissionDependencies(client, {
-			environment: waiting.environment,
-			retryDelayMs: 5_000,
-		});
+		const store = createTestDispatchStore({ environment: waiting.environment });
 		try {
-			const result = await dependencies.admit({
-				jobId: waiting.jobId,
-				trialId: waiting.trialId,
-				now: waiting.now,
+			await expect(
+				store.claimDispatch({ jobId: waiting.jobId, version: 0 }),
+			).resolves.toMatchObject({
+				provider: "kie",
+				attemptNumber: 1,
 			});
-			expect(result).toEqual({
-				outcome: "ADMITTED",
-				jobId: waiting.jobId,
-				version: 1,
-			});
+			await expect(store.claimDispatch({ jobId: waiting.jobId, version: 0 })).resolves.toBeNull();
 			await expect(
 				client.guestMediaTrial.findUniqueOrThrow({ where: { id: waiting.trialId } }),
 			).resolves.toMatchObject({
@@ -1351,10 +1451,6 @@ describe("production media runtime stores", () => {
 		const guest = await seedGuestDispatchJob();
 		const trial = await client.guestMediaTrial.findUniqueOrThrow({ where: { id: guest.trialId } });
 		if (trial.ownerId === null) throw new Error("Active guest trial owner is required");
-		await client.generationJob.update({
-			where: { id: guest.jobId },
-			data: { status: "RESERVED", version: 0 },
-		});
 		await client.guestLinkIntent.create({
 			data: {
 				trialId: guest.trialId,
@@ -1369,16 +1465,15 @@ describe("production media runtime stores", () => {
 				expiresAt: trial.expiresAt,
 			},
 		});
-		const dependencies = createDatabaseGuestAdmissionDependencies(client, {
-			environment: guest.environment,
-		});
+		const store = createTestDispatchStore({ environment: guest.environment });
 		try {
-			await expect(
-				dependencies.admit({ jobId: guest.jobId, trialId: guest.trialId, now: guest.now }),
-			).resolves.toMatchObject({ outcome: "ADMITTED", jobId: guest.jobId });
+			await expect(store.claimDispatch({ jobId: guest.jobId, version: 0 })).resolves.toMatchObject({
+				provider: "kie",
+				attemptNumber: 1,
+			});
 			await expect(
 				client.generationJob.findUniqueOrThrow({ where: { id: guest.jobId } }),
-			).resolves.toMatchObject({ status: "DISPATCH_QUEUED", failureCode: null });
+			).resolves.toMatchObject({ status: "SUBMITTING", failureCode: null });
 		} finally {
 			await client.generationJob.updateMany({
 				where: { id: guest.jobId },
@@ -1513,7 +1608,7 @@ describe("production media runtime stores", () => {
 		const nearExpiry = new Date(waiting.now.getTime() + 30_000);
 		await client.generationJob.update({
 			where: { id: waiting.jobId },
-			data: { status: "RESERVED", version: 0 },
+			data: { dispatchEligibleAt: new Date(waiting.now.getTime() + 15_000) },
 		});
 		await client.guestMediaTrial.update({
 			where: { id: waiting.trialId },
@@ -1523,19 +1618,11 @@ describe("production media runtime stores", () => {
 				expiresAt: nearExpiry,
 			},
 		});
-		const dependencies = createDatabaseGuestAdmissionDependencies(client, {
-			environment: waiting.environment,
-			retryDelayMs: 5_000,
-			serviceTimeMs: 60_000,
-		});
+		const store = createTestDispatchStore({ environment: waiting.environment });
 		try {
 			await expect(
-				dependencies.admit({
-					jobId: waiting.jobId,
-					trialId: waiting.trialId,
-					now: waiting.now,
-				}),
-			).resolves.toEqual({ outcome: "ADMITTED", jobId: waiting.jobId, version: 1 });
+				store.claimDispatch({ jobId: waiting.jobId, version: 0 }),
+			).resolves.toMatchObject({ deferred: true });
 			const trial = await client.guestMediaTrial.findUniqueOrThrow({
 				where: { id: waiting.trialId },
 			});
@@ -1588,6 +1675,25 @@ describe("production media runtime stores", () => {
 				revertRuntimeConfigOverride(waiting.overrideId, "task4-guest-test", client),
 			]);
 		}
+	});
+
+	it("rejects changes to an approved input's identity and refuses to sign it after expiry", async () => {
+		const seeded = await seedReservedImageEditJob();
+		const where = { id: seeded.assetId };
+		await expect(
+			client.mediaAsset.update({ where, data: { ownerId: crypto.randomUUID() } }),
+		).rejects.toThrow("content identity is immutable");
+		await expect(
+			client.mediaAsset.update({ where, data: { verificationEngine: "video-workflow-v1" } }),
+		).rejects.toThrow("verification engine is immutable");
+		await client.mediaAsset.update({ where, data: { deleteAfter: new Date(0) } });
+		const sign = vi.fn();
+		const store = createTestDispatchStore({ createSignedReadUrl: sign });
+		await expect(store.claimDispatch({ jobId: seeded.jobId, version: 0 })).rejects.toThrow(
+			"Input asset is not ready",
+		);
+		expect(sign).not.toHaveBeenCalled();
+		expect(await client.generationAttempt.count({ where: { jobId: seeded.jobId } })).toBe(0);
 	});
 
 	it("rejects dispatch when a ready input no longer matches the job-bound checksum", async () => {
@@ -2219,7 +2325,7 @@ describe("production media runtime stores", () => {
 			retryable: false,
 			providerCharged: true,
 		};
-		const completing = store.recordSynchronousCompletion(claim!.attemptId, submission, result);
+		const completing = store.recordSubmission(claim!.attemptId, submission, result);
 		let returned = false;
 		void completing.then(() => {
 			returned = true;
@@ -2274,16 +2380,25 @@ describe("production media runtime stores", () => {
 						},
 					})
 				: undefined;
-			const continuation = await store.recordSubmission(claim!.attemptId, {
-				outcome: "accepted",
-				status: terminal ? "SUCCEEDED" : "RUNNING",
-				providerTaskId: `c6-${claim!.attemptId}`,
-				idempotency: { providerSupported: false, replayed: false },
-				reconciliation: { submissionToken: claim!.attemptId },
-			});
+			observedQueries = [];
+			const continuation = await store.recordSubmission(
+				claim!.attemptId,
+				{
+					outcome: "accepted",
+					status: terminal ? "SUCCEEDED" : "RUNNING",
+					providerTaskId: `c6-${claim!.attemptId}`,
+					idempotency: { providerSupported: false, replayed: false },
+					reconciliation: { submissionToken: claim!.attemptId },
+				},
+				terminal ? normalizedResult("confirmed") : undefined,
+			);
 			expect(continuation).toEqual(
 				terminal ? { eventIds: [existing!.id] } : { eventIds: [], pollAttemptId: claim!.attemptId },
 			);
+			const readStatements = observedQueries.filter((s) => /^\s*SELECT/i.test(s));
+			expect(readStatements[0]).toMatch(/generation_attempt.*FOR UPDATE/);
+			expect(readStatements[1]).toContain('AS "callbackPending"');
+			if (!terminal) expect(readStatements).toHaveLength(2);
 			// Discarding the returned value simulates a crash after commit; recovery still finds it.
 			observedQueries = [];
 			const recovered = await getSubmittedGenerationContinuation(seeded.jobId, client);
@@ -2294,7 +2409,11 @@ describe("production media runtime stores", () => {
 				"C6_ISOLATED_DB_CONTINUATION_SQL",
 				JSON.stringify({ terminal, n: 1, before: recoverySqlCount, after: 0 }),
 			);
-			// A duplicate record keeps the original state-dependent fallback, never resubmits.
+			const read = () =>
+				client.generationAttempt.findUniqueOrThrow({ where: { id: claim!.attemptId } });
+			const before = await read();
+			observedQueries = [];
+			// Duplicate acknowledgements and unknown commit outcomes cannot mutate the winner.
 			await expect(
 				store.recordSubmission(claim!.attemptId, {
 					outcome: "accepted",
@@ -2303,8 +2422,125 @@ describe("production media runtime stores", () => {
 					idempotency: { providerSupported: false, replayed: true },
 					reconciliation: { submissionToken: claim!.attemptId },
 				}),
-			).resolves.toBeUndefined();
+			).resolves.toEqual(recovered);
+			await store.recordUncertainSubmission(claim!.attemptId, {
+				classification: "transport",
+				phase: "post_send",
+				providerTaskId: before.providerTaskId!,
+			});
+			await expect(
+				store.recordSubmission(claim!.attemptId, {
+					outcome: "accepted",
+					status: "RUNNING",
+					providerTaskId: "another-task",
+					idempotency: { providerSupported: false, replayed: true },
+					reconciliation: { submissionToken: claim!.attemptId },
+				}),
+			).rejects.toThrow("PROVIDER_SUBMISSION_TASK_MISMATCH");
+			expect(observedQueries.some((s) => /^\s*(UPDATE|INSERT|DELETE)/i.test(s))).toBe(false);
+			expect(await read()).toEqual(before);
 			expect(await client.creditReservation.count({ where: { jobId: seeded.jobId } })).toBe(1);
+		},
+	);
+
+	it("queries a success ACK without a result immediately, without dispatching an empty transfer", async () => {
+		const { jobId } = await seedReservedJob("image-quality");
+		const store = createTestDispatchStore();
+		const claim = await store.claimDispatch({ jobId, version: 0 });
+		if (!claim || !("attemptId" in claim)) throw new Error("Expected available provider capacity");
+		const { attemptId } = claim;
+		const ack = {
+			outcome: "accepted",
+			status: "SUCCEEDED",
+			providerTaskId: attemptId,
+			idempotency: { providerSupported: true, replayed: false },
+			reconciliation: { submissionToken: attemptId },
+		} as const;
+		const expected = { eventIds: [], pollAttemptId: attemptId };
+		await expect(store.recordSubmission(attemptId, ack)).resolves.toEqual(expected);
+		await expect(store.recordSubmission(attemptId, ack)).resolves.toEqual(expected);
+		const attempt = await client.generationAttempt.findUniqueOrThrow({ where: { id: attemptId } });
+		expect(attempt).toMatchObject({
+			providerTaskId: attemptId,
+			status: "SUBMITTED",
+			completedAt: null,
+		});
+		expect(attempt.nextReconcileAt).toEqual(attempt.submittedAt);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: jobId, eventType: "GENERATION_FINALIZE" },
+			}),
+		).toBe(0);
+		expect((await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).status).toBe(
+			"ACTIVE",
+		);
+	});
+
+	it.each(["matching", "different", "wrong-event", "processed"] as const)(
+		"reuses only a matching original and a live event for the same job (%s)",
+		async (prior) => {
+			const { jobId } = await seedReservedJob("image-quality");
+			const store = createTestDispatchStore();
+			const claim = await store.claimDispatch({ jobId, version: 0 });
+			if (!claim || !("attemptId" in claim))
+				throw new Error("Expected available provider capacity");
+			const { attemptId } = claim;
+			const dedupeKey = `generation-finalize:${jobId}:${attemptId}`;
+			const payload = {
+				version: 1,
+				outputs: [{ kind: "remote-url", url: "https://replicate.delivery/first.png" }],
+			};
+			if (prior === "matching" || prior === "different")
+				await client.generationAttemptTransferEnvelope.create({ data: { attemptId, payload } });
+			else
+				await client.outboxEvent.create({
+					data: {
+						eventType: "GENERATION_FINALIZE",
+						aggregateType: "GENERATION_JOB",
+						aggregateId: jobId,
+						dedupeKey,
+						payload: { jobId: prior === "wrong-event" ? "unrelated" : jobId },
+						status: prior === "processed" ? "PROCESSED" : "PENDING",
+					},
+				});
+			const before = await client.generationAttempt.findUniqueOrThrow({ where: { id: attemptId } });
+			const submit = (key: string) =>
+				store.recordSubmission(
+					attemptId,
+					{
+						outcome: "accepted",
+						status: "SUCCEEDED",
+						providerTaskId: attemptId,
+						idempotency: { providerSupported: true, replayed: false },
+						reconciliation: { submissionToken: attemptId },
+					},
+					normalizedResult(key),
+				);
+			if (prior === "matching") {
+				const continuation = await submit("first");
+				expect(continuation).toEqual({ eventIds: [expect.any(String)] });
+				await expect(submit("second")).resolves.toEqual(continuation);
+			} else {
+				await expect(submit("second")).rejects.toThrow("GENERATION_OUTPUT_STATE_CONFLICT");
+				expect(
+					await client.generationAttempt.findUniqueOrThrow({ where: { id: attemptId } }),
+				).toEqual(before);
+				expect(
+					(await client.generationJob.findUniqueOrThrow({ where: { id: jobId } })).status,
+				).toBe("SUBMITTING");
+			}
+			const saved = await client.generationAttemptTransferEnvelope.findUnique({
+				where: { attemptId },
+			});
+			expect(saved?.payload).toEqual(
+				prior === "matching" || prior === "different" ? payload : undefined,
+			);
+			expect(await client.outboxEvent.count({ where: { dedupeKey } })).toBe(
+				prior === "different" ? 0 : 1,
+			);
+			expect((await client.creditReservation.findUniqueOrThrow({ where: { jobId } })).status).toBe(
+				"ACTIVE",
+			);
 		},
 	);
 
@@ -2332,7 +2568,7 @@ describe("production media runtime stores", () => {
 							payload: { jobId: seeded.jobId },
 						},
 					});
-			const completing = store.recordSynchronousCompletion(
+			const completing = store.recordSubmission(
 				claim!.attemptId,
 				{
 					outcome: "accepted",
@@ -2386,7 +2622,7 @@ describe("production media runtime stores", () => {
 		if (claim && ("deferred" in claim || "phaseOwnershipLost" in claim))
 			throw new Error("Expected available provider capacity");
 		await expect(
-			store.recordSynchronousCompletion(
+			store.recordSubmission(
 				claim!.attemptId,
 				{
 					outcome: "accepted",
@@ -2421,7 +2657,7 @@ describe("production media runtime stores", () => {
 		).toBe(0);
 	});
 
-	it("promotes a legacy output snapshot once and scrubs ordinary attempt diagnostics", async () => {
+	it("never transfers a diagnostic URL without an envelope, scrubs the URL and holds the reservation", async () => {
 		const seeded = await seedFinalizingJob();
 		const attempt = await client.generationAttempt.findFirstOrThrow({
 			where: { jobId: seeded.jobId, status: "SUCCEEDED" },
@@ -2449,28 +2685,46 @@ describe("production media runtime stores", () => {
 			jobId: seeded.jobId,
 			version: seeded.version,
 		});
-		expect(claim?.candidates).toEqual([
-			{
-				key: `${attempt.id}:0`,
-				output: {
-					kind: "remote-url",
-					url: "https://replicate.delivery/legacy-signed.png?signature=secret",
-					trust: "untrusted-transfer-candidate",
-				},
-			},
-		]);
-		const [updatedAttempt, transferEnvelope] = await Promise.all([
+		expect(claim).toBeNull();
+		const [job, updated, envelope, reservation] = await Promise.all([
+			client.generationJob.findUniqueOrThrow({ where: { id: seeded.jobId } }),
 			client.generationAttempt.findUniqueOrThrow({ where: { id: attempt.id } }),
-			client.generationAttemptTransferEnvelope.findUniqueOrThrow({
-				where: { attemptId: attempt.id },
-			}),
+			client.generationAttemptTransferEnvelope.findUnique({ where: { attemptId: attempt.id } }),
+			client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
 		]);
-		expect(updatedAttempt.responseSnapshot).toEqual({ providerCharged: true, outputCount: 1 });
-		expect(JSON.stringify(updatedAttempt.responseSnapshot)).not.toContain("signature=secret");
-		expect(transferEnvelope.payload).toMatchObject({
-			version: 1,
-			outputs: [{ kind: "remote-url" }],
+		expect(job).toMatchObject({
+			status: "NEEDS_RECONCILIATION",
+			failureCode: "TRANSFER_ENVELOPE_INVALID",
 		});
+		expect(updated.responseSnapshot).toEqual({ providerCharged: true, outputCount: 1 });
+		expect(updated.uncertainSubmission).toBe(true);
+		expect(envelope).toBeNull();
+		expect(reservation).toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
+	});
+
+	it("keeps the guest reservation active if the transfer envelope is missing", async () => {
+		const seeded = await seedGuestFinalizingJob();
+		const attempt = await client.generationAttempt.findFirstOrThrow({
+			where: { jobId: seeded.jobId, status: "SUCCEEDED" },
+		});
+		await client.generationAttemptTransferEnvelope.delete({ where: { attemptId: attempt.id } });
+		await expect(
+			createDatabaseFinalizationStore(client).claimFinalization({
+				jobId: seeded.jobId,
+				version: seeded.version,
+			}),
+		).resolves.toBeNull();
+		expect(
+			await client.generationJob.findUniqueOrThrow({ where: { id: seeded.jobId } }),
+		).toMatchObject({ status: "NEEDS_RECONCILIATION", failureCode: "TRANSFER_ENVELOPE_INVALID" });
+		expect(
+			await client.creditReservation.findUniqueOrThrow({ where: { jobId: seeded.jobId } }),
+		).toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: seeded.jobId, eventType: "GENERATION_SETTLE" },
+			}),
+		).toBe(0);
 	});
 
 	it("settles a guest success with zero outputs without publishing media", async () => {
@@ -2731,7 +2985,10 @@ describe("production media runtime stores", () => {
 				data: { jobId: seeded.jobId, assetId, assetChecksum: "", role: "OUTPUT" },
 			}),
 		]);
-		await expect(store.findPersistedCandidate(seeded.jobId, candidate.key)).resolves.toBeNull();
+		await expect(store.inspectCandidate(seeded.jobId, candidate.key)).resolves.toMatchObject({
+			assetId,
+			placeholder: { transferInProgress: true },
+		});
 
 		const failure = {
 			code: "STORAGE_TRANSFER_RETRYABLE",
@@ -2756,7 +3013,10 @@ describe("production media runtime stores", () => {
 			outputStagingObjectKey: null,
 			outputPromotionMultipartUploadId: null,
 		});
-		await expect(store.findPersistedCandidate(seeded.jobId, candidate.key)).resolves.toBeNull();
+		await expect(store.inspectCandidate(seeded.jobId, candidate.key)).resolves.toMatchObject({
+			assetId,
+			placeholder: { exhausted: true },
+		});
 		await expect(
 			createFinalizationDependencies(
 				{ MEDIA_SAFETY_ADAPTER: "test" },
@@ -3094,11 +3354,16 @@ describe("production media runtime stores", () => {
 		).toBe(0);
 
 		const reviewSeed = await seedFinalizingJob();
+		const reviewAttempt = await client.generationAttempt.findFirstOrThrow({
+			where: { jobId: reviewSeed.jobId, status: "SUCCEEDED" },
+			select: { id: true, job: { select: { ownerId: true } } },
+		});
 		const reviewChecksum = "b".repeat(64);
 		const reviewAsset = await client.mediaAsset.create({
 			data: {
 				ownerType: "USER",
-				ownerId: `review-${crypto.randomUUID()}`,
+				ownerId: reviewAttempt.job.ownerId,
+				sourceUrl: `provider-output:${reviewAttempt.id}:0`,
 				kind: "OUTPUT",
 				status: "QUARANTINED",
 				objectKey: `review/${crypto.randomUUID()}.png`,
@@ -3210,6 +3475,7 @@ describe("production media runtime stores", () => {
 			data: {
 				ownerType: job.ownerType,
 				ownerId: job.ownerId,
+				sourceUrl: `provider-output:${attempt.id}:1`,
 				kind: "OUTPUT",
 				status: "VERIFYING",
 				objectKey: `users/${job.ownerId}/generated/${crypto.randomUUID()}.png`,
@@ -3275,6 +3541,55 @@ describe("production media runtime stores", () => {
 			}),
 		).resolves.toMatchObject({ position: 1, assetChecksum: checksum });
 	});
+
+	it.each(["ALLOW", "REJECT"] as const)(
+		"returns the one untouched settlement after %s and never creates a second delivery",
+		async (decision) => {
+			const seeded = await seedFinalizingJob();
+			const output = await seedBoundOutputAsset(seeded.jobId, "VERIFYING");
+			const event = await client.outboxEvent.create({
+				data: {
+					eventType: "GENERATION_SETTLE",
+					aggregateType: "GENERATION_JOB",
+					aggregateId: seeded.jobId,
+					dedupeKey: `generation-settle:${seeded.jobId}`,
+					payload: { jobId: seeded.jobId, version: seeded.version },
+				},
+			});
+			const check = () =>
+				verifyUpload({ assetId: output.assetId }, createOutputVerificationDependencies(decision));
+			expect(await check()).toMatchObject({
+				outboxCommitted: true,
+				verificationCommit: {
+					status: decision === "ALLOW" ? "READY" : "QUARANTINED",
+					eventIds: [event.id],
+				},
+			});
+			expect(await check()).toEqual({ outboxCommitted: false });
+			expect(
+				await client.outboxEvent.findMany({
+					where: { aggregateId: seeded.jobId, eventType: "GENERATION_SETTLE" },
+				}),
+			).toEqual([event]);
+			expect(
+				await client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
+			).toMatchObject({
+				status: "ACTIVE",
+				settledAmount: 0n,
+				releasedAmount: 0n,
+			});
+			await settleGeneration(
+				{ jobId: seeded.jobId, version: seeded.version },
+				{ store: createDatabaseSettlementStore(client) },
+			);
+			expect(
+				await client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
+			).toMatchObject({
+				settledAmount: decision === "ALLOW" ? seeded.credits : 0n,
+				releasedAmount: decision === "ALLOW" ? 0n : seeded.credits,
+			});
+		},
+	);
 
 	it("waits for a bound output verification and charges only after approval", async () => {
 		const seeded = await seedFinalizingJob();
@@ -3420,7 +3735,7 @@ describe("production media runtime stores", () => {
 		).resolves.toBe(1);
 	});
 
-	it("fails closed when a settlement policy changes after the claim", async () => {
+	it("fails closed on a changed settlement policy inside the transaction", async () => {
 		const seeded = await seedReservedJob("image-fast", {
 			credits: 8n,
 			pricingSnapshot: {
@@ -3438,8 +3753,6 @@ describe("production media runtime stores", () => {
 		});
 		await seedBoundOutputAsset(seeded.jobId, "READY");
 		const store = createDatabaseSettlementStore(client);
-		const claim = await store.claimSettlement({ jobId: seeded.jobId, version: 0 });
-		expect(claim).toMatchObject({ chargeCredits: 4n, readyOutputCount: 1 });
 
 		await client.generationJob.update({
 			where: { id: seeded.jobId },
@@ -3455,7 +3768,7 @@ describe("production media runtime stores", () => {
 			},
 		});
 
-		await expect(store.settle(claim!)).rejects.toThrow("INVALID_SETTLEMENT_POLICY");
+		await expect(store.settleForJob(seeded.jobId)).rejects.toThrow("INVALID_SETTLEMENT_POLICY");
 		await expect(
 			client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
 		).resolves.toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
@@ -3617,7 +3930,7 @@ describe("production media runtime stores", () => {
 		},
 	);
 
-	it("does not zero-settle a legacy-quarantined output before mandatory reverification", async () => {
+	it("neither releases nor charges a held output when a verification task is replayed", async () => {
 		const seeded = await seedFinalizingJob();
 		const output = await seedBoundOutputAsset(seeded.jobId, "READY");
 		await client.mediaAsset.update({
@@ -3637,31 +3950,23 @@ describe("production media runtime stores", () => {
 			client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
 		).resolves.toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
 
-		await verifyUpload(
-			{ assetId: output.assetId, allowQuarantinedReverification: true },
-			createOutputVerificationDependencies("ALLOW"),
-		);
+		await verifyUpload({ assetId: output.assetId }, createOutputVerificationDependencies("ALLOW"));
 		await expect(
 			client.mediaAsset.findUniqueOrThrow({ where: { id: output.assetId } }),
-		).resolves.toMatchObject({ status: "READY", verificationGeneration: 2 });
-		const finalizing = await client.generationJob.findUniqueOrThrow({
-			where: { id: seeded.jobId },
+		).resolves.toMatchObject({
+			status: "QUARANTINED",
+			verificationLastErrorCode: "LEGACY_EVIDENCE_UNTRUSTED",
 		});
-		await settleGeneration(
-			{ jobId: seeded.jobId, version: finalizing.version },
-			{ store: createDatabaseSettlementStore(client) },
-		);
 		await expect(
 			client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
-		).resolves.toMatchObject({ status: "SETTLED", settledAmount: seeded.credits });
+		).resolves.toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
 	});
 
 	it("revalidates output authorization atomically when provider-change reverification wins the settle race", async () => {
 		const seeded = await seedFinalizingJob();
 		const output = await seedBoundOutputAsset(seeded.jobId, "READY", 1_000);
 		const store = createDatabaseSettlementStore(client);
-		const claim = await store.claimSettlement({ jobId: seeded.jobId, version: seeded.version });
-		expect(claim).not.toBeNull();
+
 		vi.useFakeTimers({ toFake: ["Date"] });
 		vi.setSystemTime(new Date(output.verificationValidUntil.getTime() + 25));
 
@@ -3691,7 +3996,7 @@ describe("production media runtime stores", () => {
 				),
 			);
 			await reached;
-			await store.settle(claim!);
+			await store.settleForJob(seeded.jobId);
 			await expect(
 				client.creditReservation.findUniqueOrThrow({ where: { id: seeded.reservationId } }),
 			).resolves.toMatchObject({ status: "ACTIVE", settledAmount: 0n, releasedAmount: 0n });
@@ -4620,7 +4925,7 @@ describe("production media runtime stores", () => {
 			where: { id: seeded.attemptId },
 			data: {
 				providerCostMicros: 5_000n,
-				responseSnapshot: { providerCharged: true, outputCount: 0 },
+				responseSnapshot: { providerCharged: true },
 				nextReconcileAt: new Date(0),
 			},
 		});
@@ -4660,12 +4965,77 @@ describe("production media runtime stores", () => {
 		expect(
 			await client.creditReservation.findUniqueOrThrow({ where: { jobId: seeded.jobId } }),
 		).toMatchObject({ status: "ACTIVE", releasedAmount: 0n });
+		const { ownerId } = await client.generationJob.findUniqueOrThrow({
+			where: { id: seeded.jobId },
+			select: { ownerId: true },
+		});
+		const held = () => hasOwnedHeldKiePolicyRejection(seeded.jobId, ownerId, client);
+		expect(await held()).toBe(true);
+		expect(await hasOwnedHeldKiePolicyRejection(seeded.jobId, "other-owner", client)).toBe(false);
+		expect(
+			await client.auditLog.findFirst({
+				where: { targetId: seeded.attemptId, action: "MEDIA_KIE_ZERO_COST_REJECTION_CONFLICT" },
+			}),
+		).toMatchObject({
+			metadata: {
+				kieRejection: {
+					previousProviderCostMicros: "5000",
+					evidence: {
+						source: "record-info",
+						consumedCredits: 0,
+						outputCount: 0,
+						taskId: seeded.providerTaskId,
+					},
+				},
+			},
+		});
+		const { errorSnapshot, responseSnapshot } = await client.generationAttempt.findUniqueOrThrow({
+			where: { id: seeded.attemptId },
+		});
+		const previous = responseSnapshot as Prisma.InputJsonObject;
+		const { outputCount, ...legacy } = previous;
+		expect(outputCount).toBe(0);
+		for (const [outputs, visible] of [
+			[[], true],
+			[["previous-output"], false],
+		] as const) {
+			await client.generationAttempt.update({
+				where: { id: seeded.attemptId },
+				data: { responseSnapshot: { ...legacy, outputs: [...outputs] } },
+			});
+			expect(await held()).toBe(visible);
+		}
+		await client.generationAttempt.update({
+			where: { id: seeded.attemptId },
+			data: { responseSnapshot: previous },
+		});
+		const diagnostic = (errorSnapshot as { providerDiagnostic: Record<string, string> })
+			.providerDiagnostic;
+		for (const override of [
+			{ source: "CALLBACK_DIAGNOSTIC" },
+			{ providerTaskId: "wrong-task" },
+			{ providerTaskId: undefined },
+			{ observedAt: "2026-01-01T00:00:00.000Z" },
+			{ message: "Unspecified failure" },
+		]) {
+			await client.generationAttempt.update({
+				where: { id: seeded.attemptId },
+				data: { errorSnapshot: { providerDiagnostic: { ...diagnostic, ...override } } },
+			});
+			expect(await held()).toBe(false);
+		}
 	});
 
 	it.each(["unknown-terminal", "running-poll", "running-callback"] as const)(
 		"preserves earlier Kie conflicts through %s before a zero-cost repair",
 		async (intermediate) => {
-			for (const conflict of ["cost", "charged", "legacy-output", "malformed-output"] as const) {
+			for (const conflict of [
+				"cost",
+				"charged",
+				"legacy-output",
+				"malformed-output",
+				"malformed-snapshot",
+			] as const) {
 				const fixture = await seedHeldKieRejection(true);
 				await client.generationAttempt.update({
 					where: { id: fixture.attemptId },
@@ -4678,7 +5048,9 @@ describe("production media runtime stores", () => {
 									? { outputs: [{ url: "https://cdn.test/old.png" }] }
 									: conflict === "malformed-output"
 										? { outputs: "unrecognized" }
-										: {},
+										: conflict === "malformed-snapshot"
+											? "unrecognized"
+											: {},
 						nextReconcileAt: new Date(0),
 					},
 				});
@@ -5087,7 +5459,10 @@ async function claimFixtureOutboxEvent(id: string, workerId: string, now: Date) 
 	// Other fixtures can leave older durable events. Use the real ordered recovery
 	// claim until this test's event is reached; never deliver another fixture's work.
 	for (let batch = 0; batch < 30; batch++) {
-		const events = await claimOutboxBatch({ workerId, limit: 100, leaseSeconds: 90, now }, client);
+		const events = await claimOutboxBatch(
+			{ scope: "recovery", workerId, limit: 100, leaseSeconds: 90, now },
+			client,
+		);
 		const event = events.find((candidate) => candidate.id === id);
 		if (event) return event;
 		if (events.length === 0) break;
@@ -5416,7 +5791,7 @@ async function seedFinalizingJob(
 	const claim = await store.claimDispatch({ jobId: seeded.jobId, version: 0 });
 	if (claim && ("deferred" in claim || "phaseOwnershipLost" in claim))
 		throw new Error("Expected available provider capacity");
-	await store.recordSynchronousCompletion(
+	await store.recordSubmission(
 		claim!.attemptId,
 		{
 			providerTaskId: claim!.attemptId,

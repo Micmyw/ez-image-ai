@@ -8,9 +8,11 @@ import type {
 export const LANDING_PROMPT_SELECTED_EVENT = "ezpic:landing-prompt-selected";
 
 const photoEditors = new Set<EventListener>();
+const promptEditors = new Set<EventListener>();
 const readinessListeners = new Set<() => void>();
 
 export const hasPhotoEditor = () => photoEditors.size > 0;
+export const hasPromptEditor = () => promptEditors.size > 0;
 export const subscribePhotoEditor = (listener: () => void) => {
 	readinessListeners.add(listener);
 	return () => {
@@ -21,13 +23,14 @@ export const subscribePhotoEditor = (listener: () => void) => {
 /** A streamed editor can become interactive after its example buttons have hydrated. */
 export function listenForLandingPrompt(listener: EventListener, photoReady: boolean) {
 	window.addEventListener(LANDING_PROMPT_SELECTED_EVENT, listener);
-	if (photoReady) {
-		photoEditors.add(listener);
-		for (const changed of readinessListeners) changed();
-	}
+	promptEditors.add(listener);
+	if (photoReady) photoEditors.add(listener);
+	for (const changed of readinessListeners) changed();
 	return () => {
 		window.removeEventListener(LANDING_PROMPT_SELECTED_EVENT, listener);
-		if (photoEditors.delete(listener)) for (const changed of readinessListeners) changed();
+		photoEditors.delete(listener);
+		promptEditors.delete(listener);
+		for (const changed of readinessListeners) changed();
 	};
 }
 

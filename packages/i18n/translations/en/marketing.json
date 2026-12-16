@@ -633,13 +633,101 @@
 			},
 			"mobileHint": "Swipe to explore all six editing briefs."
 		},
+		"create": {
+			"metaTitle": "AI Image Generator — Create Images From Text",
+			"metaDescription": "Create images from text with EzImageAI. Try a sample prompt, choose a model and aspect ratio, or add a reference photo to guide the result.",
+			"subtitle": "Describe the image you want to create. Start with text alone or add a reference photo.",
+			"examples": {
+				"title": "Text-to-image prompt examples",
+				"description": "Choose a prompt to replace the text in the generator. Your model and any reference photo stay selected.",
+				"portrait": {
+					"title": "Street portrait",
+					"alt": "Woman in a blue coat and orange scarf on a rainy Paris street",
+					"prompt": "Photograph a woman in a cobalt coat and orange scarf looking back on a Paris street after rain. Add warm café lights and soft film grain."
+				},
+				"city": {
+					"title": "Underwater city",
+					"alt": "A yellow submersible approaching glowing domes deep in the ocean",
+					"prompt": "Imagine a city of glowing glass domes in a deep ocean trench. Frame a tiny yellow submarine in a wide cinematic shot with shafts of sunlight in teal water."
+				},
+				"product": {
+					"title": "Skincare campaign",
+					"alt": "Amber serum bottle beside a blood orange and a green leaf",
+					"prompt": "Set a frosted amber serum bottle on warm stone beside a sliced blood orange. Use low afternoon sunlight to cast a leaf shadow across the scene."
+				}
+			},
+			"howItWorks": {
+				"title": "How to generate an image from text",
+				"description": "Start with a subject, then add the details that matter most to you.",
+				"steps": {
+					"draft": {
+						"title": "Describe the scene",
+						"description": "Give your subject a setting and a light source. Try a red sailboat on a still lake in the first light of dawn."
+					},
+					"signin": {
+						"title": "Choose your frame",
+						"description": "Pick a model and a supported aspect ratio. A wide frame shows more of the lake, while a portrait frame draws attention to the sail."
+					},
+					"generate": {
+						"title": "Generate and refine",
+						"description": "Sign in to generate from text. Check the credit cost before you generate, then try changing one detail, like the time of day."
+					}
+				}
+			},
+			"editExamples": "Browse photo editing examples",
+			"referenceGuide": "How to use a reference image",
+			"pricingTitle": "Image generation credits and plans",
+			"faq": {
+				"title": "AI image generator FAQ",
+				"description": "Learn when to sign in, how credits work and what you can create with a reference photo."
+			},
+			"finalCta": {
+				"eyebrow": "Text to image",
+				"title": "What would you like to create?",
+				"description": "Write a prompt or adapt one of the examples. You can generate an image without uploading a photo.",
+				"button": "Back to the generator"
+			}
+		},
 		"imageEditorHero": {
 			"eyebrow": "Prompt-based image editing",
 			"title": "AI Image Editor <accent>No Restrictions</accent>",
 			"subtitle": "Upload an image and describe the change you want.",
 			"private": "Private source images",
 			"draftOnly": "Create from text or an image",
-			"promptTitle": "Edit Photos <accent>With a Prompt</accent>"
+			"promptTitle": "AI Image Editor <accent>With a Prompt</accent>"
+		},
+		"promptGroups": {
+			"all": "All",
+			"portraits": "Portraits",
+			"objects": "Objects",
+			"places": "Scenes",
+			"illustration": "Illustration"
+		},
+		"portraitReel": {
+			"group": "Choose a portrait style",
+			"sourceAlt": "A woman looking up by the harbor",
+			"orbit": {
+				"label": "Orbit",
+				"alt": "The same woman in a space helmet under a ringed planet",
+				"prompt": "Keep my face, expression and camera angle. Turn this portrait into a cinematic close-up of an astronaut in a white helmet with a clear visor. Reflect the glow of a ringed planet across the glass. Light my face with an amber sunset against a violet sky."
+			},
+			"reef": {
+				"label": "Below the surface",
+				"alt": "A portrait in turquoise water with glowing jellyfish",
+				"prompt": "Keep my features and gaze. Place me underwater in a pleated blue collar, with floating hair, glowing jellyfish and ripples of sunlight on my face. Use deep turquoise shadows and warm highlights."
+			},
+			"ink": {
+				"label": "Crimson sky",
+				"alt": "A hand-drawn portrait with a red scarf against a setting sun",
+				"prompt": "Draw my portrait as a hand-painted animation cel. Keep my expression, hairstyle and framing. Add a windswept red scarf, a setting sun and drifting maple leaves. Use dark ink outlines and bold blocks of crimson."
+			}
+		},
+		"productScene": {
+			"title": "From catalog to campaign",
+			"hint": "Scroll or drag to compare",
+			"original": "A lime running shoe on a plain gray background",
+			"edited": "The same running shoe suspended above splashing water",
+			"prompt": "Keep the product’s shape, angle and colors. Suspend it above dark volcanic rock, freeze a splash of water around it and add a blue rim light."
 		},
 		"beforeAfter": {
 			"eyebrow": "One source, one clear change",

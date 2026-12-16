@@ -1,8 +1,11 @@
 import { FIGURINE_PATH, FIGURINE_PRESETS } from "../../figurine/lib/presets";
+import { freeImageTools, toolCover } from "../../free-tools/catalog";
+import { screenshotUrl, toolContent } from "../../free-tools/content";
 import { MINIMAX_H3_EXAMPLES } from "../../image-tools/lib/minimax-h3-examples";
 import { NANO_BANANA_3_CUP } from "../../image-tools/lib/nano-banana-3";
 import { SEEDREAM_5_5_EXAMPLES } from "../../image-tools/lib/seedream-5-5-examples";
 import landingVariants from "../../landing/lib/landing-artwork-variants.json";
+import { SHOWCASE_ITEMS } from "../../landing/lib/showcase-items";
 import type { InspirationKey } from "../../models/lib/model-artwork";
 import modelVariants from "../../models/lib/model-artwork-variants.json";
 import { MODEL_PAGES, modelPath, modelRecommendations } from "../../models/lib/model-pages";
@@ -14,17 +17,26 @@ function modelImage(artwork: InspirationKey) {
 
 export function getPublicImageSitemapEntries(baseUrl: string) {
 	// Use the same full-size responsive variants as the public img elements.
-	// The landing manifest contains the twelve recipes and three featured examples.
+	// The manifest also contains model cards only used on other layouts.
 	const pages = [
 		{
 			path: "/",
-			images: Object.values(landingVariants).map((image) => image.variants.at(-1)!.src),
+			images: [
+				...freeImageTools.map(({ id }) => toolCover(id)),
+				...SHOWCASE_ITEMS.map(({ image }) => landingVariants[image].variants.at(-1)!.src),
+			],
 		},
+		// The full screenshots belong to the English guides, not to the pages
+		// where their smaller versions are used as navigation thumbnails.
+		...freeImageTools.map(({ id, href }) => ({
+			path: href,
+			images: toolContent[id].guide.map(({ shot }) => screenshotUrl(shot)),
+		})),
 		{
 			path: "/models",
 			images: [
 				...MODEL_PAGES.map((model) => modelImage(model.artwork)),
-				MINIMAX_H3_EXAMPLES[1].image.src,
+				"/images/models/minimax-h3/ferry-poster.webp",
 				NANO_BANANA_3_CUP.image.src,
 				SEEDREAM_5_5_EXAMPLES[0].image.src,
 			],

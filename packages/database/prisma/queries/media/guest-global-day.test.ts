@@ -1,13 +1,17 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
+import { fingerprintGenerationQuoteSecurityPayload } from "./quotes";
+
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");
 	},
 }));
 vi.mock("./credits", () => ({
-	createCreditGrant: vi.fn(),
-	reserveCreditsInTransaction: vi.fn(),
+	reserveSponsoredGuestCredits: vi.fn(),
 }));
 
 import { createGuestGenerationTransaction } from "./guest-admission";
@@ -20,12 +24,6 @@ const now = new Date("2026-10-19T12:00:00Z");
 const hash = "a".repeat(64);
 const limits = {
 	maximumTemporaryPrincipals: 100,
-	maximumRequestsPerMinute: 100,
-	maximumRequestsPerIpPerHour: 100,
-	maximumGlobalQueueDepth: 25,
-	maximumRequestsPerIpPerTenMinutes: 100,
-	maximumRequestsPerIpPerDay: 100,
-	maximumRequestsPerSubnetPerDay: 100,
 	maximumGlobalRequestsPerMinute: 100,
 	maximumGlobalRequestsPerHour: 100,
 };
@@ -48,6 +46,12 @@ describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () =
 		await connection.connect();
 		await connection.query(`CREATE SCHEMA "${schema}"`);
 		await connection.query(`SET search_path TO "${schema}"`);
+		await connection.query(`CREATE TABLE "user" ("isAnonymous" boolean NOT NULL);
+CREATE TABLE runtime_config_override ("configKey" text, value jsonb, version int, active boolean, "revertedAt" timestamptz);
+			CREATE TABLE generation_draft (id text PRIMARY KEY, status text, "expiresAt" timestamptz);
+			CREATE TABLE guest_session_bootstrap (id text PRIMARY KEY, "ownerId" text, "claimHash" text, "promotionPeriod" text,
+				"claimedDraftId" text, "expiresAt" timestamptz, "completedAt" timestamptz, version int DEFAULT 0,
+				"principalLeaseToken" text, "principalLeaseExpiresAt" timestamptz)`);
 		await connection.query(`CREATE TABLE guest_abuse_bucket (
       id text PRIMARY KEY, scope text NOT NULL, "subjectHash" text NOT NULL,
       "windowStart" timestamptz NOT NULL, "windowEnd" timestamptz NOT NULL,
@@ -85,8 +89,29 @@ describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () =
 				);
 			}
 			for (let index = 0; index < 3; index++) {
-				const fixture = boundaryFixture(boundary);
+				const fixture = boundaryFixture(
+					boundary,
+					"global:day",
+					limits.maximumTemporaryPrincipals,
+					`upload-${index}`,
+				);
+				if (boundary === "bootstrap") {
+					const id = `upload-${index}`;
+					await connection.query(`INSERT INTO generation_draft VALUES ($1,'ACTIVE',$2)`, [
+						id,
+						new Date(now.getTime() + 60_000),
+					]);
+					await connection.query(
+						`INSERT INTO guest_session_bootstrap
+						(id,"claimHash","promotionPeriod","claimedDraftId","expiresAt") VALUES ($1,$1,'launch',$1,$2)`,
+						[id, new Date(now.getTime() + 60_000)],
+					);
+				}
 				fixture.tx.$queryRaw.mockImplementation(async (sql, ...values) => {
+					if (sql.join("").includes('"receiptId"'))
+						return [{ receiptId: null, active: 0, unfinished: 0 }];
+					if (sql.join("").includes('"guest_session_bootstrap"')) return [fixture.admission];
+					if (sql.join("").includes("guest_risk_budget_bucket")) throw fixture.passedRateChecks;
 					const result = await connection.query(
 						sql.reduce((text, part, index) => text + (index ? `$${index}` : "") + part, ""),
 						values,
@@ -94,7 +119,10 @@ describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () =
 					return result.rows;
 				});
 				if (boundary === "bootstrap")
-					await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
+					await expect(fixture.run()).resolves.toMatchObject({
+						leaseToken: expect.any(String),
+						leaseVersion: 1,
+					});
 				else await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
 			}
 			const { rows } = await connection.query(
@@ -123,9 +151,18 @@ describe("guest admission without a global daily request cap", () => {
 	afterEach(() => vi.unstubAllEnvs());
 	it("admits the next guest without counting existing guest identities when uncapped", async () => {
 		const fixture = boundaryFixture("bootstrap", "global:day", null);
-		fixture.tx.user.count.mockResolvedValue(100);
-		await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
-		expect(fixture.tx.user.count).not.toHaveBeenCalled();
+		fixture.usage.owners = 100;
+		await expect(fixture.run()).resolves.toMatchObject({
+			leaseToken: expect.any(String),
+			leaseVersion: 1,
+		});
+		expect(fixture.tx.$executeRaw).toHaveBeenCalledOnce();
+		expect(fixture.tx.$executeRaw.mock.calls[0][0].join("")).toContain(
+			"guest-bootstrap-cap:global",
+		);
+		expect(fixture.tx.$queryRaw).toHaveBeenCalledTimes(3);
+		expect(fixture.tx.$queryRaw.mock.calls[0][0].join("")).toContain("runtime_config_override");
+		expect(fixture.tx.$queryRaw.mock.calls[1][2]).toBeNull();
 		expect(fixture.scopes).toEqual([
 			"guest-bootstrap:global:minute",
 			"guest-bootstrap:global:hour",
@@ -134,50 +171,114 @@ describe("guest admission without a global daily request cap", () => {
 	it("keeps the minute rate limit with no total capacity cap", async () => {
 		const fixture = boundaryFixture("bootstrap", "global:minute", null);
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_USER_CAP_EXCEEDED");
-		expect(fixture.tx.guestSessionBootstrap.updateMany).not.toHaveBeenCalled();
+		expect(fixture.scopes).toContain("guest-bootstrap:global:minute");
 	});
 	it("uses the saved administrator capacity when the deployment default is full", async () => {
 		const fixture = boundaryFixture("bootstrap");
-		fixture.tx.user.count.mockResolvedValue(100);
-		fixture.tx.runtimeConfigOverride.findFirst.mockResolvedValue({ value: 200, version: 2 });
-		await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
+		fixture.usage.owners = 100;
+		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 200, version: 2 }]);
+		await expect(fixture.run()).resolves.toMatchObject({
+			leaseToken: expect.any(String),
+			leaseVersion: 1,
+		});
 	});
 	it("stops creating guest identities at a lowered administrator capacity", async () => {
 		const fixture = boundaryFixture("bootstrap", "global:day", null);
-		fixture.tx.user.count.mockResolvedValue(20);
-		fixture.tx.runtimeConfigOverride.findFirst.mockResolvedValue({ value: 10, version: 2 });
+		fixture.usage.owners = 20;
+		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 10, version: 2 }]);
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
-		expect(fixture.tx.guestSessionBootstrap.updateMany).not.toHaveBeenCalled();
+		expect(fixture.scopes).toEqual([]);
 	});
 	it("counts active identity creation leases against the saved capacity", async () => {
 		const fixture = boundaryFixture("bootstrap");
-		fixture.tx.user.count.mockResolvedValue(19);
-		fixture.tx.guestSessionBootstrap.count.mockResolvedValue(1);
-		fixture.tx.runtimeConfigOverride.findFirst.mockResolvedValue({ value: 20, version: 2 });
+		fixture.usage.owners = 19;
+		fixture.usage.leases = 1;
+		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 20, version: 2 }]);
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
-	});
-	it("does not reject an unused lifetime trial when 80 tasks are unfinished", async () => {
-		const fixture = boundaryFixture("generate");
-		fixture.tx.generationJob.count.mockResolvedValue(80);
-		fixture.tx.guestMediaTrial.count.mockResolvedValue(1);
-		await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
 	});
 	it("keeps the lifetime receipt independent from task-count admission", async () => {
 		const fixture = boundaryFixture("generate");
-		fixture.tx.generationJob.count.mockResolvedValue(80);
-		fixture.tx.guestTrialEntitlement.findFirst.mockResolvedValue({
-			trialId: "used",
-			reservedJobId: "existing",
-		});
+		fixture.admission.trialUsed = true;
 		await expect(fixture.run()).rejects.toThrow("GUEST_TRIAL_UNAVAILABLE");
-		expect(fixture.tx.generationJob.count).not.toHaveBeenCalled();
+		expect(fixture.holdRisk).not.toHaveBeenCalled();
+	});
+	it.each([
+		[{ tokenAccepted: false, linkInProgress: true }, "TURNSTILE_REPLAYED"],
+		[{ linkInProgress: true, trialUsed: true, anonymous: false }, "GUEST_LINK_IN_PROGRESS"],
+		[{ trialUsed: true, anonymous: false }, "GUEST_TRIAL_UNAVAILABLE"],
+		[{ anonymous: false }, "GUEST_OWNER_UNAVAILABLE"],
+		[{ deleteAfter: null }, "GUEST_INPUT_UNAVAILABLE"],
+		[{ now: new Date(now.getTime() + 60_000) }, "TURNSTILE_EXPIRED"],
+	] as const)("preserves the locked admission refusal for %j", async (change, error) => {
+		const fixture = boundaryFixture("generate");
+		Object.assign(fixture.admission, change);
+		await expect(fixture.run()).rejects.toThrow(error);
+		expect(fixture.tx.$queryRaw).toHaveBeenCalledOnce();
+		const sql = Prisma.sql(...fixture.tx.$queryRaw.mock.calls[0]!).text;
+		expect(sql).toContain("FROM generation_job job");
+		expect(sql).toContain('"guest_session_bootstrap"');
+		expect(sql).toContain("NOT EXISTS (SELECT FROM replay)");
+		expect(fixture.scopes).toEqual([]);
+		expect(fixture.holdRisk).not.toHaveBeenCalled();
 	});
 	it("does not reject by estimated queue depth or queue time before the actual file expires", async () => {
 		const fixture = boundaryFixture("generate");
-		fixture.tx.generationJob.count.mockResolvedValue(80);
-		fixture.tx.guestRiskBudgetBucket.findUnique.mockResolvedValue(null);
+		fixture.holdRisk.mockResolvedValue([{ slow: false, queueDepth: 80 }]);
 		await expect(fixture.run()).rejects.toThrow("GUEST_PRICE_CHANGED");
 		expect(fixture.resolveCanonicalQuote).toHaveBeenCalledOnce();
+		expect(fixture.issue).not.toHaveBeenCalled();
+	});
+	it("preserves the risk denial before price validation when the bucket refuses the hold", async () => {
+		const fixture = boundaryFixture("generate");
+		fixture.holdRisk.mockResolvedValue([]);
+		await expect(fixture.run()).rejects.toThrow("GUEST_RISK_CAPACITY");
+		expect(fixture.holdRisk).toHaveBeenCalledOnce();
+		expect(fixture.resolveCanonicalQuote).not.toHaveBeenCalled();
+		expect(fixture.issue).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0n, "GUEST_PRICE_CHANGED"],
+		[-1n, "GUEST_PRICE_CHANGED"],
+		[207_000n, "GUEST_RISK_CAPACITY"],
+		[230_001n, "GUEST_RISK_CAPACITY"],
+	] as const)(
+		"rejects invalid or over-budget first holds (%s) before inserting",
+		async (costMicros, error) => {
+			const fixture = boundaryFixture("generate");
+			await expect(fixture.run({ costMicros })).rejects.toThrow(error);
+			expect(fixture.holdRisk).not.toHaveBeenCalled();
+			expect(fixture.resolveCanonicalQuote).not.toHaveBeenCalled();
+		},
+	);
+	it.each([false, true])("uses one atomic hold for the queue estimate (slow=%s)", async (slow) => {
+		const fixture = boundaryFixture("generate");
+		fixture.holdRisk.mockResolvedValue([{ slow, queueDepth: 0 }]);
+		fixture.resolveCanonicalQuote.mockResolvedValue({
+			productKey: "image-nano-banana-2-lite",
+			catalogVersion: "catalog-v1",
+			pricingVersion: "pricing-v1",
+			credits: 5n,
+			costMicros: 23_000n,
+			pricingSnapshot: {},
+		});
+		const riskBudgetMicros = slow ? 230_000n : null;
+		await expect(fixture.run({ riskBudgetMicros })).rejects.toBe(fixture.passedRateChecks);
+		expect(fixture.holdRisk).toHaveBeenCalledExactlyOnceWith(
+			"launch",
+			23_000n,
+			riskBudgetMicros,
+			new Date(now.getTime() + 60_000),
+			"launch",
+			expect.arrayContaining(["RESERVED", "PROVIDER_PENDING"]),
+			60,
+		);
+		expect(fixture.issue).toHaveBeenCalledOnce();
+		const issued = fixture.issue.mock.calls[0]![0] as Prisma.Sql;
+		expect(issued.text).toContain("INSERT INTO guest_media_trial");
+		expect(issued.text).toContain("INSERT INTO generation_job ");
+		expect(issued.values).toEqual(
+			expect.arrayContaining([23_000n, new Date(now.getTime() + (slow ? 2_000 : 0))]),
+		);
 	});
 	it("does not reject guest admission when other owners occupy provider execution capacity", async () => {
 		vi.stubEnv("VIDEO_V1_PROVIDER_CONCURRENCY", "1");
@@ -192,12 +293,18 @@ describe("guest admission without a global daily request cap", () => {
 			for (const scope of ["launch:ip:ten-minute", "launch:ip:day", "launch:subnet:day"]) {
 				const fixture = boundaryFixture(boundary, scope);
 				if (boundary === "bootstrap") {
-					await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
+					await expect(fixture.run()).resolves.toMatchObject({
+						leaseToken: expect.any(String),
+						leaseVersion: 1,
+					});
 				} else {
 					await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
 				}
 				expect(fixture.counts.get(`${fixture.prefix}:${scope}`)).toBe(100n);
 				expect(fixture.scopes).toEqual([
+					...(boundary === "upload"
+						? ["guest-upload:browser:hour", `guest-upload-active:${hash}`]
+						: []),
 					`${fixture.prefix}:global:minute`,
 					`${fixture.prefix}:global:hour`,
 				]);
@@ -205,14 +312,12 @@ describe("guest admission without a global daily request cap", () => {
 		},
 	);
 
-	it("does not reject an independent guest because other active jobs share its IP", async () => {
+	it("computes the display estimate by campaign without an IP predicate", async () => {
 		const fixture = boundaryFixture("generate");
-		fixture.tx.generationJob.count.mockImplementation(async ({ where }) => {
-			if (where.guestTrial?.ipHash) return 100;
-			if (where.ownerId || where.guestTrial?.deviceHash) return 0;
-			throw fixture.passedRateChecks;
-		});
 		await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
+		const hold = fixture.tx.$queryRaw.mock.calls.at(-1)?.[0].join("");
+		expect(hold).toContain('t."promotionPeriod"');
+		expect(hold).not.toMatch(/ipHash|subnetHash/);
 	});
 
 	it.each(boundaries)(
@@ -221,7 +326,10 @@ describe("guest admission without a global daily request cap", () => {
 			const fixture = boundaryFixture(boundary);
 
 			if (boundary === "bootstrap") {
-				await expect(fixture.run()).resolves.toMatchObject({ outcome: "ACQUIRED" });
+				await expect(fixture.run()).resolves.toMatchObject({
+					leaseToken: expect.any(String),
+					leaseVersion: 1,
+				});
 			} else {
 				// Stop at the first downstream business boundary after the real rate checks.
 				await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
@@ -233,7 +341,22 @@ describe("guest admission without a global daily request cap", () => {
 					`${fixture.prefix}:global:hour`,
 				]),
 			);
-			expect(fixture.scopes).toHaveLength(2);
+			expect(fixture.scopes).toHaveLength(boundary === "upload" ? 4 : 2);
+			expect(
+				fixture.tx.$queryRaw.mock.calls.filter(([sql]) =>
+					sql.join("").includes("INSERT INTO guest_abuse_bucket"),
+				),
+			).toHaveLength(1);
+			if (boundary === "generate") {
+				const [sql, keys] = fixture.tx.$executeRaw.mock.calls[0] ?? [];
+				expect(sql.join("?")).toContain("ORDER BY position");
+				expect(JSON.parse(keys)).toEqual([
+					`guest-device:${hash}`,
+					`guest-entitlement:browser:${hash}`,
+					"guest-entitlement:owner:guest-owner",
+					"guest-owner-promotion:guest-owner:launch",
+				]);
+			}
 			expect(fixture.counts.get(`${fixture.prefix}:global:day`)).toBe(100n);
 		},
 	);
@@ -275,6 +398,7 @@ function boundaryFixture(
 	boundary: (typeof boundaries)[number],
 	blockedScope = "global:day",
 	maximumTemporaryPrincipals: number | null = limits.maximumTemporaryPrincipals,
+	uploadSessionId = "upload-1",
 ) {
 	const prefix = `guest-${boundary}`;
 	const scopes: string[] = [];
@@ -283,88 +407,49 @@ function boundaryFixture(
 		[`${prefix}:${blockedScope}`, 100n],
 	]);
 	const passedRateChecks = new Error("DOWNSTREAM_BUSINESS_CHECK_REACHED");
+	const holdRisk = vi.fn().mockRejectedValue(passedRateChecks);
+	const issue = vi.fn().mockRejectedValue(passedRateChecks);
 	const expiresAt = new Date(now.getTime() + 60_000);
-	const evidence = {
-		status: "APPROVED",
-		assetChecksum: hash,
-		verificationGeneration: 1,
-		attemptNumber: 1,
-		evidenceKind: "INPUT",
-		provider: "test",
-		providerTaskId: "moderation-1",
-		ruleVersion: "rule-v1",
-		policyVersion: "policy-v1",
+	const admission = {
+		now,
+		deleteAfter: expiresAt,
 		validUntil: expiresAt,
+		tokenAccepted: true,
+		anonymous: true,
+		linkInProgress: false,
+		trialUsed: false,
 	};
+	const usage = { owners: 0, leases: 0 };
 	const tx = {
-		runtimeConfigOverride: { findFirst: vi.fn().mockResolvedValue(null) },
 		$executeRaw: vi.fn().mockResolvedValue(1),
 		$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
-			const scope = values[0] as string;
-			scopes.push(scope);
-			const count = (counts.get(scope) ?? 0n) + 1n;
-			counts.set(scope, count);
-			return [{ allowed: count <= (values[5] as bigint) }];
+			if (_sql.join("").includes("FROM runtime_config_override")) return [];
+			if (_sql.join("").includes("UPDATE guest_session_bootstrap")) {
+				const full =
+					values[1] !== null && BigInt(usage.owners + usage.leases) > (values[2] as bigint);
+				return [
+					{
+						now,
+						takeover: false,
+						version: full ? null : 1,
+						failure: full ? "GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED" : null,
+					},
+				];
+			}
+			if (_sql.join("").includes('"guest_session_bootstrap"')) return [admission];
+			if (_sql.join("").includes('"receiptId"'))
+				return [{ receiptId: null, active: 0, unfinished: 0 }];
+			if (_sql[0]?.includes("guest_risk_budget_bucket")) return holdRisk(...values);
+			if (_sql.join("").includes("INSERT INTO guest_media_trial"))
+				return issue(Prisma.sql(_sql, ...values));
+			const windows = JSON.parse(values[0] as string) as { scope: string }[];
+			return windows.map(({ scope }) => {
+				scopes.push(scope);
+				const count = (counts.get(scope) ?? 0n) + 1n;
+				counts.set(scope, count);
+				return { scope, requestCount: count };
+			});
 		}),
-		guestAbuseBucket: { create: vi.fn().mockResolvedValue({}), upsert: vi.fn() },
-		guestLinkIntent: { findUnique: vi.fn().mockResolvedValue(null) },
-		guestMediaTrial: {
-			count: vi.fn().mockResolvedValue(0),
-			findFirst: vi.fn().mockResolvedValue(null),
-		},
-		guestTrialEntitlement: { findFirst: vi.fn().mockResolvedValue(null) },
-		guestRiskBudgetBucket: { findUnique: vi.fn().mockRejectedValue(passedRateChecks) },
-		generationJob: {
-			findUnique: vi.fn().mockResolvedValue(null),
-			count: vi.fn().mockRejectedValue(passedRateChecks),
-		},
-		user: {
-			findUnique: vi.fn().mockResolvedValue({ isAnonymous: true }),
-			count: vi.fn().mockResolvedValue(0),
-		},
-		guestSessionBootstrap: {
-			count: vi.fn().mockResolvedValue(0),
-			findFirst: vi.fn().mockResolvedValue(
-				boundary === "bootstrap"
-					? {
-							id: "bootstrap-1",
-							ownerId: null,
-							completedAt: null,
-							principalLeaseToken: null,
-							principalLeaseExpiresAt: null,
-							version: 0,
-						}
-					: {
-							claimedDraft: {
-								ownerType: "USER",
-								ownerId: "guest-owner",
-								submittedByUserId: "guest-owner",
-								status: "SUBMITTED",
-								assetId: "asset-1",
-							},
-							sourceAsset: {
-								ownerType: "USER",
-								ownerId: "guest-owner",
-								kind: "INPUT",
-								status: "READY",
-								retentionClass: "GUEST_TRIAL",
-								deletedAt: null,
-								deleteAfter: expiresAt,
-								byteSize: 8n,
-								checksum: hash,
-								verificationGeneration: 1,
-								verificationAttemptCount: 1,
-								verificationProvider: "test",
-								verificationProviderTaskId: "moderation-1",
-								verificationRuleVersion: "rule-v1",
-								verificationPolicyVersion: "policy-v1",
-								verificationValidUntil: expiresAt,
-								moderationResults: [evidence],
-							},
-						},
-			),
-			updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-		},
 	};
 	const client = {
 		...tx,
@@ -380,12 +465,18 @@ function boundaryFixture(
 		),
 	};
 	const resolveCanonicalQuote = vi.fn().mockRejectedValue(passedRateChecks);
-	const run = () => {
+	const run = ({
+		riskBudgetMicros = 230_000n,
+		costMicros = 23_000n,
+	}: {
+		riskBudgetMicros?: bigint | null;
+		costMicros?: bigint;
+	} = {}) => {
 		if (boundary === "upload")
 			return createGuestMediaUploadIntentTransaction(
 				{
 					assetId: "asset-1",
-					sessionId: "upload-1",
+					sessionId: uploadSessionId,
 					ownerType: "USER",
 					ownerId: "guest-owner",
 					kind: "INPUT",
@@ -402,8 +493,8 @@ function boundaryFixture(
 					originHash: hash,
 					expectedSha256: hash,
 					deleteAfter: new Date(now.getTime() + 86_400_000),
-					ipHash: hash,
-					subnetHash: hash,
+					browserSubjectHash: hash,
+					finalizationToken: "leased",
 					abuseLimits: limits,
 				},
 				client as never,
@@ -411,18 +502,29 @@ function boundaryFixture(
 		if (boundary === "bootstrap")
 			return acquireGuestBootstrapPrincipalLease(
 				{
-					claimHash: hash,
+					claimHash: uploadSessionId,
 					expectedOrigin: "https://example.test",
 					origin: "https://example.test",
 					principalEmail: "guest@anonymous.invalid",
 					promotionPeriod: "launch",
-					ipHash: hash,
-					subnetHash: hash,
 					limits: { ...limits, maximumTemporaryPrincipals },
 					now,
 				},
 				client as never,
 			);
+		const quote = {
+			ownerType: "USER" as const,
+			ownerId: "guest-owner",
+			submittedByUserId: "guest-owner",
+			productKey: "image-nano-banana-2-lite",
+			catalogVersion: "catalog-v1",
+			pricingVersion: "pricing-v1",
+			credits: 5n,
+			costMicros,
+			inputSnapshot: { kind: "image-to-image", skuKey: "nano-banana-2-lite-1k" },
+			pricingSnapshot: {},
+			expiresAt,
+		};
 		return createGuestGenerationTransaction(
 			{
 				ownerId: "guest-owner",
@@ -444,33 +546,21 @@ function boundaryFixture(
 				sourceAssetChecksum: hash,
 				now,
 				retentionMs: 60_000,
-				queueTtlMs: 60_000,
 				serviceTimeMs: 1_000,
 				maximumBytes: 10 * 1024 * 1024,
-				maximumActiveJobsPerGuest: 1,
 				...limits,
 				abuseEvidenceTtlMs: 60_000,
-				riskBudgetMicros: 230_000n,
+				riskBudgetMicros,
 				sponsorCredits: 5n,
 				assetModeration: { provider: "test", ruleVersion: "rule-v1", policyVersion: "policy-v1" },
 				quote: {
-					ownerType: "USER",
-					ownerId: "guest-owner",
-					submittedByUserId: "guest-owner",
-					productKey: "image-nano-banana-2-lite",
-					catalogVersion: "catalog-v1",
-					pricingVersion: "pricing-v1",
-					credits: 5n,
-					costMicros: 23_000n,
-					inputSnapshot: { kind: "image-to-image", skuKey: "nano-banana-2-lite-1k" },
-					pricingSnapshot: {},
-					expiresAt,
+					...quote,
 					moderation: {
 						decision: "ALLOW",
 						provider: "test",
 						ruleVersion: "rule-v1",
 						reasonCode: "TEST_ALLOW",
-						inputFingerprint: hash,
+						inputFingerprint: fingerprintGenerationQuoteSecurityPayload(quote),
 					},
 				},
 			},
@@ -478,5 +568,17 @@ function boundaryFixture(
 			resolveCanonicalQuote as never,
 		);
 	};
-	return { run, prefix, scopes, counts, passedRateChecks, tx, resolveCanonicalQuote };
+	return {
+		run,
+		prefix,
+		scopes,
+		counts,
+		passedRateChecks,
+		tx,
+		resolveCanonicalQuote,
+		holdRisk,
+		issue,
+		usage,
+		admission,
+	};
 }

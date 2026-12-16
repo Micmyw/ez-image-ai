@@ -170,6 +170,3 @@ export const rollbackMediaRuntimeOverride = adminProcedure
 	.handler(async ({ context: { user }, input }) =>
 		rollbackAdminMediaRuntimeOverride({ ...input, actorUserId: user.id }, db),
 	);
-
-/** @deprecated use setMediaRuntimeOverride */
-export const setMediaGenerationOverride = setMediaRuntimeOverride;

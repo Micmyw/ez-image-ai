@@ -11,6 +11,7 @@ import type {
 	ProviderTaskStatus,
 	SubmissionUncertainty,
 } from "@repo/ai";
+import type { GenerationOutputTarget, OutboxClaimInput } from "@repo/database";
 
 import type { TaskContinuation } from "./orchestration/contracts";
 
@@ -19,10 +20,7 @@ export interface JobPayload {
 	version: number;
 }
 
-/**
- * Provider/model pins are optional only while old Trigger messages drain. Static task
- * closures add them before submission, and the database store verifies them before mutation.
- */
+/** Static task routes supply the pins and admission verifies both before mutation. */
 export interface DispatchJobPayload extends JobPayload {
 	provider?: ProviderKey;
 	providerModelId?: string;
@@ -133,22 +131,6 @@ export interface DispatchClaim {
 	queueKey: string;
 }
 
-export interface GuestAdmissionPayload {
-	jobId: string;
-	trialId: string;
-}
-
-export type GuestAdmissionResult =
-	| { outcome: "ADMITTED"; jobId: string; version: number }
-	| { outcome: "BUSY"; retryAt: Date }
-	| { outcome: "SKIPPED"; jobId: string }
-	| { outcome: "EXPIRED"; jobId: string; replacementJobId?: string };
-
-export interface GuestAdmissionDependencies {
-	admit(input: GuestAdmissionPayload & { now: Date }): Promise<GuestAdmissionResult>;
-	now?(): Date;
-}
-
 export interface GuestMediaExpiryInput {
 	now: Date;
 	limit: number;
@@ -196,24 +178,14 @@ export interface DispatchStore {
 	claimDispatch(
 		payload: DispatchJobPayload,
 	): Promise<DispatchClaim | DispatchDeferred | DispatchOwnershipLost | null>;
-	recordSubmissionStarted(
-		attemptId: string,
-		phaseOwner?: import("@repo/database").ImagePhaseOwner,
-		/** The actual in-memory claim returned by this store; never a task/HTTP payload. */
-		preparedClaim?: DispatchClaim,
-	): Promise<void | false>;
-	/** Older stores may omit continuation; durable stores return committed identities. */
+	/** Consume the exact immutable claim from this request once, before any provider I/O. */
+	consumeSubmissionPermit(claim: DispatchClaim): Promise<boolean>;
 	recordSubmission(
 		attemptId: string,
 		submission: ProviderSubmission,
+		result?: NormalizedResult,
 		phaseOwner?: import("@repo/database").ImagePhaseOwner,
-	): Promise<DispatchContinuation | DispatchOwnershipLost | void>;
-	recordSynchronousCompletion(
-		attemptId: string,
-		submission: ProviderSubmission,
-		result: NormalizedResult,
-		phaseOwner?: import("@repo/database").ImagePhaseOwner,
-	): Promise<DispatchContinuation | DispatchOwnershipLost | void>;
+	): Promise<DispatchContinuation | DispatchOwnershipLost>;
 	recordUncertainSubmission(
 		attemptId: string,
 		evidence: UncertainSubmissionEvidence,
@@ -245,7 +217,6 @@ export interface DispatchDependencies {
 	store: DispatchStore;
 	getProvider(provider: ProviderKey): MediaProviderAdapter;
 	isGenerationEnabled?(): boolean;
-	schedulePolling?(attemptId: string): Promise<void>;
 }
 
 export interface ProviderEventClaim {
@@ -369,28 +340,26 @@ export type FinalizationRetryResolution =
 
 export interface FinalizationStore {
 	claimFinalization(payload: JobPayload): Promise<FinalizationClaim | null>;
-	findPersistedCandidate(jobId: string, candidateKey: string): Promise<PersistedCandidate | null>;
+	inspectCandidate(
+		jobId: string,
+		candidateKey: string,
+	): Promise<PersistedCandidate | GenerationOutputTarget>;
 	recordFinalization(
 		claim: FinalizationClaim,
 		results: Array<PersistedCandidate & { candidateKey: string }>,
 		failure?: FinalizationFailure,
 	): Promise<void>;
 	/** Preserve partial output ordering without retry bookkeeping or settlement. */
-	recordFinalizationWait?(
+	recordFinalizationWait(
 		claim: FinalizationClaim,
 		results: Array<PersistedCandidate & { candidateKey: string }>,
 	): Promise<void>;
-	/**
-	 * A terminal resolution has already bound any usable results, persisted the
-	 * failure evidence, and queued settlement. Keeping `void` in the union lets
-	 * older stores remain source-compatible until their runtime implementation is
-	 * upgraded to the bounded policy.
-	 */
+	/** Terminal results already persisted the failure and queued settlement. */
 	recordFinalizationRetry(
 		claim: FinalizationClaim,
 		failure: FinalizationFailure,
 		results?: Array<PersistedCandidate & { candidateKey: string }>,
-	): Promise<FinalizationRetryResolution | void>;
+	): Promise<FinalizationRetryResolution>;
 }
 
 export interface FinalizationDependencies {
@@ -398,27 +367,14 @@ export interface FinalizationDependencies {
 	persistCandidate(
 		claim: FinalizationClaim,
 		candidate: FinalizationCandidate,
-		context?: { persistedCandidateChecked: true },
+		target?: GenerationOutputTarget,
 	): Promise<PersistedCandidate>;
 	maxInlineImageBytes?: number;
 }
 
-export interface SettlementClaim {
-	jobId: string;
-	fundingSource?: "CREDITS" | "IMAGE_PASS";
-	reservationId: string;
-	reservedCredits: bigint;
-	chargeCredits: bigint;
-	readyOutputCount: number;
-	providerCostMicros: bigint;
-	failureCode?: string | null;
-}
-
 export interface SettlementStore {
-	/** Null delegates to the legacy claim path; concrete results come from a committed transaction. */
-	settleForJob?(payload: JobPayload): Promise<{ outcome: "SKIPPED" | "SETTLED" } | null>;
-	claimSettlement(payload: JobPayload): Promise<SettlementClaim | null>;
-	settle(claim: SettlementClaim): Promise<void>;
+	/** A caller supplies identity only. The transaction owns evidence, amounts and replay. */
+	settleForJob(jobId: string): Promise<{ outcome: "SKIPPED" | "SETTLED" }>;
 }
 
 export interface SettlementDependencies {
@@ -494,7 +450,7 @@ export interface ReconciliationStore {
 		lease: ReconciliationLease,
 		snapshot: ProviderTaskSnapshot,
 		result: NormalizedResult,
-	): Promise<OutboxCommitResult | void>;
+	): Promise<OutboxCommitResult>;
 	releaseReconciliationLease(
 		lease: ReconciliationLease,
 		code: string,
@@ -550,6 +506,7 @@ export interface GenerationPollingStore extends ReconciliationStore {
 }
 
 export interface OutboxLease {
+	dispatchHint?: [string, string] | null;
 	id: string;
 	eventType: string;
 	aggregateId: string;
@@ -570,14 +527,7 @@ export class OutboxDeliveryPendingError extends Error {
 }
 
 export interface OutboxStore {
-	claimBatch(input: {
-		scope?: "recovery" | "cleanup";
-		workerId: string;
-		limit: number;
-		leaseSeconds: number;
-		outputReviewEventId?: string;
-		eventIds?: string[];
-	}): Promise<OutboxLease[]>;
+	claimBatch(input: OutboxClaimInput): Promise<OutboxLease[]>;
 	complete(id: string, workerId: string, leaseToken: string): Promise<void>;
 	defer?(input: {
 		id: string;

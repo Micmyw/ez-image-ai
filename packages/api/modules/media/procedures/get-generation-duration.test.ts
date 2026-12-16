@@ -4,20 +4,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ getGenerationDurationEstimate: vi.fn() }));
 vi.mock("@repo/database/media-generation-duration", () => mocks);
 vi.mock("@repo/database/client", () => ({
-	db: {},
+	getSnapshotReader: () => ({}),
 	runWithDatabaseClientConstructionObserver: vi.fn(),
 }));
 
-import { getGenerationDuration } from "./get-generation-duration";
+let getGenerationDuration: typeof import("./get-generation-duration").getGenerationDuration;
 
 const input = { productKey: "image-nano-banana-2-lite", skuKey: "nano-banana-2-lite-1k" } as const;
-beforeEach(() => {
+beforeEach(async () => {
+	vi.resetModules();
+	({ getGenerationDuration } = await import("./get-generation-duration"));
 	vi.clearAllMocks();
+	vi.useFakeTimers();
+	vi.setSystemTime(new Date("2031-11-05T00:00:00Z"));
 	vi.stubEnv("NODE_ENV", "production");
 	vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
 	mocks.getGenerationDurationEstimate.mockResolvedValue({ kind: "processing" });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
 
 describe("getGenerationDuration", () => {
 	it("reads only a public selection and caches its aggregate separately from generation", async () => {
@@ -56,21 +63,63 @@ describe("getGenerationDuration", () => {
 		).toEqual({ kind: "processing" });
 		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
 	});
-	it.each([
-		["kie", 1],
-		["mock", 0],
-		["unsupported-provider", 0],
-	] as const)(
-		"validates legacy adapter %s without ambient ProcessEnv types",
-		async (adapter, expectedReads) => {
-			vi.stubEnv("MEDIA_ENABLED_PROVIDERS", undefined);
-			vi.stubEnv("MEDIA_PROVIDER_ADAPTER", adapter);
-			expect(
-				await call(getGenerationDuration, input, { context: { headers: new Headers() } }),
-			).toEqual({ kind: "processing" });
-			expect(mocks.getGenerationDurationEstimate).toHaveBeenCalledTimes(expectedReads);
-		},
-	);
+	it("requires a current provider list even if a prior aggregate is warm", async () => {
+		await call(getGenerationDuration, input, { context: { headers: new Headers() } });
+		mocks.getGenerationDurationEstimate.mockClear();
+		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", undefined);
+		vi.stubEnv("MEDIA_PROVIDER_ADAPTER", "kie");
+		expect(
+			await call(getGenerationDuration, input, { context: { headers: new Headers() } }),
+		).toEqual({ kind: "processing" });
+		expect(mocks.getGenerationDurationEstimate).not.toHaveBeenCalled();
+	});
+	it("keeps only completed public values by SKU and service class for two minutes", async () => {
+		const responseHeaders = new Headers();
+		const read = (serviceClass: "STANDARD" | "GUEST_SLOW" = "STANDARD") =>
+			call(
+				getGenerationDuration,
+				{ ...input, serviceClass },
+				{ context: { headers: new Headers(), responseHeaders } },
+			);
+		await read();
+		vi.advanceTimersByTime(77_000);
+		await read();
+		expect(mocks.getGenerationDurationEstimate).toHaveBeenCalledTimes(1);
+		expect(responseHeaders.get("cache-control")).toBe("public, max-age=43");
+		await read("GUEST_SLOW");
+		expect(mocks.getGenerationDurationEstimate).toHaveBeenCalledTimes(2);
+		vi.advanceTimersByTime(43_000);
+		await read();
+		expect(mocks.getGenerationDurationEstimate).toHaveBeenCalledTimes(3);
+	});
+	it("counts query time and never serves a range beyond its last sample's deadline", async () => {
+		const responseHeaders = new Headers();
+		const read = () =>
+			call(getGenerationDuration, input, {
+				context: { headers: new Headers(), responseHeaders },
+			});
+		const value = {
+			kind: "range",
+			minimumSeconds: 30,
+			maximumSeconds: 90,
+			sampleSize: 8,
+			asOf: new Date().toISOString(),
+			latestSampleAt: "2031-11-04T00:00:06.000Z",
+			percentiles: "p50-p90",
+			windowHours: 168,
+			cohort: "completed-tasks-excluding-marked-internal",
+		};
+		mocks.getGenerationDurationEstimate.mockImplementation(async () => {
+			vi.advanceTimersByTime(3500);
+			return value;
+		});
+		expect(await read()).toEqual(value);
+		expect(responseHeaders.get("cache-control")).toBe("public, max-age=2");
+		vi.advanceTimersByTime(2500);
+		expect(await read()).toEqual({ kind: "processing" });
+		expect(responseHeaders.get("cache-control")).toBe("no-store");
+		expect(mocks.getGenerationDurationEstimate).toHaveBeenCalledTimes(2);
+	});
 	it("rejects identifiers and mismatched SKUs before executing a read", async () => {
 		await expect(
 			call(

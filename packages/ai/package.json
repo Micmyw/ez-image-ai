@@ -10,6 +10,7 @@
 	},
 	"dependencies": {
 		"@repo/config": "workspace:*",
+		"@repo/utils": "workspace:*",
 		"zod": "catalog:"
 	},
 	"devDependencies": {

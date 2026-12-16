@@ -27,6 +27,28 @@ function render(overrides: Record<string, unknown>, locale = "en") {
 }
 
 describe("customer moderation feedback", () => {
+	it("explains a confirmed rejection while its credits are still reserved", () => {
+		const markup = render({
+			failureCode: "PROVIDER_POLICY_REJECTED_BILLING_PENDING",
+			creditsCharged: "0",
+		});
+		expect(markup).toContain("The generation provider rejected");
+		expect(markup).toContain("reserved");
+		expect(markup).not.toMatch(
+			/No credits were charged|quoted credits were charged|credits were released/i,
+		);
+	});
+
+	it.each(["en", "de"])("describes the actual reserved funding in %s", (locale) => {
+		const copy = locale === "de" ? german.media.safety.billing : english.media.safety.billing;
+		const pending = {
+			failureCode: "PROVIDER_POLICY_REJECTED_BILLING_PENDING",
+			creditsCharged: "0",
+		};
+		expect(render(pending, locale)).toContain(copy.pending);
+		expect(render({ ...pending, fundingSource: "IMAGE_PASS" }, locale)).toContain(copy.pendingPass);
+	});
+
 	it.each(["en", "de"])(
 		"explains a charged provider rejection without claiming an output or used waiver in %s",
 		(locale) => {

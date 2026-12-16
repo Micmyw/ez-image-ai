@@ -11,61 +11,28 @@ const input = {
 	captureId: "capture-a",
 };
 
-function fixture(found = true) {
-	const records = new Map<string, unknown>();
-	const findFirst = vi.fn(async () => (found ? { id: input.assetId } : null));
-	const upsert = vi.fn(async ({ create }) => {
-		if (!records.has(create.id)) records.set(create.id, create);
-		return records.get(create.id);
-	});
-	const client = {
-		mediaAsset: { findFirst },
-		auditLog: { upsert },
-	} as unknown as MediaDatabaseClient;
-	return { client, findFirst, upsert, records };
-}
-
 describe("private reference prompt capture", () => {
-	it("stores a failed review's draft without requiring an approved asset or creating a job", async () => {
-		const f = fixture();
-		await saveReferencePromptRecord(input, f.client);
-		expect(f.findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({
-				where: expect.objectContaining({
-					id: input.assetId,
-					ownerType: "USER",
-					ownerId: input.ownerId,
-					deletedAt: null,
-				}),
-			}),
-		);
-		expect(f.findFirst).toHaveBeenCalledWith(
-			expect.objectContaining({ where: expect.objectContaining({ status: { not: "DELETED" } }) }),
-		);
-		expect(f.upsert).toHaveBeenCalledWith(
-			expect.objectContaining({
-				create: expect.objectContaining({
-					actorUserId: input.ownerId,
-					targetId: input.assetId,
-					metadata: expect.objectContaining({ prompt: input.prompt, source: "REFERENCE_DRAFT" }),
-				}),
-				update: {},
-			}),
-		);
+	it("records an owned draft with one statement and selects no private prompt", async () => {
+		const query = vi.fn().mockResolvedValue([{ allowed: true, owned: true, created: true }]);
+		const result = await saveReferencePromptRecord(input, { $queryRaw: query } as never);
+		expect(query).toHaveBeenCalledOnce();
+		expect(result).toEqual({ id: expect.stringMatching(/^prompt_[a-f0-9]{64}$/) });
+		const [strings, ...args] = query.mock.calls[0]!;
+		const sql = strings.join("?");
+		expect(sql).toContain("ON CONFLICT (id) DO NOTHING");
+		expect(sql).not.toContain(input.prompt);
+		expect(args).toContainEqual(expect.stringContaining(input.prompt));
 	});
-	it("does not record missing, deleted or other-owner assets", async () => {
-		const f = fixture(false);
-		await expect(saveReferencePromptRecord(input, f.client)).rejects.toThrow("NOT_FOUND");
-		expect(f.upsert).not.toHaveBeenCalled();
-	});
-	it("deduplicates an uncertain save and refuses changed content under the same capture ID", async () => {
-		const f = fixture();
-		const first = await saveReferencePromptRecord(input, f.client);
-		expect(await saveReferencePromptRecord(input, f.client)).toEqual(first);
-		await expect(
-			saveReferencePromptRecord({ ...input, prompt: "changed" }, f.client),
-		).rejects.toThrow("IDEMPOTENCY_CONFLICT");
-		expect(f.records.size).toBe(1);
+	it.each([
+		[{ allowed: false }, "RATE_LIMITED"],
+		[{ allowed: true, owned: false }, "NOT_FOUND"],
+		[{ allowed: true, owned: true, created: false }, "IDEMPOTENCY_CONFLICT"],
+	] as const)("does not bypass %s", async (row, error) => {
+		const query = vi.fn().mockResolvedValueOnce([row]).mockResolvedValue([]);
+		await expect(saveReferencePromptRecord(input, { $queryRaw: query } as never)).rejects.toThrow(
+			error,
+		);
+		expect(query).toHaveBeenCalledTimes(error === "IDEMPOTENCY_CONFLICT" ? 2 : 1);
 	});
 	it("keeps unsubmitted drafts and real job prompts separate", async () => {
 		const client = {

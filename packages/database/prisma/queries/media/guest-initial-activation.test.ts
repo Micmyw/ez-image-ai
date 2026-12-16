@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { resolveGuestRuntimeConfigOverride } from "./guest-bootstrap";
+import { resolveGuestRuntimeConfigOverride } from "./guest-runtime";
 import { createRuntimeConfigOverride } from "./operations";
 import type { MediaTransactionClient } from "./types";
 
@@ -70,15 +70,16 @@ describe("first guest abuse key activation", () => {
 	});
 	it("never treats a copied initial marker on a later override as first activation", async () => {
 		const { tx, client, record } = fixture();
-		tx.runtimeConfigOverride.findFirst
-			.mockResolvedValueOnce({ ...record, version: 2 })
-			.mockResolvedValueOnce(record);
+		tx.$queryRaw.mockResolvedValueOnce([
+			{ ...record, version: 2, initial: false, disabledKeys: [] },
+		]);
 		expect(await resolveGuestRuntimeConfigOverride(client)).toMatchObject({
 			abuseHmacInitialActivation: false,
 		});
 	});
 	it("resolves the original key's initial activation", async () => {
-		const { client } = fixture();
+		const { client, tx, record } = fixture();
+		tx.$queryRaw.mockResolvedValueOnce([{ ...record, initial: true, disabledKeys: [] }]);
 		expect(await resolveGuestRuntimeConfigOverride(client)).toMatchObject({
 			abuseHmacInitialActivation: true,
 		});

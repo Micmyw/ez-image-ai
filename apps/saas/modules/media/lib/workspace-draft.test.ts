@@ -198,40 +198,16 @@ describe("workspace continuity across account and checkout navigation", () => {
 		saveWorkspaceDraft(store, "owner-a", draft, 1000, "/christmas-wallpaper?prompt=private");
 		expect(workspaceDraftReturnPath(store, "owner-a", 2000)).toBe("/create");
 	});
-	it("restores a legacy preset draft on its canonical article without renewing its expiry", () => {
+	it("restores only the original owner and preset on a published article", () => {
 		const store = storage();
-		const legacy = "/effects/1980s-ai-photo?preset=studio-portrait";
-		const canonical = "/blog/1980s-ai-photo?preset=studio-portrait";
-		expect(saveWorkspaceDraft(store, "owner-a", draft, 1000, legacy)).toBe(true);
-		expect(loadWorkspaceDraft(store, "owner-a", 2000, canonical)).toEqual(draft);
-		expect(JSON.parse(store.getItem(WORKSPACE_DRAFT_KEY)!).savedAt).toBe(1000);
-		expect(loadWorkspaceDraft(store, "owner-a", 3_601_001, canonical)).toBeNull();
-	});
-	it.each([
-		["/effects/1980s-ai-photo?preset=studio-portrait", "/blog/1980s-ai-photo?preset=neon-street"],
-		["/effects/unregistered?preset=studio-portrait", "/blog/unregistered?preset=studio-portrait"],
-		[
-			"/effects/1980s-ai-photo?preset=studio-portrait&prompt=private",
-			"/blog/1980s-ai-photo?preset=studio-portrait",
-		],
-		["/effects/1980s-ai-photo?preset=studio-portrait", "/create"],
-	])("does not migrate a private workspace from %s to a different scope %s", (saved, requested) => {
-		const store = storage();
-		saveWorkspaceDraft(store, "owner-a", draft, 1000, saved);
-		expect(loadWorkspaceDraft(store, "owner-a", 2000, requested)).toBeNull();
-	});
-	it("keeps the original owner check when restoring a migrated article draft", () => {
-		const store = storage();
-		saveWorkspaceDraft(
-			store,
-			"owner-a",
-			draft,
-			1000,
-			"/effects/1980s-ai-photo?preset=studio-portrait",
-		);
+		const path = "/blog/1980s-ai-photo?preset=studio-portrait";
+		expect(saveWorkspaceDraft(store, "owner-a", draft, 1000, path)).toBe(true);
 		expect(
-			loadWorkspaceDraft(store, "owner-b", 2000, "/blog/1980s-ai-photo?preset=studio-portrait"),
+			loadWorkspaceDraft(store, "owner-a", 2000, "/blog/1980s-ai-photo?preset=neon-street"),
 		).toBeNull();
+		expect(loadWorkspaceDraft(store, "owner-a", 2000, path)).toEqual(draft);
+		expect(loadWorkspaceDraft(store, "owner-b", 2000, path)).toBeNull();
+		expect(store.getItem(WORKSPACE_DRAFT_KEY)).toBeNull();
 	});
 	it("keeps a temporary receipt with its source on reload and never shares it across accounts", () => {
 		const store = storage();
@@ -271,22 +247,30 @@ describe("workspace continuity across account and checkout navigation", () => {
 		expect(loadWorkspaceDraft(store, "owner-a", 3000, "/models/nano-banana-2-lite")).toBeNull();
 		expect(loadWorkspaceDraft(store, "owner-a", 3000, "/models/gpt-image-2")).toEqual(nextDraft);
 	});
-	it("does not restore a historical preview from an existing saved draft", () => {
+	it.each([
+		{},
+		{ pathname: "/create", jobId: "job-123" },
+		{ pathname: "/effects/1980s-ai-photo?preset=studio-portrait" },
+	])("rejects an obsolete local draft (%j)", (extra) => {
 		const store = storage();
 		store.setItem(
 			WORKSPACE_DRAFT_KEY,
-			JSON.stringify({ version: 1, savedAt: 1000, ownerId: "owner-a", ...draft, jobId: "job-123" }),
+			JSON.stringify({ version: 1, savedAt: 1000, ownerId: "owner-a", ...draft, ...extra }),
 		);
-		const restored = loadWorkspaceDraft(store, "owner-a", 2000);
-		expect(restored?.values).toEqual(draft.values);
-		expect(restored?.parentJobId).toBeNull();
-		expect(restored).not.toHaveProperty("jobId");
+		expect(loadWorkspaceDraft(store, "owner-a", 2000)).toBeNull();
+		expect(
+			loadWorkspaceDraft(store, "owner-a", 2000, "/blog/1980s-ai-photo?preset=studio-portrait"),
+		).toBeNull();
+		expect(workspaceDraftReturnPath(store, "owner-a", 2000)).toBe("/create");
 	});
 	it("saves editing input without retaining a selected result", () => {
 		const store = storage();
-		const legacyDraft = { ...draft, jobId: "job-123" };
-		expect(saveWorkspaceDraft(store, "owner-a", legacyDraft, 1000)).toBe(true);
+		const draftWithSelection = { ...draft, jobId: "job-123", submitted: true as const };
+		expect(saveWorkspaceDraft(store, "owner-a", draftWithSelection, 1000)).toBe(true);
 		expect(JSON.parse(store.getItem(WORKSPACE_DRAFT_KEY)!)).not.toHaveProperty("jobId");
+		expect(loadWorkspaceDraft(store, "owner-a", 1001)).toEqual({ ...draft, submitted: true });
+		expect(saveWorkspaceDraft(store, "owner-a", draft, 1002)).toBe(true);
+		expect(loadWorkspaceDraft(store, "owner-a", 1003)).not.toHaveProperty("submitted");
 	});
 	it("restores the prompt, source and output choice for the same account", () => {
 		const store = storage();
@@ -322,6 +306,7 @@ describe("workspace continuity across account and checkout navigation", () => {
 				version: 1,
 				savedAt: 1000,
 				ownerId: "owner-a",
+				pathname: "/create",
 				...draft,
 				sourceUrl: "https://untrusted.invalid/image",
 			}),

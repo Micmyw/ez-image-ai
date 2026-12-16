@@ -1,7 +1,19 @@
-import { getDatabaseClient } from "../../client";
+import type { ImageEditContext } from "../../../shared/image-edit-context";
+import {
+	isDatabaseLockNotAvailable,
+	isDatabaseSerializationConflict,
+} from "../../../shared/transaction-errors";
+import { getDatabaseClient, getRequestSqlDatabase } from "../../client";
 import type { Prisma } from "../../generated/client";
 import type { PrismaClient } from "../../generated/client";
+import type { SqlDatabase, SqlExecutor } from "../../request-sql";
 import type { GenerationJobStatusValue } from "./state-machine";
+
+export {
+	isDatabaseLockNotAvailable,
+	isDatabaseSerializationConflict,
+	isDatabaseUniqueConflict,
+} from "../../../shared/transaction-errors";
 
 export type MediaDatabaseClient = Prisma.TransactionClient;
 export type MediaTransactionClient = PrismaClient;
@@ -46,6 +58,8 @@ export interface CreateGenerationJobInput {
 	idempotencyKey: string;
 	/** Server-only approved quote, committed atomically with its job and reservation. */
 	preparedQuote?: CreateModeratedGenerationQuoteInput;
+	/** Internal isolation hint only. Revalidate the stored quote and fence the exact reference in the transaction. */
+	storedTemporaryRoot?: true;
 	inputAssetIds: string[];
 	expectedInputAssets?: Array<{ assetId: string; assetChecksum: string }>;
 	expectedModerationRuleVersion: string;
@@ -54,35 +68,19 @@ export interface CreateGenerationJobInput {
 	expectedAssetModerationRuleVersion?: string;
 	expectedAssetModerationPolicyVersion?: string;
 	maximumDailyCostMicros?: bigint;
-	/** @deprecated Ignored: site-wide daily cost admission was retired. */
-	maximumGlobalDailyCostMicros?: bigint;
 	maximumStorageBytes?: bigint;
-	/** @deprecated Accepted for older callers; unfinished task counts do not limit funded admission. */
-	maximumConcurrentJobs?: number;
 	/** Combined admission repeats mutable eligibility in this transaction, not a second preflight. */
 	validateCurrentEligibility?: boolean;
-	edit?:
-		| {
-				kind: "ROOT";
-				rootAssetId: string;
-		  }
-		| {
-				kind: "ROOT_RETRY";
-				editSessionId: string;
-				rootAssetId: string;
-		  }
-		| {
-				kind: "CHILD";
-				parentJobId: string;
-				editSessionId: string;
-				sourceAssetId: string;
-		  };
+	edit?: ImageEditContext;
 }
 
 export interface CreateGenerationJobResult {
-	continuationEventIds?: string[];
+	creditUpdate?: { spendableCredits: bigint; reservedCredits: bigint; version: number };
+	continuationEventIds: string[];
+	/** Scheduling hint for a sole future dispatch. Event claims still use database time. */
+	notBefore?: number;
 	verificationAssetId?: string;
-	/** Frozen quote actually committed, including when a concurrent/older receiver wins. */
+	/** Frozen quote actually committed, including when a concurrent submission wins. */
 	committedQuote?: {
 		id: string;
 		productKey: string;
@@ -92,6 +90,7 @@ export interface CreateGenerationJobResult {
 	};
 	job: {
 		id: string;
+		createdAt: Date;
 		status: GenerationJobStatusValue;
 		version: number;
 		creditsReserved: bigint;
@@ -141,18 +140,17 @@ export interface CreditRefundInput {
 	metadata?: Prisma.InputJsonValue;
 }
 
-export interface OutboxClaimInput {
-	/** Omitted keeps legacy scan compatibility; new scheduled receivers partition work. */
-	scope?: "recovery" | "cleanup";
-	/** Bounded committed events for the normal generation chain. */
-	eventIds?: string[];
+/** A missing continuation cannot turn into a global recovery or cleanup scan. */
+export type OutboxSelection =
+	| { eventIds: string[]; scope?: never }
+	| { scope: "recovery" | "cleanup"; eventIds?: never };
+
+export type OutboxClaimInput = OutboxSelection & {
 	workerId: string;
 	limit: number;
 	leaseSeconds: number;
 	now?: Date;
-	/** Restrict a continuation claim to one output verification event. */
-	outputReviewEventId?: string;
-}
+};
 
 export interface CursorPageInput {
 	ownerType: "USER" | "ORGANIZATION";
@@ -172,61 +170,31 @@ export interface SerializableExecutionOptions {
 	onAttempt?: (event: SerializableAttemptEvent) => void;
 	/** Only for callers whose NOWAIT failure proves this transaction was rolled back. */
 	retryLockNotAvailable?: boolean;
+	/** Spread competing writers after confirmed serialization rollbacks, outside any transaction. */
+	serializationJitterMs?: number;
 }
 
-interface DatabaseErrorShape {
-	name?: string;
-	code?: string;
-	cause?: {
-		originalCode?: string;
-		kind?: string;
-	};
-	meta?: {
-		driverAdapterError?: {
-			cause?: {
-				originalCode?: string;
-				kind?: string;
-			};
-		};
-	};
-}
-
-function getDatabaseErrorShape(error: unknown): DatabaseErrorShape {
-	return error as DatabaseErrorShape;
-}
-
-export function isDatabaseUniqueConflict(error: unknown): boolean {
-	const details = getDatabaseErrorShape(error);
-	const cause = details.meta?.driverAdapterError?.cause ?? details.cause;
-	return (
-		details.code === "P2002" ||
-		(details.name === "DriverAdapterError" && cause?.kind === "UniqueConstraintViolation") ||
-		cause?.originalCode === "23505" ||
-		cause?.kind === "UniqueConstraintViolation"
-	);
-}
-
-export function isDatabaseSerializationConflict(error: unknown): boolean {
-	if (!error || typeof error !== "object") return false;
-	const details = getDatabaseErrorShape(error);
-	const cause = details.meta?.driverAdapterError?.cause ?? details.cause;
-	return (
-		details.code === "P2034" ||
-		cause?.originalCode === "40001" ||
-		cause?.kind === "TransactionWriteConflict"
-	);
-}
-
-export function isDatabaseLockNotAvailable(error: unknown): boolean {
-	if (!error || typeof error !== "object") return false;
-	const details = getDatabaseErrorShape(error);
-	const cause = details.meta?.driverAdapterError?.cause ?? details.cause;
-	return details.code === "55P03" || cause?.originalCode === "55P03";
-}
-
-export async function runSerializable<T>(
+export function runSerializable<T>(
 	client: MediaTransactionClient,
 	operation: (tx: Prisma.TransactionClient) => Promise<T>,
+	options?: SerializableExecutionOptions,
+): Promise<T> {
+	return runSerializableTransaction(client, operation, options);
+}
+
+export function runUploadTransaction<T>(
+	client: SqlDatabase,
+	operation: (tx: SqlExecutor) => Promise<T>,
+	freshRead = false,
+) {
+	return freshRead
+		? client.$transaction(operation, readCommittedOptions)
+		: runSerializableTransaction(client, operation);
+}
+
+async function runSerializableTransaction<T, Tx>(
+	client: Pick<SqlDatabase<Tx>, "$transaction">,
+	operation: (tx: Tx) => Promise<T>,
 	options?: SerializableExecutionOptions,
 ): Promise<T> {
 	for (let attempt = 1; attempt <= SERIALIZABLE_RETRY_LIMIT; attempt += 1) {
@@ -247,18 +215,51 @@ export async function runSerializable<T>(
 				throw error;
 			}
 			options?.onAttempt?.({ attempt, outcome });
+			if (outcome === "SERIALIZATION_CONFLICT" && options?.serializationJitterMs) {
+				const delay = Math.floor(
+					Math.random() * options.serializationJitterMs * 2 ** (attempt - 1),
+				);
+				if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+			}
 		}
 	}
 	throw new Error("Serializable transaction retry limit exceeded");
+}
+
+export const readCommittedOptions = {
+	isolationLevel: "ReadCommitted",
+	maxWait: 5_000,
+	timeout: 20_000,
+} as const;
+
+// Only pure database work can request the full model delegates. A direct
+// transaction propagates this signal only after a confirmed ROLLBACK.
+export class ModelTransactionRequired extends Error {}
+export type MediaMutation = SqlExecutor | Prisma.TransactionClient;
+
+export async function runMediaMutation<T>(
+	client: MediaTransactionClient,
+	operation: (tx: MediaMutation) => Promise<T>,
+	mode: "ReadCommitted" | "Serializable" | "default" = "ReadCommitted",
+	serializableOptions?: SerializableExecutionOptions,
+): Promise<T> {
+	const execute = (database: SqlDatabase) =>
+		mode === "Serializable"
+			? runSerializableTransaction(database, operation, serializableOptions)
+			: database.$transaction(operation, mode === "default" ? undefined : readCommittedOptions);
+	const sql = getRequestSqlDatabase(client);
+	if (sql === client) return execute(client);
+	try {
+		return await execute(sql);
+	} catch (error) {
+		if (!(error instanceof ModelTransactionRequired)) throw error;
+		return execute(client);
+	}
 }
 
 export function runReadCommitted<T>(
 	client: MediaTransactionClient,
 	operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
-	return client.$transaction(operation, {
-		isolationLevel: "ReadCommitted",
-		maxWait: 5_000,
-		timeout: 20_000,
-	});
+	return client.$transaction(operation, readCommittedOptions);
 }

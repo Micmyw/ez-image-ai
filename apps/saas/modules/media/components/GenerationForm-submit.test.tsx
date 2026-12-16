@@ -2,14 +2,14 @@ import React, { type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as guestDraft from "../../effects/lib/editor-guest-draft";
+
 const state = vi.hoisted(() => ({
 	ownerId: "owner-a",
 	mode: "image" as "image" | "video",
 	loaded: true,
-	catalogReady: true,
 	passAvailable: 3 as number | undefined,
 	passReserved: 0,
-	passFailed: false,
 	passSkuKeys: ["nano-banana-2-lite-1k", "gpt-image-2-5-sunburst-1k", "nano-banana-pro-4k"] as
 		| string[]
 		| undefined,
@@ -43,7 +43,8 @@ const state = vi.hoisted(() => ({
 		frameDurationMs?: number;
 	},
 	mutateAsync: vi.fn(),
-	checkDuplicatePrompt: vi.fn(),
+	trackAction: vi.fn(),
+	pageVisible: true,
 	prepareGeneration: vi.fn(),
 	beginNewAction: vi.fn(),
 	visibility: vi.fn(),
@@ -77,7 +78,7 @@ vi.mock("react", async (importOriginal) => ({
 		return [
 			slot.value,
 			(next: unknown) => {
-				slot.value = next;
+				slot.value = typeof next === "function" ? next(slot.value) : next;
 			},
 		];
 	},
@@ -90,6 +91,7 @@ vi.mock("react", async (importOriginal) => ({
 	},
 	useMemo: (fn: () => unknown) => fn(),
 	useCallback: (fn: unknown) => fn,
+	useEffectEvent: (fn: unknown) => fn,
 	useImperativeHandle: <T,>(ref: { current: T } | undefined, create: () => T) => {
 		if (ref) ref.current = create();
 	},
@@ -102,7 +104,7 @@ vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: state.push })
 vi.mock("@shared/lib/purchase-attribution", () => ({ captureCheckoutTrigger: vi.fn() }));
 vi.mock("@shared/hooks/generation-analytics", () => ({
 	useGenerationAnalytics: vi.fn(),
-	trackGenerationAction: vi.fn(),
+	trackGenerationAction: state.trackAction,
 }));
 vi.mock("../../effects/lib/editor-context", () => ({
 	useEffectEditor: () => state.effectEditor,
@@ -115,6 +117,7 @@ vi.mock("../lib/tool-prompt-context", () => ({
 vi.mock("../../landing/lib/use-showcase-prompt", () => ({
 	useShowcasePrompt: () => "A paper landscape",
 }));
+vi.mock("../hooks/use-page-visible", () => ({ usePageVisible: () => state.pageVisible }));
 vi.mock("../lib/generation-mode-context", () => ({
 	useGenerationMode: () => ({ mode: state.mode }),
 }));
@@ -127,129 +130,21 @@ vi.mock("../hooks/use-model-navigation", () => ({
 }));
 vi.mock("../hooks/use-generation", () => ({
 	useGeneration: () => ({
-		checkDuplicatePrompt: state.checkDuplicatePrompt,
 		prepareGeneration: state.prepareGeneration,
-		catalog: {
-			data: state.catalogReady
-				? {
-						products: [
-							{
-								key: "image-nano-banana-2",
-								label: "Nano Banana 2",
-								credits: 9,
-								skuMatrix: {
-									defaultSkuKey: "nano-banana-2-1k",
-									dimensions: [],
-									cells: [
-										{ skuKey: "nano-banana-2-1k", credits: 9, aspectRatios: ["4:5"], controls: [] },
-										{
-											skuKey: "nano-banana-2-2k",
-											credits: 13,
-											aspectRatios: ["4:5"],
-											controls: [],
-										},
-									],
-								},
-							},
-							...(["flare", "sunburst"] as const).map((model) => ({
-								key: `image-gpt-image-2-6-${model}`,
-								label: `GPT Image 2.6 ${model}`,
-								credits: model === "flare" ? 20 : 25,
-								skuMatrix: {
-									defaultSkuKey: `gpt-image-2-6-${model}-1k`,
-									dimensions: [],
-									cells: ["1k", "2k", "4k"].map((size, index) => ({
-										skuKey: `gpt-image-2-6-${model}-${size}`,
-										credits: (model === "flare" ? 20 : 25) * 2 ** index,
-										aspectRatios: ["1:1"],
-										controls: [
-											{
-												key: "outputFormat",
-												label: "Format",
-												defaultValue: "png",
-												options: (size === "1k" ? ["png", "svg", "gif"] : ["png"]).map((key) => ({
-													key,
-													label: key,
-												})),
-											},
-										],
-									})),
-								},
-							})),
-							{
-								key: "image-nano-banana-2-lite",
-								label: "Nano",
-								credits: 5,
-								skuMatrix: {
-									defaultSkuKey: "nano-banana-2-lite-1k",
-									dimensions: [],
-									cells: [
-										{
-											skuKey: "nano-banana-2-lite-1k",
-											credits: 5,
-											aspectRatios: ["auto", "1:1"],
-											controls: [],
-										},
-									],
-								},
-							},
-							{
-								key: "image-nano-banana-pro",
-								label: "Nano Banana Pro",
-								credits: 40,
-								skuMatrix: {
-									defaultSkuKey: "nano-banana-pro-4k",
-									dimensions: [],
-									cells: [
-										{
-											skuKey: "nano-banana-pro-4k",
-											credits: 40,
-											aspectRatios: ["1:1"],
-											controls: [],
-										},
-									],
-								},
-							},
-							{
-								key: "image-gpt-image-2-5-sunburst",
-								label: "GPT Image 2.5 Sunburst",
-								credits: 7,
-								skuMatrix: {
-									defaultSkuKey: "gpt-image-2-5-sunburst-1k",
-									dimensions: [],
-									cells: [
-										{
-											skuKey: "gpt-image-2-5-sunburst-1k",
-											credits: 7,
-											aspectRatios: ["auto", "1:1"],
-											controls: [],
-										},
-									],
-								},
-							},
-						],
-					}
-				: undefined,
-		},
 		creditAccount: {
 			data: {
 				spendableCredits: state.spendableCredits,
 				adminTestSkuKeys: state.adminTestSkuKeys,
 				hasPaidImageAccess: state.hasPaidImageAccess,
+				imagePass: {
+					available: state.passAvailable,
+					reserved: state.passReserved,
+					availableSkuKeys: state.passSkuKeys,
+					subscriptionFreeSkuKeys: state.subscriptionFreeSkuKeys,
+				},
 			},
 			isError: state.creditFailed,
 		},
-		imagePass: {
-			data: {
-				available: state.passAvailable,
-				reserved: state.passReserved,
-				availableSkuKeys: state.passSkuKeys,
-				subscriptionFreeSkuKeys: state.subscriptionFreeSkuKeys,
-			},
-			isError: state.passFailed,
-		},
-		quote: null,
-		createQuote: { isPending: false, error: null },
 		createGeneration: {
 			mutateAsync: state.mutateAsync,
 			isPending: state.generationPending,
@@ -342,6 +237,7 @@ function paidTemplate() {
 		},
 		getReturnPath: () => "/blog/sheru-bhai-ai-photo?preset=with-sheru&upgrade=complete",
 		getAnalyticsContext: () => undefined,
+		guestDraft,
 	} as unknown as NonNullable<typeof state.effectEditor>;
 	state.passAvailable = 0;
 	state.values = {
@@ -371,11 +267,10 @@ function renderPaid() {
 beforeEach(() => {
 	state.ownerId = "owner-a";
 	state.mode = "image";
+	state.pageVisible = true;
 	state.loaded = true;
-	state.catalogReady = true;
 	state.passAvailable = 3;
 	state.passReserved = 0;
-	state.passFailed = false;
 	state.passSkuKeys = ["nano-banana-2-lite-1k", "gpt-image-2-5-sunburst-1k", "nano-banana-pro-4k"];
 	state.subscriptionFreeSkuKeys = undefined;
 	state.creditFailed = false;
@@ -393,7 +288,7 @@ beforeEach(() => {
 		sourceAssetId: "",
 	};
 	state.mutateAsync.mockReset().mockResolvedValue(accepted);
-	state.checkDuplicatePrompt.mockReset().mockResolvedValue({ match: null });
+	state.trackAction.mockClear();
 	state.prepareGeneration.mockReset().mockResolvedValue(undefined);
 	state.beginNewAction.mockClear();
 	state.visibility.mockReset();
@@ -536,46 +431,54 @@ describe("GenerationForm submission callbacks", () => {
 			expect.objectContaining({ input: expect.objectContaining({ prompt: state.values.prompt }) }),
 		);
 	});
-	it("retains GTA draft changes while the catalog loads without preparing or submitting", async () => {
+	it("retains a locked GTA ratio during draft recovery and validates further edits against local settings", async () => {
 		vi.useFakeTimers();
-		state.catalogReady = false;
 		state.toolPrompt = { lockAspectRatio: true, returnPath: "/gta-6-wallpaper" };
-		let tree = render();
+		const recovering = () => render(vi.fn(), null, undefined, { ready: false });
+		recovering();
 		const binding = state.toolBinding.mock.calls.at(-1)![0];
-		expect(binding.busy).toBe(false);
+		expect(binding.busy).toBe(true);
 		expect(binding.applyPrompt("Restored coastal scene", { aspectRatio: "16:9" })).toBe(true);
 		expect(state.values).toMatchObject({ prompt: "Restored coastal scene", aspectRatio: "16:9" });
-		tree = render();
+		const tree = recovering();
 		await vi.advanceTimersByTimeAsync(1_200);
 		submit(tree);
 		await flush();
 		expect(state.prepareGeneration).not.toHaveBeenCalled();
 		expect(state.mutateAsync).not.toHaveBeenCalled();
-		state.catalogReady = true;
 		render();
-		expect(
-			state.toolBinding.mock.calls
-				.at(-1)![0]
-				.applyPrompt("Unsupported new scene", { aspectRatio: "16:9" }),
-		).toBe(false);
-		expect(state.values.prompt).toBe("Restored coastal scene");
+		const restored = state.toolBinding.mock.calls.at(-1)![0];
+		expect(restored.busy).toBe(false);
+		expect(restored.applyPrompt("Unsupported new scene", { aspectRatio: "3:1" })).toBe(false);
+		expect(state.values).toMatchObject({ prompt: "Restored coastal scene", aspectRatio: "16:9" });
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				input: expect.objectContaining({ prompt: "Restored coastal scene", aspectRatio: "16:9" }),
+			}),
+		);
+		expect(state.mutateAsync).not.toHaveBeenCalled();
 	});
-	it("keeps unknown-catalog ratio rejection for other tools", () => {
-		state.catalogReady = false;
-		render();
+	it("rejects unlocked tool ratios until the draft has been restored", () => {
+		render(vi.fn(), null, undefined, { ready: false });
 		expect(
 			state.toolBinding.mock.calls.at(-1)![0].applyPrompt("Other tool", { aspectRatio: "16:9" }),
 		).toBe(false);
 		expect(state.values.prompt).toBe("A paper landscape");
+		render();
+		expect(
+			state.toolBinding.mock.calls.at(-1)![0].applyPrompt("Other tool", { aspectRatio: "16:9" }),
+		).toBe(true);
+		expect(state.values).toMatchObject({ prompt: "Other tool", aspectRatio: "16:9" });
 	});
 	it("keeps the GTA screen ratio when the model changes and blocks an unsupported ratio", async () => {
 		vi.useFakeTimers();
 		state.toolPrompt = { lockAspectRatio: true, returnPath: "/gta-6-wallpaper" };
-		state.values.aspectRatio = "1:1";
+		state.values.aspectRatio = "4:5";
 		let tree = render();
 		expect(find(tree, ImageOutputSettings).props.lockAspectRatio).toBe(true);
-		(find(tree, ImageModelSelector).props.onChange as (key: string) => void)("image-nano-banana-2");
-		expect(state.values.aspectRatio).toBe("1:1");
+		(find(tree, ImageModelSelector).props.onChange as (key: string) => void)("image-seedream-5-5");
+		expect(state.values).toMatchObject({ productKey: "image-seedream-5-5", aspectRatio: "4:5" });
 		tree = render();
 		expect(renderToStaticMarkup(find(tree, "output"))).toContain("unsupportedRatio");
 		await vi.advanceTimersByTimeAsync(1_200);
@@ -653,7 +556,6 @@ describe("GenerationForm submission callbacks", () => {
 		await vi.advanceTimersByTimeAsync(1_199);
 		expect(state.prepareGeneration).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1);
-		expect(state.checkDuplicatePrompt).toHaveBeenCalledWith("A paper landscape");
 		expect(state.prepareGeneration).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				productKey: "image-nano-banana-2-lite",
@@ -664,6 +566,19 @@ describe("GenerationForm submission callbacks", () => {
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(state.prepareGeneration).toHaveBeenCalledTimes(1);
 		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
+	it("cancels preparation in a hidden tab and resumes once the draft is visible", async () => {
+		vi.useFakeTimers();
+		render();
+		await vi.advanceTimersByTimeAsync(1_000);
+		state.pageVisible = false;
+		render();
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(state.prepareGeneration).not.toHaveBeenCalled();
+		state.pageVisible = true;
+		render();
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).toHaveBeenCalledOnce();
 	});
 	it("cancels the old timer when the draft changes", async () => {
 		vi.useFakeTimers();
@@ -697,6 +612,35 @@ describe("GenerationForm submission callbacks", () => {
 			}),
 		);
 	});
+	it("keeps an accepted draft idle on return, still submits explicitly, and prepares edits", async () => {
+		vi.useFakeTimers();
+		const onDraftChange = vi.fn();
+		const options = {
+			onDraftChange,
+			initialDraft: {
+				submitted: true,
+				productKey: "image-nano-banana-2-lite",
+				input: {
+					kind: "text-to-image",
+					prompt: state.values.prompt,
+					skuKey: "nano-banana-2-lite-1k",
+				},
+			},
+		} as const;
+		const form = render(vi.fn(), null, undefined, options);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(onDraftChange).toHaveBeenLastCalledWith(state.values, undefined, "CREDITS", true);
+		expect(state.prepareGeneration).not.toHaveBeenCalled();
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		submit(form);
+		await flush();
+		expect(state.mutateAsync).toHaveBeenCalledOnce();
+		state.values.prompt = "The next edit";
+		render(vi.fn(), accepted.job.id, undefined, options);
+		expect(onDraftChange).toHaveBeenLastCalledWith(state.values, undefined, "CREDITS", undefined);
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).toHaveBeenCalledOnce();
+	});
 	it.each(["hidden", "upload"])("does not prepare a %s draft", async (boundary) => {
 		vi.useFakeTimers();
 		if (boundary === "hidden") state.mode = "video";
@@ -704,7 +648,6 @@ describe("GenerationForm submission callbacks", () => {
 		render();
 		await vi.advanceTimersByTimeAsync(1_200);
 		expect(state.prepareGeneration).not.toHaveBeenCalled();
-		expect(state.checkDuplicatePrompt).not.toHaveBeenCalled();
 	});
 	it("keeps the prompt and owned reference when choosing a model from the menu", () => {
 		state.values.sourceAssetId = "owned-photo";
@@ -760,7 +703,7 @@ describe("GenerationForm submission callbacks", () => {
 		const allowed = ["image-nano-banana-2-lite"] as const;
 		const source = find(render(vi.fn(), null, [...allowed]), PromptPanel).props
 			.referencePanel as unknown as ReactElement<React.ComponentProps<typeof ImageSourcePanel>>;
-		source.props.onPendingChange?.(true);
+		source.props.onPendingChange?.(new AbortController().signal);
 		const offer = find(render(vi.fn(), null, [...allowed]), SelectedImagePassOffer);
 		expect(offer.props.disabled).toBe(true);
 		offer.props.onContinue();
@@ -845,7 +788,7 @@ describe("GenerationForm submission callbacks", () => {
 			frameCount: 9,
 			frameDurationMs: 200,
 		};
-		state.passFailed = true;
+		state.creditFailed = true;
 		state.passAvailable = undefined;
 		state.passSkuKeys = undefined;
 		const allowed = resolveEditorAllowedProductKeys(undefined, undefined);
@@ -1221,7 +1164,7 @@ describe("GenerationForm submission callbacks", () => {
 			aspectRatio: "1:1",
 			sourceAssetId: "owned-photo",
 		});
-		expect(binding.applyPrompt("Do not apply", { aspectRatio: "9:16", clearReference: true })).toBe(
+		expect(binding.applyPrompt("Do not apply", { aspectRatio: "3:1", clearReference: true })).toBe(
 			false,
 		);
 		expect(state.values).toMatchObject({
@@ -1240,6 +1183,83 @@ describe("GenerationForm submission callbacks", () => {
 		expect(find(form, ImageFundingSelector).props.value).toBe("IMAGE_PASS");
 		state.ownerId = "owner-b";
 		expect(find(render(), ImageFundingSelector).props.value).toBe("CREDITS");
+	});
+	it.each([
+		"same",
+		"replace",
+		"abort",
+		"retry",
+		"deny",
+		"expire",
+		"prompt",
+		"owner",
+		"mode",
+		"funding",
+	] as const)("resumes only a matching click during upload (%s)", async (change) => {
+		const onCreated = vi.fn();
+		const onGenerationStart = vi.fn();
+		const view = () => render(onCreated, null, undefined, { onGenerationStart });
+		const source = () =>
+			(
+				find(view(), PromptPanel).props.referencePanel as unknown as ReactElement<
+					React.ComponentProps<typeof ImageSourcePanel>
+				>
+			).props;
+		const upload = new AbortController();
+		const next = new AbortController();
+		const receipt = {
+			assetId: "83c3d232-19aa-4be3-9eed-c88a73456789",
+			token: "current-reference",
+			expiresAt: new Date(Date.now() + (change === "expire" ? -1 : 60_000)).toISOString(),
+		};
+		source().onPendingChange?.(upload.signal);
+		submit(view());
+		submit(view());
+		expect(onGenerationStart).toHaveBeenCalledOnce();
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		if (change === "owner") state.ownerId = "owner-b";
+		if (change === "mode") state.mode = "video";
+		if (change === "abort") upload.abort();
+		if (change === "prompt") state.values.prompt = "A new edit";
+		if (change === "retry") {
+			source().onPendingChange?.("blocked");
+			source().onPendingChange?.(next.signal);
+		}
+		if (change === "funding") {
+			const funding = find(view(), ImageFundingSelector) as unknown as ReactElement<
+				React.ComponentProps<typeof ImageFundingSelector>
+			>;
+			funding.props.onChange("IMAGE_PASS");
+		}
+		const panel = source();
+		panel.onChange(
+			receipt.assetId,
+			receipt,
+			change === "replace" || change === "retry" ? next.signal : upload.signal,
+		);
+		panel.onPendingChange?.(null);
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		source().onReadyChange(change !== "deny");
+		view();
+		await flush();
+		view();
+		if (change !== "same") {
+			expect(state.mutateAsync).not.toHaveBeenCalled();
+			expect(onCreated).not.toHaveBeenCalled();
+			return;
+		}
+		expect(onGenerationStart).toHaveBeenCalledOnce();
+		expect(state.mutateAsync).toHaveBeenCalledOnce();
+		expect(state.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
+			input: {
+				kind: "image-to-image",
+				sourceAssetId: receipt.assetId,
+				prompt: state.values.prompt,
+			},
+			temporaryReferenceToken: receipt.token,
+			fundingSource: "CREDITS",
+		});
+		expect(onCreated).toHaveBeenCalledWith(accepted.job.id);
 	});
 	it.each(["PENDING", "NOT_STARTED", "REJECTED", "UNAVAILABLE"] as const)(
 		"uses the upload pre-review %s result to admit or block a new Generate submission",
@@ -1420,7 +1440,7 @@ describe("GenerationForm submission callbacks", () => {
 		(find(element, ImageFundingSelector).props.onChange as (source: ImageFundingSource) => void)(
 			"IMAGE_PASS",
 		);
-		state.passFailed = true;
+		state.creditFailed = true;
 		element = render();
 		expect(find(element, ImageFundingSelector).props.value).toBe("IMAGE_PASS");
 		expect(fundingMarkup(element)).toContain("balanceError");
@@ -1476,29 +1496,34 @@ describe("GenerationForm submission callbacks", () => {
 			expect.any(Function),
 		);
 	});
-	it("requires explicit confirmation for a recent identical prompt", async () => {
-		state.checkDuplicatePrompt.mockResolvedValue({ match: { jobId: "previous-job" } });
-		submit(render());
+	it("keeps a refusal bound to the same draft through the local mutation", async () => {
+		state.mutateAsync.mockRejectedValueOnce(new Error("CONTENT_NOT_ALLOWED"));
+		const onCreated = vi.fn();
+		submit(render(onCreated));
 		await flush();
-		expect(state.mutateAsync).not.toHaveBeenCalled();
-		const element = render();
-		expect(find(element, "a").props.href).toBe("/create?job=previous-job");
-		findTestId(element, "duplicate-prompt-confirm").props.onClick();
-		await flush();
-		expect(state.mutateAsync).toHaveBeenCalledTimes(1);
-		expect(state.checkDuplicatePrompt).toHaveBeenCalledTimes(1);
+		expect(state.mutateAsync.mock.calls[0]![0].input.prompt).toBe("A paper landscape");
+		expect(onCreated).not.toHaveBeenCalled();
 	});
-	it("does not silently submit when the history check fails", async () => {
-		state.checkDuplicatePrompt.mockRejectedValue(new Error("network"));
-		submit(render());
-		await flush();
-		expect(state.mutateAsync).not.toHaveBeenCalled();
-		findTestId(render(), "duplicate-prompt-confirm").props.onClick();
-		await flush();
-		expect(state.mutateAsync).toHaveBeenCalledTimes(1);
-	});
+	it.each(["previous-job", null])(
+		"requires explicit confirmation for a duplicate or unavailable history (%s)",
+		async (jobId) => {
+			state.mutateAsync.mockResolvedValueOnce({ confirmation: { jobId } });
+			const onCreated = vi.fn();
+			submit(render(onCreated));
+			await flush();
+			expect(onCreated).not.toHaveBeenCalled();
+			expect(state.mutateAsync).toHaveBeenCalledOnce();
+			const element = render(onCreated);
+			if (jobId) expect(find(element, "a").props.href).toBe("/create?job=previous-job");
+			findTestId(element, "duplicate-prompt-confirm").props.onClick();
+			await flush();
+			expect(state.mutateAsync).toHaveBeenCalledTimes(2);
+			expect(state.mutateAsync).toHaveBeenLastCalledWith(state.mutateAsync.mock.calls[0]![0], true);
+			expect(onCreated).toHaveBeenCalledOnce();
+		},
+	);
 	it("dismisses the warning for revision without resetting submission identity", async () => {
-		state.checkDuplicatePrompt.mockResolvedValue({ match: { jobId: "previous-job" } });
+		state.mutateAsync.mockResolvedValueOnce({ confirmation: { jobId: "previous-job" } });
 		const focus = vi.fn();
 		vi.stubGlobal("document", { getElementById: vi.fn(() => ({ focus })) });
 		submit(render());
@@ -1511,10 +1536,10 @@ describe("GenerationForm submission callbacks", () => {
 		await flush();
 		expect(focus).toHaveBeenCalledOnce();
 		expect(state.beginNewAction).not.toHaveBeenCalled();
-		expect(state.mutateAsync).not.toHaveBeenCalled();
+		expect(state.mutateAsync).toHaveBeenCalledOnce();
 	});
 	it("blocks a stale confirmation after switching to video", async () => {
-		state.checkDuplicatePrompt.mockResolvedValue({ match: { jobId: "previous-job" } });
+		state.mutateAsync.mockResolvedValueOnce({ confirmation: { jobId: "previous-job" } });
 		submit(render());
 		await flush();
 		const confirm = findTestId(render(), "duplicate-prompt-confirm").props.onClick;
@@ -1522,12 +1547,12 @@ describe("GenerationForm submission callbacks", () => {
 		render();
 		confirm();
 		await flush();
-		expect(state.mutateAsync).not.toHaveBeenCalled();
+		expect(state.mutateAsync).toHaveBeenCalledOnce();
 	});
 	it.each(["prompt", "owner"])(
 		"rejects a stale duplicate confirmation after %s changes",
 		async (boundary) => {
-			state.checkDuplicatePrompt.mockResolvedValue({ match: { jobId: "previous-job" } });
+			state.mutateAsync.mockResolvedValueOnce({ confirmation: { jobId: "previous-job" } });
 			submit(render());
 			await flush();
 			const element = render();
@@ -1540,27 +1565,22 @@ describe("GenerationForm submission callbacks", () => {
 			}
 			confirm();
 			await flush();
-			expect(state.mutateAsync).not.toHaveBeenCalled();
+			expect(state.mutateAsync).toHaveBeenCalledOnce();
 		},
 	);
-	it("deduplicates clicks during the history check and cancels it after prompt changes", async () => {
-		let resolve!: (value: { match: null }) => void;
-		state.checkDuplicatePrompt.mockReturnValue(
-			new Promise((done) => {
-				resolve = done;
-			}),
-		);
+	it("discards a warning after the prompt changes in flight", async () => {
+		const result = Promise.withResolvers<{ confirmation: { jobId: string } }>();
+		state.mutateAsync.mockReturnValueOnce(result.promise);
 		const element = render();
 		submit(element);
 		submit(element);
-		expect(state.checkDuplicatePrompt).toHaveBeenCalledTimes(1);
-		expect(state.mutateAsync).not.toHaveBeenCalled();
+		expect(state.mutateAsync).toHaveBeenCalledOnce();
 		(find(element, PromptPanel).props.onChange as (prompt: string) => void)("Different prompt");
-		resolve({ match: null });
+		result.resolve({ confirmation: { jobId: "previous" } });
 		await flush();
-		expect(state.mutateAsync).not.toHaveBeenCalled();
+		expect(() => findTestId(render(), "duplicate-prompt-warning")).toThrow();
 	});
-	it("blocks duplicate clicks until the accepted response and ignores null results", async () => {
+	it("counts and submits a double click once and ignores null results", async () => {
 		let resolve!: (value: typeof accepted | null) => void;
 		state.mutateAsync.mockReturnValueOnce(
 			new Promise((done) => {
@@ -1572,6 +1592,7 @@ describe("GenerationForm submission callbacks", () => {
 		submit(element);
 		submit(element);
 		await flush();
+		expect(state.trackAction).toHaveBeenCalledOnce();
 		expect(state.mutateAsync).toHaveBeenCalledTimes(1);
 		resolve(null);
 		await flush();

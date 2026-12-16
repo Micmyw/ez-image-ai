@@ -9,17 +9,13 @@ vi.mock("../../client", () => ({
 		throw new Error("UNEXPECTED_DEFAULT_DATABASE_CLIENT");
 	},
 }));
-vi.mock("#prisma-runtime-client", async () => {
-	const { join } = await import("@prisma/client/runtime/client");
-	return { Prisma: { join } };
-});
 
 import { AccountInputCopyPostgresPort } from "../../../test-support/account-input-copy-postgres-port";
 import {
 	claimAccountInputCopy,
 	claimAccountInputCopyOrphan,
 	commitAccountInputCopy,
-	createAccountInputCopyInTransaction,
+	prepareDraftAssetTransfer,
 	failAccountInputCopy,
 	getAccountInputCopyStatus,
 	getAccountInputCopyReviewEventIds,
@@ -114,6 +110,8 @@ describe("account input verified copy through a disposable PostgreSQL SQL port",
 		"changed policy",
 		"unknown copy",
 		"missing readback",
+		"conflicting prior decision",
+		"changed frozen receipt",
 	])("materializes safely with ordinary review for %s", async (scenario) => {
 		const f = await reusablePrepared(`fallback-${scenario.replaceAll(" ", "-")}`);
 		const claim = (await claimAccountInputCopy(
@@ -134,6 +132,20 @@ describe("account input verified copy through a disposable PostgreSQL SQL port",
 			await fixture.rows(
 				`UPDATE ${fixture.table("media_asset")} SET "finalizedAt"="finalizedAt"-interval '1 second' WHERE id=$1`,
 				[f.input.assetId],
+			);
+		if (scenario === "conflicting prior decision")
+			await fixture.rows(
+				`INSERT INTO ${fixture.table("asset_moderation_result")}
+					(id,"assetId",status,"reasonCode","assetChecksum","verificationGeneration","attemptNumber","evidenceKind",provider,"ruleVersion","policyVersion")
+				SELECT 'earlier',"assetId",'REJECTED','REJECTED',"assetChecksum",0,1,'INPUT',provider,"ruleVersion","policyVersion"
+				FROM ${fixture.table("asset_moderation_result")} WHERE "assetId"=$1`,
+				[f.input.assetId],
+			);
+		if (scenario === "changed frozen receipt")
+			await fixture.rows(
+				`UPDATE ${fixture.table("outbox_event")} SET payload=payload-'target'
+				WHERE "aggregateId"=$1 AND "eventType"='ACCOUNT_INPUT_COPY_REVIEW_SOURCE'`,
+				[f.promotionId],
 			);
 		if (scenario === "unknown copy")
 			await fixture.rows(
@@ -550,6 +562,37 @@ describe("account input verified copy through a disposable PostgreSQL SQL port",
 		expect(await target(p.target.assetId)).toMatchObject({ status: "VERIFYING" });
 		await expect(commit(old)).rejects.toThrow("ACCOUNT_INPUT_COPY_LEASE_LOST");
 	});
+
+	it.each(["missing", "released", "wrong owner", "short"])(
+		"rolls back the target and draft for a %s byte reservation",
+		async (scenario) => {
+			const f = await reusablePrepared("reservation");
+			const claim = (await claimAccountInputCopy(
+				{ promotionId: f.promotionId, reviewPolicy: copyReviewPolicy },
+				fixture.client(),
+			))!;
+			const reservations = fixture.table("storage_usage_reservation");
+			const key = `account-input-copy:${f.p.target.assetId}`;
+			const sql =
+				scenario === "missing"
+					? `DELETE FROM ${reservations}`
+					: `UPDATE ${reservations} SET ${scenario === "released" ? "status='RELEASED'" : scenario === "wrong owner" ? `"ownerId"='other'` : "bytes=bytes-1"}`;
+			await fixture.rows(sql + ' WHERE "referenceKey"=$1', [key]);
+			await expect(commitWithProof(claim)).rejects.toThrow("ACCOUNT_INPUT_COPY_BINDING_CHANGED");
+			expect(await target(f.p.target.assetId)).toMatchObject({
+				status: "UPLOADING",
+				checksum: null,
+			});
+			expect(
+				await fixture.rows(
+					`SELECT "assetId" FROM ${fixture.table("generation_draft")} WHERE id=$1`,
+					[f.input.draftId],
+				),
+			).toEqual([{ assetId: f.input.assetId }]);
+			expect((await intent(f.promotionId)).phase).toBe("COPYING");
+			await noCreditOrJobChanges();
+		},
+	);
 
 	it("materializes VERIFYING atomically and requires current target evidence before READY", async () => {
 		const { input, promotionId, p } = await prepared("verify");
@@ -1099,7 +1142,7 @@ async function create(input: CopyInput) {
 	return fixture.transaction(async (tx) => {
 		// The production helper's documented caller contract holds the draft row.
 		await tx.$queryRaw`SELECT id FROM "generation_draft" WHERE id=${input.draftId} FOR UPDATE`;
-		return createAccountInputCopyInTransaction(input, tx);
+		return "promotionId" in (await prepareDraftAssetTransfer(input, tx));
 	});
 }
 async function prepared(name: string) {
@@ -1349,7 +1392,7 @@ async function subscription({
 	const start = new Date(Date.now() - 3_600_000),
 		end = new Date(Date.now() + (state === "expired" ? -1000 : 3_600_000));
 	await fixture.rows(
-		`INSERT INTO ${fixture.table("plan")} VALUES ('creator','Creator','{"planId":"creator"}'::jsonb,'IMAGE')`,
+		`INSERT INTO ${fixture.table("billing_plan")} VALUES ('creator','Creator','{"planId":"creator"}'::jsonb,'IMAGE')`,
 	);
 	await fixture.rows(
 		`INSERT INTO ${fixture.table("subscription")} (id,"planId",provider,"ownerType","ownerId",status,"refundTerminationRequestedAt","currentPeriodStart","currentPeriodEnd","graceEndsAt") VALUES ('subscription','creator','stripe','USER','account',$1,$2,$3,$4,$5)`,

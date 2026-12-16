@@ -7,25 +7,26 @@ import { reconcileGenerations } from "./reconcile-generations";
 
 describe("active generation polling admission", () => {
 	it.each(["kie", "fal", "replicate"] as const)(
-		"starts polling %s only after acceptance is persisted",
+		"returns the committed %s attempt to the current Workflow",
 		async (provider) => {
 			const fixture = dispatchFixture(provider);
 			await expect(
 				dispatchGeneration({ jobId: "job-1", version: 0 }, fixture.dependencies),
-			).resolves.toEqual({ outcome: "SUBMITTED" });
-			expect(fixture.events).toEqual(["submission-started", "accepted", "poll:attempt-1"]);
+			).resolves.toEqual({
+				outcome: "SUBMITTED",
+				continuation: { eventIds: [], pollAttemptId: "attempt-1" },
+			});
+			expect(fixture.events).toEqual(["submission-started", "accepted"]);
 		},
 	);
 
-	it("does not reclassify accepted work when the polling scheduler is unavailable", async () => {
+	it("requires positive confirmation before the provider call", async () => {
 		const fixture = dispatchFixture("kie");
-		fixture.dependencies.schedulePolling = async () => {
-			throw new Error("scheduler unavailable");
-		};
+		fixture.dependencies.store.consumeSubmissionPermit = vi.fn().mockResolvedValue(undefined);
 		await expect(
 			dispatchGeneration({ jobId: "job-1", version: 0 }, fixture.dependencies),
-		).resolves.toEqual({ outcome: "SUBMITTED" });
-		expect(fixture.events).toEqual(["submission-started", "accepted"]);
+		).resolves.toMatchObject({ outcome: "SKIPPED", phaseOwnershipLost: true });
+		expect(fixture.events).toEqual([]);
 	});
 
 	it("does not poll synchronous results or uncertain submissions without a task ID", async () => {
@@ -88,6 +89,7 @@ describe("active generation polling admission", () => {
 					claimStale: async () => [lease],
 					recordReconciled: async () => {
 						events.push("recorded");
+						return { outboxCommitted: false };
 					},
 					releaseReconciliationLease: async () => {
 						events.push("failed");
@@ -122,14 +124,13 @@ function dispatchFixture(
 			queueKey: provider,
 			input: { kind: "text-to-image", prompt: "A calm lake" },
 		}),
-		recordSubmissionStarted: async () => {
+		consumeSubmissionPermit: async () => {
 			events.push("submission-started");
+			return true;
 		},
-		recordSubmission: async () => {
-			events.push("accepted");
-		},
-		recordSynchronousCompletion: async () => {
-			events.push("synchronous");
+		recordSubmission: async (_attempt, _submission, result) => {
+			events.push(result ? "synchronous" : "accepted");
+			return result ? { eventIds: ["finalize"] } : { eventIds: [], pollAttemptId: "attempt-1" };
 		},
 		recordUncertainSubmission: async () => {
 			events.push("uncertain");
@@ -166,14 +167,10 @@ function dispatchFixture(
 			providerCharged: false,
 		}),
 	};
-	const dependencies: DispatchDependencies & { schedulePolling(attemptId: string): Promise<void> } =
-		{
-			store,
-			getProvider: () => adapter,
-			isGenerationEnabled: () => true,
-			schedulePolling: async (attemptId) => {
-				events.push(`poll:${attemptId}`);
-			},
-		};
+	const dependencies: DispatchDependencies = {
+		store,
+		getProvider: () => adapter,
+		isGenerationEnabled: () => true,
+	};
 	return { dependencies, events };
 }

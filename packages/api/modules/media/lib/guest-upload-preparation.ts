@@ -1,162 +1,151 @@
+import { IMAGE_CATALOG_SWITCH_KEYS } from "@repo/config";
 import type { GenerationJourneyRefs } from "@repo/config/generation-journey";
-import { loadGuestUploadCompletion, recordGrowthEvent } from "@repo/database";
-import { db } from "@repo/database/client";
+import { recordGrowthEvent } from "@repo/database/analytics";
+import { getSnapshotReader } from "@repo/database/client";
+import { readGuestUploadReview } from "@repo/database/media-guest-runtime";
+import { SqlConnectionTimeout } from "@repo/database/transaction-errors";
+import { guestReviewSignal, mediaJobEventsAvailable } from "@repo/jobs/realtime/context";
 import { logger } from "@repo/logs";
-import { headObject } from "@repo/storage";
 import { persistGenerationJourneyConfirmation } from "@repo/utils/lib/generation-journey-server";
-import type { RequestDefer } from "@repo/utils/request-lifecycle";
 
-import { completeOwnedUploadSession } from "../procedures/complete-upload-session";
 import { resolveGuestPublicOrigin } from "./draft-security";
-import {
-	assertGuestCapabilityVersion,
-	hashGuestAbuseBinding,
-	hashGuestSecret,
-	loadGuestCapability,
-	requireGuestAbuseHmac,
-} from "./guest-capability";
+import { guestUploadIdentity, readGuestBrowserSubject } from "./guest-browser";
+import { hashGuestAbuseBinding } from "./guest-capability";
 
-export interface GuestUploadPreparationInput {
-	sessionId: string;
-	completionToken: string;
-	capabilityVersion: string;
-	sha256: string;
-}
-
-export function guestUploadCompletionIdentity(
-	input: GuestUploadPreparationInput,
+export function guestUploadBinding(
+	input: { requestId: string; capabilityVersion: string; sha256: string },
 	headers: Headers,
-	loaded: Awaited<ReturnType<typeof loadGuestCapability>>,
 ) {
+	if (process.env.GUEST_MEDIA_ENABLED !== "true") throw new Error("GUEST_CAPABILITY_DISABLED");
 	const publicOrigin = resolveGuestPublicOrigin(headers.get("origin"), {
 		saasOrigin: process.env.NEXT_PUBLIC_SAAS_URL,
 	});
-	if (!loaded.config.enabled || !loaded.config.promotionPeriod) {
-		throw new Error("GUEST_CAPABILITY_DISABLED");
-	}
-	const { secretKey, keyVersion } = requireGuestAbuseHmac(loaded.config);
-	// The previous public catalog is reconstructed lazily only for an older client.
-	if (input.capabilityVersion !== loaded.snapshot.version) {
-		assertGuestCapabilityVersion(
-			input.capabilityVersion,
-			loaded.snapshot.version,
-			loaded.previousUploadVersion,
-		);
-	}
+	const subject = readGuestBrowserSubject(headers);
+	if (!subject) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+	const { sessionId, assetId, ownerId, completionTokenHash } = guestUploadIdentity(
+		subject,
+		input.requestId,
+	);
 	return {
-		sessionId: input.sessionId,
-		completionTokenHash: hashGuestSecret(input.completionToken),
+		sessionId,
+		assetId,
+		ownerId,
+		completionTokenHash,
 		capabilityVersion: input.capabilityVersion,
-		originHash: hashGuestAbuseBinding(secretKey, keyVersion, "guest-origin", publicOrigin),
+		originHash: hashGuestAbuseBinding(
+			process.env.GUEST_ABUSE_HMAC_SECRET?.trim() ?? "",
+			process.env.GUEST_ABUSE_HMAC_VERSION?.trim() ?? "",
+			"guest-origin",
+			publicOrigin,
+		),
 		expectedSha256: input.sha256,
 	};
 }
 
-/** Reuses the upload's immutable identity. SEALED never asserts a review verdict. */
-export async function prepareGuestUpload(
-	identity: ReturnType<typeof guestUploadCompletionIdentity>,
-): Promise<
-	| { status: "SEALED"; assetId: string; reviewPending: boolean }
-	| { status: "PENDING"; retryAfterMs: number }
-> {
-	const completion = await loadGuestUploadCompletion(identity, db).catch((error: unknown) =>
-		rethrowPreparationFailure("session_read", error),
-	);
-	const sealed = {
-		status: "SEALED" as const,
-		assetId: completion.assetId,
-		reviewPending: completion.reviewPending,
-	};
-	assertGuestCapabilityVersion(completion.capabilityVersion, identity.capabilityVersion);
-	if (completion.status === "COMPLETED") return sealed;
-
-	if (completion.status === "PENDING") {
-		try {
-			const metadata = await headObject({ bucket: "media", key: completion.stagingObjectKey });
-			if (
-				metadata.contentLength !== completion.expectedBytes ||
-				metadata.contentType !== completion.contentType
-			) {
-				throw new Error("GUEST_UPLOAD_METADATA_MISMATCH");
-			}
-		} catch (error) {
-			// Another request can finish and remove staging between the identity read and HEAD.
-			// Only the same authorized completed session proves that sealing already succeeded.
-			const current = await loadGuestUploadCompletion(identity, db).catch((recheckError: unknown) =>
-				rethrowPreparationFailure("session_recheck", recheckError),
-			);
-			if (current.status === "COMPLETED")
-				return { ...sealed, reviewPending: current.reviewPending };
-			rethrowPreparationFailure("staging_metadata", error);
+function pause(ms: number, signal?: AbortSignal) {
+	if (signal?.aborted || ms <= 0) return;
+	return new Promise<void>((resolve) => {
+		function done() {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", done);
+			resolve();
 		}
-	}
-	try {
-		await completeOwnedUploadSession(
-			{ sessionId: identity.sessionId, expectedSha256: completion.expectedSha256 },
-			completion.ownerId,
-		);
-	} catch (error) {
-		if (error instanceof Error && error.message === "Upload session finalization is in progress") {
-			return { status: "PENDING", retryAfterMs: 500 };
-		}
-		// The next poll re-reads the authorized session and its finalization lease.
-		const pending = guestUploadPendingAfterStartTimeout(error, "seal");
-		if (pending) return pending;
-		rethrowPreparationFailure("seal", error);
-	}
-	return sealed;
+		const timer = setTimeout(done, ms);
+		signal?.addEventListener("abort", done, { once: true });
+	});
 }
 
-function rethrowPreparationFailure(
-	stage: "session_read" | "session_recheck" | "staging_metadata" | "seal",
-	error: unknown,
-): never {
-	let reason = "unknown";
-	if (error instanceof Error) {
-		if (error.message === "GUEST_UPLOAD_UNAVAILABLE") reason = "session_unavailable";
-		else if (error.message === "GUEST_UPLOAD_METADATA_MISMATCH") reason = "metadata_mismatch";
-		else if ("code" in error && error.code === "P2028") reason = "transaction_error";
-		else if (
-			stage === "staging_metadata" &&
-			(error.name === "NotFound" || error.name === "NoSuchKey")
-		)
-			reason = "object_not_found";
+// Only a pending, owner-bound SQL read opens a private listener. A close, a
+// lost connection and an early commit all mean exactly one thing: re-read.
+async function listenForReview(assetId: string, signal?: AbortSignal) {
+	const response = await guestReviewSignal(assetId, "GET", signal);
+	if (response?.status === 204) return { signal: AbortSignal.abort() };
+	const socket = (response as { webSocket?: WebSocket & { accept(): void } } | null)?.webSocket;
+	if (response?.status !== 101 || !socket) return;
+	const wake = new AbortController();
+	const notify = () => wake.abort();
+	socket.addEventListener("close", notify, { once: true });
+	socket.addEventListener("error", notify, { once: true });
+	try {
+		socket.accept();
+		return {
+			signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
+			socket,
+		};
+	} catch {
+		// A failed upgrade must not change the outcome of the upload.
+		return;
 	}
-	// Intentionally omit the exception and all customer/session/object identifiers.
-	logger.warn("media.guest_upload.preparation_failed", { stage, reason });
-	throw error;
+}
+
+// No open transaction while waiting. Only an accepted listener can wait longer,
+// with a two-second fallback and the same six-read limit per request.
+const reviewRecoveryMs = 2_000;
+const maxReviewWaits = 5;
+
+export async function waitForGuestReview(
+	binding: ReturnType<typeof guestUploadBinding>,
+	signal?: AbortSignal,
+) {
+	const reader = getSnapshotReader();
+	const started = Date.now();
+	let listener: Awaited<ReturnType<typeof listenForReview>>;
+	try {
+		for (let poll = 0; ; poll++) {
+			signal?.throwIfAborted();
+			const review = await readGuestUploadReview(binding, reader, IMAGE_CATALOG_SWITCH_KEYS);
+			signal?.throwIfAborted();
+			if (review.state !== "VERIFYING") return review;
+			const checked = Date.now();
+			if (poll === 0 && checked - started < 3_000 && mediaJobEventsAvailable()) {
+				listener = await listenForReview(binding.assetId, signal);
+				signal?.throwIfAborted();
+			}
+			const now = Date.now();
+			const remaining =
+				started + (listener?.socket ? reviewRecoveryMs * maxReviewWaits : 3_000) - now;
+			const delay = (listener ? reviewRecoveryMs : review.retryAfterMs) - (now - checked);
+			if (poll === maxReviewWaits || remaining <= 0 || (!listener && delay > remaining)) {
+				return {
+					...review,
+					retryAfterMs: Math.max(review.retryAfterMs, Math.min(1000, remaining)),
+				};
+			}
+			await pause(Math.min(delay, remaining), listener?.signal ?? signal);
+			if (listener?.signal.aborted) {
+				listener.socket?.close(1000);
+				listener = undefined;
+			}
+		}
+	} finally {
+		listener?.socket?.close(1000);
+	}
 }
 
 export async function recordGuestUploadSealed(
 	assetId: string,
-	context: { headers: Headers; defer?: RequestDefer },
+	headers: Headers,
 	refs?: GenerationJourneyRefs,
 ): Promise<void> {
-	const confirmation = persistGenerationJourneyConfirmation(
-		{ headers: context.headers, stage: "upload_sealed", entityKey: assetId, refs },
+	await persistGenerationJourneyConfirmation(
+		{ headers, stage: "upload_sealed", entityKey: assetId, refs },
 		{ save: recordGrowthEvent },
 	);
-	if (context.defer) {
-		try {
-			context.defer(confirmation);
-			return;
-		} catch {
-			// Drain on this request if deferred work cannot be registered.
-		}
-	}
-	await confirmation;
 }
 
-export function guestUploadPendingAfterStartTimeout(error: unknown, stage: "seal" | "claim") {
+export function guestUploadPendingAfterStartTimeout(error: unknown) {
 	// Prisma also uses P2028 after writes. The exact start-timeout message
 	// establishes that the transaction callback was skipped.
 	if (
-		!(error instanceof Error) ||
-		!("code" in error) ||
-		error.code !== "P2028" ||
-		error.message !== "Transaction API error: Unable to start a transaction in the given time."
+		!(error instanceof SqlConnectionTimeout) &&
+		!(
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "P2028" &&
+			error.message === "Transaction API error: Unable to start a transaction in the given time."
+		)
 	)
 		return;
-	logger.warn("media.guest_upload.transaction_start_timeout", { stage, code: "P2028" });
+	logger.warn("media.guest_upload.transaction_start_timeout", { stage: "claim", code: error.code });
 	return { status: "PENDING" as const, retryAfterMs: 500 };
 }

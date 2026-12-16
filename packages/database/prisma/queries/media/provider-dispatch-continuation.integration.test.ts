@@ -1,21 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { sqltag } from "@prisma/client/runtime/client";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-// Only connection construction is stopped. SQL composition is the real installed
-// Prisma runtime; the production claim predicate, locking and ACK run in PostgreSQL.
-vi.mock("../../client", () => ({
-	getDatabaseClient: () => {
-		throw new Error("UNEXPECTED_DEFAULT_DATABASE_CLIENT");
-	},
-}));
-vi.mock("#prisma-runtime-client", async () => {
-	const { sqltag, join, empty } = await import("@prisma/client/runtime/client");
-	return { Prisma: { sql: sqltag, join, empty } };
-});
-
+import type { SnapshotReader } from "../../client";
+import { sqlCommands } from "../../request-sql";
 import { claimOutboxBatch, completeOutboxEvent } from "./outbox";
 import type { MediaTransactionClient } from "./types";
 
@@ -29,6 +18,9 @@ beforeAll(async () => {
 		throw new Error("ISOLATED_TEST_DATABASE_REQUIRED");
 	pool = new Pool({ connectionString: raw, max: 4 });
 	await pool.query(`CREATE SCHEMA "${schema}"`);
+	await pool.query(`CREATE TABLE "${schema}".generation_job (
+		id text PRIMARY KEY, "executionEngine" text, status text, version integer, "pricingSnapshot" jsonb
+	)`);
 	await pool.query(`CREATE TABLE "${schema}".outbox_event (
   id text PRIMARY KEY, "eventType" text NOT NULL, "aggregateType" text NOT NULL,
   "aggregateId" text NOT NULL, "dedupeKey" text UNIQUE NOT NULL, payload jsonb NOT NULL,
@@ -43,33 +35,36 @@ afterAll(async () => {
 	await pool.end();
 });
 
-// This exercises the database contract when an old Workflow ignores notBefore;
-// it does not claim that a running, pinned old Workflow has gained a send fence.
-it("keeps a future continuation pending through old immediate delivery, then recovers once when due", async () => {
+it("keeps an early continuation pending, then recovers once when due", async () => {
 	const now = new Date("2026-01-01T00:00:00Z");
 	const due = new Date(now.getTime() + 5000);
+	await pool.query(`INSERT INTO "${schema}".generation_job VALUES ('job','legacy','RESERVED',1,
+		'{"routeGraph":{"allowedRoutes":[{"provider":"kie","providerModelId":"model"}]}}')`);
 	await pool.query(
 		`INSERT INTO "${schema}".outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload,"availableAt") VALUES ('due','GENERATION_DISPATCH','GENERATION_JOB','job','capacity-due','{"jobId":"job","version":1}',$1)`,
 		[due],
 	);
 	const client = port();
+	const transactions = vi.spyOn(client, "$transaction");
 	const claim = { limit: 100, leaseSeconds: 60, now };
 	expect(
-		await claimOutboxBatch({ ...claim, workerId: "old-flow", eventIds: ["due"] }, client),
+		await claimOutboxBatch({ ...claim, workerId: "early", eventIds: ["due"] }, client),
 	).toEqual([]);
-	expect(await completeOutboxEvent("due", "old-flow", "old-token", client)).toEqual({ count: 0 });
+	expect(transactions).not.toHaveBeenCalled();
+	expect(await completeOutboxEvent("due", "early", "old-token", client)).toEqual({ count: 0 });
 	expect(
 		(await pool.query(`SELECT status,attempts,"leaseToken" FROM "${schema}".outbox_event`)).rows,
 	).toEqual([{ status: "PENDING", attempts: 0, leaseToken: null }]);
 	const results = await Promise.all([
-		claimOutboxBatch({ ...claim, now: due, workerId: "cron" }, client),
-		claimOutboxBatch({ ...claim, now: due, workerId: "old-replay", eventIds: ["due"] }, client),
+		claimOutboxBatch({ ...claim, now: due, workerId: "cron", scope: "recovery" }, client),
+		claimOutboxBatch({ ...claim, now: due, workerId: "replay", eventIds: ["due"] }, client),
 	]);
 	const winner = results.flat();
+	expect(transactions).toHaveBeenCalled();
 	expect(winner).toHaveLength(1);
-	const owner = results[0]!.length ? "cron" : "old-replay";
-	expect(winner[0]).toMatchObject({ id: "due", attempts: 1 });
-	expect(await completeOutboxEvent("due", "old-flow", "old-token", client)).toEqual({ count: 0 });
+	const owner = results[0]!.length ? "cron" : "replay";
+	expect(winner[0]).toMatchObject({ id: "due", attempts: 1, dispatchHint: ["kie", "model"] });
+	expect(await completeOutboxEvent("due", "early", "old-token", client)).toEqual({ count: 0 });
 	expect(await completeOutboxEvent("due", owner, winner[0]!.leaseToken, client)).toEqual({
 		count: 1,
 	});
@@ -95,11 +90,8 @@ function port(): MediaTransactionClient {
 		}
 	};
 	return {
-		$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) =>
-			connection(async (client) => {
-				const sql = sqltag(strings, ...values);
-				return (await client.query(sql.text, sql.values)).rows;
-			}),
+		$queryRaw: (...args: Parameters<SnapshotReader["$queryRaw"]>) =>
+			connection((client) => sqlCommands(() => client).$queryRaw(...args)),
 		$transaction: async <T>(
 			operation: (tx: unknown) => Promise<T>,
 			options: { isolationLevel: string },
@@ -108,12 +100,7 @@ function port(): MediaTransactionClient {
 				expect(options.isolationLevel).toBe("Serializable");
 				await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
 				try {
-					const result = await operation({
-						$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-							const sql = sqltag(strings, ...values);
-							return (await client.query(sql.text, sql.values)).rows;
-						},
-					});
+					const result = await operation(sqlCommands(() => client));
 					await client.query("COMMIT");
 					return result;
 				} catch (error) {

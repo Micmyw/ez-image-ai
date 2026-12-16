@@ -1,9 +1,9 @@
-import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-
+import { mediaByteReader } from "./media-byte-reader";
 import {
 	runWithRemoteMediaTransport,
+	type PrivateImageWriter,
 	type PrivateMediaBucket,
+	type RemoteMediaReader,
 	type RemoteMediaTransport,
 } from "./remote-media-runtime";
 import type { ResolvedAddress, ValidatedRemoteUrl } from "./remote-url-policy";
@@ -21,19 +21,31 @@ const transport: RemoteMediaTransport = {
 	request: requestCloudflareRemoteHttps,
 };
 
-export function runWithCloudflareRemoteMedia<T>(operation: () => T, bucket?: unknown): T {
+export function runWithCloudflareRemoteMedia<T>(
+	operation: () => T,
+	bucket?: unknown,
+	access: "read" | "image-write" = "read",
+): T {
 	const navigator = (globalThis as { navigator?: { userAgent?: string } }).navigator;
 	if (navigator?.userAgent !== "Cloudflare-Workers") {
 		throw new Error("Public Internet media transport requires the Cloudflare Workers runtime");
 	}
-	const binding = bucket as PrivateMediaBucket | undefined;
-	if (typeof binding?.get !== "function" || typeof binding.head !== "function")
-		return runWithRemoteMediaTransport(transport, operation);
-	const privateBucket: PrivateMediaBucket = {
-		get: (key, options) => binding.get(key, options),
-		head: (key) => binding.head(key),
+	const binding = bucket as (PrivateMediaBucket & Partial<PrivateImageWriter>) | undefined;
+	if (typeof binding?.get !== "function" || typeof binding.head !== "function") {
+		return runWithRemoteMediaTransport(
+			binding == null && access === "image-write"
+				? { ...transport, privateImageWriter: "s3" }
+				: transport,
+			operation,
+		);
+	}
+	const scoped: RemoteMediaTransport = {
+		...transport,
+		privateBucket: { head: binding.head.bind(binding), get: binding.get.bind(binding) },
 	};
-	return runWithRemoteMediaTransport({ ...transport, privateBucket }, operation);
+	if (access === "image-write" && typeof binding.put === "function")
+		scoped.privateImageWriter = { put: binding.put.bind(binding) };
+	return runWithRemoteMediaTransport(scoped, operation);
 }
 
 async function resolveCloudflareRemoteHostname(hostname: string): Promise<ResolvedAddress[]> {
@@ -83,14 +95,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function requestCloudflareRemoteHttps(
 	validated: ValidatedRemoteUrl,
 	options: RemoteMediaRequestOptions,
-): Promise<RemoteStreamResponse> {
+): Promise<RemoteStreamResponse<RemoteMediaReader>> {
 	const controller = new AbortController();
-	let stream: Readable | undefined;
+	let reader: ReturnType<typeof mediaByteReader> | undefined;
+	let failure: Error | undefined;
 	let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
 	const fail = (message: string) => {
-		const error = new Error(message);
-		controller.abort(error);
-		stream?.destroy(error);
+		failure = new Error(message);
+		cancel();
 	};
 	const totalTimer = setTimeout(
 		() => fail("Remote media total timeout"),
@@ -102,12 +114,14 @@ async function requestCloudflareRemoteHttps(
 		() => fail("Remote media connection timeout"),
 		options.connectTimeoutMs ?? 5_000,
 	);
-	const cleanup = () => {
+	function cancel() {
+		if (controller.signal.aborted) return;
 		clearTimeout(totalTimer);
 		clearTimeout(connectionTimer);
 		clearTimeout(firstByteTimer);
-		controller.abort();
-	};
+		controller.abort(failure);
+		void reader?.cancel(failure).catch(() => undefined);
+	}
 	try {
 		const response = await publicInternetFetch(validated.url.toString(), {
 			method: "GET",
@@ -116,25 +130,47 @@ async function requestCloudflareRemoteHttps(
 			signal: controller.signal,
 		});
 		clearTimeout(connectionTimer);
-		stream = response.body
-			? Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>)
-			: Readable.from([]);
+		if (failure) throw failure;
+		if (response.body) reader = mediaByteReader(response.body);
 		firstByteTimer = setTimeout(
 			() => fail("Remote media first-byte timeout"),
 			options.firstByteTimeoutMs ?? 10_000,
 		);
-		// 'readable' starts bounded buffering without flowing past the consumer.
-		stream.once("readable", () => clearTimeout(firstByteTimer));
-		stream.once("end", cleanup);
-		stream.once("close", cleanup);
-		stream.once("error", cleanup);
 		return {
 			status: response.status,
 			headers: Object.fromEntries(response.headers.entries()),
-			stream,
+			stream: {
+				get failure() {
+					return failure;
+				},
+				async read() {
+					try {
+						if (failure) throw failure;
+						for (;;) {
+							const part = await reader?.read();
+							// Cancelling a pending BYOB read can look like EOF.
+							if (failure) throw failure;
+							if (!part || part.done) {
+								cancel();
+								return null;
+							}
+							if (!part.value.byteLength) continue;
+							if (firstByteTimer !== undefined) {
+								clearTimeout(firstByteTimer);
+								firstByteTimer = undefined;
+							}
+							return part.value;
+						}
+					} catch (error) {
+						cancel();
+						throw failure ?? error;
+					}
+				},
+				cancel,
+			},
 		};
 	} catch (error) {
-		cleanup();
+		cancel();
 		throw error;
 	}
 }

@@ -10,8 +10,14 @@ import {
 } from "../../shared/aggregate-traffic";
 import { readConversionObservations } from "../../shared/conversion-funnel";
 import { recordGrowthEventWithQuery, type GrowthEventInput } from "../../shared/growth-events";
-import { createRuntimeDatabaseClient, runWithDatabaseClient } from "../client";
+import {
+	createLazyDatabaseClient,
+	createRuntimeDatabaseClient,
+	createSnapshotReader,
+	runWithDatabaseClient,
+} from "../client";
 import { recordAggregateTraffic } from "./aggregate-traffic";
+import { recordGrowthObservations } from "./analytics";
 import { purgeExpiredAnalytics } from "./analytics-retention";
 import { recordGrowthEvent } from "./growth-events";
 
@@ -58,7 +64,10 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			CREATE INDEX ON rate_limit_bucket ("windowEnd");
 			CREATE TABLE generation_job (id text, "submittedByUserId" text, "createdAt" timestamptz, "terminalAt" timestamptz, status text, "failureCode" text, "productKey" text);
 			CREATE TABLE generation_job_asset ("jobId" text, "assetId" text, "assetChecksum" text, role text);
-			CREATE TABLE asset_moderation_result (id text, "assetId" text, "assetChecksum" text, status text, "createdAt" timestamptz);`);
+			CREATE TABLE asset_moderation_result (
+				id text, "assetId" text, "assetChecksum" text, status text, "createdAt" timestamptz,
+				"evidenceKind" text, "reasonCode" text, provider text, "providerTaskId" text, "rawEnvelope" jsonb
+			);`);
 		await client.query(
 			await readFile(
 				new URL("../migrations/20261021100000_growth_event_funnel/migration.sql", import.meta.url),
@@ -131,6 +140,104 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			await client.query("ROLLBACK");
 		}
 	});
+	it("keeps request-owned analytics atomic, bounded and parameterized without loading Prisma", async () => {
+		const create = vi.fn(() => prisma);
+		const sql = createSnapshotReader(writerUrl);
+		const input = { ...event(), campaign: "reader's example", diagnostics: { size: "1K" } };
+		const page = { path: "/create", source: "direct", device: "mobile" };
+		try {
+			await runWithDatabaseClient(
+				createLazyDatabaseClient(create),
+				async () => {
+					expect(await recordAggregateTraffic(page)).toEqual({ accepted: true });
+					expect(await recordGrowthEvent(input)).toEqual({ accepted: true });
+					expect(await recordGrowthEvent(input)).toEqual({ accepted: true });
+					// Cover a minute boundary between this setup and the next autocommit.
+					await client.query(`INSERT INTO rate_limit_bucket
+						SELECT gen_random_uuid()::text, action, "subjectHash", start, start + interval '1 minute', 12000, now()
+						FROM (SELECT DISTINCT action, "subjectHash" FROM rate_limit_bucket) keys
+						CROSS JOIN generate_series(date_trunc('minute', now()), now() + interval '1 minute', interval '1 minute') start
+						ON CONFLICT (action, "subjectHash", "windowStart") DO UPDATE SET count=12000`);
+					expect(await recordAggregateTraffic(page)).toEqual({ accepted: false });
+					expect(await recordGrowthEvent(event())).toEqual({ accepted: false });
+				},
+				sql,
+			);
+		} finally {
+			await sql.$disconnect();
+		}
+		expect(create).not.toHaveBeenCalled();
+		expect(await query("SELECT views FROM traffic_aggregate", [])).toEqual([{ views: 1 }]);
+		expect(await query("SELECT campaign, diagnostics FROM growth_event", [])).toEqual([
+			{ campaign: input.campaign, diagnostics: input.diagnostics },
+		]);
+	});
+	it("charges image batches by observation and only returns new IDs in one database call", async () => {
+		const sql = createSnapshotReader(writerUrl);
+		const create = vi.fn(() => prisma);
+		const pool = sql.getPool();
+		const calls = vi.spyOn(pool, "query");
+		const input = { ...event(), path: "/create" };
+		const observations = Array.from({ length: 3 }, (_, index) => ({
+			id: randomUUID(),
+			name: "source_upload_started",
+			productKind: null,
+			errorCategory: null,
+			diagnostics: { index },
+		}));
+		const batch = { ...input, observations };
+		try {
+			await runWithDatabaseClient(
+				createLazyDatabaseClient(create),
+				async () => {
+					const first = await recordGrowthObservations(batch);
+					expect(first.accepted).toBe(true);
+					expect(first.inserted.sort()).toEqual(observations.map((item) => item.id).sort());
+					expect(calls).toHaveBeenCalledOnce();
+					expect(await recordGrowthObservations(batch)).toEqual({ accepted: true, inserted: [] });
+					expect(calls).toHaveBeenCalledTimes(2);
+					expect(
+						await query(
+							"SELECT SUM(count)::int AS total FROM rate_limit_bucket WHERE action='analytics:ingest'",
+							[],
+						),
+					).toEqual([{ total: 6 }]);
+					await client.query(
+						`INSERT INTO rate_limit_bucket
+					SELECT gen_random_uuid()::text, 'analytics:ingest', $1, start, start + interval '1 minute', 88, now()
+					FROM generate_series(date_trunc('minute',now()), now()+interval '1 minute', interval '1 minute') start
+					ON CONFLICT (action,"subjectHash","windowStart") DO UPDATE SET count=88`,
+						[input.sessionHash],
+					);
+					expect(
+						await recordGrowthObservations({
+							...batch,
+							observations: observations.map((item) => ({ ...item, id: randomUUID() })),
+						}),
+					).toEqual({ accepted: false, inserted: [] });
+					expect(calls).toHaveBeenCalledTimes(3);
+				},
+				sql,
+			);
+			expect(create).not.toHaveBeenCalled();
+			expect(
+				await query(
+					'SELECT id, name, diagnostics, "userId" FROM growth_event ORDER BY diagnostics',
+					[],
+				),
+			).toEqual(
+				observations.map(({ id, name, diagnostics }) => ({
+					id,
+					name,
+					diagnostics,
+					userId: input.userId,
+				})),
+			);
+		} finally {
+			calls.mockRestore();
+			await sql.$disconnect();
+		}
+	});
 	it("persists once, throttles repeated ingestion and reads actual queries", async () => {
 		expect(
 			(
@@ -166,12 +273,14 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			expect(observations.events[0]).toMatchObject({ source: "chatgpt.com", device: "mobile" });
 			await client.query(`INSERT INTO generation_job VALUES ('j','customer',now()-interval '1 hour',now(),'FAILED','NO_USABLE_OUTPUT','image-gpt-image-2');
 				INSERT INTO generation_job_asset VALUES ('j','asset','checksum','INPUT');
-				INSERT INTO asset_moderation_result VALUES ('reject','asset','checksum','REJECTED',now()-interval '30 minutes'), ('approve','asset','checksum','APPROVED',now()-interval '20 minutes');`);
+				INSERT INTO asset_moderation_result (id, "assetId", "assetChecksum", status, "createdAt", "evidenceKind", "reasonCode")
+				VALUES ('reject','asset','checksum','REJECTED',now()-interval '30 minutes','INPUT','SEXUAL_CONTENT'),
+					('approve','asset','checksum','APPROVED',now()-interval '20 minutes','INPUT',NULL);`);
 			const reviewed = await readConversionObservations(query, {
 				range: "7d",
 				now: new Date(Date.now() + 1000),
 			});
-			expect(reviewed.jobs[0]?.inputRejected).toBe(false);
+			expect(reviewed.jobs[0]).toMatchObject({ inputRejected: false, nsfwRejected: false });
 			await client.query(`DELETE FROM "user" WHERE id='customer'`);
 			expect(await query("SELECT id FROM growth_event", [])).toEqual([{ id: "old" }]);
 		} finally {
@@ -248,6 +357,8 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 			FROM generate_series(1, 1002) AS n;
 			INSERT INTO rate_limit_bucket (id, action, "subjectHash", "windowStart", "windowEnd", count, "updatedAt")
 			VALUES ('recent', 'analytics:ingest', 'active', now() - interval '4 minutes', now() - interval '3 minutes', 1, now()),
+				('dropped-review','media:image-claim','old', to_timestamp(0), now()-interval '2 days',1,now()),
+				('live-review','media:image-claim','live',to_timestamp(0), now()+interval '2 minutes',1,now()),
 				('unrelated', 'media:upload', 'old', now() - interval '10 days', now() - interval '10 days' + interval '1 minute', 1, now())`);
 
 		await client.query("BEGIN");
@@ -269,11 +380,12 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 		expect(await runWithDatabaseClient(prisma, purgeExpiredAnalytics)).toEqual({
 			growthEvents: 2,
 			trafficCounters: 2,
-			rateLimitBuckets: 2,
+			rateLimitBuckets: 3,
 		});
 		expect(await query("SELECT id FROM growth_event", [])).toEqual([{ id: "recent" }]);
 		expect(await query("SELECT views FROM traffic_aggregate", [])).toEqual([{ views: 9 }]);
 		expect(await query("SELECT id FROM rate_limit_bucket ORDER BY id", [])).toEqual([
+			{ id: "live-review" },
 			{ id: "recent" },
 			{ id: "unrelated" },
 		]);

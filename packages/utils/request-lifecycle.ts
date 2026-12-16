@@ -15,6 +15,22 @@ export function getRequestDefer(): RequestDefer | undefined {
 	return requestContext.getStore();
 }
 
+/** Register already-started work once or finish it within this request. */
+export async function deferOrWait(
+	work: Promise<unknown>,
+	defer = getRequestDefer(),
+): Promise<void> {
+	if (defer) {
+		try {
+			defer(work);
+			return;
+		} catch {
+			/* The hook may have registered before throwing. Drain the same promise. */
+		}
+	}
+	await work;
+}
+
 export function runWithRequestDefer<T>(defer: RequestDefer, callback: () => T): T {
 	return requestContext.run(defer, callback);
 }

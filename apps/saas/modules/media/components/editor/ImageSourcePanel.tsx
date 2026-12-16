@@ -2,22 +2,32 @@
 
 import { SubscriptionCompensationDialog } from "@payments/components/SubscriptionCompensation";
 import { Button } from "@repo/ui/components/button";
-import { orpcClient } from "@shared/lib/orpc-client";
 import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { type Ref, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useContext, useEffect, useRef, useState } from "react";
 
-import type { MediaUploadItem, MediaUploadStatus } from "../../hooks/use-media-upload";
+import type {
+	MediaUploadItem,
+	MediaUploadStatus,
+	PendingUpload,
+} from "../../hooks/use-media-upload";
+import { usePageVisible } from "../../hooks/use-page-visible";
 import { useTemporaryReferenceStatus } from "../../hooks/use-temporary-reference-status";
 import { getModerationErrorReason } from "../../lib/editor-error";
-import { temporaryReferenceReviewPresentation } from "../../lib/temporary-reference-review";
+import {
+	isTerminalReferenceStatusError,
+	temporaryReferenceReviewPresentation,
+} from "../../lib/temporary-reference-review";
 import type { TemporaryReferenceReceipt } from "../../lib/temporary-reference-upload";
 import { ContentSafetyNotice } from "../ContentSafetyNotice";
 import { MediaUploader, type PhotoPicker } from "../MediaUploader";
+import { LocalReferencePreview } from "./local-reference-preview";
+import { privateAssetPreviewOptions } from "./use-private-asset-preview";
 
 interface LocalPreview {
+	ownerId: string | null;
 	file: File;
 	url: string;
 	assetId: string | null;
@@ -26,9 +36,7 @@ interface LocalPreview {
 }
 
 const uploadStatusLabels = {
-	idle: "uploading",
 	uploading: "uploading",
-	finalizing: "saving",
 	paused: "paused",
 	error: "uploadFailed",
 	uploaded: "checking",
@@ -36,6 +44,7 @@ const uploadStatusLabels = {
 
 export function ImageSourcePanel({
 	pickerRef,
+	jobId,
 	onStartPortrait,
 	ownerId = null,
 	active = true,
@@ -51,16 +60,17 @@ export function ImageSourcePanel({
 	uploadLabel,
 	presentation = "default",
 }: {
-	pickerRef?: Ref<PhotoPicker>;
+	pickerRef?: RefObject<PhotoPicker | null>;
+	jobId?: string | null;
 	onStartPortrait?: () => void;
 	ownerId?: string | null;
 	active?: boolean;
 	sourceAssetId: string;
 	temporaryReference?: TemporaryReferenceReceipt;
 	initialReferenceFile?: File;
-	onChange: (assetId: string, reference?: TemporaryReferenceReceipt) => void;
+	onChange: (assetId: string, reference?: TemporaryReferenceReceipt, request?: AbortSignal) => void;
 	onReadyChange: (ready: boolean) => void;
-	onPendingChange?: (pending: boolean) => void;
+	onPendingChange?: (pending: PendingUpload) => void;
 	maximumImageBytes?: number;
 	compact?: boolean;
 	label?: string;
@@ -68,7 +78,10 @@ export function ImageSourcePanel({
 	presentation?: "default" | "composer";
 }) {
 	const t = useTranslations("media.editor.source");
+	const safety = useTranslations("media.safety");
 	const composer = useTranslations("studio.composer");
+	const [, sharePreview] = useContext(LocalReferencePreview);
+	const visible = usePageVisible();
 	const [pending, setPending] = useState(false);
 	const [referenceExpired, setReferenceExpired] = useState(false);
 	useEffect(() => {
@@ -109,37 +122,33 @@ export function ImageSourcePanel({
 			// Header limits and orientation normalization must finish before a browser preview decodes it.
 			if (!item.preparedFile) return;
 			updateLocalPreview({
+				ownerId,
 				file: item.preparedFile,
 				url:
 					current?.file === item.preparedFile
 						? current.url
 						: URL.createObjectURL(item.preparedFile),
-				assetId: item.assetId,
+				assetId: item.reference?.assetId ?? null,
 				selectionSourceId: sourceAssetId,
 				status: item.status,
 			});
+			if (item.reference) onChange(item.reference.assetId, item.reference, item.request);
 		},
-		[sourceAssetId, updateLocalPreview],
-	);
-	const updateAsset = useCallback(
-		(assetIds: string[], reference?: TemporaryReferenceReceipt) => {
-			const assetId = assetIds[0] ?? "";
-			if (localPreviewRef.current && assetId) {
-				updateLocalPreview({ ...localPreviewRef.current, assetId, status: "uploaded" });
-			}
-			onChange(assetId, reference);
-		},
-		[onChange, updateLocalPreview],
+		[onChange, ownerId, sourceAssetId, updateLocalPreview],
 	);
 	useEffect(() => {
 		const current = localPreviewRef.current;
-		if (current && sourceAssetId !== (current.assetId ?? current.selectionSourceId)) {
+		if (
+			current &&
+			(current.ownerId !== ownerId ||
+				sourceAssetId !== (current.assetId ?? current.selectionSourceId))
+		) {
 			updateLocalPreview(null);
 		}
-	}, [sourceAssetId, updateLocalPreview]);
+	}, [ownerId, sourceAssetId, updateLocalPreview]);
 	const updatePending = useCallback(
-		(next: boolean) => {
-			setPending(next);
+		(next: PendingUpload) => {
+			setPending(Boolean(next));
 			onPendingChange?.(next);
 		},
 		[onPendingChange],
@@ -147,41 +156,52 @@ export function ImageSourcePanel({
 	const removeSource = useCallback(() => {
 		updateLocalPreview(null);
 		setUploadRevision((revision) => revision + 1);
-		updatePending(false);
+		updatePending(null);
 		onReadyChange(false);
 		onChange("");
 	}, [onChange, onReadyChange, updateLocalPreview, updatePending]);
 	const currentLocalPreview =
-		localPreview && sourceAssetId === (localPreview.assetId ?? localPreview.selectionSourceId)
+		localPreview &&
+		localPreview.ownerId === ownerId &&
+		sourceAssetId === (localPreview.assetId ?? localPreview.selectionSourceId)
 			? localPreview
 			: null;
 	const currentTemporaryReference =
 		temporaryReference?.assetId === sourceAssetId ? temporaryReference : undefined;
 	const temporaryStatus = useTemporaryReferenceStatus({
 		ownerId,
+		jobId,
 		reference: currentTemporaryReference,
-		enabled: !referenceExpired && !pending,
+		enabled: active && visible && !referenceExpired && !pending,
 	});
 	const temporaryPresentation = temporaryReferenceReviewPresentation(
 		temporaryStatus.data,
 		temporaryStatus.error,
+		temporaryStatus.readyInJob,
 	);
 	const serverPreviewEnabled =
+		Boolean(ownerId) &&
 		!temporaryReference &&
 		Boolean(sourceAssetId) &&
 		(!currentLocalPreview || currentLocalPreview.assetId === sourceAssetId);
 	const preview = useQuery({
-		queryKey: ["media-asset-preview", sourceAssetId],
-		queryFn: () =>
-			orpcClient.media.getAssetAccessUrl({ assetId: sourceAssetId, disposition: "inline" }),
-		enabled: serverPreviewEnabled,
+		...privateAssetPreviewOptions(sourceAssetId, ownerId),
+		enabled: active && visible && serverPreviewEnabled,
 		retry: false,
 		refetchInterval: (query) =>
-			sourceAssetId && !query.state.data && !terminalSafetyMessage(query.state.error)
-				? 2_000
+			active &&
+			visible &&
+			serverPreviewEnabled &&
+			(!query.state.data || Boolean(query.state.error)) &&
+			!terminalSafetyMessage(query.state.error)
+				? query.state.errorUpdateCount > 3
+					? 10_000
+					: 2_000
 				: false,
-		staleTime: 4 * 60_000,
 	});
+	// Selecting a replacement leaves the previous receipt in the form until
+	// upload succeeds. Only the newly prepared file may replace a blocked preview.
+	const replacing = pending && currentLocalPreview?.assetId === null;
 	const safetyMessage = currentTemporaryReference
 		? temporaryPresentation.safetyMessage
 		: serverPreviewEnabled
@@ -194,24 +214,45 @@ export function ImageSourcePanel({
 			(currentTemporaryReference && !referenceExpired && temporaryPresentation.canSubmit)) &&
 		!pending,
 	);
-	const previewUrl = safetyMessage ? undefined : (currentLocalPreview?.url ?? readablePreview?.url);
-	const status = referenceExpired
-		? "expired"
-		: safetyMessage
-			? "unavailable"
-			: currentTemporaryReference && !pending
-				? temporaryPresentation.status
-				: ready
-					? "ready"
-					: currentLocalPreview
-						? uploadStatusLabels[currentLocalPreview.status]
-						: "checking";
+	const previewUrl = replacing
+		? currentLocalPreview.url
+		: safetyMessage || referenceExpired || pending
+			? undefined
+			: (currentLocalPreview?.url ?? readablePreview?.url);
+	const uploadedUrl =
+		ready && currentTemporaryReference && currentLocalPreview?.assetId === sourceAssetId
+			? currentLocalPreview.url
+			: undefined;
+	useEffect(() => {
+		if (!ownerId || !uploadedUrl) return;
+		sharePreview({ ownerId, assetId: sourceAssetId, url: uploadedUrl });
+		return () => sharePreview(null);
+	}, [ownerId, sourceAssetId, uploadedUrl, sharePreview]);
+	const status = replacing
+		? uploadStatusLabels[currentLocalPreview.status]
+		: referenceExpired
+			? "expired"
+			: safetyMessage
+				? "unavailable"
+				: currentTemporaryReference && !pending
+					? temporaryPresentation.status
+					: ready
+						? "ready"
+						: currentLocalPreview
+							? uploadStatusLabels[currentLocalPreview.status]
+							: "checking";
 
 	useEffect(() => {
 		onReadyChange(ready);
 	}, [onReadyChange, ready, sourceAssetId]);
 
-	return (
+	const placeholder =
+		currentTemporaryReference || referenceExpired || safetyMessage ? status : "preparing";
+	function replaceSource() {
+		if (!pickerRef?.current?.open()) removeSource();
+	}
+
+	const source = (
 		<div
 			data-source-state={sourceAssetId || currentLocalPreview ? "selected" : "empty"}
 			className={
@@ -226,7 +267,7 @@ export function ImageSourcePanel({
 					type="button"
 					size="sm"
 					variant="ghost"
-					render={(props) => <Link {...props} href="/assets" />}
+					render={(props) => <Link {...props} prefetch={false} href="/assets" />}
 				>
 					{presentation === "composer" ? composer("fromAssets") : t("chooseLibrary")}
 				</Button>
@@ -253,21 +294,19 @@ export function ImageSourcePanel({
 								className="p-3 text-xs flex size-full items-center justify-center text-center text-muted-foreground"
 								aria-live="polite"
 							>
-								{t(
-									currentTemporaryReference || referenceExpired || safetyMessage
-										? status
-										: "preparing",
-								)}
+								{t(placeholder)}
 							</div>
 						)}
 					</div>
 					<div className="composer-reference-status">
-						<p
-							className={compact ? "text-xs text-muted-foreground" : "font-medium text-sm"}
-							aria-live="polite"
-						>
-							{t(status)}
-						</p>
+						{(!compact || previewUrl || placeholder !== status) && (
+							<p
+								className={compact ? "text-xs text-muted-foreground" : "font-medium text-sm"}
+								aria-live="polite"
+							>
+								{t(status)}
+							</p>
+						)}
 						{!compact && <p className="mt-1 text-xs text-muted-foreground">{t("private")}</p>}
 						<Button
 							type="button"
@@ -282,8 +321,48 @@ export function ImageSourcePanel({
 					</div>
 				</div>
 			)}
-			{sourceAssetId && safetyMessage && (
+			<SubscriptionCompensationDialog
+				ownerId={ownerId}
+				assetId={sourceAssetId}
+				enabled={
+					active &&
+					!pending &&
+					!isTerminalReferenceStatusError(
+						currentTemporaryReference ? temporaryStatus.error : preview.error,
+					) &&
+					safetyMessage === "safetyUnavailable"
+				}
+			/>
+			<div hidden={compact && Boolean(sourceAssetId) && !pending}>
+				<MediaUploader
+					pickerRef={pickerRef}
+					initialReferenceFile={
+						!sourceAssetId && uploadRevision === 0 ? initialReferenceFile : undefined
+					}
+					key={`${ownerId}:${sourceAssetId || "new-reference"}:${uploadRevision}`}
+					compact={compact}
+					presentation={presentation}
+					uploadLabel={uploadLabel}
+					maximumImageBytes={maximumImageBytes}
+					onChange={updateUpload}
+					onPendingChange={updatePending}
+				/>
+			</div>
+		</div>
+	);
+	if (!sourceAssetId || !safetyMessage || pending) return source;
+	// A sibling spans the whole prompt grid. The thumbnail column is only
+	// 80px on phones. A failed job already shows the full reason and billing.
+	return (
+		<>
+			{source}
+			{temporaryStatus.blockedInJob ? (
+				<Button type="button" className="min-h-11 col-span-full h-auto" onClick={replaceSource}>
+					{safety("replaceImage")}
+				</Button>
+			) : (
 				<ContentSafetyNotice
+					className="col-span-full"
 					stage="input"
 					outcome={safetyMessage === "blocked" ? "blocked" : "unavailable"}
 					offerPortraitPack={active}
@@ -293,48 +372,22 @@ export function ImageSourcePanel({
 							: getModerationErrorReason(preview.error)
 					}
 					billing="beforeGeneration"
-					onRevise={removeSource}
+					onRevise={replaceSource}
 					onStartPortrait={onStartPortrait}
 				/>
 			)}
-			<SubscriptionCompensationDialog
-				ownerId={ownerId}
-				assetId={sourceAssetId}
-				enabled={
-					active &&
-					!pending &&
-					(temporaryStatus.data?.status === "AVAILABLE" ||
-						temporaryStatus.data?.status === "UNAVAILABLE" ||
-						safetyMessage === "safetyUnavailable")
-				}
-			/>
-			<div hidden={compact && Boolean(sourceAssetId) && !pending}>
-				<MediaUploader
-					pickerRef={pickerRef}
-					temporaryReference
-					initialReferenceFile={
-						!sourceAssetId && uploadRevision === 0 ? initialReferenceFile : undefined
-					}
-					key={`${sourceAssetId || "new-reference"}:${uploadRevision}`}
-					compact={compact}
-					presentation={presentation}
-					uploadLabel={uploadLabel}
-					multiple={false}
-					maximumImageBytes={maximumImageBytes}
-					value={sourceAssetId ? [sourceAssetId] : []}
-					onChange={updateAsset}
-					onPendingChange={updatePending}
-					onUploadChange={updateUpload}
-				/>
-			</div>
-		</div>
+		</>
 	);
 }
 
 function terminalSafetyMessage(error: unknown): "blocked" | "safetyUnavailable" | null {
 	const message = error instanceof Error ? error.message : "";
 	if (message.includes("ASSET_CONTENT_NOT_ALLOWED")) return "blocked";
-	if (message.includes("ASSET_SAFETY_UNAVAILABLE") || message.includes("NOT_FOUND"))
+	if (
+		message.includes("ASSET_SAFETY_UNAVAILABLE") ||
+		message.includes("NOT_FOUND") ||
+		isTerminalReferenceStatusError(error)
+	)
 		return "safetyUnavailable";
 	return null;
 }

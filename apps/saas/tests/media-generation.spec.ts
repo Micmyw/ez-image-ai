@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { expect, test } from "@playwright/test";
 import { growthAnalyticsEventSchema } from "@repo/utils/lib/growth-analytics";
 import pg from "pg";
@@ -17,6 +19,226 @@ if (process.env.E2E_TEST_MEDIA_ADAPTERS !== "true") {
 test.describe("creator workspace through real oRPC, database, storage, and local Outbox pump", () => {
 	test.describe.configure({ timeout: 90_000 });
 	test.afterAll(async () => pool.end());
+
+	test("direct image library pages reuse the editor account and still require a login", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		const reads: string[] = [];
+		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			if (
+				path === "/api/auth/get-session" ||
+				/\/(?:getCreditAccount|availability|unreadCount|listPurchases|organization\/list)$/.test(
+					path,
+				)
+			)
+				reads.push(path);
+		});
+		for (const [path, endpoint] of [
+			["/assets", "listAssets"],
+			["/edits", "listEditSessions"],
+			["/history", "listJobs"],
+		] as const) {
+			const response = page.waitForResponse(
+				(request) => new URL(request.url()).pathname === "/api/rpc/media/" + endpoint,
+			);
+			await page.goto(path);
+			expect((await response).ok()).toBe(true);
+			await expect(page.locator('[data-test="header-credits"]')).toContainText(/\d/);
+			await expect(page.locator(".studio-sidebar")).toBeVisible();
+			await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+		}
+		expect(reads).toEqual([]);
+		await page.context().clearCookies();
+		for (const path of ["/assets", "/edits/private", "/history/private"]) {
+			await page.goto(path);
+			await expect(page).toHaveURL(/\/login(?:\?|$)/);
+			await expect(page.locator('[data-test="header-credits"]')).toHaveCount(0);
+		}
+	});
+
+	test("history filters only request the selected list and keep the URL and account", async ({
+		page,
+	}) => {
+		const renders: string[] = [];
+		const filters: string[] = [];
+		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			if (path === "/history" && (request.isNavigationRequest() || request.headers().rsc))
+				renders.push(path);
+			if (path === "/api/rpc/media/listJobs")
+				filters.push(request.postDataJSON().json.status ?? "all");
+		});
+		const nextList = () => page.waitForResponse((r) => r.url().endsWith("/api/rpc/media/listJobs"));
+		const initial = nextList();
+		await page.goto("/history?full=true&status=unknown#saved");
+		expect((await initial).ok()).toBe(true);
+		const filter = page.locator("select").filter({ has: page.locator('option[value="active"]') });
+		await expect(filter).toHaveValue("all");
+		const response = nextList();
+		await filter.selectOption("succeeded");
+		expect((await response).ok()).toBe(true);
+		await expect(page).toHaveURL(/\/history\?full=true&status=succeeded#saved$/);
+		await expect(filter).toHaveValue("succeeded");
+		await filter.selectOption("all");
+		await expect(page).toHaveURL(/\/history\?full=true#saved$/);
+		await expect(filter).toHaveValue("all");
+		expect(filters).toEqual(["all", "succeeded"]);
+		expect(renders).toEqual(["/history"]);
+	});
+
+	test("opening history from a GTA image editor keeps the current workspace mounted", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await page.goto("/gta-6-wallpaper");
+		const editor = page.locator("#registered-generator");
+		await expect(editor).toHaveAttribute("data-editor-ready", "true");
+		const original = await editor.elementHandle();
+		const address = page.url();
+		await page.locator('.studio-sidebar a[href="/history"]').click();
+		await expect(page.locator(".studio-panel")).toBeVisible();
+		await expect(page).toHaveURL(address);
+		await page.keyboard.press("Escape");
+		await expect(page.locator(".studio-panel")).toBeHidden();
+		expect(await original.evaluate((node) => node.isConnected)).toBe(true);
+	});
+
+	test("resumes the owner draft and removes the pointer without rendering the editor twice", async ({
+		page,
+	}) => {
+		await page.goto("/create");
+		const prompt = page.getByRole("textbox", { name: /edit instruction|image prompt/i });
+		await expect(page.locator("#registered-generator")).toHaveAttribute(
+			"data-editor-ready",
+			"true",
+		);
+		const text = "Add a blue ribbon above the basket";
+		await prompt.fill(text);
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const key = sessionStorage.getItem("ezpic.workspace-draft-return.v1");
+					return key ? sessionStorage.getItem(key) : null;
+				}),
+			)
+			.toContain(text);
+		const renders: string[] = [];
+		page.on("request", (request) => {
+			const url = new URL(request.url());
+			if (url.pathname !== "/create") return;
+			const headers = request.headers();
+			// A dev-server module rebuild can refresh the previous document.
+			// Count all navigations and every application-initiated RSC read.
+			if (
+				request.isNavigationRequest() ||
+				(headers.rsc === "1" && headers["next-hmr-refresh"] !== "1")
+			)
+				renders.push(url.pathname);
+		});
+		await page.goto("/create?resume=workspace&lang=en#image-editor");
+		await expect(page).toHaveURL(/\/create\?lang=en#image-editor$/);
+		await expect(prompt).toHaveValue(text);
+		await expect(page.locator("#registered-generator")).toHaveAttribute(
+			"data-editor-ready",
+			"true",
+		);
+		expect(renders).toEqual(["/create"]);
+	});
+
+	test("recent images and history share progress and stop on a denied read until retry", async ({
+		page,
+	}, testInfo) => {
+		// Give this account its own real local job even when this test runs alone.
+		const prompt = marker("recent", "A silver bottle in morning light", testInfo.retry);
+		await createScenario(page, prompt);
+		await waitForJob(prompt, "SUCCEEDED");
+		// A short phone viewport keeps the entire queue outside the prefetch margin.
+		await page.setViewportSize({ width: 390, height: 320 });
+		const job = {
+			id: "shared-progress",
+			productKey: "image-gpt-image-2",
+			skuKey: "gpt-image-2-1k",
+			aspectRatio: "1:1",
+			version: 1,
+			status: "PROVIDER_RUNNING",
+			creditsReserved: "5",
+			creditsCharged: "0",
+			creditsReleased: "0",
+			fundingSource: "CREDITS",
+			outputCount: 0,
+			createdAt: new Date().toISOString(),
+		};
+		const batches: string[][] = [];
+		const previews: string[] = [];
+		const draftReads: string[] = [];
+		const pending = { ...job, id: "pending-progress" };
+		const done = { ...job, version: 2, status: "SUCCEEDED", creditsCharged: "5", outputCount: 1 };
+		let pages = 0;
+		let retry = false;
+		page.on("request", (request) => {
+			if (request.url().endsWith("/media/getJob")) previews.push(request.url());
+			if (/\/media\/(?:createQuote|saveReferencePrompt)$/.test(request.url()))
+				draftReads.push(request.url());
+		});
+		await page.route("**/api/rpc/media/listJobs", (route) => {
+			const { jobIds } = route.request().postDataJSON().json;
+			if (!jobIds) {
+				pages++;
+				const items = retry ? [done] : [job, pending];
+				return route.fulfill({ json: { json: { items, nextCursor: null } } });
+			}
+			batches.push(jobIds);
+			if (batches.length === 1)
+				return route.fulfill({ json: { json: { items: [done, pending] } } });
+			return route.fulfill({
+				status: 401,
+				json: {
+					json: { defined: false, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" },
+				},
+			});
+		});
+		await page.goto("/create");
+		await expect(page.locator("#registered-generator")).toHaveAttribute(
+			"data-editor-ready",
+			"true",
+		);
+		await expect(page.locator("#generation-prompt")).toHaveValue(prompt);
+		const queue = page.getByRole("region", { name: "Recent registered edits" });
+		const distance = await queue.evaluate(async (node) => {
+			await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			return node.getBoundingClientRect().top - window.innerHeight;
+		});
+		expect(distance).toBeGreaterThan(240);
+		expect(pages).toBe(0);
+		await queue.evaluate((node) => node.scrollIntoView({ block: "center" }));
+		const recent = page.locator(".studio-recent button").first();
+		await expect(recent).toContainText("Creating");
+		expect(pages).toBe(1);
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await recent.scrollIntoViewIfNeeded();
+		await page.locator('.studio-sidebar a[href="/history"]').click();
+		const row = page.locator('.studio-panel a[href="/history/shared-progress"]');
+		await expect(row).toContainText("Creating");
+		await expect(recent).toContainText("Ready", { timeout: 10_000 });
+		await expect(row).toContainText("Ready");
+		expect(batches).toEqual([[job.id, pending.id]]);
+		const alert = page.locator('.studio-panel [role="alert"]');
+		await expect(alert).toBeVisible({ timeout: 10_000 });
+		await expect(recent).toHaveCount(0);
+		await expect(row).toHaveCount(0);
+		expect(batches).toEqual([[job.id, pending.id], [pending.id]]);
+		expect(pages).toBe(2);
+		// The restored submission is editable, but reopening it must not
+		// automatically send the same prompt for moderation or capture again.
+		expect(draftReads).toEqual([]);
+		retry = true;
+		await alert.getByRole("button").click();
+		await expect(row).toContainText("Ready");
+		expect(pages).toBe(3);
+		expect(previews).toEqual([]);
+	});
 
 	test("shows provider rejection credit policy before a mobile credit submission", async ({
 		page,
@@ -106,19 +328,52 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 	test("approved images are visible and downloadable before background credit settlement", async ({
 		page,
 	}, testInfo) => {
+		const paths: string[] = [];
+		const details: boolean[] = [];
+		const previews: Promise<boolean[]>[] = [];
+		page.on("response", (response) => {
+			if (new URL(response.url()).pathname.endsWith("/media/getJob") && response.ok())
+				previews.push(
+					response
+						.json()
+						.then(({ json }) => json.assets.map((asset: { preview: unknown }) => !!asset.preview)),
+				);
+		});
+		let recentReads = 0;
+		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			paths.push(path);
+			if (path.endsWith("/media/listJobs") && request.postDataJSON().json.recent) recentReads++;
+			if (path.endsWith("/media/getJob"))
+				details.push(request.postDataJSON().json.knownInput === true);
+		});
 		const prompt = marker(
 			"settlement-delay",
 			"A ceramic vase in warm afternoon light",
 			testInfo.retry,
 		);
+		const owner = await userByEmail(fundedEmail);
+		const hasJobs = await count('SELECT count(*) FROM generation_job WHERE "ownerId"=$1', [
+			owner.id,
+		]);
 		const jobId = await createScenario(page, prompt);
 		const approvedImage = page.getByRole("img", { name: "Edited result image", exact: true });
-		await expect(approvedImage).toBeVisible();
-		await expect
-			.poll(() => approvedImage.evaluate((image) => (image as HTMLImageElement).naturalWidth))
-			.toBeGreaterThan(0);
+		await expectApprovedPreviewInView(approvedImage);
 		await expect(page.getByRole("button", { name: "Download", exact: true })).toBeEnabled();
 		await expect(page.getByText(/credits are being settled in the background/i)).toBeVisible();
+		expect(paths.filter((path) => path.endsWith("/media/getAssetAccessUrl"))).toHaveLength(1);
+		expect(paths).not.toContain("/api/auth/get-session");
+		expect(paths).not.toContain("/api/rpc/notifications/unreadCount");
+		expect(paths).not.toContain("/api/rpc/payments/listPurchases");
+		await page
+			.getByRole("region", { name: "Recent registered edits" })
+			.evaluate((node) => node.scrollIntoView());
+		await expect(page.locator(".studio-recent button").first()).toHaveAttribute(
+			"aria-current",
+			"true",
+		);
+		expect(recentReads).toBe(hasJobs ? 1 : 0);
+		expect(paths).not.toContain("/api/auth/organization/list");
 		expect(
 			(await rows<{ status: string }>("SELECT status FROM generation_job WHERE id=$1", [jobId]))[0]
 				?.status,
@@ -135,6 +390,25 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			.poll(async () => (await reservationFor(jobId)).status, { timeout: 45_000 })
 			.toBe("SETTLED");
 		await expect(page.getByText(/credits are being settled in the background/i)).toHaveCount(0);
+		expect(paths).not.toContain("/api/rpc/media/saveReferencePrompt");
+		expect(details[0]).toBe(false);
+		expect(details.slice(1)).toContain(true);
+		const signed = (await Promise.all(previews)).flat();
+		expect(signed[0]).toBe(true);
+		expect(signed.slice(1)).toContain(false);
+		expect(signed.filter(Boolean)).toHaveLength(1);
+		await expect(approvedImage).toBeVisible();
+		expect(
+			await approvedImage.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+		).toBeGreaterThan(0);
+		expect(paths).not.toContain("/api/auth/organization/list");
+		const menu = page.locator(".studio-sidebar").getByRole("button", { name: /personal account/i });
+		await menu.click();
+		await expect
+			.poll(() => paths.filter((path) => path === "/api/auth/organization/list").length)
+			.toBe(1);
+		await page.keyboard.press("Escape");
+		expect(paths).not.toContain("/api/rpc/videoV1/availability");
 		await expect(page.getByRole("link", { name: /edit again/i })).toBeVisible();
 		expect(await count('SELECT count(*) FROM generation_attempt WHERE "jobId"=$1', [jobId])).toBe(
 			1,
@@ -145,6 +419,12 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		page,
 	}, testInfo) => {
 		const pageErrors: string[] = [];
+		const accountReads: string[] = [];
+		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			if (path === "/api/auth/get-session" || path === "/api/rpc/media/getCreditAccount")
+				accountReads.push(path);
+		});
 		page.on("pageerror", (error) => {
 			pageErrors.push(`${new URL(page.url()).pathname}: ${error.message}`);
 			void testInfo.attach("page-error", {
@@ -168,10 +448,13 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.locator('[data-test="generation-submit"]')).toHaveAccessibleName(
 			"Generate image 5 credits",
 		);
-		// Report a streamed model-page hydration failure before doing paid workflow work.
+		// The shell and the streamed editor must hydrate from the same account snapshot.
+		await expect(page.locator("#registered-generator")).toHaveAttribute(
+			"data-editor-ready",
+			"true",
+		);
 		expect(pageErrors).toEqual([]);
-		// The streamed form is visible before its live catalog and handlers are ready.
-		// Match openCreator: wait for the live credit price before entering the prompt.
+		expect(accountReads).toEqual([]);
 		await page
 			.locator('[data-test="registered-generator"]')
 			.getByLabel(/image prompt/i)
@@ -200,14 +483,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		expect(stored.inputSnapshot).not.toHaveProperty("sourceAssetId");
 		expect(stored.editSessionId).toBeNull();
 		expect(stored.credits).toBe("5");
-		await expect(page.getByRole("img", { name: /generated image/i })).toBeVisible();
-		await expect
-			.poll(() =>
-				page
-					.getByRole("img", { name: /generated image/i })
-					.evaluate((image) => (image as HTMLImageElement).naturalWidth),
-			)
-			.toBeGreaterThan(0);
+		await expectApprovedPreviewInView(page.getByRole("img", { name: /generated image/i }));
 		await expect(page.getByRole("slider", { name: /compare original/i })).toHaveCount(0);
 		const editAgain = page.getByRole("link", { name: /edit again/i });
 		await expect(editAgain).not.toHaveAttribute("href", /parentJob=/);
@@ -215,13 +491,79 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await editAgain.click();
 		await expect(page.getByRole("img", { name: /selected source image/i })).toBeVisible();
 		await page.goto(`/create?reuseJob=${job.id}`);
-		await expect(page.getByLabel(/edit instruction|image prompt/i)).toHaveValue(prompt);
+		await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toHaveValue(
+			prompt,
+		);
 		await expect(page.getByRole("img", { name: /selected source image/i })).toHaveCount(0);
 		await expect(page.locator('[data-test="generation-submit"]')).toBeEnabled();
 		expect(pageErrors).toEqual([]);
 	});
 
-	test("upload preview blocks generation during pending and failed uploads", async ({ page }) => {
+	test("a generation click during upload submits once with that exact reference", async ({
+		page,
+	}, testInfo) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const prompt = marker("upload-click", "A small bouquet by the window", testInfo.retry);
+		await page.goto("/create?model=image-nano-banana-2-lite");
+		const submit = page.locator('[data-test="generation-submit"]');
+		await expect(submit).toContainText("5 credits", { timeout: 30_000 });
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const submitted: string[] = [];
+		let uploadedHash: string | undefined;
+		let uploads = 0;
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname.endsWith("/media/submitGeneration"))
+				submitted.push(request.postDataJSON().json.input.sourceAssetId);
+		});
+		await page.route("**/api/media/temporary-references", async (route) => {
+			uploads++;
+			uploadedHash = createHash("sha256").update(route.request().postDataBuffer()!).digest("hex");
+			await gate;
+			await route.continue();
+		});
+		const uploaded = page.waitForResponse("**/api/media/temporary-references");
+		try {
+			await page
+				.locator('[data-test="registered-generator"] input[type="file"]')
+				.setInputFiles("public/examples/case-tangerine-camera.webp");
+			await expect.poll(() => uploads).toBe(1);
+			await submit.dblclick();
+			await expect(page.getByRole("button", { name: "Cancel edit", exact: true })).toBeVisible();
+			await expect(submit).toBeDisabled();
+			expect(submitted).toEqual([]);
+		} finally {
+			release();
+		}
+		expect((await uploaded).ok()).toBe(true);
+		const image = page.getByRole("img", { name: "Edited result image", exact: true });
+		await expectApprovedPreviewInView(image);
+		const job = await waitForJob(prompt, "SUCCEEDED");
+		expect(uploads).toBe(1);
+		expect(submitted).toEqual([expect.any(String)]);
+		// Check the immutable binding, without re-reading a response body after navigation.
+		expect(
+			await count(
+				`SELECT count(*) FROM generation_job_asset b JOIN media_asset a ON a.id=b."assetId"
+			 WHERE b."jobId"=$1 AND b.role='INPUT' AND a.id=$2 AND a.checksum=$3`,
+				[job.id, submitted[0], uploadedHash],
+			),
+		).toBe(1);
+		expect(await count('SELECT count(*) FROM generation_attempt WHERE "jobId"=$1', [job.id])).toBe(
+			1,
+		);
+		expect(await reservationFor(job.id)).toMatchObject({
+			status: "SETTLED",
+			settledAmount: job.creditsReserved,
+		});
+	});
+
+	test("a failed upload clears the generation click and blocks submission through retry", async ({
+		page,
+	}) => {
 		await page.goto("/create?model=image-nano-banana-2-lite");
 		await expect(page.getByRole("button", { name: /^Model: / })).toContainText(
 			"Nano Banana 2 Lite",
@@ -230,7 +572,9 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits", {
 			timeout: 30_000,
 		});
-		await page.getByLabel(/edit instruction|image prompt/i).fill("A ceramic vase in soft daylight");
+		await page
+			.getByRole("textbox", { name: /edit instruction|image prompt/i })
+			.fill("A ceramic vase in soft daylight");
 		const review = page.locator('[data-test="generation-submit"]');
 		await expect(review).toBeEnabled({ timeout: 30_000 });
 		let release!: () => void;
@@ -238,6 +582,10 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			release = resolve;
 		});
 		let attempts = 0;
+		let submissions = 0;
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname.endsWith("/media/submitGeneration")) submissions++;
+		});
 		await page.route("**/api/media/temporary-references", async (route) => {
 			attempts++;
 			await gate;
@@ -259,6 +607,8 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			await expect
 				.poll(() => preview.evaluate((image) => (image as HTMLImageElement).naturalWidth))
 				.toBeGreaterThan(0);
+			await review.click();
+			await expect(page.getByRole("button", { name: "Cancel edit", exact: true })).toBeVisible();
 			await expect(review).toBeDisabled();
 		} finally {
 			release();
@@ -273,6 +623,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 		await expect(review).toBeDisabled();
 		await page.getByRole("button", { name: "Remove", exact: true }).click();
+		expect(submissions).toBe(0);
 		await expect(page.getByRole("img", { name: "Selected source image", exact: true })).toHaveCount(
 			0,
 		);
@@ -290,7 +641,9 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits", {
 			timeout: 30_000,
 		});
-		await page.getByLabel(/edit instruction|image prompt/i).fill("A ceramic vase in soft daylight");
+		await page
+			.getByRole("textbox", { name: /edit instruction|image prompt/i })
+			.fill("A ceramic vase in soft daylight");
 		const review = page.locator('[data-test="generation-submit"]');
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
@@ -302,7 +655,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		const reviewRequests: Array<{ assetId: string; token: string }> = [];
 		const replacementAssetId = "0f447af8-8cf3-4a79-83dd-c9c831e2c732";
 		page.on("request", (request) => {
-			// Quote preparation may run before Generate; paid submission and legacy access may not.
+			// Quote preparation may run before Generate; paid submission and asset access may not.
 			if (/getAssetAccessUrl|submitGeneration/.test(request.url())) accesses.push(request.url());
 		});
 		await page.route("**/api/rpc/media/getTemporaryReferenceStatus**", async (route) => {
@@ -332,6 +685,8 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			await expect(preview).toBeVisible();
 			await expect.poll(() => uploads).toBe(1);
 			const removedUrl = await preview.getAttribute("src");
+			await review.click();
+			await expect(page.getByRole("button", { name: "Cancel edit", exact: true })).toBeVisible();
 			await page.getByRole("button", { name: "Remove source", exact: true }).click();
 			await expect(preview).toHaveCount(0);
 			await page
@@ -377,7 +732,9 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits", {
 			timeout: 30_000,
 		});
-		await page.getByLabel(/edit instruction|image prompt/i).fill("A ceramic vase in soft daylight");
+		await page
+			.getByRole("textbox", { name: /edit instruction|image prompt/i })
+			.fill("A ceramic vase in soft daylight");
 		const review = page.locator('[data-test="generation-submit"]');
 		await expect(review).toBeEnabled();
 		await page.route("**/api/rpc/media/getAssetAccessUrl**", (route) =>
@@ -410,6 +767,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		{ width: 1280, verdict: "APPROVED" },
 		{ width: 1280, verdict: "REJECTED" },
 		{ width: 390, verdict: "REJECTED" },
+		{ width: 320, verdict: "REJECTED" },
 	] as const) {
 		test(`upload preview observes pending review then ${verdict.toLowerCase()} at ${width}px`, async ({
 			page,
@@ -424,14 +782,14 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 				timeout: 30_000,
 			});
 			await page
-				.getByLabel(/edit instruction|image prompt/i)
+				.getByRole("textbox", { name: /edit instruction|image prompt/i })
 				.fill("A ceramic vase in soft daylight");
 			const review = page.locator('[data-test="generation-submit"]');
 			let release!: () => void;
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
 			});
-			const legacyRequests: string[] = [];
+			const unexpectedRequests: string[] = [];
 			const reviewRequests: Array<{ assetId: string; token: string }> = [];
 			let reviewStatus: "PENDING" | "APPROVED" | "REJECTED" = "PENDING";
 			const receipt = {
@@ -446,12 +804,8 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 			};
 			let uploadReceipt = receipt;
 			page.on("request", (request) => {
-				if (
-					/createUploadSession|completeUploadSession|getAssetAccessUrl|submitGeneration/.test(
-						request.url(),
-					)
-				)
-					legacyRequests.push(request.url());
+				if (/getAssetAccessUrl|submitGeneration/.test(request.url()))
+					unexpectedRequests.push(request.url());
 			});
 			await page.route("**/api/rpc/media/getTemporaryReferenceStatus**", async (route) => {
 				reviewRequests.push(route.request().postDataJSON().json);
@@ -479,11 +833,20 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 					.poll(() => preview.evaluate((image) => (image as HTMLImageElement).naturalWidth))
 					.toBeGreaterThan(0);
 				const localUrl = await preview.getAttribute("src");
-				await expect(review).toBeDisabled();
+				await review.click();
+				const cancel = page.getByRole("button", { name: "Cancel edit", exact: true });
+				await expect(cancel).toBeVisible();
+				if (width === 390)
+					await page
+						.getByRole("textbox", { name: /edit instruction|image prompt/i })
+						.fill("Changed after the click");
+				else await cancel.click();
+				await expect(cancel).toBeHidden();
+				await expect(review).toBeEnabled();
 				release();
 				await expect(page.getByText("Uploaded · checking image…", { exact: true })).toBeVisible();
 				await expect.poll(() => reviewRequests.length).toBeGreaterThan(0);
-				// Pending review may be reused by Generate; only an unfinished upload blocks it.
+				// A cancelled click cannot submit when the receipt arrives.
 				await expect(review).toBeEnabled();
 				await expect(preview).toHaveAttribute("src", localUrl!);
 				reviewStatus = verdict;
@@ -510,6 +873,15 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 						"The safety check flagged content restricted by our policy.",
 					);
 					await expect(notice).toContainText("No generation credits were charged.");
+					expect(
+						await notice.evaluate((element) => {
+							const grid = element.closest(".studio-prompt")!;
+							return (
+								element.clientWidth >= grid.clientWidth - 3 &&
+								element.scrollWidth <= element.clientWidth
+							);
+						}),
+					).toBe(true);
 					await expect(review).toBeDisabled();
 					await expect(preview).toHaveCount(0);
 				}
@@ -517,21 +889,53 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 				expect(reviewRequests).toEqual(
 					reviewRequests.map(() => ({ assetId: receipt.assetId, token: receipt.token })),
 				);
-				expect(legacyRequests).toEqual([]);
+				expect(unexpectedRequests).toEqual([]);
 				expect(
 					await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 				).toBe(true);
 				await page
 					.locator('[data-test="registered-generator"]')
 					.screenshot({ path: testInfo.outputPath("temporary-upload-preview.png") });
-				await page
-					.getByRole("button", {
-						name: verdict === "REJECTED" ? "Choose another image" : "Remove source",
-						exact: true,
-					})
-					.click();
+				if (verdict === "REJECTED") {
+					const replace = page.getByRole("button", { name: "Choose another image", exact: true });
+					const openPicker = async () => {
+						const choosing = page.waitForEvent("filechooser");
+						await replace.click();
+						return choosing;
+					};
+					if (width === 320) {
+						expect(
+							await replace.evaluate((button) => {
+								const box = button.getBoundingClientRect();
+								return button.contains(
+									document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2),
+								);
+							}),
+						).toBe(true);
+						await (await openPicker()).setFiles([]);
+						await expect(replace).toBeVisible();
+						await expect(review).toBeDisabled();
+						await expect(preview).toHaveCount(0);
+					}
+					const picker = await openPicker();
+					await expect(review).toBeDisabled();
+					reviewStatus = "APPROVED";
+					uploadReceipt = replacementReceipt;
+					await picker.setFiles("public/examples/case-cobalt-product.webp");
+					await expect(page.getByText("Source image ready", { exact: true })).toBeVisible();
+					await expect(preview).toBeVisible();
+					await expect(preview).not.toHaveAttribute("src", localUrl!);
+					expect(reviewRequests.at(-1)).toEqual({
+						assetId: replacementReceipt.assetId,
+						token: replacementReceipt.token,
+					});
+					await expect(review).toBeEnabled();
+					expect(unexpectedRequests).toEqual([]);
+				} else {
+					await page.getByRole("button", { name: "Remove source", exact: true }).click();
+					await expect(preview).toHaveCount(0);
+				}
 				await expect(page.locator('[data-test="content-safety-notice"]')).toBeHidden();
-				await expect(preview).toHaveCount(0);
 				await expect
 					.poll(() =>
 						page.evaluate(async (url) => {
@@ -544,29 +948,197 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 						}, localUrl!),
 					)
 					.toBe(true);
-				if (verdict === "REJECTED") {
-					reviewStatus = "APPROVED";
-					uploadReceipt = replacementReceipt;
-					await page
-						.locator('[data-test="registered-generator"] input[type="file"]')
-						.setInputFiles("public/examples/case-cobalt-product.webp");
-					await expect(page.getByText("Source image ready", { exact: true })).toBeVisible();
-					expect(reviewRequests.at(-1)).toEqual({
-						assetId: replacementReceipt.assetId,
-						token: replacementReceipt.token,
-					});
-					await expect(review).toBeEnabled();
-					await expect(page.locator('[data-test="content-safety-notice"]')).toBeHidden();
-				}
 			} finally {
 				release();
 			}
 		});
 	}
 
+	test("the result panel alone follows a pending and approved input until its binding disappears", async ({
+		page,
+	}) => {
+		const prompt = "A basket of apricots in morning light";
+		const receipt = { assetId: "96c9279d-9ac7-4166-9fdd-89bb8d3d2cb2", token: "test-receipt" };
+		const expiresAt = new Date(Date.now() + 600_000).toISOString();
+		const { id: ownerId } = await userByEmail(fundedEmail);
+		const job = {
+			id: "shared-review",
+			status: "RESERVED",
+			version: 0,
+			createdAt: new Date().toISOString(),
+			fundingSource: "CREDITS",
+			creditsReserved: "5",
+			imagePassUnits: 0,
+		};
+		const quote = { id: "test-quote", productKey: "image-gpt-image-2", credits: "5", expiresAt };
+		let firstContact: "events" | "detail" | undefined;
+		await page.routeWebSocket(/\/api\/media\/jobs\/shared-review\/events/, (socket) => {
+			firstContact ??= "events";
+			// Even a healthy socket can miss an event. Only the independent poll
+			// can pick up the new decision in this case.
+			const ticket = { jobId: job.id, protocol: 2, latest: null, expiresAt: Date.now() + 60_000 };
+			socket.onMessage((data) => {
+				const { type, nonce } = JSON.parse(String(data));
+				if (type === "heartbeat")
+					socket.send(
+						JSON.stringify({ ...ticket, type, nonce, expiresInMs: ticket.expiresAt - Date.now() }),
+					);
+			});
+			socket.send(JSON.stringify({ ...ticket, type: "ready", expiresInMs: 60_000 }));
+		});
+		let following = 0;
+		let ready = false;
+		let bound = true;
+		const approved = {
+			id: receipt.assetId,
+			kind: "INPUT",
+			mimeType: "image/webp",
+			visibleUntil: Date.parse(expiresAt),
+		};
+		const checks: unknown[] = [];
+		await page.route("**/api/media/temporary-references", (route) =>
+			route.fulfill({ json: { ...receipt, expiresAt } }),
+		);
+		await page.route("**/api/rpc/media/getTemporaryReferenceStatus", (route) => {
+			checks.push(route.request().postDataJSON().json);
+			return route.fulfill({
+				json: { json: { status: ready ? "APPROVED" : "PENDING", moderationReason: null } },
+			});
+		});
+		await page.route("**/api/rpc/media/createQuote", (route) =>
+			route.fulfill({ json: { json: quote } }),
+		);
+		await page.route("**/api/rpc/media/submitGeneration", (route) =>
+			route.fulfill({
+				json: {
+					json: {
+						job,
+						quote,
+						replayed: false,
+						progress: {
+							ownerId,
+							observedAt: Date.now(),
+							eventsEnabled: true,
+							inputReferenceState: "VERIFYING",
+						},
+					},
+				},
+			}),
+		);
+		await page.route("**/api/rpc/media/getJob", (route) => {
+			firstContact ??= "detail";
+			const { knownInput } = route.request().postDataJSON().json;
+			if (knownInput) following++;
+			return route.fulfill({
+				json: {
+					json: {
+						...job,
+						eventsEnabled: true,
+						version: ready ? 2 : 1,
+						productKey: quote.productKey,
+						...(!knownInput && {
+							skuKey: "gpt-image-2-1k",
+							aspectRatio: "1:1",
+							input: { kind: "image-to-image", prompt, sourceAssetId: receipt.assetId },
+						}),
+						inputReferenceState: ready ? "READY" : "VERIFYING",
+						creditsReserved: "5",
+						creditsCharged: "0",
+						creditsReleased: "0",
+						inputAssets: ready && bound ? [approved] : [],
+						assets: [],
+					},
+				},
+			});
+		});
+		await page.goto("/create");
+		await expectDefaultLiteModel(page);
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
+		await page
+			.locator('[data-test="registered-generator"] input[type="file"]')
+			.setInputFiles("public/examples/case-tangerine-camera.webp");
+		await expect(page.getByText("Uploaded · checking image…", { exact: true })).toBeVisible();
+		await page.locator('[data-test="generation-submit"]').click();
+		await expect(
+			page.getByRole("heading", { name: "Checking your reference image" }),
+		).toBeVisible();
+		await expect.poll(() => firstContact).toBe("events");
+		const before = checks.length;
+		// Let two real job polling cycles complete without a parallel reference poll.
+		await expect.poll(() => following, { timeout: 12_000 }).toBeGreaterThanOrEqual(2);
+		expect(checks).toHaveLength(before);
+		ready = true;
+		await expect(page.getByText("Source image ready", { exact: true })).toBeVisible({
+			timeout: 10_000,
+		});
+		expect(checks).toHaveLength(before);
+		// A READY label without the individually authorized binding is insufficient.
+		bound = false;
+		await expect.poll(() => checks.slice(before), { timeout: 10_000 }).toEqual([receipt]);
+	});
+
+	test("recovers a lost upload reply by checking the original private file once", async ({
+		page,
+	}) => {
+		const owner = await userByEmail(fundedEmail);
+		await page.goto("/create");
+		await expectDefaultLiteModel(page);
+		const uploads: Array<{ id: string; body: number; probe?: string; checksum?: string }> = [];
+		let first: { assetId: string; token: string } | undefined;
+		let digest: string | undefined;
+		await page.route("**/api/media/temporary-references", async (route) => {
+			const request = route.request();
+			const headers = request.headers();
+			const body = request.postDataBuffer();
+			uploads.push({
+				id: headers["x-upload-id"]!,
+				body: body?.byteLength ?? 0,
+				probe: headers["x-ezpic-upload-status"],
+				checksum: headers["x-upload-sha256"],
+			});
+			if (uploads.length !== 1) return route.continue();
+			digest = createHash("sha256").update(body!).digest("hex");
+			const saved = await route.fetch();
+			expect(saved.status()).toBe(200);
+			first = await saved.json();
+			await route.abort("failed");
+		});
+		const receipt = await captureUploadedReferenceReceipt(page, () =>
+			page
+				.locator('[data-test="registered-generator"] input[type="file"]')
+				.setInputFiles("public/examples/case-tangerine-camera.webp"),
+		);
+		expect(first).toMatchObject(receipt);
+		expect(uploads).toHaveLength(2);
+		expect(uploads[0]!.body).toBeGreaterThan(0);
+		expect(uploads[0]!.checksum).toBeUndefined();
+		expect(uploads[1]).toEqual({ id: uploads[0]!.id, body: 0, probe: "1", checksum: digest });
+		await expect(page.getByText("Source image ready", { exact: true })).toBeVisible({
+			timeout: 30_000,
+		});
+		expect(
+			await count(
+				`SELECT count(*) FROM storage_usage_reservation WHERE "ownerId"=$1 AND "referenceKey"=$2 AND status='COMMITTED'`,
+				[owner.id, "temporary-reference:" + receipt.assetId],
+			),
+		).toBe(1);
+		expect(
+			await count(`SELECT count(*) FROM asset_moderation_result WHERE "assetId"=$1`, [
+				receipt.assetId,
+			]),
+		).toBe(1);
+		expect(
+			await count(
+				`SELECT count(*) FROM outbox_event WHERE "aggregateId"=$1 AND "eventType"='MEDIA_ASSET_VERIFY' AND "dedupeKey"=$2`,
+				[receipt.assetId, "media-asset-verify:" + receipt.assetId + ":g1:poll"],
+			),
+		).toBe(1);
+	});
+
 	test("temporary reference pre-review is reused when generating once from the approved bytes", async ({
 		page,
 	}, testInfo) => {
+		await page.setViewportSize({ width: 390, height: 844 });
 		const prompt = marker("temporary-reference", "A ceramic vase in soft daylight", testInfo.retry);
 		const user = await userByEmail(fundedEmail);
 		const creditReservationsBefore = await count(
@@ -581,7 +1153,11 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.locator('[data-test="generation-submit"]')).toContainText("5 credits", {
 			timeout: 30_000,
 		});
-		await page.getByLabel(/edit instruction|image prompt/i).fill(prompt);
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
+		const accesses: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().includes("/api/rpc/media/getAssetAccessUrl")) accesses.push(request.url());
+		});
 		const receipt = await captureUploadedReferenceReceipt(page, () =>
 			page
 				.locator('[data-test="registered-generator"] input[type="file"]')
@@ -608,7 +1184,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		expect(
 			await count(
 				`SELECT count(*) FROM outbox_event WHERE "aggregateId"=$1 AND "eventType"='MEDIA_ASSET_VERIFY' AND "dedupeKey"=$2`,
-				[receipt.assetId, `temporary-reference-verify:${receipt.assetId}:g1`],
+				[receipt.assetId, `media-asset-verify:${receipt.assetId}:g1:poll`],
 			),
 		).toBe(1);
 		const reviewQuery = `SELECT id, status, "assetChecksum", "verificationGeneration", "attemptNumber" FROM asset_moderation_result WHERE "assetId"=$1 ORDER BY id`;
@@ -653,6 +1229,19 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.getByRole("heading", { name: /your edit is ready/i })).toBeVisible({
 			timeout: 30_000,
 		});
+		await expectApprovedPreviewInView(
+			page.getByRole("img", { name: "Edited result image", exact: true }),
+		);
+		const local = await page
+			.getByRole("img", { name: "Selected source image", exact: true })
+			.getAttribute("src");
+		expect(local).toMatch(/^blob:/);
+		const original = page.getByRole("img", { name: "Original source image", exact: true });
+		await expect(original).toHaveAttribute("src", local!);
+		await expect
+			.poll(() => original.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+			.toBeGreaterThan(0);
+		expect(accesses).toEqual([]);
 		const download = page.waitForEvent("download");
 		await page.getByRole("button", { name: /^download$/i }).click();
 		expect((await download).suggestedFilename()).toBeTruthy();
@@ -689,7 +1278,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		).toBe(1);
 		expect(
 			await count(`SELECT count(*) FROM outbox_event WHERE "dedupeKey" = $1`, [
-				`job:${job.id}:created`,
+				`generation-dispatch:${job.id}:0`,
 			]),
 		).toBe(1);
 		await expect(page.getByText(job.id)).toBeVisible();
@@ -781,7 +1370,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		);
 
 		const childPrompt = marker("session-child", "Add a soft shadow", testInfo.retry);
-		await page.getByLabel(/edit instruction|image prompt/i).fill(childPrompt);
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(childPrompt);
 		await page.locator('[data-test="generation-submit"]').click();
 		const childJob = await waitForJob(childPrompt, "SUCCEEDED");
 		const childVersion = await editVersion(childJob.id);
@@ -792,7 +1381,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(page.getByText(childPrompt)).toBeVisible();
 		await rootCard.getByRole("link", { name: /edit again/i }).click();
 		const branchPrompt = marker("session-branch", "Try a cooler background", testInfo.retry);
-		await page.getByLabel(/edit instruction|image prompt/i).fill(branchPrompt);
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(branchPrompt);
 		await page.locator('[data-test="generation-submit"]').click();
 		const branchJob = await waitForJob(branchPrompt, "SUCCEEDED");
 		const branchVersion = await editVersion(branchJob.id);
@@ -816,13 +1405,21 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		).toBe(3);
 		expect(
 			await count(`SELECT count(*) FROM outbox_event WHERE "dedupeKey" = ANY($1::text[])`, [
-				[rootJob.id, childJob.id, branchJob.id].map((jobId) => `job:${jobId}:created`),
+				[rootJob.id, childJob.id, branchJob.id].map((jobId) => `generation-dispatch:${jobId}:0`),
 			]),
 		).toBe(3);
 
+		let timelineReads = 0;
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname.endsWith("/media/getEditSession")) timelineReads++;
+		});
 		await page.goto(`/edits/${rootVersion.editSessionId}`);
 		await expect(page.locator("ol > li")).toHaveCount(3);
 		await expect(page.getByText(branchPrompt)).toBeVisible();
+		await page.getByRole("textbox", { name: "Session title" }).fill("Three versions");
+		await page.getByRole("button", { name: "Rename", exact: true }).click();
+		await expect(page.getByRole("heading", { name: "Three versions", exact: true })).toBeVisible();
+		expect(timelineReads).toBe(1);
 		await expect.poll(() => growthEvents.map(({ name }) => name)).toContain("edit_session_opened");
 		expect(growthEvents.map(({ name }) => name)).toContain("edit_again_started");
 	});
@@ -832,7 +1429,14 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 	}, testInfo) => {
 		const prompt = marker("insufficient", "A long cinematic sequence", testInfo.retry);
 		const user = await userByEmail(emptyEmail);
+		const historyReads: string[] = [];
+		page.on("request", (request) => {
+			if (request.url().endsWith("/media/listJobs")) historyReads.push(request.url());
+		});
 		await openCreator(page, prompt, emptyEmail);
+		await page
+			.getByRole("region", { name: "Recent registered edits" })
+			.evaluate((node) => node.scrollIntoView());
 		// First sign-in grants eight credits; select an allowed nineteen-credit SKU.
 		await page.getByRole("button", { name: /^Model: / }).click();
 		await page.getByRole("button", { name: "Nano Banana", exact: true }).click();
@@ -841,6 +1445,7 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		await expect(submit).toHaveAccessibleName("Start edit 19 credits");
 		await expect(submit).toBeEnabled();
 		await expect(page.locator('[data-test="editor-model-access-notice"]')).toBeHidden();
+		expect(historyReads).toEqual([]);
 		const account = (
 			await rows<{ spendableCredits: string }>(
 				`SELECT "spendableCredits" FROM credit_account WHERE "ownerType"='USER' AND "ownerId"=$1`,
@@ -885,120 +1490,79 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		).toBe(reservationsBefore);
 	});
 
-	test("legacy upload API verifies permanent images and retains invalid uploads during the deletion pause", async ({
+	test("uses one private reference upload and never admits an invalid PNG", async ({
 		page,
+		baseURL,
 	}) => {
-		const user = await userByEmail(fundedEmail);
-		const before = new Set(
-			(await rows<{ id: string }>(`SELECT id FROM media_asset WHERE "ownerId"=$1`, [user.id])).map(
-				(asset) => asset.id,
-			),
-		);
-		expect(await uploadLegacyFile(page, validPng())).toBe(true);
-		const validAsset = await waitForNewAsset(user.id, before, "READY");
-		expect(validAsset.status).toBe("READY");
-
-		const beforeInvalid = new Set(
-			(await rows<{ id: string }>(`SELECT id FROM media_asset WHERE "ownerId"=$1`, [user.id])).map(
-				(asset) => asset.id,
-			),
-		);
-		expect(await uploadLegacyFile(page, Buffer.alloc(validPng().length, 0x41))).toBe(false);
-		const invalidAsset = await waitForNewAsset(user.id, beforeInvalid, "DELETED");
-		const session = (
-			await rows<{ id: string; status: string }>(
-				`SELECT id, status FROM media_upload_session WHERE "assetId"=$1`,
-				[invalidAsset.id],
-			)
-		)[0];
-		expect(session?.status).toBe("ABORTED");
-		const reservation = (
-			await rows<{ status: string }>(
-				`SELECT status FROM storage_usage_reservation WHERE "referenceKey"=$1`,
-				[`media-upload:${session!.id}`],
-			)
-		)[0];
-		expect(reservation?.status).toBe("ACTIVE");
-		const cleanupDedupeKey = `media-upload-finalization-failure-cleanup:${session!.id}`;
-		const cleanup = (
-			await rows<{ status: string; attempts: number; availableAt: Date; createdAt: Date }>(
-				`SELECT status, attempts, "availableAt", "createdAt" FROM outbox_event WHERE "dedupeKey"=$1`,
-				[cleanupDedupeKey],
-			)
-		)[0];
-		expect(cleanup?.status).toBe("PENDING");
-		expect(cleanup!.availableAt.getTime()).toBeGreaterThan(cleanup!.createdAt.getTime());
-		const cleanupRequestedAt = new Date();
-		await pool.query(`UPDATE outbox_event SET "availableAt"=$2 WHERE "dedupeKey"=$1`, [
-			cleanupDedupeKey,
-			cleanupRequestedAt,
-		]);
-		await expect
-			.poll(async () =>
-				count(
-					`SELECT count(*) FROM outbox_event WHERE "dedupeKey"=$1 AND status='PENDING'
-					 AND "processedAt" IS NULL AND "leaseToken" IS NULL AND attempts=$3
-					 AND "availableAt" > $2`,
-					[
-						cleanupDedupeKey,
-						new Date(cleanupRequestedAt.getTime() + 30 * 60_000),
-						cleanup!.attempts,
-					],
-				),
-			)
-			.toBe(1);
-		await expect
-			.poll(
-				async () =>
-					(
-						await rows<{ status: string }>(
-							`SELECT status FROM storage_usage_reservation WHERE "referenceKey"=$1`,
-							[`media-upload:${session!.id}`],
-						)
-					)[0]?.status,
-			)
-			.toBe("ACTIVE");
-	});
-
-	async function uploadLegacyFile(page: import("@playwright/test").Page, buffer: Buffer) {
-		const created = await page.request.post("/api/rpc/media/createUploadSession", {
-			data: { json: { contentType: "image/png", byteSize: buffer.length } },
-		});
-		expect(created.ok()).toBe(true);
-		const session = (await created.json()).json;
-		const stored = await page.request.put(session.uploadUrl, {
-			data: buffer,
-			headers: { "Content-Type": "image/png" },
-		});
-		expect(stored.ok()).toBe(true);
-		const completed = await page.request.post("/api/rpc/media/completeUploadSession", {
-			data: { json: { sessionId: session.sessionId } },
-		});
-		return completed.ok();
-	}
-
-	async function waitForNewAsset(userId: string, before: Set<string>, status: "READY" | "DELETED") {
+		const { id: ownerId } = await userByEmail(fundedEmail);
+		const requestId = crypto.randomUUID();
+		const upload = (bytes: Buffer, id = crypto.randomUUID()) =>
+			page.request.post("/api/media/temporary-references", {
+				data: bytes,
+				headers: {
+					Origin: new URL(baseURL!).origin,
+					"Content-Type": "image/png",
+					"X-Upload-Size": String(bytes.length),
+					"X-Upload-Id": id,
+				},
+			});
+		const valid = await upload(validPng(), requestId);
+		expect(valid.status()).toBe(200);
+		expect(valid.headers()["cache-control"]).toContain("no-store");
+		const { assetId, token } = await valid.json();
+		const probe = (checksum: string) =>
+			page.request.post("/api/media/temporary-references", {
+				headers: {
+					Origin: new URL(baseURL!).origin,
+					"Content-Type": "image/png",
+					"X-Upload-Id": requestId,
+					"X-Upload-Size": String(validPng().length),
+					"X-Ezpic-Upload-Status": "1",
+					"X-Upload-Sha256": checksum,
+				},
+			});
+		expect((await probe("b".repeat(64))).status()).toBe(400);
+		expect(
+			await (await probe(createHash("sha256").update(validPng()).digest("hex"))).json(),
+		).toMatchObject({ assetId, token });
+		expect(token).toBeTruthy();
 		await expect
 			.poll(
 				async () => {
-					const asset = (
-						await rows<{ status: string }>(
-							`SELECT status FROM media_asset WHERE "ownerId"=$1 AND NOT (id = ANY($2::text[])) ORDER BY "createdAt" DESC LIMIT 1`,
-							[userId, [...before]],
-						)
-					)[0];
-					return asset?.status;
+					const status = await page.request.post("/api/rpc/media/getTemporaryReferenceStatus", {
+						data: { json: { assetId, token } },
+					});
+					expect(status.ok()).toBe(true);
+					return (await status.json()).json.status;
 				},
 				{ timeout: 45_000 },
 			)
-			.toBe(status);
-		return (
-			await rows<{ id: string; status: string }>(
-				`SELECT id, status FROM media_asset WHERE "ownerId"=$1 AND NOT (id = ANY($2::text[])) ORDER BY "createdAt" DESC LIMIT 1`,
-				[userId, [...before]],
-			)
-		)[0]!;
-	}
+			.toBe("APPROVED");
+		expect(
+			await count(`SELECT count(*) FROM media_upload_session WHERE "assetId"=$1`, [assetId]),
+		).toBe(0);
+
+		const active = () =>
+			count(
+				`SELECT count(*) FROM storage_usage_reservation WHERE "ownerId"=$1
+			AND "referenceKey" LIKE 'temporary-reference:%' AND status='ACTIVE'`,
+				[ownerId],
+			);
+		const before = await active();
+		const invalid = await upload(Buffer.alloc(validPng().length, 0x41));
+		expect(invalid.status()).toBe(400);
+		expect(await invalid.json()).not.toHaveProperty("token");
+		// An uncertain storage write must not free the reservation prematurely.
+		expect(await active()).toBe(before + 1);
+		expect(
+			await count(
+				`SELECT count(*) FROM storage_usage_reservation r JOIN media_asset a
+				ON r."referenceKey"='temporary-reference:' || a.id
+				WHERE r."ownerId"=$1 AND r.status='ACTIVE' AND a.status='READY'`,
+				[ownerId],
+			),
+		).toBe(0);
+	});
 
 	test("provider failure settles the exact job at zero charge", async ({ page }, testInfo) => {
 		const growthEvents = await captureConsentedGrowthEvents(page);
@@ -1129,11 +1693,20 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 		)[0]!;
 		await page.goto("/assets");
 		const card = page.locator(`[data-asset-id="${asset.id}"]`);
+		// Older originals can be past the first page after a long editing session.
+		const cards = page.locator("[data-asset-id]");
+		const more = page.getByRole("button", { name: "Load more", exact: true });
+		await expect(cards.first()).toBeVisible();
+		while (!(await card.count()) && (await more.isVisible())) {
+			const previous = await cards.count();
+			await more.click();
+			await expect(cards.nth(previous)).toBeAttached();
+		}
 		await card.getByRole("link", { name: /reuse/i }).click();
 		await expect(page).toHaveURL(new RegExp(`/create\\?asset=${asset.id}`));
 		await expectDefaultLiteModel(page);
 		const prompt = marker("reuse", "Turn the reference into a watercolor scene", testInfo.retry);
-		await page.getByLabel(/edit instruction|image prompt/i).fill(prompt);
+		await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
 		await page.locator('[data-test="generation-submit"]').click();
 		const job = await waitForJob(prompt, "SUCCEEDED");
 		const binding = (
@@ -1206,6 +1779,24 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 	});
 });
 
+// Check before any action that might scroll the result into view for us.
+async function expectApprovedPreviewInView(image: import("@playwright/test").Locator) {
+	await expect(image).toBeInViewport({ ratio: 0.99 });
+	await expect
+		.poll(() =>
+			image.evaluate((element: HTMLImageElement) => {
+				const rect = element.getBoundingClientRect();
+				return (
+					element.naturalWidth > 0 &&
+					[rect.top + 1, rect.bottom - 1].every(
+						(y) => document.elementFromPoint(rect.left + rect.width / 2, y) === element,
+					)
+				);
+			}),
+		)
+		.toBe(true);
+}
+
 async function captureUploadedReferenceReceipt(
 	page: import("@playwright/test").Page,
 	upload: () => Promise<void>,
@@ -1251,7 +1842,7 @@ async function openCreator(page: import("@playwright/test").Page, prompt: string
 	if (!source) throw new Error(`Seed source image missing for ${email}`);
 	await page.goto(`/create?asset=${source.id}`);
 	await expectDefaultLiteModel(page);
-	await page.getByLabel(/edit instruction|image prompt/i).fill(prompt);
+	await page.getByRole("textbox", { name: /edit instruction|image prompt/i }).fill(prompt);
 }
 
 async function expectDefaultLiteModel(page: import("@playwright/test").Page) {

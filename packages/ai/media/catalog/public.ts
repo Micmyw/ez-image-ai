@@ -9,7 +9,7 @@ import { createExecutableRouteGraph, type CatalogEntry } from "./catalog";
 import type { ImageSpecControlKey, ImageSpecDimensionKey } from "./image-spec-matrices";
 import { KIE_LAYER_MODEL, MOTION_LAYER_CELL } from "./nano-banana-3";
 import {
-	executableRouteGraphOptionsFromEnvironment,
+	configuredRouteGraphOptionsFromEnvironment,
 	type ExecutableRouteGraphOptions,
 } from "./routing";
 
@@ -54,7 +54,7 @@ export interface PublicCatalogEntry {
 	}>;
 }
 export function getPublicProductCatalog(
-	options: ExecutableRouteGraphOptions = executableRouteGraphOptionsFromEnvironment(),
+	options: ExecutableRouteGraphOptions = configuredRouteGraphOptionsFromEnvironment(),
 ): {
 	catalogVersion: string;
 	pricingVersion: string;

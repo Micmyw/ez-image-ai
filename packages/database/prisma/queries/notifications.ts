@@ -1,5 +1,7 @@
-import { db } from "../client";
-import type { NotificationTarget, NotificationType, Prisma } from "../generated/client";
+import { Prisma } from "#prisma-runtime-client";
+
+import { db, getSnapshotReader } from "../client";
+import type { NotificationTarget, NotificationType } from "../generated/client";
 
 export async function getDisabledNotificationPreferences(userId: string) {
 	return db.userNotificationPreference.findMany({
@@ -106,8 +108,11 @@ export async function listNotificationRowsForUser(userId: string, take: number) 
 	});
 }
 
+export function unreadCountSql(userId: string) {
+	return Prisma.sql`SELECT count(*)::int AS count FROM notification WHERE "userId"=${userId} AND NOT read`;
+}
+
 export async function countUnreadNotificationsForUser(userId: string) {
-	return db.notification.count({
-		where: { userId, read: false },
-	});
+	const [row] = await getSnapshotReader().$queryRaw<{ count: number }[]>(unreadCountSql(userId));
+	return row!.count;
 }

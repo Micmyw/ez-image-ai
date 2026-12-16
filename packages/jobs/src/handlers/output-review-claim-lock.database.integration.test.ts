@@ -199,15 +199,17 @@ describe("real output review and finalization lock order", () => {
 			const claimedJob = deferred();
 			const reviewing = client.$extends({
 				query: {
-					mediaAsset: {
-						async update({ args, query }) {
-							const value = await query(args);
-							if (args.where.id === target.assetId && args.data.status === "READY") {
-								ready.resolve();
-								await release.promise;
-							}
-							return value;
-						},
+					async $queryRaw({ args, query }) {
+						const value = await query(args);
+						if (
+							args.sql.includes("INSERT INTO asset_moderation_result") &&
+							args.values.includes(target.assetId) &&
+							args.values.includes("READY")
+						) {
+							ready.resolve();
+							await release.promise;
+						}
+						return value;
 					},
 				},
 			}) as unknown as PrismaClient;
@@ -222,7 +224,7 @@ describe("real output review and finalization lock order", () => {
 			void review.catch(ready.reject);
 			const claimant = client.$extends({
 				query: {
-					async $executeRaw({ args, query }) {
+					async $queryRaw({ args, query }) {
 						const value = await query(args);
 						if (args.sql.includes("UPDATE") && args.sql.includes("generation_job"))
 							claimedJob.resolve();
@@ -291,15 +293,17 @@ describe("real output review and finalization lock order", () => {
 		const failures: unknown[] = [];
 		const reviewing = client.$extends({
 			query: {
-				mediaAsset: {
-					async update({ args, query }) {
-						const value = await query(args);
-						if (args.where.id === target.assetId && args.data.status === "READY") {
-							ready.resolve();
-							await release.promise;
-						}
-						return value;
-					},
+				async $queryRaw({ args, query }) {
+					const value = await query(args);
+					if (
+						args.sql.includes("INSERT INTO asset_moderation_result") &&
+						args.values.includes(target.assetId) &&
+						args.values.includes("READY")
+					) {
+						ready.resolve();
+						await release.promise;
+					}
+					return value;
 				},
 			},
 		}) as unknown as PrismaClient;
@@ -324,6 +328,7 @@ describe("real output review and finalization lock order", () => {
 					checksum,
 					storageEtag: "stored-output",
 					storageVersionId: null,
+					directWrite: false,
 				},
 				client,
 			);
@@ -361,15 +366,17 @@ describe("real output review and finalization lock order", () => {
 		const failures: unknown[] = [];
 		const reviewing = client.$extends({
 			query: {
-				generationJobAsset: {
-					async updateMany({ args, query }) {
-						const value = await query(args);
-						if (args.where?.assetId === target.assetId && args.data.position === 1) {
-							ready.resolve();
-							await release.promise;
-						}
-						return value;
-					},
+				async $executeRaw({ args, query }) {
+					const value = await query(args);
+					if (
+						args.sql.includes("UPDATE generation_job_asset SET position=") &&
+						args.values.includes(target.assetId) &&
+						args.values.includes(1)
+					) {
+						ready.resolve();
+						await release.promise;
+					}
+					return value;
 				},
 			},
 		}) as unknown as PrismaClient;

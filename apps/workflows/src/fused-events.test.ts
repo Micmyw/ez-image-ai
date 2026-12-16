@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	runPolling,
 	runTask,
-	withTargetedEventDelivery,
+	runJobsWorkflow,
 	type DurableSteps,
 	type InvokeTask,
 } from "./orchestrator";
@@ -40,7 +40,7 @@ const complete = {
 	poll: { done: true, waitSeconds: 0, continuation: { eventIds: [] } },
 };
 
-function steps(version: 1 | 2 = 2) {
+function steps() {
 	const cache = new Map<string, unknown>();
 	const sleep = vi.fn(async () => {});
 	const waitForEvent = vi.fn(
@@ -52,12 +52,13 @@ function steps(version: 1 | 2 = 2) {
 			return cache.get(name) as never;
 		},
 		sleep,
+		sleepUntil: sleep,
 		waitForEvent,
 	};
-	return { ...withTargetedEventDelivery(raw, version === 2 ? 2 : undefined), sleep, waitForEvent };
+	return { ...raw, sleep, waitForEvent };
 }
 
-describe("versioned fused control stages", () => {
+describe("fused control stages", () => {
 	it("uses the fused first review result, then waits for its owner signal before query-only polling", async () => {
 		const step = steps();
 		const invoke = vi
@@ -185,17 +186,27 @@ describe("versioned fused control stages", () => {
 			expect.objectContaining(query),
 		]);
 	});
-	it("keeps historical Workflow params on the prepare protocol", async () => {
-		const step = steps(1);
+	it("runs a resumed continuation on the same fused protocol with the actual Workflow owner", async () => {
 		const invoke = vi.fn<InvokeTask>().mockResolvedValue({ status: "ok", preparedEvent: null });
-		await runTask(
-			{ taskId: "media-deliver-events", payload: { eventIds: ["old"] } },
-			"workflow",
-			step,
+		await runJobsWorkflow(
+			{
+				instanceId: "workflow",
+				payload: {
+					kind: "task",
+					request: { taskId: "media-deliver-events", payload: { eventIds: ["resume"] } },
+				},
+			},
+			steps(),
 			invoke,
 		);
-		expect(invoke.mock.calls[0]?.[0].taskId).toBe("media-prepare-event");
-		expect(invoke.mock.calls[0]?.[1].workflowId).toBeUndefined();
+		expect(invoke).toHaveBeenCalledExactlyOnceWith(
+			{
+				taskId: "media-execute-event",
+				payload: { eventId: "resume" },
+				trace: { outboxEventId: "resume" },
+			},
+			expect.objectContaining({ workflowId: "workflow", runId: "workflow" }),
+		);
 	});
 });
 

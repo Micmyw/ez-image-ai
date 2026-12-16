@@ -1,4 +1,6 @@
-export const EFFECT_EDITOR_RETURN_COOKIE = "media_effect_return";
+import { EFFECT_EDITOR_RETURN_COOKIE } from "@repo/config/guest-trial";
+
+export { EFFECT_EDITOR_RETURN_COOKIE };
 
 export function readEffectEditorReturnCookie(header: string | null): string | null {
 	try {

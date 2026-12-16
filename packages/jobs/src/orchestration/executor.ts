@@ -1,4 +1,3 @@
-import { getGuestRiskBudgetMicros } from "@repo/config/server";
 import {
 	expireGenerationDrafts,
 	expirePendingMediaUploadSessions,
@@ -15,10 +14,10 @@ import {
 } from "@repo/database";
 import {
 	getAssetGenerationContinuation,
+	readVerificationProgress,
 	getFinalizationContinuation,
 	getSubmittedGenerationContinuation,
 	getProviderEventContinuation,
-	getInitialGenerationEventIds,
 } from "@repo/database";
 import type { MediaVerificationAdmission } from "@repo/database";
 import { recoverProviderOriginalArchives } from "@repo/database";
@@ -32,7 +31,6 @@ import {
 	cleanupAccountInputCopyOrphan,
 	recoverAccountInputCopyTasks,
 } from "../handlers/account-input-copy";
-import { admitGuestGeneration } from "../handlers/admit-guest-generation";
 import { archiveProviderOriginal } from "../handlers/archive-provider-original";
 import { cancelProviderGeneration } from "../handlers/cancel-generation";
 import {
@@ -77,7 +75,6 @@ import {
 	createFinalizationDependencies,
 	createProviderRegistry,
 	createReconciliationProviderRegistry,
-	databaseGuestAdmissionDependencies,
 	databaseGuestMediaExpiryDependencies,
 	databaseOutboxStore,
 	databaseProviderCancellationStore,
@@ -112,7 +109,7 @@ import {
 	taskDefinition,
 } from "./registry";
 import { logTaskStarted, outboxTaskTrace } from "./task-timing";
-import { listVerificationRecoveryCandidates } from "./verification-recovery";
+import { guestSafetyOptions, listVerificationRecoveryCandidates } from "./verification-recovery";
 
 export interface ExecutorDependencies {
 	dispatch?: typeof dispatchJob;
@@ -172,7 +169,7 @@ async function recoverCompletedEvent(request: TaskRequest): Promise<Record<strin
 				where: {
 					aggregateType: "MEDIA_ASSET",
 					aggregateId: { in: outputs.map(({ assetId }) => assetId) },
-					eventType: { in: ["MEDIA_ASSET_VERIFY", "MEDIA_ASSET_MODERATION_REQUESTED"] },
+					eventType: "MEDIA_ASSET_VERIFY",
 					status: { in: ["PENDING", "LEASED"] },
 				},
 				select: { id: true },
@@ -292,10 +289,10 @@ async function executeParsedTask(
 			return { ...result, phaseOwnershipLost: true, continuation: { eventIds: [] } };
 		return {
 			...result,
+			// A skipped or rejected dispatch can still have a durable successor.
 			continuation:
-				result.continuation === undefined
-					? await getSubmittedGenerationContinuation(payload.jobId as string, db)
-					: result.continuation,
+				result.continuation ??
+				(await getSubmittedGenerationContinuation(payload.jobId as string, db)),
 		};
 	}
 
@@ -303,12 +300,18 @@ async function executeParsedTask(
 		case "media-execute-event": {
 			const input = parseTaskPayload(taskId, payload);
 			return executeFusedTargetedEvent(input, {
-				prepare: async () =>
-					(await executeTask(
-						{ taskId: "media-prepare-event", payload: { eventId: input.eventId } },
-						context,
-						dependencies,
-					)) as { preparedEvent: TaskRequest | null; eventRetryAfterMs?: number },
+				prepare: () =>
+					prepareTargetedEvent(
+						{
+							eventId: input.eventId,
+							workerId: `workflow:${context.runId}:event:${input.eventId}`,
+						},
+						{
+							prepare: (claim) => prepareWorkflowOutboxDelivery(claim, db),
+							resolve: resolveDatabaseDispatchRoute,
+							complete: (receipt) => completeWorkflowOutboxExecution(receipt, db),
+						},
+					),
 				execute: (child) => {
 					// A new event owns a new asset/provider phase. Only its Workflow identity
 					// carries forward; an input review epoch cannot authorize model submission.
@@ -366,7 +369,7 @@ async function executeParsedTask(
 					let continuation;
 					if (event.aggregateType === "MEDIA_ASSET")
 						continuation = await getAssetGenerationContinuation(event.aggregateId, db);
-					else if (["JOB_CREATED", "GENERATION_DISPATCH"].includes(event.eventType))
+					else if (event.eventType === "GENERATION_DISPATCH")
 						continuation = await getSubmittedGenerationContinuation(event.aggregateId, db);
 					else if (event.eventType === "GENERATION_SETTLE") continuation = { eventIds: [] };
 					else
@@ -382,27 +385,6 @@ async function executeParsedTask(
 					};
 				},
 			});
-		}
-		case "media-prepare-event": {
-			const input = parseTaskPayload(taskId, payload);
-			let eventRetryAfterMs: number | undefined;
-			const preparedEvent = await prepareTargetedEvent(
-				{ eventId: input.eventId, workerId: `workflow:${context.runId}:event:${input.eventId}` },
-				{
-					prepare: async (claim) => {
-						const prepared = await prepareWorkflowOutboxDelivery(claim, db);
-						eventRetryAfterMs = prepared.retryAfterMs;
-						return prepared.event;
-					},
-					resolve: resolveDatabaseDispatchRoute,
-					complete: (receipt) => completeWorkflowOutboxExecution(receipt, db),
-				},
-			);
-			return {
-				preparedEvent,
-				...(eventRetryAfterMs === undefined ? {} : { eventRetryAfterMs }),
-				continuation: { eventIds: [] },
-			};
 		}
 		case "media-copy-account-input": {
 			const input = parseTaskPayload(taskId, payload);
@@ -426,31 +408,16 @@ async function executeParsedTask(
 		}
 		case "media-deliver-outbox":
 		case "media-deliver-cleanup-outbox":
-		case "media-deliver-output-review":
-		case "media-deliver-events":
+		case "media-deliver-events": {
 			return dispatchOutbox(
 				{
 					workerId: `workflow:${context.runId}`,
-					...(taskId === "media-deliver-outbox"
-						? { scope: "recovery" as const }
-						: taskId === "media-deliver-cleanup-outbox"
-							? { scope: "cleanup" as const }
-							: {}),
-					limit:
-						taskId === "media-deliver-output-review"
-							? 1
-							: taskId === "media-deliver-events"
-								? 100
-								: taskId === "media-deliver-cleanup-outbox"
-									? 10
-									: 50,
 					leaseSeconds: 90,
 					...(taskId === "media-deliver-events"
-						? { eventIds: parseTaskPayload(taskId, payload).eventIds }
-						: {}),
-					...(taskId === "media-deliver-output-review"
-						? { outputReviewEventId: parseTaskPayload(taskId, payload).eventId }
-						: {}),
+						? { eventIds: parseTaskPayload(taskId, payload).eventIds, limit: 100 }
+						: taskId === "media-deliver-cleanup-outbox"
+							? { scope: "cleanup" as const, limit: 10 }
+							: { scope: "recovery" as const, limit: 50 }),
 				},
 				{
 					store: databaseOutboxStore,
@@ -467,7 +434,7 @@ async function executeParsedTask(
 									...outboxTaskTrace(event),
 								});
 							},
-							// Cleanup, cancellation, and guest admission must finish before ACK.
+							// Cleanup and cancellation must finish before ACK.
 							// Inline execution retains the parent's admitted slot and avoids
 							// reacquiring the same single-slot executor while awaiting a child.
 							triggerAndWait: async (childTaskId, childPayload) => {
@@ -496,13 +463,6 @@ async function executeParsedTask(
 					},
 				},
 			);
-		case "media-admit-guest-generation": {
-			const input = parseTaskPayload(taskId, payload);
-			const result = await admitGuestGeneration(input, databaseGuestAdmissionDependencies);
-			return {
-				result,
-				continuation: { eventIds: await getInitialGenerationEventIds(input.jobId, db) },
-			};
 		}
 		case "media-cancel-generation": {
 			const registry = createProviderRegistry(environment, { includeRecoveryProviders: true });
@@ -518,42 +478,30 @@ async function executeParsedTask(
 				parseTaskPayload(taskId, payload).assetId,
 				db,
 				environment,
-				dependencies.streamingTransfersOnly,
+				dependencies.streamingTransfersOnly ? "stream" : "heavy",
 			);
 		case "media-finalize-generation": {
 			const input = parseTaskPayload(taskId, payload);
 			const result = await finalizeMedia(
 				input,
 				createFinalizationDependencies(environment, {
-					deferOutputReview: input.deferOutputReview,
-					dispatchArchive: async (eventId) => {
-						await dispatch(
-							"media-deliver-events",
-							{ eventIds: [eventId] },
-							{
-								idempotencyKey: `original-archive:${eventId}`,
-								timeoutMs: 1_000,
-							},
-						);
-					},
+					dispatchArchive: dispatch,
 					...(dependencies.streamingTransfersOnly ? { streamingTransfersOnly: true } : {}),
 				}),
 			);
+			const reviewIds = result.outputReviewEventIds ?? [];
+			if (result.outcome === "WAITING_MODERATION" && !result.retryEvent)
+				return { ...result, continuation: { eventIds: reviewIds } };
 			const continuation = result.retryEvent
 				? { eventIds: [result.retryEvent.id], notBefore: result.retryEvent.availableAt }
-				: result.outcome === "WAITING_MODERATION"
-					? { eventIds: result.outputReviewEventIds ?? [] }
-					: await getFinalizationContinuation(input.jobId, db, {
-							recoverRetry: result.outcome === "RETRY_SCHEDULED",
-						});
+				: await getFinalizationContinuation(input.jobId, db, {
+						recoverRetry: result.outcome === "RETRY_SCHEDULED",
+					});
 			return {
 				...result,
-				continuation: {
-					...continuation,
-					eventIds: [
-						...new Set([...continuation.eventIds, ...(result.outputReviewEventIds ?? [])]),
-					],
-				},
+				continuation: reviewIds.length
+					? { ...continuation, eventIds: [...new Set([...continuation.eventIds, ...reviewIds])] }
+					: continuation,
 			};
 		}
 		case "media-settle-generation": {
@@ -591,29 +539,20 @@ async function executeParsedTask(
 			return executePollingTick(parseTaskPayload(taskId, payload), undefined, context);
 		case "media-verify-upload": {
 			const input = parseTaskPayload(taskId, payload);
-			const progress = context.workflowId
-				? await verifyUpload(
-						input,
-						databaseVerifyUploadDependencies,
-						verificationAdmission,
-						context,
-					)
-				: verificationAdmission
-					? await verifyUpload(input, databaseVerifyUploadDependencies, verificationAdmission)
-					: await verifyUpload(input, databaseVerifyUploadDependencies);
-			const signal =
-				progress === undefined
-					? {}
-					: {
-							outboxCommitted: progress.outboxCommitted,
-							...(progress.phaseOwner ? { phaseOwner: progress.phaseOwner } : {}),
-							...(progress.phaseOwnershipLost ? { phaseOwnershipLost: true } : {}),
-							...(progress.queryOnly ? { queryOnly: true } : {}),
-						};
-			if (
-				progress?.phaseOwnershipLost ||
-				(progress?.phaseOwner && progress.phaseOwner.workflowId !== context.workflowId)
-			)
+			const progress = await verifyUpload(
+				input,
+				databaseVerifyUploadDependencies,
+				verificationAdmission,
+				context,
+			);
+			const { phaseOwner, phaseOwnershipLost, verificationCommit, verificationObservation } =
+				progress;
+			const signal = {
+				outboxCommitted: progress.outboxCommitted,
+				...(phaseOwner ? { phaseOwner } : {}),
+				...(progress.queryOnly ? { queryOnly: true } : {}),
+			};
+			if (phaseOwnershipLost || (phaseOwner && phaseOwner.workflowId !== context.workflowId))
 				return {
 					done: false,
 					waitSeconds: 60,
@@ -621,49 +560,28 @@ async function executeParsedTask(
 					phaseOwnershipLost: true,
 					continuation: { eventIds: [] },
 				};
-			if (progress?.verificationCommit) {
-				const committed = progress.verificationCommit;
+			if (verificationObservation && (!input.queryOnly || verificationCommit))
+				throw new Error("INVALID_VERIFICATION_TERMINAL_OBSERVATION");
+			const receipt = verificationCommit ?? verificationObservation;
+			if (receipt) {
 				if (
-					committed.assetId !== input.assetId ||
-					!Number.isSafeInteger(committed.generation) ||
-					committed.generation < 1
+					receipt.assetId !== input.assetId ||
+					!Number.isSafeInteger(receipt.generation) ||
+					receipt.generation < 1
 				)
-					throw new Error("INVALID_VERIFICATION_COMMIT_RECEIPT");
+					throw new Error(
+						verificationCommit
+							? "INVALID_VERIFICATION_COMMIT_RECEIPT"
+							: "INVALID_VERIFICATION_TERMINAL_OBSERVATION",
+					);
 				return {
 					done: true,
 					waitSeconds: 0,
 					...signal,
-					continuation: { eventIds: committed.eventIds },
+					continuation: { eventIds: receipt.eventIds },
 				};
 			}
-			if (progress?.verificationObservation) {
-				const observed = progress.verificationObservation;
-				if (
-					!input.queryOnly ||
-					observed.assetId !== input.assetId ||
-					!Number.isSafeInteger(observed.generation) ||
-					observed.generation < 1
-				)
-					throw new Error("INVALID_VERIFICATION_TERMINAL_OBSERVATION");
-				return {
-					done: true,
-					waitSeconds: 0,
-					...signal,
-					continuation: { eventIds: observed.eventIds },
-				};
-			}
-			const asset = await db.mediaAsset.findUnique({
-				where: { id: input.assetId },
-				select: {
-					status: true,
-					deletedAt: true,
-					verificationNextAttemptAt: true,
-					verificationLeasedUntil: true,
-					verificationLastErrorCode: true,
-					verificationProviderTaskId: true,
-					verificationSubmissionUncertain: true,
-				},
-			});
+			const asset = await readVerificationProgress(input.assetId, db);
 			if (asset?.verificationLastErrorCode === "MODERATION_PROVIDER_RETIRED")
 				return { done: true, waitSeconds: 0, ...signal };
 			if (!asset || asset.deletedAt || asset.status !== "VERIFYING")
@@ -681,7 +599,7 @@ async function executeParsedTask(
 				asset.verificationLeasedUntil?.getTime() ?? 0,
 			);
 			if (
-				progress?.queryOnly === true &&
+				progress.queryOnly === true &&
 				asset.verificationProviderTaskId &&
 				asset.verificationSubmissionUncertain === false &&
 				asset.verificationNextAttemptAt &&
@@ -727,16 +645,22 @@ async function executeParsedTask(
 		case "media-expire-guest-media": {
 			const { timestamp } = parseTaskPayload(taskId, payload);
 			const scheduledAt = timestamp === undefined ? now() : new Date(timestamp);
-			await expireGuestMedia(
+			const expired = await expireGuestMedia(
 				{ now: scheduledAt, limit: 100 },
 				databaseGuestMediaExpiryDependencies,
 			);
-			return monitorGuestOperationalSafety(db, {
-				guestEnvironmentEnabled: environment.GUEST_MEDIA_ENABLED === "true",
-				guestPromotionPeriod: environment.GUEST_PROMOTION_PERIOD ?? "",
-				guestRiskBudgetMicros: getGuestRiskBudgetMicros(environment),
-				now: scheduledAt,
-			});
+			const safety = await monitorGuestOperationalSafety(
+				db,
+				guestSafetyOptions(environment, scheduledAt),
+			);
+			return {
+				...safety,
+				cleanupIdle:
+					expired.cleanupEvents === 0 &&
+					expired.expiredAssets === 0 &&
+					expired.expiredJobs === 0 &&
+					expired.removedAnonymousUsers === 0,
+			};
 		}
 		case "media-expire-uploads": {
 			const { timestamp } = parseTaskPayload(taskId, payload);
@@ -755,17 +679,24 @@ async function executeParsedTask(
 					},
 				);
 			}
-			return uploadExpiry;
+			return {
+				...uploadExpiry,
+				cleanupIdle: uploadExpiry.expiredDrafts === 0 && uploadExpiry.expiredUploadSessions === 0,
+			};
 		}
 		case "media-grant-billing-periods":
 			return grantBillingPeriods({ limit: 100 });
 		case "media-reconcile-generations": {
-			const registry = createReconciliationProviderRegistry(environment);
+			let registry: ReturnType<typeof createReconciliationProviderRegistry> | undefined;
 			return reconcileGenerations(
 				{ limit: 25, leaseSeconds: 120 },
 				{
 					store: databaseReconciliationStore,
-					getProvider: (provider) => getAnyRegisteredProvider(registry, provider),
+					getProvider: (provider) =>
+						getAnyRegisteredProvider(
+							(registry ??= createReconciliationProviderRegistry(environment)),
+							provider,
+						),
 					now,
 					schedulePolling,
 				},

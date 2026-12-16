@@ -1,65 +1,84 @@
 import { imageSize } from "image-size";
 
-/** Peek at a bounded header on the same stream; never fetch or decode the image again. */
-export async function moderationImageHeader(source: ReadableStream<Uint8Array>) {
-	const reader = source.getReader();
-	const prefix: Uint8Array[] = [];
-	const header = new Uint8Array(256 * 1024);
-	let length = 0;
-	let side = 1568;
+const headerLimit = 256 * 1024;
+const maximumSide = 1568;
+
+function rasterDimensions(bytes: Uint8Array) {
+	// A partial VP8L header can be interpreted as a 1px image by image-size.
+	if (bytes.length < (bytes[0] === 0x52 ? 30 : 24)) return;
 	try {
-		while (length < header.length) {
-			const next = await reader.read();
-			if (next.done) break;
-			prefix.push(next.value);
-			const part = next.value.subarray(0, header.length - length);
-			header.set(part, length);
-			length += part.length;
-			try {
-				const { width, height } = imageSize(header.subarray(0, length));
-				if (width > 0 && height > 0) {
-					// 280 squared satisfies SeeAPI's 78,400-pixel minimum. Larger
-					// images retain the existing complete-frame 1568px upper bound.
-					side = Math.min(1568, Math.max(280, width, height));
+		const image = imageSize(bytes);
+		if (image.width > 0 && image.height > 0) return image;
+	} catch {
+		// Long or incomplete headers keep the conservative size. The real
+		// decoder and complete source hash still validate the entire image.
+	}
+}
+
+/** Inspect the first chunk in place. Only fragmented headers need a buffer. */
+export async function readRasterHeader(source: ReadableStream<Uint8Array>) {
+	const reader = source.getReader();
+	try {
+		const first = await reader.read();
+		let prefix: Uint8Array = first.value ?? new Uint8Array();
+		let dimensions = rasterDimensions(prefix.subarray(0, headerLimit));
+		let remainder: Uint8Array | undefined;
+		let length = prefix.length;
+		let done = first.done;
+		while (!dimensions && !done && length < headerLimit) {
+			// Doubling bounds both rescans and copying even for one-byte chunks.
+			const grown = new Uint8Array(Math.min(headerLimit, Math.max(32, length * 2)));
+			grown.set(prefix);
+			prefix = grown;
+			while (length < prefix.length) {
+				const next = remainder ?? (await reader.read()).value;
+				if (!next) {
+					done = true;
 					break;
 				}
-			} catch {
-				// A long/incomplete header keeps the conservative existing geometry.
-				// The real decoder and complete source hash still validate the image.
+				const count = Math.min(next.length, prefix.length - length);
+				prefix.set(next.subarray(0, count), length);
+				length += count;
+				remainder = count < next.length ? next.subarray(count) : undefined;
 			}
+			prefix = prefix.subarray(0, length);
+			dimensions = rasterDimensions(prefix);
 		}
+		return {
+			dimensions,
+			// 280 squared satisfies SeeAPI's 78,400-pixel minimum.
+			side: dimensions
+				? Math.min(maximumSide, Math.max(280, dimensions.width, dimensions.height))
+				: maximumSide,
+			source: new ReadableStream<Uint8Array>({
+				start(controller) {
+					if (prefix.length) controller.enqueue(prefix);
+					if (remainder) controller.enqueue(remainder);
+				},
+				async pull(controller) {
+					try {
+						const next = await reader.read();
+						if (next.done) {
+							reader.releaseLock();
+							controller.close();
+						} else controller.enqueue(next.value);
+					} catch (error) {
+						reader.releaseLock();
+						controller.error(error);
+					}
+				},
+				async cancel(reason) {
+					try {
+						await reader.cancel(reason);
+					} finally {
+						reader.releaseLock();
+					}
+				},
+			}),
+		};
 	} catch (error) {
 		await reader.cancel().catch(() => undefined);
 		reader.releaseLock();
 		throw error;
 	}
-	let position = 0;
-	return {
-		side,
-		source: new ReadableStream<Uint8Array>({
-			async pull(controller) {
-				if (position < prefix.length) {
-					controller.enqueue(prefix[position++]!);
-					return;
-				}
-				try {
-					const next = await reader.read();
-					if (next.done) {
-						reader.releaseLock();
-						controller.close();
-					} else controller.enqueue(next.value);
-				} catch (error) {
-					reader.releaseLock();
-					controller.error(error);
-				}
-			},
-			async cancel(reason) {
-				try {
-					await reader.cancel(reason);
-				} finally {
-					reader.releaseLock();
-				}
-			},
-		}),
-	};
 }

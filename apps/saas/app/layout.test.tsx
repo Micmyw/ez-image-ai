@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
 	consentCookie: undefined as string | undefined,
 	consentVersion: "2" as string | undefined,
 	clientMessages: vi.fn(),
+	requestHeaders: new Headers(),
+	initialNoSession: vi.fn(),
 	locale: "en",
 	serverMessages: undefined as Record<string, unknown> | undefined,
 }));
@@ -25,7 +27,18 @@ vi.mock("@config", () => ({
 }));
 vi.mock("@repo/ui/lib", () => ({ cn: (...values: string[]) => values.join(" ") }));
 vi.mock("@repo/ui/components/toast", () => ({ Toaster: () => null }));
-vi.mock("@shared/components/ApiClientProvider", () => ({ ApiClientProvider: passthrough }));
+vi.mock("@shared/components/ApiClientProvider", () => ({
+	ApiClientProvider: ({
+		children,
+		initialNoSession,
+	}: {
+		children: ReactNode;
+		initialNoSession: boolean;
+	}) => {
+		mocks.initialNoSession(initialNoSession);
+		return children;
+	},
+}));
 vi.mock("@shared/components/ClientProviders", () => ({ ClientProviders: passthrough }));
 vi.mock("@shared/components/SiteAnalytics", () => ({ SiteAnalytics: () => null }));
 vi.mock("@shared/components/ConsentBanner", () => ({
@@ -52,6 +65,7 @@ vi.mock("@shared/lib/base-url", () => ({
 	parseGoogleSiteVerification: (value: string | undefined) => value,
 }));
 vi.mock("next/headers", () => ({
+	headers: async () => mocks.requestHeaders,
 	cookies: async () => ({
 		get: (name: string) => {
 			const value =
@@ -76,7 +90,10 @@ vi.mock("next-intl/server", () => ({
 		mocks.serverMessages ?? {
 			common: { menu: { login: "Sign In" } },
 			home: {
-				generator: { title: "Image editor" },
+				generator: {
+					prompt: "Edit prompt",
+					modes: { credits: "Credits", selectionPending: "Select" },
+				},
 				showcase: {
 					items: {
 						citrus: {
@@ -121,6 +138,8 @@ describe("SaaS root layout", () => {
 		mocks.consentCookie = undefined;
 		mocks.consentVersion = "2";
 		mocks.clientMessages.mockClear();
+		mocks.initialNoSession.mockClear();
+		mocks.requestHeaders = new Headers();
 		mocks.locale = "en";
 		mocks.serverMessages = undefined;
 		vi.stubEnv(
@@ -128,6 +147,36 @@ describe("SaaS root layout", () => {
 			"0123456789abcdefghijklmnopqrstuvwxyz_ABCD-EFGH",
 		);
 	});
+
+	it.each([
+		["no cookies", { "x-next-intl-locale": "en" }, true],
+		["consent", { "x-next-intl-locale": "de", cookie: "consent=false" }, true],
+		["unrelated value", { "x-next-intl-locale": "en", cookie: "campaign=better-auth.demo" }, true],
+		["non-public page", {}, false],
+		["navigation", { "x-next-intl-locale": "en", rsc: "1" }, false],
+		["authorization", { "x-next-intl-locale": "en", authorization: "Bearer test" }, false],
+		["session", { "x-next-intl-locale": "en", cookie: "better-auth.session_token=invalid" }, false],
+		[
+			"secure session",
+			{ "x-next-intl-locale": "es", cookie: "a=b; __Secure-better-auth.session_token=value" },
+			false,
+		],
+		["expired data", { "x-next-intl-locale": "en", cookie: "better-auth.session_data=" }, false],
+		[
+			"legacy name",
+			{ "x-next-intl-locale": "en", cookie: "__Secure-better-auth-session_token=value" },
+			false,
+		],
+		["OAuth state", { "x-next-intl-locale": "en", cookie: "__Host-better-auth.state=val" }, false],
+	] as const)(
+		"seeds an empty session only for credential-free public documents (%s)",
+		async (_, headers, expected) => {
+			mocks.requestHeaders = new Headers(headers);
+			const { default: RootLayout } = await import("./layout");
+			renderToStaticMarkup(await RootLayout({ children: <main /> }));
+			expect(mocks.initialNoSession).toHaveBeenCalledWith(expected);
+		},
+	);
 
 	it.each([
 		[undefined, "2", "undecided"],
@@ -164,7 +213,10 @@ describe("SaaS root layout", () => {
 		expect(mocks.clientMessages).toHaveBeenCalledWith({
 			common: { menu: { login: "Sign In" } },
 			home: {
-				generator: { title: "Image editor" },
+				generator: {
+					prompt: "Edit prompt",
+					modes: { credits: "Credits", selectionPending: "Select" },
+				},
 				showcase: {
 					items: { citrus: { tag: "Editorial", title: "Citrus", prompt: "Edit the photo" } },
 				},
@@ -221,6 +273,9 @@ describe("SaaS root layout", () => {
 			expect(clientMessages).not.toHaveProperty("videoV1");
 			expect(clientMessages).not.toHaveProperty("videoTemplates");
 			expect(clientMessages).not.toHaveProperty("nanoBanana3");
+			expect(clientMessages.auth).toEqual({
+				errors: { unknown: fullMessages.auth.errors.unknown },
+			});
 			expect(clientMessages.figurine).toEqual({
 				name: fullMessages.figurine.name,
 				navigationDescription: fullMessages.figurine.navigationDescription,
@@ -246,7 +301,18 @@ describe("SaaS root layout", () => {
 			});
 			const { items, ...showcaseCopy } = fullMessages.home.showcase;
 			expect(clientMessages.home).toEqual({
-				generator: fullMessages.home.generator,
+				generator: expect.objectContaining({
+					prompt: fullMessages.home.generator.prompt,
+					errors: fullMessages.home.generator.errors,
+					guidance: fullMessages.home.generator.guidance,
+					freeQueue: fullMessages.home.generator.freeQueue,
+					fileErrors: fullMessages.home.generator.fileErrors,
+					settings: fullMessages.home.generator.settings,
+					modes: {
+						credits: fullMessages.home.generator.modes.credits,
+						selectionPending: fullMessages.home.generator.modes.selectionPending,
+					},
+				}),
 				beforeAfter: fullMessages.home.beforeAfter,
 				showcase: {
 					...showcaseCopy,
@@ -266,6 +332,8 @@ describe("SaaS root layout", () => {
 				copyFailed: fullMessages.guides.copyFailed,
 				selectPrompt: fullMessages.guides.selectPrompt,
 			});
+			for (const key of ["loginNotice", "subtitle", "steps", "offer", "suggestions"])
+				expect(clientMessages.home.generator).not.toHaveProperty(key);
 			expect(clientMessages.home).not.toHaveProperty("creatorWorkflows");
 			// The removed module remains available to server rendering and isolated consumers.
 			expect(fullMessages.home.creatorWorkflows.title).not.toBe("");
@@ -357,6 +425,7 @@ describe("SaaS root layout", () => {
 				if (
 					![
 						"admin",
+						"auth",
 						"blog",
 						"changelog",
 						"contact",

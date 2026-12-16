@@ -1,110 +1,75 @@
-import type { Prisma } from "../../generated/client";
-import { getMediaDatabaseClient, type MediaDatabaseClient } from "./types";
+import { kiePolicyRejectionMessage } from "@repo/config/kie-zero-cost-rejection";
+import { readProviderDiagnostic } from "@repo/config/provider-diagnostics";
+import { readProviderTerminalEvidence } from "@repo/config/provider-terminal-evidence";
 
-// No provider envelopes, pricing graph, transfer/session state, reservation ledger,
-// or historical attempts. Evidence fields are needed to authorize the inline URL.
-export const MEDIA_JOB_STATUS_SELECT = {
-	id: true,
-	status: true,
-	dispatchEligibleAt: true,
-	version: true,
-	productKey: true,
-	inputSnapshot: true,
-	creditsReserved: true,
-	fundingSource: true,
-	imagePassReservation: { select: { status: true } },
-	archivedCreditsCharged: true,
-	archivedCreditsReleased: true,
-	failureCode: true,
-	createdAt: true,
-	updatedAt: true,
-	reservation: { select: { status: true, settledAmount: true, releasedAmount: true } },
-	_count: {
-		select: {
-			attempts: {
-				where: {
-					OR: [
-						{ uncertainSubmission: true },
-						{ status: { in: ["SUBMISSION_UNCERTAIN", "NEEDS_RECONCILIATION"] } },
-					],
-				},
-			},
-		},
-	},
-	attempts: {
-		orderBy: { attemptNumber: "desc" },
-		take: 1,
-		select: {
-			id: true,
-			progress: true,
-			status: true,
-			uncertainSubmission: true,
-			provider: true,
-			providerTaskId: true,
-		},
-	},
-	assets: {
-		orderBy: [{ role: "asc" }, { position: "asc" }, { id: "asc" }],
-		select: {
-			role: true,
-			position: true,
-			asset: {
-				select: {
-					id: true,
-					ownerType: true,
-					ownerId: true,
-					kind: true,
-					status: true,
-					deletedAt: true,
-					deleteAfter: true,
-					objectKey: true,
-					checksum: true,
-					mimeType: true,
-					byteSize: true,
-					width: true,
-					height: true,
-					durationMillis: true,
-					createdAt: true,
-					updatedAt: true,
-					verificationGeneration: true,
-					verificationAttemptCount: true,
-					verificationProvider: true,
-					verificationProviderTaskId: true,
-					verificationRuleVersion: true,
-					verificationPolicyVersion: true,
-					verificationValidUntil: true,
-					moderationResults: {
-						orderBy: [
-							{ verificationGeneration: "desc" },
-							{ attemptNumber: "desc" },
-							{ createdAt: "desc" },
-							{ id: "desc" },
-						],
-						take: 1,
-						select: {
-							id: true,
-							status: true,
-							reasonCode: true,
-							assetChecksum: true,
-							verificationGeneration: true,
-							attemptNumber: true,
-							evidenceKind: true,
-							provider: true,
-							providerTaskId: true,
-							ruleVersion: true,
-							policyVersion: true,
-							validUntil: true,
-							createdAt: true,
-						},
-					},
-				},
-			},
-		},
-	},
-} satisfies Prisma.GenerationJobSelect;
+import { Prisma } from "#prisma-runtime-client";
 
-type JobStatus = Prisma.GenerationJobGetPayload<{ select: typeof MEDIA_JOB_STATUS_SELECT }> & {
+import type { SnapshotReader } from "../../client";
+import type {
+	CreditReservation,
+	GenerationAttempt,
+	GenerationJob,
+	GenerationJobAsset,
+	ImagePassReservation,
+	MediaAsset,
+} from "../../generated/client";
+import { type Approval, latestAccessEvidence } from "./reviewed-asset";
+
+export { listOwnedImageJobs } from "./job-history";
+
+// The actual signed submission decides whether this job can have a direct
+// receipt, even after the producer switch has changed. This is only a lookup
+// hint. Delivery always checks live owner, task, review and expiry evidence.
+export const directReviewAttempt = Prisma.sql`(attempt.provider='kie'
+	AND attempt."providerTaskId" <> '' AND NOT attempt."uncertainSubmission"
+	AND attempt.status NOT IN ('SUBMISSION_UNCERTAIN','NEEDS_RECONCILIATION','FAILED')
+	AND attempt."requestSnapshot"->'directOutputReview'='true'::jsonb) IS TRUE`;
+
+type JobStatus = Pick<
+	GenerationJob,
+	| "id"
+	| "status"
+	| "dispatchEligibleAt"
+	| "version"
+	| "productKey"
+	| "inputSnapshot"
+	| "creditsReserved"
+	| "fundingSource"
+	| "archivedCreditsCharged"
+	| "archivedCreditsReleased"
+	| "failureCode"
+	| "createdAt"
+	| "updatedAt"
+> & {
 	promptRejected: boolean;
+	reservation: Pick<CreditReservation, "status" | "settledAmount" | "releasedAmount"> | null;
+	imagePassReservation: Pick<ImagePassReservation, "status"> | null;
+	attempt:
+		| (Pick<
+				GenerationAttempt,
+				"id" | "status" | "progress" | "provider" | "providerTaskId" | "uncertainSubmission"
+		  > & {
+				unresolved: boolean;
+				directReview: boolean;
+		  })
+		| null;
+	assets: (Pick<GenerationJobAsset, "role" | "position"> & {
+		asset: Approval &
+			Pick<
+				MediaAsset,
+				| "id"
+				| "ownerType"
+				| "ownerId"
+				| "deleteAfter"
+				| "objectKey"
+				| "byteSize"
+				| "width"
+				| "height"
+				| "durationMillis"
+				| "createdAt"
+				| "verificationEngine"
+			>;
+	})[];
 };
 type JsonProjection<T> = T extends Date | bigint
 	? string
@@ -121,48 +86,50 @@ type JobStatusRow = Omit<JobStatus, "reservation" | "assets"> & {
 export async function getOwnedGenerationJobStatus(
 	jobId: string,
 	ownerId: string,
-	client?: MediaDatabaseClient,
+	client: SnapshotReader,
+	knownInput = false,
 ): Promise<JobStatus | null> {
 	// A single statement gives all authorization and funding fields one fresh
 	// snapshot, without Prisma's separate relation round trips. Optional one-to-one
 	// joins and the lateral asset aggregate cannot multiply a job's bindings.
-	const [row] = await getMediaDatabaseClient(client).$queryRaw<JobStatusRow[]>`
-		SELECT job."id", job."status", job."version", job."productKey", job."inputSnapshot",
+	const [row] = await client.$queryRaw<JobStatusRow[]>`
+		SELECT job."id", job."status", job."version", job."productKey",
+			${knownInput ? Prisma.sql`json_build_object('kind',job."inputSnapshot"->'kind','skuKey',job."inputSnapshot"->'skuKey')` : Prisma.sql`job."inputSnapshot"`} AS "inputSnapshot",
 			CASE WHEN job."serviceClass" = 'STANDARD' THEN job."dispatchEligibleAt" END AS "dispatchEligibleAt",
 			job."creditsReserved", job."fundingSource", job."archivedCreditsCharged",
 			job."archivedCreditsReleased", job."failureCode", job."createdAt", job."updatedAt",
 			EXISTS (SELECT 1 FROM "moderation_review" review WHERE review."targetType"='QUOTE'
 			 AND review."targetId"=job."quoteId" AND review."status" IN ('REJECTED','BLOCKED')) AS "promptRejected",
 			CASE WHEN pass."id" IS NULL THEN NULL ELSE
-				jsonb_build_object('status', pass."status") END AS "imagePassReservation",
-			CASE WHEN credit."id" IS NULL THEN NULL ELSE jsonb_build_object(
+				json_build_object('status', pass."status") END AS "imagePassReservation",
+			CASE WHEN credit."id" IS NULL THEN NULL ELSE json_build_object(
 				'status', credit."status", 'settledAmount', credit."settledAmount"::text,
 				'releasedAmount', credit."releasedAmount"::text) END AS "reservation",
-			jsonb_build_object('attempts', (
-				SELECT count(*)::integer FROM "generation_attempt" unresolved
-				WHERE unresolved."jobId" = job."id" AND (unresolved."uncertainSubmission"
-					OR unresolved."status" IN ('SUBMISSION_UNCERTAIN', 'NEEDS_RECONCILIATION'))
-			)) AS "_count",
-			CASE WHEN latest."id" IS NULL THEN '[]'::jsonb ELSE
-				jsonb_build_array(to_jsonb(latest)) END AS "attempts",
-			COALESCE(bindings."assets", '[]'::jsonb) AS "assets"
+			row_to_json(latest) AS "attempt",
+			COALESCE(bindings."assets", '[]'::json) AS "assets"
 		FROM "generation_job" job
 		LEFT JOIN "credit_reservation" credit ON credit."jobId" = job."id"
 		LEFT JOIN "image_pass_reservation" pass ON pass."jobId" = job."id"
 		LEFT JOIN LATERAL (
-			SELECT attempt."id", attempt."progress", attempt."status", attempt."uncertainSubmission", attempt."provider", attempt."providerTaskId"
+			SELECT attempt."id", attempt."progress", attempt."status", attempt."uncertainSubmission",
+				attempt."provider", attempt."providerTaskId",
+				${directReviewAttempt} AS "directReview",
+				bool_or(attempt."uncertainSubmission" OR
+					attempt."status" IN ('SUBMISSION_UNCERTAIN', 'NEEDS_RECONCILIATION')) OVER () AS "unresolved"
 			FROM "generation_attempt" attempt WHERE attempt."jobId" = job."id"
 			ORDER BY attempt."attemptNumber" DESC LIMIT 1
 		) latest ON TRUE
 		LEFT JOIN LATERAL (
-			SELECT jsonb_agg(jsonb_build_object(
-				'role', binding."role", 'position', binding."position", 'asset', jsonb_build_object(
+			SELECT json_agg(json_build_object(
+				'role', binding."role", 'position', binding."position", 'asset', json_build_object(
 					'id', asset."id", 'ownerType', asset."ownerType", 'ownerId', asset."ownerId",
 					'kind', asset."kind", 'status', asset."status", 'deletedAt', asset."deletedAt",
-					'deleteAfter', asset."deleteAfter", 'objectKey', asset."objectKey", 'checksum', asset."checksum",
+					'deleteAfter', asset."deleteAfter", 'objectKey', asset."objectKey",
+					'checksum', CASE WHEN binding."assetChecksum" = asset."checksum" THEN asset."checksum" END,
 					'mimeType', asset."mimeType", 'byteSize', asset."byteSize"::text,
 					'width', asset."width", 'height', asset."height", 'durationMillis', asset."durationMillis"::text,
-					'createdAt', asset."createdAt", 'updatedAt', asset."updatedAt",
+					'createdAt', asset."createdAt",
+					'verificationEngine', asset."verificationEngine",
 					'verificationGeneration', asset."verificationGeneration",
 					'verificationAttemptCount', asset."verificationAttemptCount",
 					'verificationProvider', asset."verificationProvider",
@@ -170,21 +137,13 @@ export async function getOwnedGenerationJobStatus(
 					'verificationRuleVersion', asset."verificationRuleVersion",
 					'verificationPolicyVersion', asset."verificationPolicyVersion",
 					'verificationValidUntil', asset."verificationValidUntil",
-					'moderationResults', CASE WHEN evidence."id" IS NULL THEN '[]'::jsonb ELSE
-						jsonb_build_array(to_jsonb(evidence)) END
+					'moderationResults', CASE WHEN evidence."status" IS NULL THEN '[]'::json ELSE
+						json_build_array(row_to_json(evidence)) END
 				)
 			) ORDER BY binding."role", binding."position", binding."id") AS "assets"
 			FROM "generation_job_asset" binding
 			JOIN "media_asset" asset ON asset."id" = binding."assetId"
-			LEFT JOIN LATERAL (
-				SELECT result."id", result."status", result."reasonCode", result."assetChecksum",
-					result."verificationGeneration", result."attemptNumber", result."evidenceKind",
-					result."provider", result."providerTaskId", result."ruleVersion", result."policyVersion",
-					result."validUntil", result."createdAt"
-				FROM "asset_moderation_result" result WHERE result."assetId" = asset."id"
-				ORDER BY result."verificationGeneration" DESC, result."attemptNumber" DESC,
-					result."createdAt" DESC, result."id" DESC LIMIT 1
-			) evidence ON TRUE
+			${latestAccessEvidence}
 			WHERE binding."jobId" = job."id"
 		) bindings ON TRUE
 		WHERE job."id" = ${jobId} AND job."executionEngine" = 'legacy'
@@ -193,7 +152,7 @@ export async function getOwnedGenerationJobStatus(
 	if (!row) return null;
 	// Only relation JSON needs hydration. Cast its bigint values to text in SQL
 	// before JSON parsing, which otherwise loses precision above 2^53. Scalar job
-	// dates and bigints already use Prisma's native raw-query deserialization.
+	// dates and bigints use the same native types in both readers.
 	return {
 		...row,
 		reservation: row.reservation && {
@@ -208,19 +167,75 @@ export async function getOwnedGenerationJobStatus(
 				byteSize: BigInt(asset.byteSize),
 				durationMillis: asset.durationMillis === null ? null : BigInt(asset.durationMillis),
 				createdAt: new Date(asset.createdAt),
-				updatedAt: new Date(asset.updatedAt),
 				deletedAt: asset.deletedAt === null ? null : new Date(asset.deletedAt),
 				deleteAfter: asset.deleteAfter === null ? null : new Date(asset.deleteAfter),
 				verificationValidUntil:
 					asset.verificationValidUntil === null ? null : new Date(asset.verificationValidUntil),
 				moderationResults: asset.moderationResults.map((evidence) => ({
 					...evidence,
-					createdAt: new Date(evidence.createdAt),
 					validUntil: evidence.validUntil === null ? null : new Date(evidence.validUntil),
 				})),
 			},
 		})),
 	};
+}
+
+/** Display only. A verified image rejection can coexist with an unresolved provider charge. */
+export async function hasOwnedHeldKiePolicyRejection(
+	jobId: string,
+	ownerId: string,
+	client: SnapshotReader,
+): Promise<boolean> {
+	return (await listOwnedHeldKiePolicyRejectionIds([jobId], ownerId, client)).has(jobId);
+}
+
+export async function listOwnedHeldKiePolicyRejectionIds(
+	jobIds: string[],
+	ownerId: string,
+	client: SnapshotReader,
+): Promise<Set<string>> {
+	const rejected = new Set<string>();
+	if (!jobIds.length) return rejected;
+	const attempts = await client.$queryRaw<
+		Array<{
+			jobId: string;
+			id: string;
+			provider: string;
+			providerTaskId: string;
+			terminal: unknown;
+			diagnostic: unknown;
+		}>
+	>`
+		SELECT a."jobId", a."id", a."provider", a."providerTaskId",
+			a."responseSnapshot"->'providerTerminalEvidence' AS terminal,
+			a."errorSnapshot"->'providerDiagnostic' AS diagnostic
+		FROM "generation_job" j JOIN "generation_attempt" a ON a."jobId" = j."id"
+		WHERE j."id" = ANY(${jobIds}::text[]) AND j."ownerType" = 'USER' AND j."ownerId" = ${ownerId}
+			AND j."executionEngine" = 'legacy' AND j."productKey" LIKE 'image-%'
+			AND j."status" = 'NEEDS_RECONCILIATION' AND j."failureCode" = 'RECONCILIATION_TERMINAL_UNVERIFIED'
+			AND a."provider" = 'kie' AND a."status" = 'NEEDS_RECONCILIATION' AND a."providerTaskId" IS NOT NULL
+			AND a."providerResultUrl" IS NULL
+			AND (a."responseSnapshot"->'outputCount' = '0'::jsonb OR
+				(NOT (a."responseSnapshot" ? 'outputCount') AND a."responseSnapshot"->'outputs' = '[]'::jsonb))
+			AND (NOT (a."responseSnapshot" ? 'outputs') OR a."responseSnapshot"->'outputs' = '[]'::jsonb)
+			AND NOT EXISTS (SELECT 1 FROM "generation_attempt" other WHERE other."jobId" = j."id" AND other."id" <> a."id")
+			AND NOT EXISTS (SELECT 1 FROM "generation_attempt_transfer_envelope" e WHERE e."attemptId" = a."id")
+			AND NOT EXISTS (SELECT 1 FROM "generation_job_asset" b WHERE b."jobId" = j."id" AND b."role" = 'OUTPUT')
+	`;
+	for (const attempt of attempts) {
+		const terminal = readProviderTerminalEvidence(attempt.terminal, attempt);
+		const diagnostic = readProviderDiagnostic(attempt.diagnostic, attempt);
+		if (
+			terminal?.status === "FAILED" &&
+			Date.parse(terminal.verifiedAt) <= Date.now() &&
+			diagnostic?.source === "AUTHENTICATED_RETRIEVAL" &&
+			diagnostic.providerTaskId === attempt.providerTaskId &&
+			diagnostic.observedAt === terminal.verifiedAt &&
+			kiePolicyRejectionMessage.safeParse(diagnostic.message).success
+		)
+			rejected.add(attempt.jobId);
+	}
+	return rejected;
 }
 
 // Run only for a rejected reference with a generic SeeAPI reason. Keep raw
@@ -229,9 +244,9 @@ export async function getOwnedJobInputSexualContentConfirmation(
 	jobId: string,
 	ownerId: string,
 	assetId: string,
-	client?: MediaDatabaseClient,
+	client: SnapshotReader,
 ): Promise<boolean> {
-	const [row] = await getMediaDatabaseClient(client).$queryRaw<Array<{ confirmed: boolean }>>`
+	const [row] = await client.$queryRaw<Array<{ confirmed: boolean }>>`
 		SELECT EXISTS (
 			SELECT 1
 			FROM "generation_job" job

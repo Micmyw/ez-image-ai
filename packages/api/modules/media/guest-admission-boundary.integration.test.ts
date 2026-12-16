@@ -5,10 +5,19 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 import { createGuestGenerationTransaction } from "@repo/database";
+import {
+	createLazyDatabaseClient,
+	createSnapshotReader,
+	runWithDatabaseClient,
+} from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
+import { dispatchJob } from "@repo/jobs/orchestration/client";
 import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+vi.mock("@repo/jobs/orchestration/client", () => ({
+	dispatchJob: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@repo/auth", () => ({
 	auth: { api: { getSession: vi.fn() } },
 }));
@@ -25,6 +34,11 @@ const DATABASE_URL = process.env.DATABASE_URL;
 
 let client: PrismaClient;
 const originalDependencies = { ...guestAdmissionDependencies };
+
+// Replay and denial reads use the request client too, never a developer's default database.
+function withGuestRequest<T>(work: () => Promise<T>) {
+	return runWithDatabaseClient(client, () => runWithCloudflareFreeEligibility("US", work));
+}
 
 describe("guest admission real boundary", () => {
 	beforeAll(async () => {
@@ -45,7 +59,7 @@ describe("guest admission real boundary", () => {
 	});
 
 	it("canonicalizes a 32-way Turnstile replay through oRPC and the anonymous auth boundary", () =>
-		runWithCloudflareFreeEligibility("US", async () => {
+		withGuestRequest(async () => {
 			const fixture = await createGuestFixture("full-boundary-replay");
 			const siteverify = strictSingleUseSiteverify("app.ezpic.test", fixture.now);
 			vi.mocked(auth.api.getSession).mockResolvedValue({
@@ -72,12 +86,37 @@ describe("guest admission real boundary", () => {
 				deviceId: "d4fbf8d2-945a-4f2c-8359-f179f6c734de",
 				turnstileToken: "one-time-turnstile-token",
 			};
+			await expect(
+				call(
+					submitGuestGeneration,
+					{ ...input, capabilityVersion: "changed" },
+					{ context: { headers } },
+				),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(
+				await client.rateLimitBucket.count({
+					where: {
+						action: "media:image-claim",
+						subjectHash: sha256(`guest-submission:${fixture.ownerId}`),
+					},
+				}),
+			).toBe(0);
+			const review = vi.spyOn(guestAdmissionDependencies, "createAdapter");
 			const results = await concurrentBarrier(32, () =>
 				call(submitGuestGeneration, input, { context: { headers } }),
 			);
 
 			expect(new Set(results.map((result) => JSON.stringify(result))).size).toBe(1);
+			expect(results[0]?.versionSelection).toEqual({
+				productKey: input.productKey,
+				skuKey: input.skuKey,
+				aspectRatio: input.aspectRatio,
+			});
+			expect(dispatchJob).toHaveBeenCalledOnce();
 			expect(siteverify.providerConsumptions()).toBe(1);
+			expect(siteverify.verify).toHaveBeenCalledOnce();
+			expect(review).toHaveBeenCalledOnce();
+			review.mockRestore();
 			const idempotencyKeys = siteverify.verify.mock.calls.map(
 				([request]) => request.idempotencyKey,
 			);
@@ -86,6 +125,35 @@ describe("guest admission real boundary", () => {
 				/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
 			);
 			const jobId = results[0]!.jobId;
+			// A lost response must recover even after travel. Neither this read nor a
+			// denied fresh request needs a write client, a second challenge or a dispatch.
+			const reader = createSnapshotReader(safeTestDatabaseUrl());
+			const prisma = vi.fn(() => client);
+			const attempts = siteverify.verify.mock.calls.length;
+			try {
+				await runWithDatabaseClient(
+					createLazyDatabaseClient(prisma),
+					() =>
+						runWithCloudflareFreeEligibility("IN", async () => {
+							await expect(
+								call(submitGuestGeneration, input, { context: { headers } }),
+							).resolves.toMatchObject({ jobId });
+							await expect(
+								call(
+									submitGuestGeneration,
+									{ ...input, idempotencyKey: "guest-denied-region-0001" },
+									{ context: { headers } },
+								),
+							).rejects.toMatchObject({ code: "FORBIDDEN", data: { code: "REGION_EXCLUDED" } });
+						}),
+					reader,
+				);
+			} finally {
+				await reader.$disconnect();
+			}
+			expect(prisma).not.toHaveBeenCalled();
+			expect(siteverify.verify).toHaveBeenCalledTimes(attempts);
+			expect(dispatchJob).toHaveBeenCalledOnce();
 			const account = await client.creditAccount.findUniqueOrThrow({
 				where: { ownerType_ownerId: { ownerType: "USER", ownerId: fixture.ownerId } },
 			});
@@ -107,7 +175,7 @@ describe("guest admission real boundary", () => {
 					client.creditReservationAllocation.count({ where: { reservation: { jobId } } }),
 					client.generationJobAsset.count({ where: { jobId, role: "INPUT" } }),
 					client.outboxEvent.count({
-						where: { aggregateId: jobId, eventType: "GUEST_GENERATION_ELIGIBLE" },
+						where: { aggregateId: jobId, eventType: "GENERATION_DISPATCH" },
 					}),
 				]),
 			).resolves.toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
@@ -119,6 +187,15 @@ describe("guest admission real boundary", () => {
 					{ context: { headers } },
 				),
 			).rejects.toThrow("TURNSTILE_REPLAYED");
+
+			const anotherAttempt = {
+				...input,
+				idempotencyKey: "guest-second-attempt-0001",
+				turnstileToken: "new-unused-siteverify-token",
+			};
+			await expect(
+				call(submitGuestGeneration, anotherAttempt, { context: { headers } }),
+			).rejects.toMatchObject({ code: "CONFLICT", data: { code: "GUEST_TRIAL_UNAVAILABLE" } });
 
 			const otherFixture = await createGuestFixture("other-owner-replay");
 			vi.mocked(auth.api.getSession).mockResolvedValue({
@@ -137,6 +214,15 @@ describe("guest admission real boundary", () => {
 					{ context: { headers } },
 				),
 			).rejects.toThrow("TURNSTILE_REPLAYED");
+			// A browser receipt forbids another free edit, never grants its owner's job.
+			await expect(
+				call(
+					submitGuestGeneration,
+					{ ...anotherAttempt, sourceAssetId: otherFixture.assetId },
+					{ context: { headers } },
+				),
+			).rejects.toMatchObject({ code: "CONFLICT", data: { code: "GUEST_TRIAL_UNAVAILABLE" } });
+			expect(siteverify.verify).toHaveBeenCalledTimes(attempts);
 			expect(siteverify.providerConsumptions()).toBe(1);
 			await expect(
 				Promise.all([
@@ -162,75 +248,58 @@ function configureAdmissionDependencies(
 			settlementPolicy: { maxCharge: GUEST_MEDIA_SPONSOR_CREDITS.toString() },
 		},
 	});
+	let nextMillis = fixture.now.getTime();
 	Object.assign(guestAdmissionDependencies, {
-		now: () => fixture.now,
+		now: () => new Date(nextMillis++),
 		saasOrigin: "https://app.ezpic.test",
-		loadCapability: async () => ({
-			snapshot: { version: "guest-v7" },
-			config: {
-				enabled: true,
-				promotionPeriod: fixture.promotionPeriod,
-				productKey: "image-nano-banana-2-lite",
-				skuKey: "nano-banana-2-lite-1k",
-				sponsorCredits: GUEST_MEDIA_SPONSOR_CREDITS,
-				maximumBytes: 10 * 1024 * 1024,
-				mimeTypes: ["image/jpeg", "image/png", "image/webp"],
-				retentionMs: 24 * 60 * 60_000,
-				abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
-				limits: {
-					maximumRequestsPerMinute: 100,
-					maximumRequestsPerIpPerHour: 100,
-				},
-				riskBudgetMicros: 350_000n,
-				abuseHmac: {
-					secretKey: "independent-guest-abuse-secret",
-					keyVersion: "launch-key-v1",
-				},
-				turnstile: { required: false, secretKey: null },
-			},
-		}),
+		loadAdmission: async (...args: Parameters<typeof originalDependencies.loadAdmission>) => {
+			const result = await originalDependencies.loadAdmission(...args);
+			if (!result || "jobId" in result) return result;
+			return {
+				...result,
+				capability: () => ({
+					snapshot: { version: "guest-v7", disabledProducts: [] },
+					config: {
+						enabled: true,
+						promotionPeriod: fixture.promotionPeriod,
+						productKey: "image-nano-banana-2-lite",
+						skuKey: "nano-banana-2-lite-1k",
+						sponsorCredits: GUEST_MEDIA_SPONSOR_CREDITS,
+						maximumBytes: 10 * 1024 * 1024,
+						mimeTypes: ["image/jpeg", "image/png", "image/webp"],
+						retentionMs: 24 * 60 * 60_000,
+						abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
+						limits: {
+							maximumGlobalRequestsPerMinute: 100,
+							maximumGlobalRequestsPerHour: 100,
+						},
+						riskBudgetMicros: 350_000n,
+						abuseHmac: {
+							secretKey: "independent-guest-abuse-secret",
+							keyVersion: "launch-key-v1",
+						},
+						turnstile: { required: false, secretKey: null },
+					},
+				}),
+			};
+		},
 		resolveIdentity: () => ({ ip: "203.0.113.42", subnet: "203.0.113.0/24" }),
 		verifyTurnstile: async ({ token, hostname, clientIp, now }: TurnstileBoundaryInput) =>
 			verifyGuestTurnstileEvidence(
 				{ token, action: "guest_generate", hostname, clientIp, now },
 				{ verify: verifySiteverify },
 			),
-		loadSourceAsset: (assetId: string, ownerId: string) =>
-			client.mediaAsset.findFirst({
-				where: { id: assetId, ownerType: "USER", ownerId },
-				select: {
-					id: true,
-					ownerType: true,
-					ownerId: true,
-					kind: true,
-					status: true,
-					retentionClass: true,
-					deleteAfter: true,
-					mimeType: true,
-					byteSize: true,
-					checksum: true,
-					verificationValidUntil: true,
-				},
-			}),
-		loadSourceBootstrap: ({ ownerId, promotionPeriod, sourceAssetId, now }: BootstrapInput) =>
-			client.guestSessionBootstrap.findFirst({
-				where: {
-					ownerId,
-					promotionPeriod,
-					sourceAssetId,
-					completedAt: { not: null },
-					expiresAt: { gt: now },
-				},
-				select: { id: true, claimedDraftId: true, sourceAssetId: true },
-			}),
 		buildQuote: resolveQuote,
-		moderatePrompt: async () => ({
-			decision: "ALLOW",
+		createAdapter: () => ({
 			provider: "test",
-			ruleVersion: "text-safety-2026-08-14.1",
-			reasonCode: "ALLOW",
+			adapter: {
+				moderateText: async ({ ruleVersion }: { ruleVersion: string }) => ({
+					decision: "ALLOW",
+					ruleVersion,
+					reasonCode: "ALLOW",
+				}),
+			},
 		}),
-		moderationProvider: "test",
 		createTransaction: (input: Parameters<typeof createGuestGenerationTransaction>[0]) =>
 			createGuestGenerationTransaction(input, client, resolveQuote),
 	});
@@ -357,13 +426,6 @@ interface TurnstileBoundaryInput {
 	token: string;
 	hostname: string;
 	clientIp: string;
-	now: Date;
-}
-
-interface BootstrapInput {
-	ownerId: string;
-	promotionPeriod: string;
-	sourceAssetId: string;
 	now: Date;
 }
 

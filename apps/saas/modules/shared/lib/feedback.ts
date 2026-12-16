@@ -1,4 +1,4 @@
-import { JOURNEY_FEEDBACK_TOPICS } from "@repo/config/generation-journey";
+import { JOURNEY_FEEDBACK_TOPICS } from "@repo/config/client";
 
 export type FeedbackKind = "idea" | "bug";
 export type FeedbackTopic = (typeof JOURNEY_FEEDBACK_TOPICS)[number];

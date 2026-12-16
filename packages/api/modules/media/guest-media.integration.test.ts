@@ -3,10 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
 import {
+	getGuestEligibilitySnapshot,
 	getGuestJobSnapshot,
-	getGuestOwnedResultAssetForAccess,
-	getRegisteredGuestJobSnapshot,
-	getRegisteredGuestResultAssetForAccess,
+	readGuestRuntimeSwitches,
 } from "@repo/database";
 import { PrismaClient } from "@repo/database/generated-client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -15,18 +14,22 @@ const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_URL = process.env.DATABASE_URL;
 
 let client: PrismaClient;
+const statements: string[] = [];
 
 describe("guest media read and grant boundary", () => {
 	beforeAll(async () => {
-		client = new PrismaClient({
+		const database = new PrismaClient({
 			adapter: new PrismaPg({ connectionString: safeTestDatabaseUrl() }),
+			log: [{ emit: "event", level: "query" }],
 		});
+		database.$on("query", (event) => statements.push(event.query));
+		client = database;
 		await client.$connect();
 	});
 
 	beforeEach(async () => {
 		await client.$executeRawUnsafe(
-			'TRUNCATE TABLE "user", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote" CASCADE',
+			'TRUNCATE TABLE "user", "guest_trial_entitlement", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote" CASCADE',
 		);
 	});
 
@@ -34,8 +37,201 @@ describe("guest media read and grant boundary", () => {
 		await client?.$disconnect();
 	});
 
-	it("returns only the public guest snapshot to the exact anonymous owner", async () => {
+	it("reads eligibility or allowance in one statement, without sharing jobs through browser receipts", async () => {
+		const f = await createReadyGuestResult("eligibility");
+		const browserSubjectHash = hash(f.guestId);
+		const input = {
+			catalogKeys: ["media.generation.enabled"],
+			ownerId: f.guestId,
+			promotionPeriod: f.promotionPeriod,
+			now: f.now,
+			browserSubjectHash,
+		};
+		statements.length = 0;
+		await expect(getGuestEligibilitySnapshot(input, client)).resolves.toMatchObject({
+			trialUsed: true,
+			linkInProgress: true,
+			trialJobId: f.jobId,
+			activeJobId: null,
+			draft: null,
+		});
+		expect(statements).toHaveLength(1);
+		expect(statements[0]).not.toMatch(
+			/"claimHash"|"claimTokenHash"|"objectKey"|"deviceHash"|"pricingSnapshot"/,
+		);
+		statements.length = 0;
+		const allowance = (ownerId: string) =>
+			readGuestRuntimeSwitches(client, [], { ownerId, browserSubjectHash });
+		const used = await allowance(f.guestId);
+		expect(used.trialUsed).toBe(true);
+		expect(JSON.stringify(used)).not.toContain(f.jobId);
+		expect(statements).toHaveLength(1);
+		await expect(
+			getGuestEligibilitySnapshot({ ...input, promotionPeriod: "later" }, client),
+		).resolves.toMatchObject({
+			trialUsed: true,
+			linkInProgress: false,
+			trialJobId: null,
+		});
+		await expect(
+			getGuestEligibilitySnapshot({ ...input, ownerId: f.registeredUserId }, client),
+		).resolves.toBeNull();
+		const other = { ...input, ownerId: f.otherGuestId };
+		await expect(allowance(other.ownerId)).resolves.toMatchObject({ trialUsed: false });
+		await client.guestTrialEntitlement.create({
+			data: {
+				subjectKey: `browser:${browserSubjectHash}`,
+				trialId: f.trialId,
+				reservedJobId: f.jobId,
+			},
+		});
+		await expect(getGuestEligibilitySnapshot(other, client)).resolves.toMatchObject({
+			trialUsed: true,
+			linkInProgress: false,
+			trialJobId: null,
+			activeJobId: null,
+			draft: null,
+		});
+		const browserOnly = await allowance(other.ownerId);
+		expect(browserOnly.trialUsed).toBe(true);
+		expect(JSON.stringify(browserOnly)).not.toContain(f.jobId);
+		await expect(
+			getGuestEligibilitySnapshot({ ...other, browserSubjectHash: hash("other") }, client),
+		).resolves.toMatchObject({ trialUsed: false });
+		await client.guestTrialEntitlement.create({
+			data: {
+				subjectKey: `owner:${other.ownerId}`,
+				trialId: "prior-campaign",
+				reservedJobId: null,
+			},
+		});
+		await expect(
+			getGuestEligibilitySnapshot({ ...other, browserSubjectHash: hash("other") }, client),
+		).resolves.toMatchObject({ trialUsed: true, trialJobId: null });
+		await expect(
+			readGuestRuntimeSwitches(client, [], {
+				ownerId: other.ownerId,
+				browserSubjectHash: hash("other"),
+			}),
+		).resolves.toMatchObject({ trialUsed: true });
+	});
+
+	it("recovers only an unused, live draft bound to this guest, asset and campaign", async ({
+		onTestFinished,
+	}) => {
+		const f = await createReadyGuestResult("draft");
+		const input = {
+			ownerId: f.guestId,
+			promotionPeriod: f.promotionPeriod,
+			now: f.now,
+			catalogKeys: [],
+		};
+		const policy = await client.runtimeConfigOverride.create({
+			data: {
+				configKey: "media.guestGeneration.enabled",
+				version: 2_026_121_501,
+				value: true,
+				reason: "guest read test",
+				createdByUserId: "test:guest-read",
+			},
+		});
+		onTestFinished(async () => {
+			await client.runtimeConfigOverride.delete({ where: { id: policy.id } });
+		});
+		const draft = await client.generationDraft.create({
+			data: {
+				ownerType: "USER",
+				ownerId: f.guestId,
+				submittedByUserId: f.guestId,
+				claimTokenHash: hash(f.inputAssetId),
+				assetId: f.inputAssetId,
+				productKey: "image-gpt-image-2",
+				inputSnapshot: {
+					kind: "image-to-image",
+					skuKey: "gpt-image-2-1k",
+					aspectRatio: "auto",
+					prompt: "Violet",
+					privateValue: "hidden",
+				},
+				status: "SUBMITTED",
+				expiresAt: f.expiresAt,
+			},
+		});
+		const bootstrap = await client.guestSessionBootstrap.create({
+			data: {
+				ownerId: f.guestId,
+				promotionPeriod: f.promotionPeriod,
+				claimHash: hash(f.trialId),
+				idempotencyKey: f.inputAssetId,
+				claimedDraftId: draft.id,
+				sourceAssetId: f.inputAssetId,
+				createdAt: f.now,
+				completedAt: f.now,
+				expiresAt: f.expiresAt,
+			},
+		});
+		const read = () => getGuestEligibilitySnapshot(input, client);
+		statements.length = 0;
+		expect((await read())?.draft).toEqual({
+			sourceAssetId: f.inputAssetId,
+			productKey: "image-gpt-image-2",
+			prompt: "Violet",
+			skuKey: "gpt-image-2-1k",
+			aspectRatio: "auto",
+			background: null,
+		});
+		expect(statements).toHaveLength(1);
+		await expect(
+			getGuestEligibilitySnapshot({ ...input, ownerId: f.otherGuestId }, client),
+		).resolves.toMatchObject({ draft: null });
+		await expect(
+			getGuestEligibilitySnapshot({ ...input, promotionPeriod: "later" }, client),
+		).resolves.toMatchObject({ draft: null });
+		await expect(
+			getGuestEligibilitySnapshot({ ...input, now: f.expiresAt }, client),
+		).resolves.toMatchObject({ draft: null });
+		const baseline = {
+			ownerId: f.guestId,
+			submittedByUserId: f.guestId,
+			assetId: f.inputAssetId,
+			productKey: "image-gpt-image-2",
+			status: "SUBMITTED" as const,
+			expiresAt: f.expiresAt,
+		};
+		for (const change of [
+			{ productKey: "image-fast" },
+			{ ownerId: f.otherGuestId },
+			{ submittedByUserId: f.otherGuestId },
+			{ assetId: f.outputAssetId },
+			{ status: "ACTIVE" as const },
+			{ expiresAt: new Date(0) },
+		]) {
+			await client.generationDraft.update({
+				where: { id: draft.id },
+				data: { ...baseline, ...change },
+			});
+			await expect(read()).resolves.toMatchObject({ draft: null });
+		}
+		await client.generationDraft.update({ where: { id: draft.id }, data: baseline });
+		await client.guestSessionBootstrap.update({
+			where: { id: bootstrap.id },
+			data: { ownerId: null, completedAt: null },
+		});
+		await expect(read()).resolves.toMatchObject({ draft: null });
+		await client.guestSessionBootstrap.update({
+			where: { id: bootstrap.id },
+			data: { ownerId: f.guestId, completedAt: f.now },
+		});
+		await client.guestMediaTrial.update({
+			where: { id: f.trialId },
+			data: { sourceBootstrapId: bootstrap.id },
+		});
+		await expect(read()).resolves.toMatchObject({ draft: null });
+	});
+
+	it("projects only the private signing fields for the exact approved guest owner", async () => {
 		const fixture = await createReadyGuestResult("snapshot");
+		statements.length = 0;
 		const snapshot = await getGuestJobSnapshot(
 			{
 				ownerId: fixture.guestId,
@@ -46,11 +242,15 @@ describe("guest media read and grant boundary", () => {
 			client,
 		);
 
+		expect(statements).toHaveLength(1);
+		expect(statements[0]).not.toMatch(/"pricingSnapshot"|"sourceUrl"|"deviceHash"/);
 		expect(snapshot).toMatchObject({
 			jobId: fixture.jobId,
 			stage: "READY",
-			resultAssetId: fixture.outputAssetId,
-			watermarked: true,
+			approvedResult: {
+				id: fixture.outputAssetId,
+				objectKey: expect.stringMatching(/watermarked\.png$/),
+			},
 			trialConsumed: true,
 			linkReady: false,
 			inputPrompt: "Violet",
@@ -62,8 +262,7 @@ describe("guest media read and grant boundary", () => {
 				"projectedDispatchAt",
 				"estimateExpiresAt",
 				"resultExpiresAt",
-				"resultAssetId",
-				"watermarked",
+				"approvedResult",
 				"trialConsumed",
 				"linkReady",
 				"inputPrompt",
@@ -101,7 +300,7 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ resultAssetId: null, watermarked: false });
+		).resolves.toMatchObject({ approvedResult: null });
 
 		await client.mediaAsset.update({
 			where: { id: fixture.outputAssetId },
@@ -122,7 +321,7 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ resultAssetId: null, watermarked: false });
+		).resolves.toMatchObject({ approvedResult: null });
 
 		await client.mediaAsset.update({
 			where: { id: fixture.outputAssetId },
@@ -142,7 +341,7 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ resultAssetId: null, watermarked: false });
+		).resolves.toMatchObject({ approvedResult: null });
 		await expect(
 			getGuestJobSnapshot(
 				{
@@ -153,7 +352,11 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ resultAssetId: null, watermarked: false });
+		).resolves.toMatchObject({
+			stage: "EXPIRED",
+			approvedResult: null,
+			linkReady: false,
+		});
 	});
 
 	it.each([
@@ -177,7 +380,7 @@ describe("guest media read and grant boundary", () => {
 					},
 					client,
 				),
-			).resolves.toMatchObject({ stage: "FINISHING", resultAssetId: null, watermarked: false });
+			).resolves.toMatchObject({ stage: "FINISHING", approvedResult: null });
 		},
 	);
 
@@ -212,15 +415,15 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ stage: "FINISHING", resultAssetId: null, watermarked: false });
+		).resolves.toMatchObject({ stage: "FINISHING", approvedResult: null });
 	});
 
 	it("authorizes only the exact approved watermarked guest output", async () => {
 		const fixture = await createReadyGuestResult("anonymous-access");
 		const verification = currentVerification();
-
+		statements.length = 0;
 		await expect(
-			getGuestOwnedResultAssetForAccess(
+			getGuestJobSnapshot(
 				{
 					ownerId: fixture.guestId,
 					jobId: fixture.jobId,
@@ -230,9 +433,12 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ id: fixture.outputAssetId, deleteAfter: fixture.expiresAt });
+		).resolves.toMatchObject({
+			approvedResult: { id: fixture.outputAssetId, deleteAfter: fixture.expiresAt },
+		});
+		expect(statements).toHaveLength(1);
 		await expect(
-			getGuestOwnedResultAssetForAccess(
+			getGuestJobSnapshot(
 				{
 					ownerId: fixture.otherGuestId,
 					jobId: fixture.jobId,
@@ -244,7 +450,7 @@ describe("guest media read and grant boundary", () => {
 			),
 		).resolves.toBeNull();
 		await expect(
-			getGuestOwnedResultAssetForAccess(
+			getGuestJobSnapshot(
 				{
 					ownerId: fixture.guestId,
 					jobId: fixture.jobId,
@@ -261,8 +467,9 @@ describe("guest media read and grant boundary", () => {
 		const fixture = await createReadyGuestResult("registered-grant");
 		const verification = currentVerification();
 
+		statements.length = 0;
 		await expect(
-			getRegisteredGuestJobSnapshot(
+			getGuestJobSnapshot(
 				{
 					registeredUserId: fixture.registeredUserId,
 					jobId: fixture.jobId,
@@ -272,8 +479,57 @@ describe("guest media read and grant boundary", () => {
 				client,
 			),
 		).resolves.toMatchObject({ jobId: fixture.jobId, stage: "READY" });
+		expect(statements).toHaveLength(1);
 		await expect(
-			getRegisteredGuestResultAssetForAccess(
+			getGuestJobSnapshot(
+				{
+					registeredUserId: fixture.otherGuestId,
+					jobId: fixture.jobId,
+					now: fixture.now,
+					verification,
+				},
+				client,
+			),
+		).resolves.toBeNull();
+		await expect(
+			getGuestJobSnapshot(
+				{
+					registeredUserId: fixture.registeredUserId,
+					jobId: fixture.jobId,
+					now: fixture.expiresAt,
+					verification,
+				},
+				client,
+			),
+		).resolves.toBeNull();
+		statements.length = 0;
+		await expect(
+			getGuestJobSnapshot(
+				{
+					registeredUserId: fixture.registeredUserId,
+					jobId: fixture.jobId,
+					assetId: fixture.inputAssetId,
+					now: fixture.now,
+					verification,
+				},
+				client,
+			),
+		).resolves.toBeNull();
+		expect(statements).toHaveLength(1);
+		await expect(
+			getGuestJobSnapshot(
+				{
+					registeredUserId: fixture.registeredUserId,
+					jobId: "other",
+					assetId: fixture.outputAssetId,
+					now: fixture.now,
+					verification,
+				},
+				client,
+			),
+		).resolves.toBeNull();
+		await expect(
+			getGuestJobSnapshot(
 				{
 					registeredUserId: fixture.registeredUserId,
 					jobId: fixture.jobId,
@@ -283,9 +539,15 @@ describe("guest media read and grant boundary", () => {
 				},
 				client,
 			),
-		).resolves.toMatchObject({ id: fixture.outputAssetId, resultExpiresAt: fixture.expiresAt });
+		).resolves.toMatchObject({
+			approvedResult: {
+				id: fixture.outputAssetId,
+				resultExpiresAt: fixture.expiresAt,
+				guestGrantId: expect.any(String),
+			},
+		});
 		await expect(
-			getRegisteredGuestResultAssetForAccess(
+			getGuestJobSnapshot(
 				{
 					registeredUserId: fixture.registeredUserId,
 					jobId: fixture.jobId,
@@ -302,6 +564,37 @@ describe("guest media read and grant boundary", () => {
 				client.mediaAsset.count({ where: { ownerId: fixture.registeredUserId } }),
 			]),
 		).resolves.toEqual([0, 0]);
+	});
+
+	it("rejects a registered snapshot when a still-live grant has another trial or expiry", async () => {
+		const fixture = await createReadyGuestResult("snapshot-owner");
+		const other = await createReadyGuestResult("snapshot-other");
+		const read = () =>
+			getGuestJobSnapshot(
+				{
+					registeredUserId: fixture.registeredUserId,
+					jobId: fixture.jobId,
+					now: fixture.now,
+					verification: currentVerification(),
+				},
+				client,
+			);
+		const where = {
+			guestJobId_registeredUserId: {
+				guestJobId: fixture.jobId,
+				registeredUserId: fixture.registeredUserId,
+			},
+		};
+		await client.guestResultAccessGrant.update({
+			where,
+			data: { expiresAt: new Date(fixture.expiresAt.getTime() - 1) },
+		});
+		await expect(read()).resolves.toBeNull();
+		await client.guestResultAccessGrant.update({
+			where,
+			data: { expiresAt: fixture.expiresAt, trialId: other.trialId },
+		});
+		await expect(read()).resolves.toBeNull();
 	});
 
 	async function createReadyGuestResult(
@@ -469,6 +762,8 @@ describe("guest media read and grant boundary", () => {
 			},
 		});
 		return {
+			trialId,
+			promotionPeriod: `period-${suffix}`,
 			now,
 			expiresAt,
 			guestId,

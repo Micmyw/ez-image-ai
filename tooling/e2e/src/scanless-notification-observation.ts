@@ -13,6 +13,7 @@ export interface ScanlessNotificationReceipt extends Record<string, unknown> {
 
 export interface ScanlessNotificationObservation {
 	jobId: string;
+	eventId: string;
 	assetId: string;
 	windowMs: number;
 	visibleAt: number;
@@ -57,6 +58,7 @@ export function createScanlessNotificationObservation(
 		cancel: () => cancel?.(),
 		waitForReady(input: {
 			jobId: string;
+			eventId: string;
 			assetId: string;
 			visibleAt: number;
 			visibleMonotonic: number;
@@ -70,9 +72,7 @@ export function createScanlessNotificationObservation(
 				message.jobId === input.jobId &&
 				typeof message.eventId === "string" &&
 				/^mju_[a-f0-9]{64}$/.test(message.eventId) &&
-				typeof message.version === "string" &&
-				message.version.startsWith(`asset:${input.assetId}:`) &&
-				message.version.endsWith(":ready") &&
+				message.eventId === input.eventId &&
 				message.receivedMonotonic <= deadline;
 			return new Promise((resolve) => {
 				let finished = false;
@@ -111,17 +111,20 @@ export function createScanlessNotificationObservation(
 	};
 }
 
-/** A hub/Outbox ACK is never a browser receipt; require the exact committed event and version. */
+/** A hub/Outbox ACK is never a browser receipt; require the committed revision digest and asset. */
 export function hasScanlessCommittedReadyReceipt(input: {
 	jobId: string;
 	eventId: string;
-	version: string;
+	assetId: string;
 	observation: unknown;
 }): boolean {
 	const value = input.observation as ScanlessNotificationObservation | undefined;
 	if (
 		!value ||
 		value.jobId !== input.jobId ||
+		value.assetId !== input.assetId ||
+		value.eventId !== input.eventId ||
+		!/^mju_[a-f0-9]{64}$/.test(input.eventId) ||
 		value.reason !== "ready-received" ||
 		value.windowMs !== SCANLESS_NOTIFICATION_OBSERVATION_MS ||
 		!Number.isFinite(value.visibleAt) ||
@@ -139,7 +142,6 @@ export function hasScanlessCommittedReadyReceipt(input: {
 			message.type === "job-updated" &&
 			message.jobId === input.jobId &&
 			message.eventId === input.eventId &&
-			message.version === input.version &&
 			Number.isFinite(message.receivedAt) &&
 			Number.isFinite(message.receivedMonotonic) &&
 			message.receivedMonotonic <= value.deadlineMonotonic &&

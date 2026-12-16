@@ -11,12 +11,12 @@ const hooks = vi.hoisted(() => ({
 	slots: [] as HookSlot[],
 	cursor: 0,
 	client: null as QueryClient | null,
+	query: vi.fn(() => ({})),
 }));
 const api = vi.hoisted(() => ({
 	createQuote: vi.fn(),
 	createGeneration: vi.fn(),
 	submitGeneration: vi.fn(),
-	checkDuplicatePrompt: vi.fn(),
 }));
 const analytics = vi.hoisted(() => ({ capture: vi.fn() }));
 vi.mock("@repo/utils", async (importOriginal) => ({
@@ -28,6 +28,7 @@ vi.mock("@shared/lib/growth-analytics", () => ({
 	saasGrowthFunnel: { quoteCreated: vi.fn(), generationConfirmed: vi.fn() },
 }));
 vi.mock("react", () => ({
+	useCallback: <T>(callback: T) => callback,
 	useRef: (value: unknown) => (hooks.slots[hooks.cursor++] ??= { current: value }),
 	useState: (value: unknown) => {
 		const slot = (hooks.slots[hooks.cursor++] ??= { value });
@@ -50,7 +51,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-query")>();
 	return {
 		...actual,
-		useQuery: () => ({}),
+		useQuery: hooks.query,
 		useQueryClient: () => hooks.client!,
 		useMutation: (
 			options: import("@tanstack/react-query").MutationObserverOptions<unknown, Error, unknown>,
@@ -67,6 +68,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 });
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 
+import { jobQueryKey } from "../lib/job-status";
 import { refreshGenerationQueries, useGeneration } from "./use-generation";
 function renderGeneration(options: Parameters<typeof useGeneration>[0] = { ownerId: "owner-a" }) {
 	hooks.cursor = 0;
@@ -110,7 +112,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	api.submitGeneration.mockReset().mockResolvedValue(response);
 	api.createQuote.mockReset().mockResolvedValue(response.quote);
-	api.checkDuplicatePrompt.mockReset().mockResolvedValue({ match: null });
 	analytics.capture
 		.mockReset()
 		.mockReturnValue({ enabled: false, context: null, capturedAt: Date.now() });
@@ -122,6 +123,254 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 describe("one-request generation", () => {
+	const recentKey = ["media-jobs", { recent: true }, "owner-a"];
+	const reserved = {
+		id: "reserved",
+		status: "RESERVED",
+		version: 0,
+		createdAt: "2026-12-12T01:00:00.000Z",
+		creditsReserved: "5",
+		fundingSource: "CREDITS",
+		imagePassUnits: 0,
+	};
+	it.each([
+		"events",
+		"queue",
+		"short queue",
+		"poll only",
+		"slow reply",
+		"no socket",
+		"replay",
+		"owner",
+		"newer",
+		"unmounted",
+	] as const)(
+		"seeds progress without previews or upload credentials for fresh reservations only (%s)",
+		async (mode) => {
+			vi.useFakeTimers({ toFake: ["Date", "performance"] });
+			vi.stubGlobal("WebSocket", mode === "no socket" ? undefined : class {});
+			try {
+				const key = jobQueryKey(reserved.id, "owner-a");
+				const existing =
+					mode === "newer" ? { ...reserved, version: 2, status: "FAILED" } : undefined;
+				if (existing) hooks.client!.setQueryData(key, existing);
+				const queue = mode === "queue" || mode === "short queue";
+				const eventsEnabled = !queue && mode !== "poll only" && mode !== "slow reply";
+				api.submitGeneration.mockImplementationOnce(async () => {
+					vi.advanceTimersByTime(mode === "slow reply" ? 1100 : 250);
+					return {
+						...response,
+						job: reserved,
+						replayed: mode === "replay",
+						progress: {
+							ownerId: mode === "owner" ? "owner-b" : "owner-a",
+							eventsEnabled,
+							observedAt: Date.now(),
+							inputReferenceState: "VERIFYING",
+							queueWait: queue ? { seconds: mode === "queue" ? 10 : 1 } : undefined,
+						},
+					};
+				});
+				const request = renderGeneration().createGeneration.mutateAsync({
+					...submission,
+					temporaryReferenceToken: "private-token",
+					input: { ...submission.input, kind: "image-to-image", sourceAssetId: "asset" },
+				});
+				if (mode === "unmounted") unmount();
+				await request;
+				const data = hooks.client!.getQueryData(key);
+				if (["queue", "events", "short queue", "no socket", "poll only"].includes(mode)) {
+					expect(data).toMatchObject({
+						firstReadAt: Date.now() + (mode === "queue" || mode === "events" ? 2000 : 750),
+						eventsEnabled,
+						status: "RESERVED",
+						input: { sourceAssetId: "asset" },
+						inputReferenceState: "VERIFYING",
+						assets: [],
+						inputAssets: [],
+					});
+					expect(JSON.stringify(data)).not.toContain("private-token");
+				} else expect(data).toEqual(existing);
+				expect(hooks.client!.getQueryData(jobQueryKey(reserved.id, "owner-b"))).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+				vi.unstubAllGlobals();
+			}
+		},
+	);
+	const recent = {
+		pages: [
+			{
+				items: ["3", "2", "1"].map((id) => ({ id, createdAt: "2026-12-11T00:00:00.000Z" })),
+				nextCursor: null,
+			},
+		],
+		pageParams: [undefined],
+	};
+	it.each([
+		"new",
+		"replay",
+		"other owner",
+		"older",
+		"gap",
+		"busy",
+		"invalidated",
+		"pass",
+		"no snapshot",
+	] as const)(
+		"only applies a committed credit update to a matching idle account: %s",
+		async (scenario) => {
+			const client = hooks.client!;
+			const key = ["media-credit-account", "owner-a"];
+			const account = {
+				version: 4,
+				spendableCredits: "10",
+				reservedCredits: "1",
+				imagePass: { available: 2 },
+			};
+			const read = vi.fn(async () => account);
+			const stamp = Date.now() - 2_000;
+			client.setQueryData(key, account, { updatedAt: stamp });
+			const observer = new QueryObserver(client, {
+				queryKey: key,
+				queryFn: read,
+				staleTime: 60_000,
+			});
+			const stop = observer.subscribe(() => {});
+			if (scenario === "invalidated")
+				await client.invalidateQueries({ queryKey: key, refetchType: "none" });
+			if (scenario === "busy") {
+				read.mockImplementationOnce(() => new Promise(() => {}));
+				void observer.refetch();
+			}
+			const updated = {
+				version: scenario === "older" ? 4 : scenario === "gap" ? 6 : 5,
+				spendableCredits: "5",
+				reservedCredits: "6",
+			};
+			api.submitGeneration.mockResolvedValueOnce({
+				...response,
+				job: scenario === "pass" ? { ...reserved, fundingSource: "IMAGE_PASS" } : reserved,
+				replayed: scenario === "replay",
+				creditUpdate:
+					scenario === "no snapshot"
+						? undefined
+						: {
+								...updated,
+								ownerId: scenario === "other owner" ? "owner-b" : "owner-a",
+							},
+			});
+			await renderGeneration().createGeneration.mutateAsync(submission);
+			await flush();
+			if (scenario === "new") {
+				expect(read).not.toHaveBeenCalled();
+				expect(client.getQueryData(key)).toEqual({ ...account, ...updated });
+				expect(client.getQueryState(key)?.dataUpdatedAt).toBe(stamp);
+			} else {
+				expect(read).toHaveBeenCalledTimes(scenario === "busy" ? 2 : 1);
+				expect(client.getQueryData(key)).toEqual(account);
+			}
+			stop();
+		},
+	);
+	it("adds an accepted reservation to this owner's three recent rows without reading history again", async () => {
+		const client = hooks.client!;
+		const fetchList = vi.fn().mockResolvedValue(recent);
+		const history = new QueryObserver(client, { queryKey: recentKey, queryFn: fetchList });
+		const stop = history.subscribe(() => {});
+		await flush();
+		const other = ["media-jobs", { recent: true }, "owner-b"];
+		client.setQueryData(other, recent);
+		const pages = ["media-jobs", { status: "active" }, "owner-a"];
+		client.setQueryData(pages, recent);
+		const before = client.getQueryState(recentKey)!.dataUpdatedAt;
+		api.submitGeneration.mockResolvedValueOnce({ ...response, job: reserved });
+		await renderGeneration().createGeneration.mutateAsync(submission);
+		await flush();
+		expect(fetchList).toHaveBeenCalledOnce();
+		expect(client.getQueryState(recentKey)).toMatchObject({
+			isInvalidated: false,
+			dataUpdatedAt: before,
+		});
+		expect(client.getQueryData(recentKey)).toEqual({
+			...recent,
+			pages: [
+				{
+					nextCursor: null,
+					items: [
+						{
+							...reserved,
+							productKey: submission.productKey,
+							skuKey: submission.input.skuKey,
+							aspectRatio: "auto",
+							creditsCharged: "0",
+							creditsReleased: "0",
+							outputCount: 0,
+						},
+						...recent.pages[0]!.items.slice(0, 2),
+					],
+				},
+			],
+		});
+		expect(client.getQueryData(other)).toEqual(recent);
+		expect(client.getQueryState(pages)?.isInvalidated).toBe(true);
+		expect(client.getQueryData(["media-job", reserved.id, "owner-a"])).toBeUndefined();
+		stop();
+	});
+	it.each(["replay", "newer", "same job", "overlap", "uncertain"])(
+		"refreshes the list on %s without overwriting a current snapshot",
+		async (scenario) => {
+			const client = hooks.client!;
+			const snapshot = {
+				...recent,
+				pages: [
+					{
+						nextCursor: null,
+						items: [
+							{
+								...reserved,
+								id: scenario === "same job" ? reserved.id : "other",
+								version: 4,
+								createdAt:
+									scenario === "same job" || scenario === "newer"
+										? reserved.createdAt
+										: "2026-12-10T00:00:00.000Z",
+							},
+						],
+					},
+				],
+			};
+			client.setQueryData(recentKey, snapshot);
+			const hold = Promise.withResolvers<typeof snapshot>();
+			const reading =
+				scenario === "overlap"
+					? client.fetchQuery({ queryKey: recentKey, queryFn: () => hold.promise })
+					: undefined;
+			if (scenario === "uncertain") api.submitGeneration.mockRejectedValueOnce(new Error("lost"));
+			else
+				api.submitGeneration.mockResolvedValueOnce({
+					...response,
+					job: reserved,
+					replayed: scenario === "replay",
+				});
+			const pending = renderGeneration().createGeneration.mutateAsync(submission);
+			if (scenario === "uncertain") await expect(pending).rejects.toThrow("lost");
+			else await pending;
+			expect(client.getQueryState(recentKey)?.isInvalidated).toBe(true);
+			expect(client.getQueryData(recentKey)).toEqual(snapshot);
+			hold.resolve(snapshot);
+			await reading;
+		},
+	);
+	it("loads only the owner's balances when opening the configured image picker", () => {
+		renderGeneration();
+		expect(hooks.query).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				queryKey: ["media-credit-account", "owner-a"],
+				enabled: true,
+			}),
+		);
+	});
 	it("preserves paid template context in preparation and submission", async () => {
 		const generation = renderGeneration();
 		const paidSubmission = { ...submission, generationAccess: "paid" as const };
@@ -271,14 +520,92 @@ describe("one-request generation", () => {
 			api.createQuote.mock.calls[0]![0].preparation.idempotencyKey,
 		);
 	});
-	it("shares prompt duplicate lookup and clears it after accepted generation", async () => {
+	it.each(["expired", "draft", "owner"])(
+		"surfaces an explicit prepared refusal without submitting or refreshing until %s changes",
+		async (boundary) => {
+			vi.useFakeTimers();
+			const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+			const refusal = Object.assign(new Error("CONTENT_NOT_ALLOWED"), {
+				data: { code: "CONTENT_NOT_ALLOWED", moderationReason: "restrictedContent" },
+			});
+			api.createQuote.mockRejectedValueOnce(refusal);
+			let generation = renderGeneration();
+			await expect(generation.prepareGeneration(submission)).rejects.toBe(refusal);
+			await flush();
+			for (let attempt = 0; attempt < 2; attempt++)
+				await expect(generation.createGeneration.mutateAsync(submission)).rejects.toBe(refusal);
+			expect(api.submitGeneration).not.toHaveBeenCalled();
+			expect(invalidate).not.toHaveBeenCalled();
+			if (boundary === "expired") await vi.advanceTimersByTimeAsync(15_001);
+			if (boundary === "draft") generation.beginNewAction();
+			if (boundary === "owner") generation = renderGeneration({ ownerId: "owner-b" });
+			await expect(generation.createGeneration.mutateAsync(submission)).resolves.toEqual(result);
+			expect(api.submitGeneration).toHaveBeenCalledOnce();
+		},
+	);
+	it("keeps Generate blocked when in-flight moderation explicitly refuses the prompt", async () => {
+		const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+		const refusal = Object.assign(new Error("CONTENT_NOT_ALLOWED"), {
+			data: { code: "CONTENT_NOT_ALLOWED", moderationReason: "restrictedContent" },
+		});
+		const quote = Promise.withResolvers<typeof response.quote>();
+		api.createQuote.mockReturnValueOnce(quote.promise);
 		const generation = renderGeneration();
-		const first = generation.checkDuplicatePrompt(submission.input.prompt);
-		expect(generation.checkDuplicatePrompt(submission.input.prompt)).toBe(first);
-		await first;
-		await generation.createGeneration.mutateAsync(submission);
-		await generation.checkDuplicatePrompt(submission.input.prompt);
-		expect(api.checkDuplicatePrompt).toHaveBeenCalledTimes(2);
+		const preparing = expect(generation.prepareGeneration(submission)).rejects.toBe(refusal);
+		const pending = expect(generation.createGeneration.mutateAsync(submission)).rejects.toBe(
+			refusal,
+		);
+		await flush();
+		quote.reject(refusal);
+		await Promise.all([preparing, pending]);
+		expect(api.submitGeneration).not.toHaveBeenCalled();
+		expect(invalidate).not.toHaveBeenCalled();
+	});
+	it.each(["SAFETY_CHECK_UNAVAILABLE", "CONTENT_REVIEW_REQUIRED", "CONTENT_NOT_ALLOWED"])(
+		"allows manual submission after %s without an explicit moderation reason",
+		async (code) => {
+			api.createQuote.mockRejectedValueOnce(new Error(code));
+			const generation = renderGeneration();
+			await expect(generation.prepareGeneration(submission)).rejects.toThrow(code);
+			await expect(generation.createGeneration.mutateAsync(submission)).resolves.toEqual(result);
+			expect(api.submitGeneration).toHaveBeenCalledOnce();
+		},
+	);
+	it.each(["previous-job", null])(
+		"returns a warning for %s without refreshing, recording or changing the key",
+		async (jobId) => {
+			const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+			const warning = { confirmation: { jobId } };
+			api.submitGeneration.mockResolvedValueOnce(warning);
+			const generation = renderGeneration();
+			await generation.prepareGeneration(submission);
+			const key = api.createQuote.mock.calls[0]![0].preparation.idempotencyKey;
+			await expect(generation.createGeneration.mutateAsync(submission)).resolves.toEqual(warning);
+			expect(api.submitGeneration).toHaveBeenCalledExactlyOnceWith({
+				...submission,
+				idempotencyKey: key,
+			});
+			expect(invalidate).not.toHaveBeenCalled();
+			expect(saasGrowthFunnel.generationConfirmed).not.toHaveBeenCalled();
+			await expect(generation.createGeneration.mutateAsync(submission, true)).resolves.toEqual(
+				result,
+			);
+			expect(api.submitGeneration).toHaveBeenLastCalledWith({
+				...submission,
+				idempotencyKey: key,
+				confirmDuplicate: true,
+			});
+			expect(saasGrowthFunnel.generationConfirmed).toHaveBeenCalledOnce();
+		},
+	);
+	it("does not display a delayed duplicate warning in a different account", async () => {
+		const warning = Promise.withResolvers<{ confirmation: { jobId: string } }>();
+		api.submitGeneration.mockReturnValueOnce(warning.promise);
+		const pending = renderGeneration().createGeneration.mutateAsync(submission);
+		await flush();
+		renderGeneration({ ownerId: "owner-b" });
+		warning.resolve({ confirmation: { jobId: "previous-job" } });
+		await expect(pending).resolves.toBeNull();
 	});
 	it("preserves explicit pass funding and the same request after an uncertain response", async () => {
 		api.submitGeneration.mockRejectedValueOnce(new Error("Network response lost"));
@@ -295,12 +622,14 @@ describe("one-request generation", () => {
 	it.each(["parameters", "owner"])(
 		"does not send a submission invalidated before mutation execution by %s",
 		async (boundary) => {
+			const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
 			const generation = renderGeneration();
 			const pending = generation.createGeneration.mutateAsync(submission);
 			if (boundary === "parameters") generation.beginNewAction();
 			else renderGeneration({ ownerId: "owner-b" });
 			await expect(pending).resolves.toBeNull();
 			expect(api.submitGeneration).not.toHaveBeenCalled();
+			expect(invalidate).not.toHaveBeenCalled();
 		},
 	);
 	it.each(["legacy", "background"])(
@@ -319,7 +648,10 @@ describe("one-request generation", () => {
 				.mockImplementation(
 					() => new Promise<string>((resolve) => setTimeout(() => resolve("fresh"), 5_000)),
 				);
-			const history = new QueryObserver(hooks.client!, { queryKey: ["media-jobs"], queryFn });
+			const history = new QueryObserver(hooks.client!, {
+				queryKey: ["media-jobs", {}, "owner-a"],
+				queryFn,
+			});
 			const credit = new QueryObserver(hooks.client!, {
 				queryKey: ["media-credit-account", "owner-a"],
 				queryFn: creditFn,
@@ -567,15 +899,117 @@ describe("one-request generation", () => {
 	});
 	it("retries an uncertain admission using the identical request and key", async () => {
 		api.submitGeneration.mockRejectedValueOnce(new Error("Network response lost"));
+		const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
 		const generation = renderGeneration();
-		await expect(generation.createGeneration.mutateAsync(submission)).rejects.toThrow(
+		const request = { ...submission, fundingSource: "CREDITS" as const };
+		await expect(generation.createGeneration.mutateAsync(request)).rejects.toThrow(
 			"Network response lost",
 		);
-		await generation.createGeneration.mutateAsync(submission);
+		expect(invalidate).toHaveBeenCalledTimes(3);
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: ["media-image-pass-balance", "owner-a"],
+			exact: true,
+		});
+		await generation.createGeneration.mutateAsync(request);
 		expect(api.submitGeneration.mock.calls[0]).toEqual(api.submitGeneration.mock.calls[1]);
 	});
+	it.each(["CREDITS", "IMAGE_PASS"] as const)(
+		"refreshes balances using confirmed %s funding",
+		async (fundingSource) => {
+			const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+			api.submitGeneration.mockResolvedValueOnce({
+				...response,
+				job: { ...result.job, fundingSource },
+			});
+			await renderGeneration().createGeneration.mutateAsync({ ...submission, fundingSource });
+			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["media-jobs", {}, "owner-a"] });
+			expect(invalidate).toHaveBeenCalledWith({
+				queryKey: ["media-credit-account", "owner-a"],
+				exact: true,
+			});
+			expect(invalidate).toHaveBeenCalledTimes(fundingSource === "CREDITS" ? 2 : 3);
+		},
+	);
+	it.each([
+		"RATE_LIMITED",
+		"MODEL_DISABLED",
+		"QUOTE_EXPIRED",
+		"PRICE_CHANGED",
+		"TEXT_LANGUAGE_UNSUPPORTED",
+		"CONTENT_REVIEW_REQUIRED",
+	])("does not reload history or balances after a confirmed %s refusal", async (code) => {
+		const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+		const error = Object.assign(new Error(code), { code: "BAD_REQUEST", data: { code } });
+		api.submitGeneration.mockRejectedValueOnce(error);
+		await expect(renderGeneration().createGeneration.mutateAsync(submission)).rejects.toBe(error);
+		expect(invalidate).not.toHaveBeenCalled();
+	});
+	it.each(["owner", "change", "expired"])(
+		"keeps a direct content refusal for the same action until %s",
+		async (boundary) => {
+			vi.useFakeTimers();
+			const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+			const refusal = Object.assign(new Error("CONTENT_NOT_ALLOWED"), {
+				code: "BAD_REQUEST",
+				data: { code: "CONTENT_NOT_ALLOWED", moderationReason: "restrictedContent" },
+			});
+			api.submitGeneration.mockRejectedValueOnce(refusal);
+			let generation = renderGeneration();
+			await expect(generation.createGeneration.mutateAsync(submission)).rejects.toBe(refusal);
+			await expect(generation.createGeneration.mutateAsync(submission)).rejects.toBe(refusal);
+			expect(api.submitGeneration).toHaveBeenCalledOnce();
+			expect(invalidate).not.toHaveBeenCalled();
+			if (boundary === "expired") await vi.advanceTimersByTimeAsync(15_001);
+			if (boundary === "change") generation.beginNewAction();
+			if (boundary === "owner") generation = renderGeneration({ ownerId: "owner-b" });
+			await expect(generation.createGeneration.mutateAsync(submission)).resolves.toEqual(result);
+			expect(api.submitGeneration).toHaveBeenCalledTimes(2);
+		},
+	);
+	it("keeps the original request and refreshes after an uncertain submission even when a retry is throttled", async () => {
+		const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
+		const generation = renderGeneration();
+		api.submitGeneration.mockRejectedValueOnce(new Error("lost response")).mockRejectedValueOnce(
+			Object.assign(new Error("RATE_LIMITED"), {
+				code: "BAD_REQUEST",
+				data: { code: "RATE_LIMITED" },
+			}),
+		);
+		await expect(generation.createGeneration.mutateAsync(submission)).rejects.toThrow(
+			"lost response",
+		);
+		await expect(generation.createGeneration.mutateAsync(submission)).rejects.toThrow(
+			"RATE_LIMITED",
+		);
+		expect(invalidate).toHaveBeenCalledTimes(6);
+		await expect(generation.createGeneration.mutateAsync(submission)).resolves.toEqual(result);
+		expect(
+			new Set(api.submitGeneration.mock.calls.map(([request]) => request.idempotencyKey)).size,
+		).toBe(1);
+	});
+	it.each([
+		new Error("QUOTE_EXPIRED"),
+		new Error("connection lost after QUOTE_EXPIRED query"),
+		Object.assign(new Error("QUOTE_EXPIRED"), {
+			code: "CONFLICT",
+			data: { code: "MEDIA_REQUEST_CONFLICT" },
+		}),
+	])("keeps the original key after an unconfirmed error (%s)", async (error) => {
+		api.submitGeneration.mockRejectedValueOnce(error);
+		const generation = renderGeneration();
+		await expect(generation.createGeneration.mutateAsync(submission)).rejects.toBe(error);
+		await generation.createGeneration.mutateAsync(submission);
+		expect(api.submitGeneration.mock.calls[0]![0].idempotencyKey).toBe(
+			api.submitGeneration.mock.calls[1]![0].idempotencyKey,
+		);
+	});
 	it("starts a fresh quote only on the next manual retry after an unused quote expires", async () => {
-		api.submitGeneration.mockRejectedValueOnce(new Error("QUOTE_EXPIRED"));
+		api.submitGeneration.mockRejectedValueOnce(
+			Object.assign(new Error("QUOTE_EXPIRED"), {
+				code: "BAD_REQUEST",
+				data: { code: "QUOTE_EXPIRED" },
+			}),
+		);
 		const generation = renderGeneration();
 		await expect(generation.createGeneration.mutateAsync(submission)).rejects.toThrow(
 			"QUOTE_EXPIRED",
@@ -586,13 +1020,15 @@ describe("one-request generation", () => {
 			api.submitGeneration.mock.calls[1]![0].idempotencyKey,
 		);
 	});
-	it("shares an in-flight submission across duplicate clicks", async () => {
+	it("shares an in-flight submission and its refreshes across duplicate clicks", async () => {
+		const invalidate = vi.spyOn(hooks.client!, "invalidateQueries");
 		const generation = renderGeneration();
 		await Promise.all([
 			generation.createGeneration.mutateAsync(submission),
 			generation.createGeneration.mutateAsync(submission),
 		]);
 		expect(api.submitGeneration).toHaveBeenCalledTimes(1);
+		expect(invalidate).toHaveBeenCalledTimes(3);
 	});
 	it("starts a new operation only after an explicit input/action change", async () => {
 		const generation = renderGeneration();

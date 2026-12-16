@@ -1,4 +1,4 @@
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
@@ -44,7 +44,7 @@ export default async function PhotoToFigurinePage({ searchParams }: PublicMetada
 		),
 	);
 	return (
-		<StudioShell>
+		<ImageStudioShell>
 			<main lang={locale}>
 				<FigurineStudioMessages studio={t.raw("figurine.studio")}>
 					<FigurineStudio
@@ -71,6 +71,6 @@ export default async function PhotoToFigurinePage({ searchParams }: PublicMetada
 			<footer className="py-10 container">
 				<PublicFooterLinks />
 			</footer>
-		</StudioShell>
+		</ImageStudioShell>
 	);
 }

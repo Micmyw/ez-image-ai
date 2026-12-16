@@ -5,8 +5,8 @@ import { refreshGenerationQueries } from "@media/hooks/use-generation";
 import { useJob } from "@media/hooks/use-job";
 import { creditAccountQueryOptions } from "@media/lib/credit-account-query";
 import { getEditorErrorKey } from "@media/lib/editor-error";
+import { imageCatalog } from "@media/lib/image-catalog";
 import { hasUnsettledJobCredits } from "@media/lib/job-status";
-import { publicCatalogQueryOptions } from "@media/lib/public-catalog-query";
 import {
 	temporaryReferenceReceiptSchema,
 	uploadTemporaryReferenceFile,
@@ -16,7 +16,7 @@ import type { MarketingMessages } from "@repo/i18n";
 import { orpcClient } from "@shared/lib/orpc-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, LayersIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import { asPng, prepareFineScene, prepareReference } from "../lib/motion-fine";
@@ -27,7 +27,15 @@ type Labels = MarketingMessages["home"]["motionPhoto"];
 const { productKey, skuKey, prompt, unitCredits } = MOTION_LAYERS;
 const maxCredits = IMAGE_SKU_CREDIT_COSTS[skuKey];
 const minCredits = MOTION_LAYERS.minCount * unitCredits;
+const layersAvailable = imageCatalog.products.some(
+	(entry) => entry.key === productKey && entry.motionLayerCredits === maxCredits,
+);
 export type FineScene = PreparedScene & { creditsCharged: string; creditsReleased: string };
+export interface FineLayerCache {
+	reference?: ReturnType<typeof prepareReference>;
+	decoded?: { version: string; scene: FineScene };
+}
+
 // Persist only the replay identity while acceptance is uncertain. Never persist pixels or output URLs.
 const attemptSchema = z.union([
 	z.object({
@@ -43,41 +51,54 @@ export default function MotionFineLayers({
 	labels,
 	image,
 	current,
+	cache,
 	back,
 	apply,
 }: {
 	labels: Labels;
 	image: ImageBitmap;
 	current?: FineScene;
+	cache: RefObject<FineLayerCache>;
 	back: () => void;
 	apply: (scene?: FineScene) => void;
 }) {
 	const { user, loaded, reloadSession } = useSession();
 	const owner = loaded && user && !user.isAnonymous ? user.id : null;
 	const copy = labels.fine;
-	const catalog = useQuery({ ...publicCatalogQueryOptions, enabled: !current });
 	const balance = useQuery(creditAccountQueryOptions(current ? null : owner));
 	const queryClient = useQueryClient();
 	const [reference, setReference] = useState<Awaited<ReturnType<typeof prepareReference>>>();
 	const [attempt, setAttempt] = useState<Attempt>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const [result, setResult] = useState(current);
+	const [prepared, setPrepared] = useState<FineLayerCache["decoded"]>();
 	const active = useRef<AbortController | null>(null);
 	const accepted = attempt && "jobId" in attempt ? attempt : undefined;
 	const pending = attempt && "receipt" in attempt ? attempt : undefined;
 	const job = useJob(accepted?.jobId ?? null);
-	const data = job.data;
+	// Reopening needs a fresh authorization before using even decoded pixels.
+	const data = job.isFetchedAfterMount && !job.isError ? job.data : undefined;
 	const reserved = data && hasUnsettledJobCredits(data);
 	const complete = data?.status === "SUCCEEDED" && !reserved;
 	const failed = data && ["FAILED", "CANCELED"].includes(data.status) && !reserved;
+	const version =
+		accepted &&
+		complete &&
+		data.id === accepted.jobId &&
+		data.skuKey === skuKey &&
+		data.productKey === productKey &&
+		data.input?.sourceAssetId === accepted.assetId &&
+		data.assets.length >= MOTION_LAYERS.minCount &&
+		data.assets.length <= MOTION_LAYERS.count &&
+		data.assets.every(
+			(asset) => asset.contentVersion && Date.parse(asset.visibleUntil) > Date.now(),
+		)
+			? JSON.stringify([data.id, data.assets.map(({ id, contentVersion }) => [id, contentVersion])])
+			: null;
+	const result = current ?? (prepared?.version === version ? prepared.scene : undefined);
 	const receipt = result ?? (complete || failed ? data : undefined);
-	const enabled = catalog.data?.products.some(
-		(entry) => entry.key === productKey && entry.motionLayerCredits === maxCredits,
-	);
 	const enough =
 		balance.data?.hasPaidImageAccess && Number(balance.data.spendableCredits) >= maxCredits;
-	const [reload, setReload] = useState(0);
 	useEffect(() => {
 		if (owner || !loaded) return;
 		const check = () => void reloadSession().catch(() => setError(copy.unavailable));
@@ -88,7 +109,12 @@ export default function MotionFineLayers({
 	useEffect(() => {
 		if (!owner || current) return;
 		let disposed = false;
-		prepareReference(image, owner)
+		const photo = cache.current;
+		photo.reference ??= prepareReference(image, owner).catch((error) => {
+			photo.reference = undefined;
+			throw error;
+		});
+		photo.reference
 			.then((ref) => {
 				if (disposed) return;
 				const value = sessionStorage.getItem(ref.key);
@@ -102,39 +128,42 @@ export default function MotionFineLayers({
 			disposed = true;
 			active.current?.abort();
 		};
-	}, [image, owner, current, copy.unavailable]);
+	}, [image, owner, current, cache, copy.unavailable]);
 
 	useEffect(() => {
-		if (!accepted || !complete || !data || result) return;
-		const controller = new AbortController();
-		if (
-			data.id !== accepted.jobId ||
-			data.skuKey !== skuKey ||
-			data.productKey !== productKey ||
-			data.input?.sourceAssetId !== accepted.assetId
-		) {
+		if (!accepted || !complete || result || job.isFetching) return;
+		const photo = cache.current;
+		const urls = data.assets.flatMap((asset) => (asset.preview ? [asset.preview.url] : []));
+		if (!version || urls.length !== data.assets.length) {
+			photo.decoded = undefined;
 			setError(copy.readError);
 			return;
 		}
-		prepareFineScene(
-			data.assets.map((asset) => asset.preview.url),
-			controller.signal,
-		)
+		if (photo.decoded?.version === version) {
+			setPrepared(photo.decoded);
+			setError("");
+			return;
+		}
+		const controller = new AbortController();
+		prepareFineScene(urls, controller.signal)
 			.then((scene) => {
-				if (!controller.signal.aborted) {
-					setResult({
+				if (controller.signal.aborted) return;
+				photo.decoded = {
+					version,
+					scene: {
 						...scene,
 						creditsCharged: data.creditsCharged,
 						creditsReleased: data.creditsReleased,
-					});
-					setError("");
-				}
+					},
+				};
+				setPrepared(photo.decoded);
+				setError("");
 			})
 			.catch(() => {
 				if (!controller.signal.aborted) setError(copy.readError);
 			});
 		return () => controller.abort();
-	}, [accepted, complete, data, result, copy.readError, reload]);
+	}, [accepted, complete, data, result, job.isFetching, version, cache, copy.readError]);
 
 	function remember(next?: Attempt) {
 		if (next) sessionStorage.setItem(reference!.key, JSON.stringify(next));
@@ -142,7 +171,13 @@ export default function MotionFineLayers({
 		setAttempt(next);
 	}
 	async function submit() {
-		if (!owner || !reference || active.current || accepted || (!pending && (!enabled || !enough)))
+		if (
+			!owner ||
+			!reference ||
+			active.current ||
+			accepted ||
+			(!pending && (!layersAvailable || !enough))
+		)
 			return;
 		const controller = new AbortController();
 		active.current = controller;
@@ -171,6 +206,9 @@ export default function MotionFineLayers({
 					},
 					fundingSource: "CREDITS",
 					generationAccess: "paid",
+					// This tool uses one fixed prompt for every photo. The user
+					// already confirms this photo's layer charge in the dialog.
+					confirmDuplicate: true,
 					temporaryReferenceToken: receipt.token,
 					idempotencyKey,
 					expectedCredits,
@@ -178,8 +216,9 @@ export default function MotionFineLayers({
 				{ signal: controller.signal },
 			);
 			controller.signal.throwIfAborted();
+			if ("confirmation" in response) throw new Error("LAYER_CONFIRMATION_REQUIRED");
 			remember({ jobId: response.job.id, assetId: receipt.assetId });
-			void refreshGenerationQueries(queryClient, owner);
+			void refreshGenerationQueries(queryClient, owner, true, response.job.fundingSource);
 		} catch (reason) {
 			if (controller.signal.aborted) return;
 			const key = getEditorErrorKey(reason);
@@ -225,7 +264,7 @@ export default function MotionFineLayers({
 		else if (failed) notice = copy.failed;
 		else if (accepted && data?.status === "NEEDS_RECONCILIATION") notice = copy.hold;
 		else if (pending && !busy) notice = copy.uncertain;
-		else if (!accepted && !pending && !catalog.isPending && !enabled) notice = copy.unavailable;
+		else if (!accepted && !pending && !layersAvailable) notice = copy.unavailable;
 		else if (!accepted && !pending && owner && !balance.isPending && !enough)
 			notice = balance.isError ? copy.unavailable : copy.credits;
 	}
@@ -335,7 +374,6 @@ export default function MotionFineLayers({
 							onClick={async () => {
 								setError("");
 								await job.refetch();
-								setReload((value) => value + 1);
 							}}
 						>
 							{copy.refresh}
@@ -347,7 +385,7 @@ export default function MotionFineLayers({
 					<a className="motion-primary" target="_blank" rel="noopener noreferrer" href="/login">
 						{copy.login}
 					</a>
-				) : !pending && enabled && balance.data && !enough ? (
+				) : !pending && layersAvailable && balance.data && !enough ? (
 					<a className="motion-primary" target="_blank" rel="noopener noreferrer" href="/pricing">
 						{copy.plans}
 					</a>
@@ -356,7 +394,7 @@ export default function MotionFineLayers({
 						type="button"
 						className="motion-primary"
 						onClick={() => void submit()}
-						disabled={busy || !reference || (!pending && (!enabled || !enough))}
+						disabled={busy || !reference || (!pending && (!layersAvailable || !enough))}
 					>
 						{pending ? copy.refresh : copy.confirm}
 					</button>

@@ -1,8 +1,8 @@
 import { getPlanEntitlement } from "@repo/config";
 
-import { findEffectivePaidSubscription } from "./billing";
 import { ensureCreditAccountInTransaction } from "./credit-accounts";
 import { createCreditGrant, hasMatchingCreditGrant } from "./credits";
+import { findEffectivePaidSubscription } from "./effective-subscription";
 import { runSerializable, type MediaTransactionClient } from "./types";
 
 export interface EnsureFreeMonthlyCreditGrantInput {

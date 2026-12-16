@@ -24,6 +24,35 @@ export function PublicPageShell({
 	headingMeta?: ReactNode;
 	compact?: boolean;
 }) {
+	return (
+		<PublicPageFrame compact={compact}>
+			<div className="max-w-3xl mx-auto text-center">
+				{eyebrow && (
+					<div className={`${compact ? "mb-3" : "mb-5"} text-sm text-violet-200`}>{eyebrow}</div>
+				)}
+				<h1
+					className={`${compact ? "text-3xl sm:text-4xl" : "text-4xl sm:text-5xl"} font-semibold text-white tracking-[-0.04em] text-balance`}
+				>
+					{title}
+				</h1>
+				<p className="mt-4 text-base leading-7 text-slate-300 sm:text-lg text-balance">
+					{description}
+				</p>
+				{headingMeta && <div className="mt-6 text-sm text-slate-400">{headingMeta}</div>}
+			</div>
+			<div className={compact ? "mt-6" : "mt-12"}>{children}</div>
+		</PublicPageFrame>
+	);
+}
+
+// Tools integrate their own H1 and instructions with the interactive workspace.
+export function PublicPageFrame({
+	children,
+	compact = false,
+}: {
+	children: ReactNode;
+	compact?: boolean;
+}) {
 	const t = useTranslations();
 	const publicConfig = getPublicConfig();
 
@@ -52,25 +81,7 @@ export function PublicPageShell({
 			</header>
 
 			<main className={compact ? "py-8 sm:py-12" : "py-14 sm:py-20"}>
-				<div className="container">
-					<div className="max-w-3xl mx-auto text-center">
-						{eyebrow && (
-							<div className={`${compact ? "mb-3" : "mb-5"} text-sm text-violet-200`}>
-								{eyebrow}
-							</div>
-						)}
-						<h1
-							className={`${compact ? "text-3xl sm:text-4xl" : "text-4xl sm:text-5xl"} font-semibold text-white tracking-[-0.04em] text-balance`}
-						>
-							{title}
-						</h1>
-						<p className="mt-4 text-base leading-7 text-slate-300 sm:text-lg text-balance">
-							{description}
-						</p>
-						{headingMeta && <div className="mt-6 text-sm text-slate-400">{headingMeta}</div>}
-					</div>
-					<div className={compact ? "mt-6" : "mt-12"}>{children}</div>
-				</div>
+				<div className="container">{children}</div>
 			</main>
 
 			<footer className="py-8 border-t border-[#2c2440] bg-[#0c0914]">

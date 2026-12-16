@@ -9,7 +9,10 @@ const boundary = vi.hoisted(() => ({
 	reserve: vi.fn(),
 	complete: vi.fn(),
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({
+	db: {},
+	getRequestSqlDatabase: (client: unknown) => client,
+}));
 vi.mock("@repo/database", async () => ({
 	...(await vi.importActual<typeof import("@repo/database")>("@repo/database")),
 	claimGenerationOutputTransferTransaction: boundary.claim,
@@ -60,8 +63,12 @@ function harness() {
 	);
 	const store = {
 		claimFinalization: vi.fn(async () => claim),
-		findPersistedCandidate: vi.fn(async () => null),
+		inspectCandidate: vi.fn(async () => ({
+			assetId: "test-target",
+			productKey: "image-nano-banana",
+		})),
 		recordFinalization: vi.fn(async () => undefined),
+		recordFinalizationWait: vi.fn(),
 		recordFinalizationRetry: vi.fn(async () => ({
 			outcome: "RETRY_SCHEDULED" as const,
 			retryCount: 1,
@@ -70,10 +77,7 @@ function harness() {
 	} satisfies FinalizationStore;
 	const dependencies = createFinalizationDependencies(process.env, {
 		streamingTransfersOnly: true,
-		database: {
-			generationJob: { findUnique: async () => ({ id: claim.jobId }) },
-			mediaAsset: { findUnique: async () => null },
-		} as never,
+		database: {} as never,
 		store,
 		verification: { verify: vi.fn() },
 		storage: { openInspectedRemoteMedia: open, tryWriteImmutableGenerationImage: write },

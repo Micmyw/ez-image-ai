@@ -1,11 +1,10 @@
 import { EZPIC_PRODUCT_KEYS } from "@repo/config";
-import { saveReferencePromptRecord } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getRequestSqlDatabase } from "@repo/database/client";
+import { saveReferencePromptRecord } from "@repo/database/media-editor";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
 import { toMediaOrpcError } from "../lib/errors";
-import { enforceMediaRateLimit } from "../lib/rate-limit";
 
 export const saveReferencePrompt = protectedProcedure
 	.route({
@@ -34,8 +33,10 @@ export const saveReferencePrompt = protectedProcedure
 	.handler(async ({ context, input }) => {
 		context.responseHeaders?.set("Cache-Control", "private, no-store");
 		try {
-			await enforceMediaRateLimit(context.user.id, "media:reference-prompt");
-			return await saveReferencePromptRecord({ ...input, ownerId: context.user.id }, db);
+			return await saveReferencePromptRecord(
+				{ ...input, ownerId: context.user.id },
+				getRequestSqlDatabase(),
+			);
 		} catch (error) {
 			throw toMediaOrpcError(error);
 		}

@@ -12,6 +12,7 @@ export type GuestTrialServerStage =
 	| "EXPIRED";
 
 export interface GuestTrialSnapshot {
+	eventsEnabled?: boolean;
 	versionSelection?: Pick<
 		GenerationFormValues,
 		"productKey" | "skuKey" | "aspectRatio" | "outputFormat" | "background"
@@ -24,6 +25,7 @@ export interface GuestTrialSnapshot {
 	estimateExpiresAt: string;
 	resultExpiresAt: string;
 	resultAssetId: string | null;
+	previewUrl?: string | null;
 	watermarked: boolean;
 	trialConsumed: boolean;
 	linkReady: boolean;
@@ -103,4 +105,5 @@ function atOrAfter(now: Date, timestamp: string): boolean {
 type GuestSafetyFeedback = {
 	outcome: "blocked" | "unavailable";
 	reason: PublicModerationReason | null;
+	providerRejection?: true;
 };

@@ -19,6 +19,8 @@ import { ClipPlayer } from "./ClipPlayer";
 import { CLIPS, isClip } from "./clips";
 import { SHOTS, type Example, type Shot } from "./studio";
 
+import styles from "./studio.module.css";
+
 export function ShotPreview({
 	shot,
 	onShot,
@@ -90,8 +92,8 @@ export function ShotPreview({
 	}
 
 	return (
-		<section className="magi-inspiration" aria-labelledby="example-heading">
-			<div className="magi-shot-bar">
+		<section className={styles.inspiration} aria-labelledby="example-heading">
+			<div className={styles.shotBar}>
 				<h2 id="example-heading">{t(video ? "videoIdeas" : own ? "yourImage" : "ideas")}</h2>
 				{reference && !own && (
 					<button type="button" onClick={onShowReference}>
@@ -100,7 +102,7 @@ export function ShotPreview({
 				)}
 				<button
 					type="button"
-					className="magi-gallery-switch"
+					className={styles.gallerySwitch}
 					aria-label={t(video ? "photoExamples" : "videoExamples")}
 					title={t(video ? "photoExamples" : "videoExamples")}
 					onClick={() => onShot(video ? lastPhoto.current : lastClip.current)}
@@ -122,13 +124,13 @@ export function ShotPreview({
 					</button>
 				</div>
 			</div>
-			<div className="magi-gallery" data-movies={video}>
+			<div className={styles.gallery} data-movies={video}>
 				{video && isClip(shot) ? (
 					<ClipPlayer key={shot} clip={shot} />
 				) : (
-					<div className="magi-frame" data-test="shot-preview" data-own={own}>
+					<div className={styles.frame} data-test="shot-preview" data-own={own}>
 						<img
-							className="magi-art"
+							className={styles.art}
 							src={image}
 							alt={alt}
 							width="1440"
@@ -137,7 +139,7 @@ export function ShotPreview({
 							data-clarity-mask={own ? "true" : undefined}
 						/>
 						<div
-							className="magi-mask"
+							className={styles.mask}
 							data-full={scale === 1}
 							aria-hidden
 							style={{
@@ -146,7 +148,7 @@ export function ShotPreview({
 								height: `${Math.min(1, 1 / scale) * 100}%`,
 							}}
 						/>
-						<div className="magi-frame-header">
+						<div className={styles.frameHeader}>
 							<span>
 								{own ? t("refPreview") : t("preview")}
 								<i /> {aspectRatio}
@@ -160,7 +162,7 @@ export function ShotPreview({
 							</button>
 						</div>
 
-						<div className="magi-frame-footer">
+						<div className={styles.frameFooter}>
 							<h3>{own ? t("yourImage") : t(`${shot}.name`)}</h3>
 							{!reference && !isClip(shot) && (
 								<button type="button" onClick={() => onUseImage(shot)} disabled={locked}>
@@ -171,7 +173,7 @@ export function ShotPreview({
 						</div>
 					</div>
 				)}
-				<div className="magi-thumbnails">
+				<div className={styles.thumbnails}>
 					{group.map((item) => (
 						<button
 							key={item}
@@ -192,11 +194,11 @@ export function ShotPreview({
 				</div>
 			</div>
 			{!own && (
-				<div className="magi-caption" data-movie={video}>
-					{video && <span className="magi-idea-label">{t("exampleLabel")}</span>}
+				<div className={styles.caption} data-movie={video}>
+					{video && <span className={styles.ideaLabel}>{t("exampleLabel")}</span>}
 					<p
 						ref={text}
-						className="magi-example"
+						className={styles.example}
 						data-expanded={expanded === shot}
 						id="magi-example"
 					>
@@ -205,7 +207,7 @@ export function ShotPreview({
 					<div>
 						<button
 							type="button"
-							className="magi-expand-text"
+							className={styles.expandText}
 							aria-controls="magi-example"
 							aria-expanded={expanded === shot}
 							onClick={() => setExpanded(expanded === shot ? null : shot)}
@@ -214,7 +216,7 @@ export function ShotPreview({
 						</button>
 						<button
 							type="button"
-							className="magi-copy-example"
+							className={styles.copyExample}
 							onClick={copyExample}
 							aria-label={t("copyExample")}
 							title={t("copyExample")}
@@ -224,7 +226,7 @@ export function ShotPreview({
 						</button>
 						<button
 							type="button"
-							className="magi-use-prompt"
+							className={styles.usePrompt}
 							disabled={locked || applied}
 							onClick={apply}
 						>
@@ -236,7 +238,7 @@ export function ShotPreview({
 				</div>
 			)}
 			{!video && (
-				<dialog ref={dialog} className="magi-lightbox" aria-label={alt} closedby="any">
+				<dialog ref={dialog} className={styles.lightbox} aria-label={alt} closedby="any">
 					<img
 						src={image}
 						alt={alt}

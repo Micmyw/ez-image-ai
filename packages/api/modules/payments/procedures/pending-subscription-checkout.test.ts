@@ -24,7 +24,7 @@ vi.mock("@repo/database", async () => ({
 	getPendingCheckoutForOwner: state.pending,
 	requestCheckoutRecovery: state.request,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ db: {}, getSnapshotReader: () => ({ readOnly: true }) }));
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: state.dispatch }));
 vi.mock("@repo/payments", () => ({
 	assertCheckoutRecoveryScope: state.scope,
@@ -81,6 +81,10 @@ describe("owned durable checkout recovery routes", () => {
 	it("returns the safe view without checkout URLs or provider resource identifiers", async () => {
 		const view = await call(getPendingSubscriptionCheckout, {}, context);
 		expect(view).toMatchObject({ id: "intent-1", canResume: true, canChange: true });
+		expect(state.pending).toHaveBeenCalledWith(
+			{ ownerType: "USER", ownerId: "owner-1" },
+			{ readOnly: true },
+		);
 		expect(view).not.toHaveProperty("providerSessionId");
 		expect(view).not.toHaveProperty("checkoutRecovery");
 		expect(view).not.toHaveProperty("providerCheckoutUrl");

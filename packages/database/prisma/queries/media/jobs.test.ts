@@ -26,9 +26,12 @@ const BASE_QUOTE = {
 
 function clientWithQuote(quote: typeof BASE_QUOTE, existingJob: unknown = null) {
 	const tx = {
-		$queryRaw: vi.fn(async () => [{ now: new Date() }]),
-		generationJob: { findUnique: vi.fn(async () => existingJob) },
-		generationQuote: { findUnique: vi.fn(async () => quote) },
+		$queryRaw: vi.fn(async (parts: TemplateStringsArray) => {
+			const sql = parts.join("?");
+			if (sql.includes("FROM generation_quote")) return [quote];
+			if (sql.includes("FROM generation_job")) return existingJob ? [existingJob] : [];
+			return [{ now: new Date() }];
+		}),
 	};
 	return {
 		$transaction: vi.fn(async (operation) => operation(tx)),

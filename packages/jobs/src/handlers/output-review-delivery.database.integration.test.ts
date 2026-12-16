@@ -29,7 +29,7 @@ describe("committed output event recovery in PostgreSQL", () => {
 	it.each(["after-commit-before-wake", "after-accepted-wake"] as const)(
 		"recovers %s through scanning with one Workflow identity and ACKs only completion",
 		async (crashAt) => {
-			// Isolate the unfiltered recovery scan from other suites' current-time events.
+			// Isolate the recovery scan from other suites' current-time events.
 			let now = new Date("1901-01-01T00:00:00.000Z");
 			const asset = await database.mediaAsset.create({
 				data: {
@@ -108,8 +108,8 @@ describe("committed output event recovery in PostgreSQL", () => {
 					if (cycle > 0 || crashAt === "after-accepted-wake")
 						await dispatchOutbox(
 							cycle === 0
-								? { workerId: "targeted-worker", outputReviewEventId: committed.id }
-								: { workerId: "scheduled-recovery" },
+								? { workerId: "targeted-worker", eventIds: [committed.id] }
+								: { scope: "recovery", workerId: "scheduled-recovery" },
 							{
 								store,
 								now: () => now,

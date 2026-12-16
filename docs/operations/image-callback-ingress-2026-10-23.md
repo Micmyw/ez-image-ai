@@ -35,6 +35,14 @@ entry and handler spans; verified `attemptId` or `assetId` is added only after
 the callback URL proof is valid. Logs never contain the callback URL, query
 token, signing key, raw body, provider result, SQL text or parameters.
 
+The website Worker writes one `media.flow.timing` entry for
+`callback.ingress.total`. Read its `stages` array for the individual spans that
+finished before the response. On the editor HTTP routes for status, quotes
+and submission, the outer stage is `request.http`. Later background spans keep
+their own entries with the same request ID. Count each outer stage once and
+expand the array only when inspecting individual operations. A reduction in
+the number of log lines does not measure CPU saved.
+
 | Span                                           | What it observes                                                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `callback.ingress.received`                    | First callback observation in the Worker `fetch` function                                                     |

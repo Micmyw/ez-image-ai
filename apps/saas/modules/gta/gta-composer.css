@@ -1,4 +1,4 @@
-/* Preset tools keep the existing form behavior with a single coastal surface. */
+/* Keep the shared composer embedded in the active GTA editor. */
 .gta-editor [data-composer-design="compact"][data-composer-kind][data-test] {
 	margin: 0;
 	padding: 0;
@@ -16,12 +16,12 @@
 .gta-editor
 	[data-composer-design="compact"][data-composer-kind][data-test]
 	:is(.studio-upload:not([hidden]), [data-reference-upload]) {
-	min-height: 100px;
+	min-height: var(--gta-upload-height, 100px);
 	flex-direction: row;
 	gap: 14px;
-	border-color: #80bcb6;
+	border-color: var(--gta-upload-border, #80bcb6);
 	background: #ffffff08;
-	color: #f5f1ea;
+	color: var(--foreground);
 	font-size: 14px;
 }
 .gta-editor
@@ -82,11 +82,13 @@
 }
 .gta-editor .gta-scene-image {
 	aspect-ratio: 2 / 1;
-	margin: 0;
+	overflow: hidden;
 	border-radius: 5px;
 }
-.gta-editor .gta-scene-grid .is-selected .gta-scene-image {
-	outline: none;
+.gta-scene-image img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
 }
 .gta-editor .gta-scene-name {
 	display: block;
@@ -132,7 +134,7 @@
 	:is(.studio-submit, [data-test="landing-generate"], [data-test="editor-model-upgrade"]) {
 	min-height: 44px;
 	background: var(--gta-coral);
-	color: #153947;
+	color: var(--primary-foreground);
 	font-weight: 700;
 }
 .gta-editor
@@ -160,6 +162,137 @@
 	text-decoration: underline;
 	text-underline-offset: 3px;
 	color: #c1d9d5;
+}
+.gta-page-wallpaper .gta-editor {
+	--gta-upload-border: #b59ce780;
+	--gta-upload-height: 76px;
+}
+.gta-page-wallpaper
+	[data-composer-design][data-composer-kind][data-test]
+	.landing-reference-empty
+	> span:nth-child(2) {
+	max-width: none;
+	font-size: 13px;
+}
+.gta-page-wallpaper .gta-scenes {
+	padding-top: 16px;
+}
+.gta-page-wallpaper .gta-scenes .gta-section-heading {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 2px 8px;
+	margin-bottom: 12px;
+}
+.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) {
+	width: 100%;
+	padding: 4px;
+	gap: 4px;
+	background: #191620;
+	border-radius: 13px;
+}
+.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) button {
+	flex: 1;
+	justify-content: center;
+	padding: 8px 4px;
+	font-weight: 600;
+	border: 0;
+	color: var(--gta-muted);
+	border-radius: 10px;
+}
+.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) button:hover {
+	background: #ffffff08;
+}
+.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) button[aria-pressed="true"] {
+	background: #483b5e;
+	color: #f1eaff;
+	box-shadow: inset 0 0 0 1px #d8cbff24;
+}
+.gta-page-wallpaper .gta-editor-hint {
+	margin-block: 10px;
+	color: var(--gta-muted);
+}
+.gta-page-wallpaper .gta-editor [data-test="landing-composer-inputs"] {
+	background: none;
+	padding: 0;
+}
+.gta-page-wallpaper .gta-editor .gta-scene-grid button {
+	position: relative;
+	overflow: hidden;
+	padding: 0;
+	color: #fff;
+	border: 0;
+	border-radius: 10px;
+}
+.gta-page-wallpaper .gta-scene-image {
+	aspect-ratio: 2.32;
+}
+.gta-page-wallpaper .gta-scene-image img {
+	object-position: 50% 68%;
+}
+.gta-page-wallpaper .gta-scene-grid {
+	padding-inline: 3px;
+}
+.gta-page-wallpaper .gta-scene-name {
+	position: absolute;
+	inset: auto 0 0;
+	padding: 22px 9px 8px;
+	background: linear-gradient(transparent, #100918eb);
+	text-shadow: 0 1px 3px #000a;
+}
+.gta-page-wallpaper .gta-scene-grid button:hover {
+	outline: 1px solid var(--gta-dusk);
+}
+.gta-page-wallpaper .gta-scene-grid button[aria-pressed="true"] {
+	outline: 2px solid #ffa78f;
+	outline-offset: 1px;
+}
+.gta-page-wallpaper .gta-scene-grid svg {
+	position: absolute;
+	right: 6px;
+	top: 6px;
+	width: 18px;
+	height: 18px;
+	padding: 3px;
+	color: #271722;
+	background: #ffb49e;
+	border-radius: 50%;
+	stroke-width: 3px;
+}
+.gta-page-wallpaper .gta-options {
+	margin-block: 16px 10px;
+}
+.gta-page-wallpaper .gta-extra-details {
+	border-top: none;
+	padding-block: 8px 14px;
+}
+.gta-page-wallpaper .gta-extra-details summary span {
+	color: var(--gta-muted);
+}
+.gta-page-wallpaper .gta-editor .gta-extra-details textarea {
+	color: var(--gta-ink);
+	background: var(--gta-sand);
+	border-color: var(--gta-line);
+}
+.gta-page-wallpaper .gta-scenes .gta-draft-summary {
+	color: var(--gta-muted);
+	font-size: 11px;
+	margin: 0;
+}
+.gta-page-wallpaper .gta-policy-reminder {
+	display: inline-block;
+	font-size: 11px;
+	color: var(--gta-muted);
+	text-decoration-color: #ffffff42;
+	margin: 0 14px 0 0;
+}
+.gta-page-wallpaper .gta-editor .gta-share {
+	font-weight: 600;
+	color: var(--gta-dusk);
+	text-decoration: none;
+}
+.gta-page-wallpaper .gta-editor .gta-share:hover {
+	text-decoration: underline;
 }
 .gta-composition-guide {
 	margin-block: 18px;
@@ -246,12 +379,27 @@
 	background: #b7e2df;
 }
 @media (min-width: 761px) {
-	.gta-workbench > :is(.gta-art-preview, .christmas-preview) {
+	.gta-workbench > .gta-art-preview {
 		position: sticky;
 		top: 96px;
 	}
 }
+@media (min-width: 761px) and (max-width: 980px) {
+	.gta-page-wallpaper .gta-scene-image {
+		aspect-ratio: 1.6;
+	}
+}
 @media (max-width: 480px) {
+	.gta-page-wallpaper .gta-scene-image {
+		aspect-ratio: 1.15;
+	}
+	.gta-page-wallpaper .gta-editor .gta-scene-name {
+		padding: 24px 6px 6px;
+	}
+	.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) button {
+		font-size: 11px;
+		gap: 4px;
+	}
 	.gta-editor .gta-scene-grid {
 		gap: 8px;
 	}
@@ -263,5 +411,10 @@
 		:is(.studio-submit, [data-test="landing-generate"], [data-test="editor-model-upgrade"]) {
 		width: 100%;
 		margin-top: 6px;
+	}
+}
+@media (max-width: 365px) {
+	.gta-page-wallpaper .gta-editor :is(.gta-mode, .gta-screen-options) svg {
+		display: none;
 	}
 }

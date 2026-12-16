@@ -1,5 +1,7 @@
 "use client";
 
+import { PROVIDER_POLICY_REJECTED_BILLING_PENDING } from "@repo/config/client";
+
 import { ContentSafetyNotice, type SafetyBillingOutcome } from "./ContentSafetyNotice";
 
 export function ModerationNotice({
@@ -24,18 +26,23 @@ export function ModerationNotice({
 	const blocked = Boolean(job.moderationBilling) || job.failureReason === "CONTENT_NOT_ALLOWED";
 	const unavailable = job.failureReason === "SAFETY_CHECK_UNAVAILABLE" && job.status === "FAILED";
 	if (!blocked && !unavailable) return null;
-	const providerRejection = job.failureCode === "PROVIDER_POLICY_REJECTED_CHARGED";
-	const billing: SafetyBillingOutcome = providerRejection
-		? "providerRejection"
-		: job.moderationBilling === "WAIVED"
-			? "waived"
-			: job.moderationBilling === "CHARGED"
-				? "charged"
-				: job.creditsCharged === "0"
-					? unavailable
-						? "returned"
-						: "noCharge"
-					: "summary";
+	const pending = job.failureCode === PROVIDER_POLICY_REJECTED_BILLING_PENDING;
+	const charged = job.failureCode === "PROVIDER_POLICY_REJECTED_CHARGED";
+	const providerRejection =
+		pending || charged || job.failureCode === "PROVIDER_POLICY_REJECTED_NO_CHARGE";
+	const billing: SafetyBillingOutcome = pending
+		? "pending"
+		: charged
+			? "providerRejection"
+			: job.moderationBilling === "WAIVED"
+				? "waived"
+				: job.moderationBilling === "CHARGED"
+					? "charged"
+					: job.creditsCharged === "0"
+						? unavailable
+							? "returned"
+							: "noCharge"
+						: "summary";
 	return (
 		<ContentSafetyNotice
 			className="mt-5"

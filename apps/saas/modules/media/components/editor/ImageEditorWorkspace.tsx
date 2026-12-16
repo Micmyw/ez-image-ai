@@ -15,13 +15,23 @@ import { trackGenerationJourney } from "@shared/lib/generation-journey";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import {
+	startTransition,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useOptimistic,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { useEffectEditor } from "../../../effects/lib/editor-context";
 import { effectWorkspacePath } from "../../../effects/lib/editor-selection";
 import type { LandingPromptSelectedDetail } from "../../../landing/lib/prompt-selection";
+import { useResultReveal } from "../../hooks/use-result-reveal";
 import { canConfirmEditorUpgrade } from "../../lib/editor-entitlement";
 import {
 	isEditorProductKey,
@@ -43,6 +53,7 @@ import { loadWorkspaceDraft, saveWorkspaceDraft } from "../../lib/workspace-draf
 import { GenerationForm } from "../GenerationForm";
 import { RecentJobQueue } from "../RecentJobQueue";
 import { EditorResultPanel } from "./EditorResultPanel";
+import { LocalReferenceProvider } from "./local-reference-preview";
 
 export function ImageEditorWorkspace({
 	claimedDraft = false,
@@ -74,7 +85,6 @@ export function ImageEditorWorkspace({
 	const photoActionRef = useRef<((detail: LandingPromptSelectedDetail) => boolean) | null>(null);
 	const [draftReady, setDraftReady] = useState(false);
 	const [storageUnavailable, setStorageUnavailable] = useState(false);
-	const router = useRouter();
 	const pathname = usePathname();
 	useLayoutEffect(() => {
 		if (!isEffectEditor) clearBrowserGrowthActiveContentAttribution();
@@ -88,9 +98,10 @@ export function ImageEditorWorkspace({
 			: toolPrompt?.returnPath === pathname
 				? imageToolReturnHref(toolPrompt)
 				: pathname;
-	const jobId = searchParams.get("job");
+	const [jobId, showJob] = useOptimistic(searchParams.get("job"));
 	const active = useGenerationMode()?.mode !== "video";
 	const [submittedJobId, setSubmittedJobId] = useState<string | null>(null);
+	const resultReveal = useResultReveal(active);
 	const setResultActive = effectEditor?.setResultActive;
 	useEffect(() => {
 		setResultActive?.(Boolean(jobId));
@@ -171,6 +182,7 @@ export function ImageEditorWorkspace({
 							...current,
 							initialDraft: {
 								productKey,
+								submitted: "submitted" in saved ? saved.submitted : undefined,
 								input: {
 									...input,
 									kind: input.sourceAssetId ? "image-to-image" : "text-to-image",
@@ -189,13 +201,12 @@ export function ImageEditorWorkspace({
 						if (capsule)
 							void trackGenerationJourney({ stage: "draft_restored", draftRef: capsule.id });
 					}
+					// The draft has already been restored locally. Removing its pointer must not rerender the page on the server.
 					if (resumeWorkspace || (requestedAuthDraft && capsule)) {
 						const returnUrl = new URL(window.location.href);
 						returnUrl.searchParams.delete("resume");
 						returnUrl.searchParams.delete("authDraft");
-						router.replace(returnUrl.pathname + returnUrl.search + returnUrl.hash, {
-							scroll: false,
-						});
+						window.history.replaceState(null, "", returnUrl);
 					}
 				}
 			} catch {
@@ -210,7 +221,7 @@ export function ImageEditorWorkspace({
 			active = false;
 			if (!finished) initialized.current = false;
 		};
-	}, [draftPath, initialDraft, restoreState, router, searchParams, user?.id]);
+	}, [draftPath, initialDraft, restoreState, searchParams, user?.id]);
 	useEffect(() => {
 		function resetWorkspace(event: Event) {
 			const productKey = (event as CustomEvent<StudioWorkspaceResetDetail>).detail?.productKey;
@@ -229,6 +240,7 @@ export function ImageEditorWorkspace({
 			values: GenerationFormValues,
 			temporaryReference?: TemporaryReferenceReceipt,
 			fundingSource?: "CREDITS" | "IMAGE_PASS",
+			submitted?: true,
 		) => {
 			if (!user?.id) return;
 			try {
@@ -238,6 +250,7 @@ export function ImageEditorWorkspace({
 						user.id,
 						{
 							values,
+							submitted,
 							parentJobId: workspace.parentJobId,
 							temporaryReference,
 							fundingSource,
@@ -289,13 +302,10 @@ export function ImageEditorWorkspace({
 		returnUrl.searchParams.delete("upgrade");
 		returnUrl.searchParams.delete("resume");
 		if (!isEffectEditor) returnUrl.searchParams.set("model", restored.draft.productKey);
-		router.replace(returnUrl.pathname + returnUrl.search + returnUrl.hash, {
-			scroll: false,
-		});
+		window.history.replaceState(null, "", returnUrl);
 	}, [
 		allowedProductKeys,
 		pathname,
-		router,
 		searchParams,
 		isEffectEditor,
 		user?.id,
@@ -321,13 +331,13 @@ export function ImageEditorWorkspace({
 			"resume",
 		])
 			url.searchParams.delete(key);
-		window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+		window.history.replaceState(null, "", url);
 	}
 
 	function closePreview() {
 		const url = new URL(window.location.href);
 		url.searchParams.delete("job");
-		window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+		window.history.replaceState(null, "", url);
 		document.getElementById("generation-prompt")?.focus({ preventScroll: true });
 	}
 
@@ -364,6 +374,7 @@ export function ImageEditorWorkspace({
 				jobId={jobId}
 				onNew={beginNewEdit}
 				offerPortraitPack={active && jobId === submittedJobId}
+				onResultLoad={active && jobId === submittedJobId ? resultReveal.reveal : undefined}
 			/>
 		</div>
 	) : null;
@@ -396,37 +407,50 @@ export function ImageEditorWorkspace({
 				</output>
 			)}
 			<div data-editor-layout="inline" className="min-w-0">
-				<GenerationForm
-					photoActionRef={photoActionRef}
-					ready={draftReady}
-					requireReference={requireReference}
-					layout={
-						pathname === "/image-to-image" || pathname === "/photo-to-coloring-page" || effectEditor
-							? "minimal"
-							: "default"
-					}
-					onSourceChanged={unlinkSource}
-					onDraftChange={draftReady ? persistDraft : undefined}
-					workspaceDraftPath={draftPath}
-					jobId={jobId}
-					key={workspace.formKey}
-					initialDraft={workspace.initialDraft}
-					initialTemporaryReference={workspace.temporaryReference}
-					initialReferenceFile={workspace.initialReferenceFile}
-					initialFundingSource={workspace.fundingSource}
-					initialProductKey={freshProductKey}
-					allowedProductKeys={allowedProductKeys}
-					allowedImageSkuKeys={allowedImageSkuKeys}
-					initialSourceReady={sourceReady}
-					parentJobId={workspace.parentJobId}
-					onCreated={(id) => {
-						setSubmittedJobId(id);
-						selectJob(id);
-					}}
-				/>
-				{effectEditor?.resultContainer
-					? createPortal(result, effectEditor.resultContainer)
-					: result}
+				<LocalReferenceProvider>
+					<GenerationForm
+						photoActionRef={photoActionRef}
+						ready={draftReady}
+						requireReference={requireReference}
+						layout={
+							pathname === "/image-to-image" ||
+							pathname === "/photo-to-coloring-page" ||
+							effectEditor
+								? "minimal"
+								: "default"
+						}
+						onSourceChanged={unlinkSource}
+						onDraftChange={draftReady ? persistDraft : undefined}
+						workspaceDraftPath={draftPath}
+						jobId={jobId}
+						key={workspace.formKey}
+						initialDraft={workspace.initialDraft}
+						initialTemporaryReference={workspace.temporaryReference}
+						initialReferenceFile={workspace.initialReferenceFile}
+						initialFundingSource={workspace.fundingSource}
+						initialProductKey={freshProductKey}
+						allowedProductKeys={allowedProductKeys}
+						allowedImageSkuKeys={allowedImageSkuKeys}
+						initialSourceReady={sourceReady}
+						parentJobId={workspace.parentJobId}
+						onGenerationStart={() => {
+							setSubmittedJobId(null);
+							resultReveal.start();
+						}}
+						onCreated={(id) => {
+							setSubmittedJobId(id);
+							// Start the authorized read as soon as the server accepts the job.
+							// The URL owns selection again once the router catches up.
+							startTransition(() => {
+								showJob(id);
+								selectJob(id);
+							});
+						}}
+					/>
+					{effectEditor?.resultContainer
+						? createPortal(result, effectEditor.resultContainer)
+						: result}
+				</LocalReferenceProvider>
 			</div>
 			<section className="mt-5" aria-label={t("workspace.recent")}>
 				<RecentJobQueue selectedJobId={jobId} onSelect={selectJob} />

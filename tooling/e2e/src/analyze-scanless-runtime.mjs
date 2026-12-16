@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-/** Offline assertions over the actual runtime driver's eight paired logs/results.
+/** Offline assertions over the actual runtime driver's eight current workflow runs.
  * Reject missing traces rather than interpreting them as zero scanner calls.
  * This command performs no network requests or database/storage writes.
  */
@@ -25,169 +25,138 @@ function blocks(log) {
 	return rows;
 }
 const samples = [];
+let harness;
 for (const busy of ["idle", "busy"])
 	for (const review of ["immediate", "delayed"])
-		for (const version of ["old", "new"]) {
-			const label = `${version}-${busy}-${review}-rpc`;
+		for (const mode of ["poll", "callback"]) {
+			const label = `${mode}-${busy}-${review}-rpc`;
 			const data = JSON.parse(fs.readFileSync(path.join(dir, `${label}.json`), "utf8"));
-			const logs = blocks(fs.readFileSync(path.join(dir, `${label}.log`), "utf8"));
-			const obs = data.observations;
-			const first = (stage) => obs.find((r) => r.stage === stage);
-			const kinds = (role) => obs.filter((r) => r.role === role);
-			const kie = first("kie.accepted");
-			const complete = first("kie.completed").at;
-			const output = kinds("output");
-			const outputSubmit = output.find((r) => r.stage === "seeapi.submit");
-			const queries = output.filter((r) => r.stage === "seeapi.query");
-			const ready = Date.parse(data.job.assetReadyObservedUpdatedAt);
-			const tasks = logs.filter((r) => r.tag === "media.task.started");
-			const finalizer = tasks.find((r) => r.taskId === "media-finalize-generation");
-			for (const required of [
-				"media-verify-upload",
-				"media-finalize-generation",
-				"media-settle-generation",
-			]) {
-				assert(
-					tasks.some((r) => r.taskId === required),
-					label + ": missing task trace " + required,
-				);
-			}
-			assert(
-				tasks.some((r) => r.taskId.startsWith("media-dispatch-image-")),
-				label + ": missing original submit trace",
-			);
+			const log = fs.readFileSync(path.join(dir, `${label}.log`), "utf8");
+			const { job, observations, browserTimes, artifactSha256, harnessSources } = data;
 			assert.equal(data.label, label);
-			assert.equal(data.job.status, "SUCCEEDED");
+			assert.equal(data.concurrency, 1);
+			assert.equal(data.maintenanceBusy, busy === "busy");
+			assert.equal(data.imageCallbacks, mode === "callback");
+			assert.equal(data.browser.mode, "minimal-preview-polling");
+			assert.equal(data.browser.pollIntervalMs, 250);
+			assert.deepEqual(data.measurementModes, {
+				inputReviewMode: "submit-time",
+				admissionDispatchMode: "await-dispatch",
+			});
+			const delay = review === "immediate" ? 0 : 3500;
+			assert.deepEqual(data.fixtureTiming, {
+				processingClockVersion: 1,
+				promptReviewDelayMs: 100,
+				reviewDelayMs: delay,
+				generationDelayMs: 1500,
+				callbackDelayMs: 0,
+				generationResponseDelayMs: 0,
+			});
+			assert.match(artifactSha256, /^[a-f0-9]{64}$/);
+			assert(harnessSources.length > 0);
+			for (const source of harnessSources) assert.match(source.sha256, /^[a-f0-9]{64}$/);
+			harness ??= { artifactSha256, harnessSources };
+			assert.deepEqual(
+				{ artifactSha256, harnessSources },
+				harness,
+				label + " mixed runtime or driver",
+			);
+			assert.equal(data.summary.allSucceeded, true);
+			assert.deepEqual(data.backgroundErrors, []);
+			assert.deepEqual(data.errors, []);
 			assert.equal(data.scanner, "not scheduled");
-			assert.equal(obs.filter((r) => r.stage === "kie.accepted").length, 1);
-			for (const role of ["input", "output"])
-				assert.equal(kinds(role).filter((r) => r.stage === "seeapi.submit").length, 1);
-			for (const type of ["RESERVE", "SETTLE"])
-				assert.equal(data.ledger.filter((r) => r.type === type).length, 1);
-			if (busy === "busy")
-				assert(obs.some((r) => r.stage === "maintenance.released" && r.status === 200));
-			const scans = tasks.filter((r) => r.taskId === "media-deliver-outbox").length;
-			if (version === "old") assert(scans > 0, label + ": baseline scan trace missing");
-			if (version === "new")
+			assert.equal(job.status, "SUCCEEDED");
+			assert.equal(job.attempts, 1);
+			assert.equal(job.settlement, "5");
+			assert.equal(browserTimes.intersectsViewport, true);
+			assert.equal(browserTimes.naturalWidth, data.outputFixture.width);
+			assert.equal(browserTimes.naturalHeight, data.outputFixture.height);
+			assert.equal(data.ledger.length, 2);
+			for (const type of ["RESERVE", "SETTLE"]) {
+				const entry = data.ledger.find((row) => row.type === type);
+				assert.equal(entry?.amount, "5");
+				assert(entry.referenceKey.includes(job.id));
+			}
+			const tasks = blocks(log).filter((row) => row.tag === "media.task.started");
+			assert.equal(
+				tasks.length,
+				log.match(/^media\.task\.started /gm)?.length,
+				label + " incomplete trace",
+			);
+			assert(tasks.every((row) => row.taskId && Number.isFinite(row.startedAt)));
+			const scans = tasks.filter((row) => row.taskId === "media-deliver-outbox").length;
+			assert.equal(scans, 0, label + " global scan entered normal path");
+			const dispatch = tasks.find(
+				(row) => row.taskId.startsWith("media-dispatch-image-") && row.jobId === job.id,
+			);
+			assert.equal(dispatch?.parentTaskId, "media-execute-event");
+			assert(
+				tasks.some(
+					(row) =>
+						row.taskId === "media-execute-event" && row.outboxEventId === dispatch.outboxEventId,
+				),
+			);
+			for (const assetId of [job.inputAssetId, job.outputAssetId])
 				assert(
-					tasks.some((r) => r.taskId === "media-deliver-events"),
-					label + ": targeted handoff trace missing",
+					tasks.some((row) => row.taskId === "media-verify-upload" && row.assetId === assetId),
+					label + " missing review",
 				);
-			if (version === "new") assert.equal(scans, 0, `${label}: global scan entered normal path`);
-			assert.equal(data.job.attempts, 1);
-			assert.equal(data.job.settlement, "5");
-			const counts = {};
-			for (const r of obs.filter((r) => r.stage === "storage.http"))
-				counts[r.method] = (counts[r.method] ?? 0) + 1;
-			const reviewFinished = logs.find(
-				(r) =>
-					r.tag === "media.upload.verification" &&
-					r.assetId === data.objectKeys[0].split("/")[3] &&
-					r.stage === "attempt_finished",
-			);
-			const reviewPrepared = logs.find(
-				(r) =>
-					r.tag === "media.upload.verification" &&
-					r.assetId === data.objectKeys[0].split("/")[3] &&
-					r.stage === "retrieval_prepared",
-			);
-			if (review === "immediate" && reviewPrepared) delete reviewPrepared.queryStartedAt;
+			for (const task of ["media-finalize-generation", "media-settle-generation"])
+				assert(
+					tasks.some((row) => row.taskId === task && row.jobId === job.id),
+					label + " missing " + task,
+				);
+			const events = (stage) => observations.filter((row) => row.stage === stage);
+			assert.equal(events("maintenance.released").length, Number(data.maintenanceBusy));
+			if (data.maintenanceBusy) assert.equal(events("maintenance.released")[0].status, 200);
+			assert.equal(events("kie.accepted").length, 1);
+			const kie = events("kie.accepted")[0];
+			const complete = events("kie.completed").find((row) => row.id === kie.id);
+			assert.equal(kie.readyAt - kie.at, 1500);
+			assert.equal(events("seeapi.submit").length, 2);
+			const callbacks = events("seeapi.callback.returned");
+			if (!data.imageCallbacks) assert.equal(callbacks.length, 0);
+			for (const role of ["input", "output"]) {
+				const submission = events("seeapi.submit").find((row) => row.role === role);
+				assert.equal(submission.readyAt - submission.at, delay);
+				if (data.imageCallbacks)
+					assert(callbacks.some((row) => row.id === submission.id && row.status === 202));
+				if (delay)
+					assert(events("seeapi.query").some((row) => row.id === submission.id && row.done));
+			}
+			const { click, received, decoded, visible } = browserTimes;
+			assert([click, kie.at, complete.at, received, decoded, visible].every(Number.isFinite));
+			assert(click <= kie.at && kie.at <= complete.at && received <= decoded && decoded <= visible);
+			const storage = {};
+			for (const { method } of events("storage.http")) storage[method] = (storage[method] ?? 0) + 1;
 			samples.push({
 				label,
-				artifactSha256: data.artifactSha256,
-				jobId: data.job.id,
-				milliseconds: {
-					clickToKieAccepted: kie.at - data.browserTimes.click,
-					kieProcessingFixture: kie.readyAt - kie.at,
-					callbackJitter: complete - kie.readyAt,
-					kieCompleteToOutputHandler: finalizer.startedAt - complete,
-					outputHandlerToReviewSubmit: outputSubmit.at - finalizer.startedAt,
-					firstOutputQueryToReady: ready - (queries[0]?.at ?? outputSubmit.at),
-					firstOutputReviewEndToReady:
-						reviewFinished && reviewPrepared?.queryStartedAt
-							? ready -
-								(reviewPrepared.queryStartedAt -
-									reviewPrepared.elapsedMs +
-									reviewFinished.elapsedMs)
-							: null,
-					kieCompleteToVisible: data.browserTimes.visible - complete,
-					clickToVisible: data.browserTimes.visible - data.browserTimes.click,
-					readyUpdatedAtToBrowserReceived: data.browserTimes.received - ready,
-					receivedToDecoded: data.browserTimes.decoded - data.browserTimes.received,
-					decodedToVisible: data.browserTimes.visible - data.browserTimes.decoded,
-				},
-				admission: obs
-					.filter((r) => r.stage.startsWith("admission.") && r.stageMs !== undefined)
-					.map((r) => ({ stage: r.stage, milliseconds: r.stageMs })),
-				callback: obs
-					.filter((r) => r.stage.startsWith("callback.") && r.stageMs !== undefined)
-					.map((r) => ({ stage: r.stage, milliseconds: r.stageMs })),
-				maintenance: obs.filter((r) => r.stage.startsWith("maintenance.")),
+				jobId: job.id,
 				globalScans: scans,
-				handoffs: tasks
-					.filter((r) => r.dueAt !== undefined)
-					.map((r) => ({
-						task: r.taskId,
-						eventId: r.outboxEventId,
-						assetId: r.assetId,
-						originalDueAt: r.dueAt,
-						handlerAt: r.startedAt,
-						dueToHandlerMs: r.dueToStartMs,
-					})),
-				allowedQueries: logs
-					.filter(
-						(r) => r.tag === "media.upload.verification" && r.nextAllowedQueryAt !== undefined,
-					)
-					.map((r) => ({
-						assetId: r.assetId,
-						nextAllowedAt: r.nextAllowedQueryAt,
-						queryAt: r.queryStartedAt,
-						allowedToQueryMs: r.allowedQueryToStartMs,
-					})),
-				supplierCounts: {
-					kieSubmissions: obs.filter((r) => r.stage === "kie.accepted").length,
-					kieQueries: obs.filter((r) => r.stage === "kie.query").length,
-					inputReviewSubmissions: kinds("input").filter((r) => r.stage === "seeapi.submit").length,
-					inputReviewQueries: kinds("input").filter((r) => r.stage === "seeapi.query").length,
-					outputReviewSubmissions: output.filter((r) => r.stage === "seeapi.submit").length,
-					outputReviewQueries: queries.length,
-				},
-				outputQueries: queries.map((r) => ({
-					queryAt: r.at,
-					completeAt: r.readyAt,
-					approved: r.done,
-				})),
-				storageRequests: counts,
-				finalizationTechnicalRetries: data.job.finalizationAttempts,
-				ledger: data.ledger,
+				storage,
+				clickToKieAccepted: kie.at - click,
+				kieCompleteToVisible: visible - complete.at,
+				clickToVisible: visible - click,
+				receivedToVisible: visible - received,
+				modelQueries: events("kie.query").length,
+				reviewQueries: events("seeapi.query").length,
+				modelSubmissions: events("kie.accepted").length,
+				reviewSubmissions: events("seeapi.submit").length,
+				settlements: data.ledger.filter((row) => row.type === "SETTLE").length,
 			});
 		}
-for (const version of ["old", "new"]) {
-	const revisions = new Set(
-		samples.filter((s) => s.label.startsWith(version + "-")).map((s) => s.artifactSha256),
-	);
-	assert.equal(revisions.size, 1, version + ": mixed runtime artifacts");
-	assert.match([...revisions][0], /^[a-f0-9]{64}$/);
-}
+assert.equal(new Set(samples.map((row) => row.jobId)).size, 8);
 fs.writeFileSync(
 	path.join(dir, "matrix-summary.json"),
 	JSON.stringify(
 		{
 			boundary:
-				"Local actual workerd Workflow/DO, PostgreSQL, MinIO, protected oRPC, Chromium image decode; external suppliers fixed-time fixtures; minimal preview page (not SaaS UI), 250ms polling. One sample per cell. No Cloudflare latency claim.",
+				"Local workerd Workflow/DO, PostgreSQL, MinIO, protected oRPC and minimal Chromium preview at 250ms. Fixed-time supplier fixtures. Review callbacks or authenticated polling. One sample per cell, milliseconds.",
+			...harness,
 			samples,
 		},
 		null,
 		2,
 	),
 );
-for (const s of samples)
-	console.log(
-		s.label,
-		JSON.stringify({
-			ms: s.milliseconds,
-			storage: s.storageRequests,
-			scans: s.globalScans,
-			counts: s.supplierCounts,
-		}),
-	);
+for (const sample of samples) console.log(JSON.stringify(sample));

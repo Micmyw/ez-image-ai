@@ -9,6 +9,26 @@ import {
 } from "./output-transfer-envelope";
 
 describe("provider output transfer envelopes", () => {
+	it("accepts only canonical padding and ASCII digits for inline media", () => {
+		const accepts = (data: string) =>
+			createOutputTransferEnvelope("image", [
+				{
+					kind: "inline-base64",
+					mimeType: "image/png",
+					trust: "untrusted-transfer-candidate",
+					data,
+				},
+			]) !== null;
+		for (const character of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") {
+			for (const data of [`A${character}==`, `AA${character}=`, `AAA${character}`]) {
+				expect(accepts(data)).toBe(Buffer.from(data, "base64").toString("base64") === data);
+			}
+		}
+		for (const data of ["", "AAA", "A===", "AA=A", "A\nAA", "AA-_", "AAA\u0141"]) {
+			expect(accepts(data)).toBe(false);
+		}
+	});
+
 	it("preserves bound terminal capacity evidence through weaker result snapshots", () => {
 		const providerTerminalEvidence = {
 			version: 1,

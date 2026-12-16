@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import type { RouterClient } from "@orpc/server";
+import { call as callProcedure, type RouterClient } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,27 +20,45 @@ vi.mock("@repo/auth", () => ({
 		},
 	},
 }));
+// The frozen timing fixture reads the retired optional budget. Keep this
+// absent-setting stub in the simulation only; production has no such lookup.
+vi.mock("@repo/config/server", async (original) => ({
+	...(await original<typeof import("@repo/config/server")>()),
+	mediaDailyProviderCostBudgetMicros: () => undefined,
+}));
 vi.mock("@repo/database/client", () => ({
+	getRequestSqlDatabase: () => harness.active.database,
+	getSnapshotReader: () => harness.active.database,
 	db: new Proxy({}, { get: (_target, key) => harness.active.database[key] }),
 }));
 // This is a DB-port simulation. Import its real pure predicate directly instead of
 // initializing the unrelated generated Prisma client through the database barrel.
-vi.mock("@repo/database", async () => ({
+vi.mock("@repo/database/media-editor", async () => ({
 	unexpiredStorageReservations: (
 		await import("../../../../database/prisma/queries/media/temporary-references")
 	).unexpiredStorageReservations,
 	effectiveMediaStorageLimit: (
 		await import("../../../../database/prisma/queries/media/storage-quota")
 	).effectiveMediaStorageLimit,
+	findEffectivePaidSubscription: async () => {
+		await harness.active.operation("entitlement");
+		return null;
+	},
 	recordTextModerationOutcome: vi.fn(),
-	findRecentImagePromptRejection: vi.fn(async () => null),
 	recordGrowthEvent: vi.fn(),
 	findEligibleImageEditParentForOwner: vi.fn(),
-	findGenerationSubmissionQuote: (owner: string, quoteId: string) =>
-		harness.active.dependencies.findQuote(owner, quoteId),
+	findGenerationSubmissionQuote: async (
+		owner: string,
+		quoteId: string,
+		_db: unknown,
+		product: string,
+		request: unknown,
+	) => ({
+		quote: await harness.active.dependencies.findQuote(owner, quoteId, product, request),
+		recentRejection: null,
+	}),
 	createGenerationJobTransaction: (input: unknown) =>
 		harness.active.createJobDependencies.createGenerationJob(input),
-	getInitialGenerationEventIds: (jobId: string) => harness.active.getInitialEventIds(jobId),
 }));
 vi.mock("@repo/database/media-quotes", async (original) => ({
 	...(await original<typeof import("@repo/database/media-quotes")>()),
@@ -73,34 +91,21 @@ vi.mock("../lib/rate-limit", () => ({
 	},
 }));
 vi.mock("../lib/free-plan-credits", () => ({
-	ensureFreePlanCreditsForUser: () => harness.active.operation("freeGrant"),
-	ensureFreePlanCreditsForGeneration: () => harness.active.operation("freeGrant"),
+	grantMissingLoginBonus: () => harness.active.operation("freeGrant"),
 }));
-vi.mock("../lib/plan-entitlement", async () => {
-	const { getPlanEntitlement } = await import("@repo/config");
-	const loadUserPlanEntitlement = async () => {
-		await harness.active.operation("entitlement");
-		return { ...getPlanEntitlement("free"), maximumConcurrentJobs: 1 };
-	};
-	return {
-		loadUserPlanEntitlement,
-		loadUserPlanAccess: async () => ({
-			entitlement: await loadUserPlanEntitlement(),
-			hasEffectivePaidSubscription: false,
-		}),
-	};
-});
 
+import { configuredRouteGraphOptionsFromEnvironment } from "@repo/ai";
 import { logger } from "@repo/logs";
 
 import { loadCurrentGenerationAdmission } from "../../../../database/prisma/queries/media/generation-admission";
 import { dispatchGeneration } from "../../../../jobs/src/handlers/dispatch-generation";
-import { getCurrentExecutableRouteGraphOptions } from "../lib/executable-route-graph";
 import { createFlowTiming } from "../lib/flow-timing";
 import { assertGenerationAllowed } from "../lib/generation-authorization";
+import { generationSubmissionIdentity } from "../lib/generation-submission-identity";
 import { loadUserPlanEntitlement } from "../lib/plan-entitlement";
-import { createGenerationForUser, createGenerationFromApprovedQuote } from "./create-generation";
-import { createQuoteForUser } from "./create-quote";
+import { createGenerationForUser } from "./create-generation";
+import { createQuote, createQuoteForUser, prepareGenerationQuoteForUser } from "./create-quote";
+import { getCurrentExecutableRouteGraphOptions } from "./fixtures/admission-graph";
 import {
 	submitGeneration,
 	submitGenerationForUser,
@@ -125,7 +130,6 @@ const currentDomain = {
 	submitGenerationForUser,
 	createQuoteForUser,
 	createGenerationForUser,
-	createGenerationFromApprovedQuote,
 	assertGenerationAllowed,
 };
 type Domain = typeof currentDomain;
@@ -158,6 +162,10 @@ async function loadTimingOnlyBaseline(): Promise<Domain> {
 			resolve(baselineRuntimeDirectory, file),
 		]),
 	);
+	baselineTargets.set(
+		resolve(process.cwd(), "modules/media/lib/executable-route-graph"),
+		resolve(process.cwd(), "modules/media/procedures/fixtures/admission-graph.ts"),
+	);
 	for (const [file, originalPath] of Object.entries(domainSources)) {
 		const saved = readFileSync(resolve(baselineDirectory, `${file}.txt`), "utf8");
 		if (archivedHashes[file] && sha256(saved) !== archivedHashes[file])
@@ -165,15 +173,17 @@ async function loadTimingOnlyBaseline(): Promise<Domain> {
 		const target = resolve(baselineRuntimeDirectory, file);
 		// Only relative import locations are changed. Runtime operations stay byte-for-byte
 		// identical to the archived source, including the former authorization reads.
-		const rewritten = saved.replace(
-			/(\bfrom\s*["'])(\.[^"']+)(["'])/g,
-			(_match, before, specifier, after) => {
+		const rewritten = saved
+			.replace(
+				"executableRouteGraphOptionsFromEnvironment,",
+				"configuredRouteGraphOptionsFromEnvironment as executableRouteGraphOptionsFromEnvironment,",
+			)
+			.replace(/(\bfrom\s*["'])(\.[^"']+)(["'])/g, (_match, before, specifier, after) => {
 				const sourceTarget = resolve(dirname(resolve(process.cwd(), originalPath)), specifier);
 				const relocated = baselineTargets.get(sourceTarget) ?? sourceTarget;
 				const relativePath = relative(dirname(target), relocated).replaceAll("\\", "/");
 				return `${before}${relativePath.startsWith(".") ? relativePath : `./${relativePath}`}${after}`;
-			},
-		);
+			});
 		writeFileSync(target, rewritten);
 	}
 	const [submit, quote, creation, authorization] = await Promise.all([
@@ -210,6 +220,8 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 	const quotes = new Map<string, any>();
 	const jobs = new Map<string, any>();
 	const admissionEvents = new Map<string, { id: string; version: number }>();
+	const continuationEventIds = (jobId: string) =>
+		[...admissionEvents].flatMap(([id, job]) => (job.id === jobId ? [id] : []));
 	let claimed = false;
 	let acceptedAt: number | undefined;
 	let uncertain = false;
@@ -218,6 +230,19 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 		return value;
 	};
 	const database = {
+		$queryRaw: read("preflight", [
+			{
+				creditDebt: 0n,
+				spendableCredits: 100n,
+				hasPaidCredits: false,
+				dailyCostMicros: 0n,
+				storageUsageBytes: 0n,
+				paidPlan: null,
+				disabled: false,
+				mimeType: null,
+				byteSize: null,
+			},
+		]),
 		runtimeConfigOverride: {
 			findMany: read("configRead", []),
 			findFirst: read("runtimeFlagRead", null),
@@ -257,10 +282,14 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 		subscription: { findMany: read("storageEntitlementRead", []) },
 		billingPeriod: { fields: { paidAmount: "paidAmount" } },
 	};
+	const getRouteGraphOptions =
+		domain === currentDomain
+			? async () => configuredRouteGraphOptionsFromEnvironment()
+			: getCurrentExecutableRouteGraphOptions;
 	const createQuoteDependencies: NonNullable<Parameters<typeof createQuoteForUser>[2]> = {
 		now: () => new Date(),
 		assertAllowed: domain.assertGenerationAllowed,
-		getRouteGraphOptions: getCurrentExecutableRouteGraphOptions,
+		getRouteGraphOptions,
 		createAdapter: () => ({
 			provider: "waffo",
 			adapter: {
@@ -282,7 +311,8 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 		recordDenied: vi.fn(),
 	};
 	// The immutable before fixture still loads its legacy admission quota.
-	const createJobDependencies: NonNullable<Parameters<typeof createGenerationForUser>[2]> & {
+	const createJobDependencies: NonNullable<Parameters<typeof createGenerationForUser>[3]> & {
+		findQuote(owner: string, id: string): Promise<unknown>;
 		loadEntitlement: typeof loadUserPlanEntitlement;
 	} = {
 		now: () => new Date(),
@@ -290,14 +320,19 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 			await operation("quoteRead");
 			return quotes.get(id) ?? null;
 		},
-		getRouteGraphOptions: getCurrentExecutableRouteGraphOptions,
+		getRouteGraphOptions,
 		loadEntitlement: loadUserPlanEntitlement,
 		assertAllowed: domain.assertGenerationAllowed,
 		createGenerationJob: async (request) => {
 			await operation("jobTransaction", 24);
 			const existing = jobs.get(request.quoteId);
 			if (existing)
-				return { job: existing, replayed: true, committedQuote: quotes.get(request.quoteId) };
+				return {
+					job: existing,
+					replayed: true,
+					committedQuote: quotes.get(request.quoteId),
+					continuationEventIds: continuationEventIds(existing.id),
+				};
 			const quote = request.preparedQuote
 				? {
 						...request.preparedQuote,
@@ -315,15 +350,21 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 						now: new Date(),
 					},
 					{
-						runtimeConfigOverride: { findMany: read("transactionConfigRead", []) },
-						subscription: { findMany: read("transactionEntitlementRead", []) },
-						billingPeriod: { fields: { paidAmount: "paidAmount" } },
+						$queryRaw: read("transactionPolicyRead", [
+							{ disabled: false, paidPlan: null, storageUsageBytes: 0n, dailyCostMicros: 0n },
+						]),
 					} as never,
 				);
 			// Model the real transaction's uniqueness/commit boundary after delayed reads.
 			// PostgreSQL rollback and concurrency are verified by the integration suite.
 			const raced = jobs.get(request.quoteId);
-			if (raced) return { job: raced, replayed: true, committedQuote: quotes.get(request.quoteId) };
+			if (raced)
+				return {
+					job: raced,
+					replayed: true,
+					committedQuote: quotes.get(request.quoteId),
+					continuationEventIds: continuationEventIds(raced.id),
+				};
 			const job = {
 				id: `job-${jobs.size + 1}`,
 				ownerType: request.ownerType,
@@ -333,6 +374,7 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 				fundingSource: "CREDITS" as const,
 				status: "RESERVED",
 				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
 				creditsReserved: 5n,
 				idempotencyKey: request.idempotencyKey,
 			};
@@ -354,22 +396,28 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 		},
 	};
 	const dependencies: NonNullable<Parameters<typeof submitGenerationForUser>[2]> = {
-		findQuote: async (_owner, id) => {
+		findQuote: async (_owner, id, _product, request) => {
 			await operation("submissionLookup");
-			return quotes.get(id) ?? null;
+			if (request && request.action !== "recover") {
+				rateLimitActions.push(request.action);
+				counts.rateLimit = (counts.rateLimit ?? 0) + 1;
+				if (harness.active.rejectRateLimits) throw new Error("RATE_LIMITED");
+			}
+			const quote = quotes.get(id);
+			return quote ? { ...quote, continuationEventIds: continuationEventIds(quote.job?.id) } : null;
 		},
 		createQuote: (owner, input, _dependencies, submission, timing) =>
 			domain.createQuoteForUser(owner, input, createQuoteDependencies, submission, timing),
-		createJob: (owner, input, _dependencies, timing, receipt) =>
-			domain.createGenerationForUser(owner, input, createJobDependencies, timing, receipt),
-		createPreparedJob: (owner, input, admission, _dependencies, timing) =>
-			domain.createGenerationFromApprovedQuote(
-				owner,
-				input,
-				admission,
-				createJobDependencies,
-				timing,
-			),
+		createJob: (owner, input, context, _dependencies, timing) =>
+			domain === currentDomain
+				? domain.createGenerationForUser(owner, input, context, createJobDependencies, timing)
+				: // The archived timing sample's third argument is its database port.
+					domain.createGenerationForUser(
+						owner,
+						input,
+						createJobDependencies as never,
+						_dependencies,
+					),
 		dispatch: async (created) => {
 			await dispatchGeneration(
 				{ jobId: created.job.id, version: created.job.version },
@@ -390,8 +438,14 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 								input: INPUT.input,
 							};
 						},
-						recordSubmissionStarted: () => operation("submissionStarted"),
-						recordSubmission: () => operation("submissionRecorded"),
+						consumeSubmissionPermit: async () => {
+							await operation("submissionStarted");
+							return true;
+						},
+						recordSubmission: async () => {
+							await operation("submissionRecorded");
+							return { eventIds: [], pollAttemptId: "attempt-1" };
+						},
 						recordUncertainSubmission: async () => {
 							uncertain = true;
 							await operation("uncertaintyRecorded");
@@ -426,10 +480,6 @@ function fixture(domain: Domain = currentDomain, providerResponseLoss = false) {
 		dependencies,
 		createJobDependencies,
 		createQuoteDependencies,
-		getInitialEventIds: async (jobId: string) => {
-			await operation("initialEventLookup");
-			return [...admissionEvents].flatMap(([id, job]) => (job.id === jobId ? [id] : []));
-		},
 		dispatchTask: async (
 			task: string,
 			payload: { eventIds: string[] } | { jobId: string; version: number },
@@ -587,13 +637,21 @@ function writeVerifiedEvidence(variant: Sample["variant"], samples: Sample[]) {
 	);
 }
 
+const prepare = () =>
+	prepareGenerationQuoteForUser("owner", {
+		...INPUT,
+		preparation: { idempotencyKey: INPUT.idempotencyKey, expectedCredits: INPUT.expectedCredits },
+	});
 describe("quote and generation request accounting", () => {
-	beforeEach(() => vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie"));
+	beforeEach(() => {
+		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
+	});
 	afterEach(() => vi.unstubAllEnvs());
-	it("guards a standalone quote without using the generation bucket or creating a job", async () => {
+	it("guards a preparation without using the generation bucket or creating a job", async () => {
 		const f = fixture();
 		harness.active = f;
-		await createQuoteForUser("owner", INPUT, f.createQuoteDependencies);
+		await prepare();
 		expect(f.rateLimitActions).toEqual(["media:quote"]);
 		expect(f.counts.quoteTransaction).toBe(1);
 		expect(f.counts.jobTransaction ?? 0).toBe(0);
@@ -602,15 +660,18 @@ describe("quote and generation request accounting", () => {
 	it("does not accept a client skip or receipt and never persists the server receipt", async () => {
 		const f = fixture();
 		harness.active = f;
-		const parsed = submitGenerationInputSchema.parse({
-			...INPUT,
-			skipRateLimit: true,
-			rateLimitReceipt: { ownerId: "owner" },
-		});
-		expect(parsed).not.toHaveProperty("skipRateLimit");
-		expect(parsed).not.toHaveProperty("rateLimitReceipt");
+		for (const forged of [
+			{ skipRateLimit: true },
+			{ rateLimitReceipt: { ownerId: "owner" } },
+			{ submissionQuote: { ownerId: "owner", credits: 1 } },
+		])
+			expect(submitGenerationInputSchema.safeParse({ ...INPUT, ...forged }).success).toBe(false);
+		const parsed = submitGenerationInputSchema.parse(INPUT);
 		const result = await submitGenerationForUser("owner", parsed, f.dependencies);
-		const quote = await f.dependencies.findQuote("owner", result.quote.id);
+		const quote = await f.dependencies.findQuote("owner", result.quote.id, INPUT.productKey, {
+			action: "recover",
+			leaseId: crypto.randomUUID(),
+		});
 		expect(quote?.inputSnapshot).not.toHaveProperty("rateLimitReceipt");
 		expect(quote?.inputSnapshot).not.toHaveProperty("skipRateLimit");
 		expect(f.rateLimitActions).toEqual(["media:generation"]);
@@ -619,15 +680,82 @@ describe("quote and generation request accounting", () => {
 	it("guards quote plus submit separately and creates only one reservation", async () => {
 		const f = fixture();
 		harness.active = f;
-		const quote = await createQuoteForUser("owner", INPUT, f.createQuoteDependencies);
-		await createGenerationForUser(
-			"owner",
-			{ quoteId: quote.id, idempotencyKey: INPUT.idempotencyKey },
-			f.createJobDependencies,
-		);
+		await prepare();
+		await submitGenerationForUser("owner", INPUT, f.dependencies);
 		expect(f.rateLimitActions).toEqual(["media:quote", "media:generation"]);
 		expect(f.counts.reservation).toBe(1);
 	});
+	it("prepares without checking history or reserving funds", async () => {
+		const f = fixture();
+		harness.active = f;
+		const responseHeaders = new Headers();
+		const quote = await callProcedure(
+			createQuote,
+			{
+				productKey: INPUT.productKey,
+				input: INPUT.input,
+				preparation: {
+					idempotencyKey: INPUT.idempotencyKey,
+					expectedCredits: INPUT.expectedCredits,
+				},
+			},
+			{ context: { headers: new Headers(), responseHeaders } },
+		);
+		expect(responseHeaders.get("Cache-Control")).toBe("private, no-store");
+		expect(quote).toEqual({ expiresAt: expect.any(String) });
+		expect(f.counts.reservation ?? 0).toBe(0);
+		const { quoteId } = generationSubmissionIdentity("owner", INPUT);
+		const saved = await f.dependencies.findQuote("owner", quoteId, INPUT.productKey, {
+			action: "recover",
+			leaseId: crypto.randomUUID(),
+		});
+		expect(saved?.inputSnapshot).not.toHaveProperty("confirmDuplicate");
+	});
+	it("reuses only the persisted quote and rechecks mutable eligibility on submission", async () => {
+		const f = fixture();
+		harness.active = f;
+		const prepared = await prepareGenerationQuoteForUser("owner", {
+			...INPUT,
+			preparation: { idempotencyKey: INPUT.idempotencyKey, expectedCredits: INPUT.expectedCredits },
+		});
+		expect(f.counts.reservation ?? 0).toBe(0);
+		const result = await submitGenerationForUser("owner", INPUT);
+		expect(result.quote.id).toBe(prepared.id);
+		expect(f.rateLimitActions).toEqual(["media:quote", "media:generation"]);
+		expect(f.counts).toMatchObject({
+			submissionLookup: 2,
+			preflight: 2,
+
+			waffo: 1,
+			transactionPolicyRead: 1,
+			reservation: 1,
+		});
+		expect(f.counts.configRead ?? 0).toBe(0);
+		expect(f.counts.quoteRead ?? 0).toBe(0);
+		expect(f.counts.acceptedJobLookup ?? 0).toBe(0);
+	});
+	it.each([{ ownerId: "other" }, { id: "other" }])(
+		"rejects a submission lookup with a mismatched identity %o",
+		async (mismatch) => {
+			const f = fixture();
+			harness.active = f;
+			const prepared = await prepareGenerationQuoteForUser("owner", {
+				...INPUT,
+				preparation: {
+					idempotencyKey: INPUT.idempotencyKey,
+					expectedCredits: INPUT.expectedCredits,
+				},
+			});
+			const persisted = await f.dependencies.findQuote("owner", prepared.id, INPUT.productKey, {
+				action: "recover",
+				leaseId: crypto.randomUUID(),
+			});
+			if (!persisted) throw new Error("Expected persisted quote");
+			f.dependencies.findQuote = async () => ({ ...persisted, ...mismatch });
+			await expect(submitGenerationForUser("owner", INPUT)).rejects.toThrow("NOT_FOUND");
+			expect(f.counts.jobTransaction ?? 0).toBe(0);
+		},
+	);
 	it("charges a merged submission once and returns its accepted replay without another reservation", async () => {
 		const f = fixture();
 		harness.active = f;
@@ -669,22 +797,11 @@ describe("quote and generation request accounting", () => {
 		async (path) => {
 			const f = fixture();
 			harness.active = f;
-			const quote =
-				path === "generation"
-					? await createQuoteForUser("owner", INPUT, f.createQuoteDependencies)
-					: undefined;
+			if (path === "generation") await prepare();
 			f.rejectRateLimits = true;
 			const waffoBefore = f.counts.waffo ?? 0;
 			const call =
-				path === "quote"
-					? createQuoteForUser("owner", INPUT, f.createQuoteDependencies)
-					: path === "merged"
-						? submitGenerationForUser("owner", INPUT, f.dependencies)
-						: createGenerationForUser(
-								"owner",
-								{ quoteId: quote!.id, idempotencyKey: INPUT.idempotencyKey },
-								f.createJobDependencies,
-							);
+				path === "quote" ? prepare() : submitGenerationForUser("owner", INPUT, f.dependencies);
 			await expect(call).rejects.toThrow("RATE_LIMITED");
 			expect(f.counts.waffo ?? 0).toBe(waffoBefore);
 			expect(f.counts.jobTransaction ?? 0).toBe(0);
@@ -698,6 +815,7 @@ describe("fixed-delay admission simulation", () => {
 		const verified = process.env.GENERATION_ADMISSION_SNAPSHOT === "verified";
 		const baseline = verified ? await loadTimingOnlyBaseline() : undefined;
 		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
 		vi.stubGlobal("fetch", () => {
 			throw new Error("NETWORK_FORBIDDEN_IN_ADMISSION_SIMULATION");
 		});
@@ -753,15 +871,18 @@ describe("fixed-delay admission simulation", () => {
 						expect(f.counts.kie).toBe(1);
 						expect(f.counts.attempt).toBe(1);
 						expect(f.uncertain).toBe(scenario === "response-loss");
-						expect(stageTimings.some((entry) => entry.stage === "admission.waffo")).toBe(true);
+						expect(
+							stageTimings.some((entry) => entry.stage === "admission.prompt-moderation"),
+						).toBe(true);
 						if (scenario === "normal") {
-							expect(f.counts.configRead).toBe(variant === "after" ? 1 : 2);
-							expect(f.counts.accountRead).toBe(variant === "after" ? 1 : 2);
-							expect(f.counts.entitlement).toBe(variant === "after" ? 1 : 3);
+							expect(f.counts.configRead ?? 0).toBe(variant === "after" ? 0 : 2);
+							expect(f.counts.preflight ?? 0).toBe(variant === "after" ? 1 : 0);
+							expect(f.counts.accountRead ?? 0).toBe(variant === "after" ? 0 : 2);
+							expect(f.counts.entitlement ?? 0).toBe(variant === "after" ? 0 : 3);
 							expect(f.counts.runtimeFlagRead ?? 0).toBe(variant === "after" ? 0 : 4);
 							expect(f.counts.quoteRead ?? 0).toBe(variant === "after" ? 0 : 1);
 							expect(initialRateLimitCalls).toBe(variant === "after" ? 1 : 2);
-							expect(f.counts.transactionEntitlementRead ?? 0).toBe(variant === "after" ? 1 : 0);
+							expect(f.counts.transactionPolicyRead ?? 0).toBe(variant === "after" ? 1 : 0);
 						}
 						samples.push({
 							variant,
@@ -797,6 +918,7 @@ describe("fixed-delay admission simulation", () => {
 		const verified = process.env.GENERATION_ADMISSION_SNAPSHOT === "verified";
 		const baseline = verified ? await loadTimingOnlyBaseline() : undefined;
 		vi.stubEnv("MEDIA_ENABLED_PROVIDERS", "kie");
+		vi.stubEnv("MEDIA_GENERATION_ENABLED", "true");
 		vi.stubGlobal("fetch", () => {
 			throw new Error("NETWORK_FORBIDDEN_IN_ADMISSION_SIMULATION");
 		});
@@ -847,6 +969,7 @@ describe("fixed-delay admission simulation", () => {
 								}),
 							);
 							const result = await client.media.submitGeneration(INPUT);
+							if ("confirmation" in result) throw new Error("Unexpected duplicate");
 							httpReturns.push(performance.now());
 							return result;
 						};
@@ -892,9 +1015,10 @@ describe("fixed-delay admission simulation", () => {
 							endpointTimes.clickToProcedureReturnMs,
 						);
 						if (scenario === "normal") {
-							expect(f.counts.configRead).toBe(variant === "after" ? 1 : 2);
-							expect(f.counts.accountRead).toBe(variant === "after" ? 1 : 2);
-							expect(f.counts.entitlement).toBe(variant === "after" ? 1 : 3);
+							expect(f.counts.configRead ?? 0).toBe(variant === "after" ? 0 : 2);
+							expect(f.counts.preflight ?? 0).toBe(variant === "after" ? 1 : 0);
+							expect(f.counts.accountRead ?? 0).toBe(variant === "after" ? 0 : 2);
+							expect(f.counts.entitlement ?? 0).toBe(variant === "after" ? 0 : 3);
 							expect(f.counts.runtimeFlagRead ?? 0).toBe(variant === "after" ? 0 : 4);
 							expect(f.counts.quoteRead ?? 0).toBe(variant === "after" ? 0 : 1);
 							expect(initialRateLimitCalls).toBe(variant === "after" ? 1 : 2);
@@ -1001,7 +1125,7 @@ function writeHttpEvidence(variant: Sample["variant"], samples: HttpSample[]) {
 						kieAsynchronousCompletion: null,
 					},
 					dispatch:
-						"production dispatchCreatedGeneration and dispatchCreatedJobBestEffort call mocked route/dispatch adapters; adapter executes real dispatchGeneration inline",
+						"the simulated wake adapter runs dispatchGeneration inline using a mock provider",
 				},
 				metricDefinitions: {
 					clickToProcedureReturnMs:

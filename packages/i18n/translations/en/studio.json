@@ -127,6 +127,8 @@
 			"outputUnavailable": "Output unavailable",
 			"thumbnailAlt": "Private result thumbnail",
 			"legacyProduct": "Legacy edit",
+			"loadFailed": "Could not load your edit sessions. Try again.",
+			"renameFailed": "Could not save this title. Try again.",
 			"renameLabel": "Session title",
 			"renamePlaceholder": "Name this edit",
 			"rename": "Rename",

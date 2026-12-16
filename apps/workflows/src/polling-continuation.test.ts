@@ -74,6 +74,8 @@ describe("persisted immediate query through runtime and continuation consumers",
 		const step: DurableSteps = {
 			do: async (_name, _options, callback) => callback(),
 			sleep,
+			sleepUntil: sleep,
+			waitForEvent: sleep,
 		};
 		await runPolling(
 			{ taskId: "media-poll-generation", payload: { attemptId: "attempt" } },
@@ -115,7 +117,12 @@ describe("persisted immediate query through runtime and continuation consumers",
 		await runPolling(
 			{ taskId: "media-verify-upload", payload: { assetId: "asset" } },
 			"run",
-			{ do: async (_name, _options, callback) => callback(), sleep },
+			{
+				do: async (_name, _options, callback) => callback(),
+				sleep,
+				sleepUntil: sleep,
+				waitForEvent: sleep,
+			},
 			createExecutorInvoker(secret, () => ({ fetch: handler })),
 		);
 		expect(execute).toHaveBeenCalledTimes(2);
@@ -170,6 +177,8 @@ describe("persisted immediate query through runtime and continuation consumers",
 				{
 					do: async (_name, _options, callback) => callback(),
 					sleep,
+					sleepUntil: sleep,
+					waitForEvent: sleep,
 				},
 				async () => ({
 					status: "ok",

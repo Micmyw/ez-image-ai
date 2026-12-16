@@ -1,3 +1,6 @@
+import { createHash, type Hash } from "node:crypto";
+
+import { checkedMediaStream, mediaByteReader } from "../lib/media-byte-reader";
 import { assertGuestImageDimensions, guestWatermarkGeometry } from "./geometry";
 import { ImageProcessingError, type ImageContentType, type ImageProcessor } from "./types";
 import { GUEST_WATERMARK_PNG, GUEST_WATERMARK_TEXT } from "./watermark-assets";
@@ -99,14 +102,14 @@ export function createCloudflareImagesProcessor(binding: CloudflareImagesBinding
 			const bounded = boundedImageSource(source, options.contentLength);
 			try {
 				const output = await binding.input(bounded).output({ format: contentType, anim: false });
-				const reader = output.image().getReader();
+				const reader = mediaByteReader(output.image());
 				let bytes = 0;
 				try {
 					for (;;) {
 						const result = await reader.read();
 						if (result.done) break;
 						bytes += result.value.byteLength;
-						if (bytes > 20_000_000)
+						if (bytes > CLOUDFLARE_IMAGES_MAX_INPUT_BYTES)
 							throw new ImageProcessingError("CLOUDFLARE_IMAGES_SIZE_EXCEEDED");
 					}
 					if (!bytes || output.contentType() !== contentType)
@@ -154,7 +157,8 @@ export function createCloudflareImagesProcessor(binding: CloudflareImagesBinding
 		},
 		async watermark(source, options) {
 			assertCloudflareImageDimensions(options.width, options.height);
-			const bounded = boundedImageSource(source, options.contentLength);
+			const original: SourceIdentity = { hash: createHash("sha256") };
+			const bounded = boundedImageSource(source, options.contentLength, original);
 			try {
 				const geometry = guestWatermarkGeometry(options.width, options.height);
 				const overlay = binding.input(watermarkBytes("plate")).transform({
@@ -197,7 +201,19 @@ export function createCloudflareImagesProcessor(binding: CloudflareImagesBinding
 					await image.cancel().catch(() => undefined);
 					throw new ImageProcessingError("OUTPUT_MEDIA_TYPE_MISMATCH");
 				}
-				return image;
+				// Consumers must finish the stream before delivery or multipart commit.
+				// A service that ignored draw() can return the exact clean input.
+				const marked = createHash("sha256");
+				return checkedMediaStream(
+					image,
+					(chunk) => marked.update(chunk),
+					() => {
+						if (!original.digest)
+							throw new ImageProcessingError("IMAGE_PROCESSOR_SOURCE_SIZE_MISMATCH");
+						if (marked.digest().equals(original.digest))
+							throw new ImageProcessingError("GUEST_WATERMARK_UNCHANGED");
+					},
+				);
 			} catch (error) {
 				if (!bounded.locked) await bounded.cancel().catch(() => undefined);
 				throw error;
@@ -228,37 +244,34 @@ function assertInputBytes(bytes: number | undefined): asserts bytes is number {
 	}
 }
 
+type SourceIdentity = { hash: Hash; digest?: Buffer };
+
 function boundedImageSource(
 	source: ReadableStream<Uint8Array>,
 	contentLength?: number,
+	identity?: SourceIdentity,
 ): ReadableStream<Uint8Array> {
 	if (contentLength !== undefined) assertInputBytes(contentLength);
-	let bytes = 0;
-	return source.pipeThrough(
-		new TransformStream<Uint8Array, Uint8Array>({
-			transform(chunk, controller) {
-				bytes += chunk.byteLength;
-				if (bytes > CLOUDFLARE_IMAGES_MAX_INPUT_BYTES) {
-					throw new ImageProcessingError("CLOUDFLARE_IMAGES_SIZE_EXCEEDED");
-				}
-				if (contentLength !== undefined && bytes > contentLength) {
-					throw new ImageProcessingError("IMAGE_PROCESSOR_SOURCE_SIZE_MISMATCH");
-				}
-				controller.enqueue(chunk);
-			},
-			flush() {
-				assertInputBytes(bytes);
-				if (contentLength !== undefined && bytes !== contentLength) {
-					throw new ImageProcessingError("IMAGE_PROCESSOR_SOURCE_SIZE_MISMATCH");
-				}
-			},
-		}),
+	return checkedMediaStream(
+		source,
+		(chunk, bytes) => {
+			if (bytes > CLOUDFLARE_IMAGES_MAX_INPUT_BYTES)
+				throw new ImageProcessingError("CLOUDFLARE_IMAGES_SIZE_EXCEEDED");
+			if (contentLength !== undefined && bytes > contentLength)
+				throw new ImageProcessingError("IMAGE_PROCESSOR_SOURCE_SIZE_MISMATCH");
+			identity?.hash.update(chunk);
+		},
+		(bytes) => {
+			assertInputBytes(bytes);
+			if (contentLength !== undefined && bytes !== contentLength)
+				throw new ImageProcessingError("IMAGE_PROCESSOR_SOURCE_SIZE_MISMATCH");
+			if (identity) identity.digest = identity.hash.digest();
+		},
 	);
 }
 
 function watermarkBytes(part: keyof typeof GUEST_WATERMARK_PNG): ReadableStream<Uint8Array> {
-	const encoded = GUEST_WATERMARK_PNG[part];
-	const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+	const bytes = Buffer.from(GUEST_WATERMARK_PNG[part], "base64");
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
 			controller.enqueue(bytes);

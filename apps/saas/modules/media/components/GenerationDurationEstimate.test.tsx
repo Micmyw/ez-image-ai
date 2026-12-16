@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
 	data: undefined as unknown,
 	isError: false,
+	visible: true,
 	options: {} as Record<string, unknown>,
 }));
+vi.mock("../hooks/use-page-visible", () => ({ usePageVisible: () => state.visible }));
 vi.mock("@tanstack/react-query", () => ({
 	useQuery: (options: Record<string, unknown>) => {
 		state.options = options;
@@ -44,6 +46,8 @@ afterEach(() => {
 	vi.useRealTimers();
 	state.data = undefined;
 	state.isError = false;
+	state.visible = true;
+	state.options = {};
 });
 
 describe("observed generation duration", () => {
@@ -53,6 +57,7 @@ describe("observed generation duration", () => {
 		state.data = range;
 		const first = renderToStaticMarkup(<GenerationDurationEstimate {...props} />);
 		expect(first).toContain("40–70 seconds (P50–P90)");
+		expect(state.options).not.toHaveProperty("refetchInterval");
 		expect(first).toContain("5 completed tasks");
 		expect(first).toContain("Marked internal tasks excluded");
 		vi.advanceTimersByTime(20_000);
@@ -70,7 +75,15 @@ describe("observed generation duration", () => {
 		expect(html).toContain("Your image is processing.");
 		expect(html).not.toContain("seconds");
 	});
-	it("does not retain a range after query failure or request an inactive/invalid selection", () => {
+	it("only requests observations while the tab is visible", () => {
+		state.visible = false;
+		renderToStaticMarkup(<GenerationDurationEstimate {...props} />);
+		expect(state.options.enabled).toBe(false);
+		state.visible = true;
+		renderToStaticMarkup(<GenerationDurationEstimate {...props} />);
+		expect(state.options.enabled).toBe(true);
+	});
+	it("does not retain a range after query failure or request an invalid selection", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(now);
 		state.data = range;
@@ -78,9 +91,8 @@ describe("observed generation duration", () => {
 		expect(renderToStaticMarkup(<GenerationDurationEstimate {...props} />)).not.toContain(
 			"seconds",
 		);
-		expect(renderToStaticMarkup(<GenerationDurationEstimate {...props} active={false} />)).toBe("");
-		expect(state.options.enabled).toBe(false);
+		state.options = {};
 		renderToStaticMarkup(<GenerationDurationEstimate {...props} skuKey="unknown" />);
-		expect(state.options.enabled).toBe(false);
+		expect(state.options).toEqual({});
 	});
 });

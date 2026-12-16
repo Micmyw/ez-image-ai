@@ -4,36 +4,34 @@ import {
 	readProviderTerminalEvidence,
 	type ProviderAttemptIdentity,
 } from "@repo/config/provider-terminal-evidence";
+import { decodedBase64ByteLength, isCanonicalBase64 } from "@repo/utils/lib/base64";
 
 const MAX_OUTPUTS = 4;
 const MAX_REMOTE_URL_LENGTH = 4_096;
 const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
-const MAX_INLINE_BASE64_LENGTH = 4 * Math.ceil(MAX_INLINE_IMAGE_BYTES / 3);
 const INLINE_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 type TransferOutput =
 	| { kind: "remote-url"; url: string }
 	| { kind: "inline-base64"; mimeType: "image/jpeg" | "image/png" | "image/webp"; data: string };
 
-export interface OutputTransferEnvelope {
+export type OutputTransferEnvelope = {
 	version: 1;
 	outputs: TransferOutput[];
-}
+};
 
 export function createOutputTransferEnvelope(
 	mediaKind: "image" | "video",
 	outputs: readonly ProviderOutput[],
 ): OutputTransferEnvelope | null {
 	if (outputs.length === 0 || outputs.length > MAX_OUTPUTS) return null;
-	let inlineBytes = 0;
+	let remainingBytes = MAX_INLINE_IMAGE_BYTES;
 	const projected: TransferOutput[] = [];
 	for (const output of outputs) {
-		const transferOutput = projectOutput(mediaKind, output);
+		const transferOutput = projectOutput(mediaKind, output, remainingBytes);
 		if (!transferOutput) return null;
-		if (transferOutput.kind === "inline-base64") {
-			inlineBytes += decodedBase64ByteLength(transferOutput.data);
-			if (inlineBytes > MAX_INLINE_IMAGE_BYTES) return null;
-		}
+		if (transferOutput.kind === "inline-base64")
+			remainingBytes -= decodedBase64ByteLength(transferOutput.data);
 		projected.push(transferOutput);
 	}
 	return { version: 1, outputs: projected };
@@ -114,7 +112,11 @@ export function providerCostForResult(
 		: incoming;
 }
 
-function projectOutput(mediaKind: "image" | "video", output: unknown): TransferOutput | null {
+function projectOutput(
+	mediaKind: "image" | "video",
+	output: unknown,
+	remainingBytes: number,
+): TransferOutput | null {
 	if (!output || typeof output !== "object") return null;
 	const record = output as Record<string, unknown>;
 	if (record.kind === "remote-url") {
@@ -125,11 +127,10 @@ function projectOutput(mediaKind: "image" | "video", output: unknown): TransferO
 	if (
 		typeof record.mimeType !== "string" ||
 		!INLINE_IMAGE_MIME_TYPES.has(record.mimeType) ||
-		!isCanonicalBase64(record.data)
+		!isCanonicalBase64(record.data, remainingBytes)
 	) {
 		return null;
 	}
-	if (decodedBase64ByteLength(record.data) > MAX_INLINE_IMAGE_BYTES) return null;
 	return {
 		kind: "inline-base64",
 		mimeType: record.mimeType as "image/jpeg" | "image/png" | "image/webp",
@@ -157,36 +158,4 @@ function safeRemoteUrl(value: unknown): string | null {
 	} catch {
 		return null;
 	}
-}
-
-function isCanonicalBase64(value: unknown): value is string {
-	if (
-		typeof value !== "string" ||
-		value.length === 0 ||
-		value.length > MAX_INLINE_BASE64_LENGTH ||
-		value.length % 4 !== 0
-	) {
-		return false;
-	}
-	const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-	for (let index = 0; index < value.length - padding; index += 1) {
-		if (!isBase64Character(value.charCodeAt(index))) return false;
-	}
-	const bytes = Buffer.from(value, "base64");
-	return bytes.length > 0 && bytes.toString("base64") === value;
-}
-
-export function decodedBase64ByteLength(value: string): number {
-	const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-	return (value.length / 4) * 3 - padding;
-}
-
-function isBase64Character(character: number): boolean {
-	return (
-		(character >= 48 && character <= 57) ||
-		(character >= 65 && character <= 90) ||
-		(character >= 97 && character <= 122) ||
-		character === 43 ||
-		character === 47
-	);
 }

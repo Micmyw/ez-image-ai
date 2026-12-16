@@ -79,6 +79,8 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			delegate?: boolean;
 			queryHttpError?: boolean;
 			flagged?: boolean;
+			deferCallback?: boolean;
+			retryAfter?: string;
 		} = {},
 	) {
 		const assetId = crypto.randomUUID();
@@ -118,16 +120,18 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 				retrievalCount++;
 				const before = await read();
 				snapshots.push(before);
-				if (retrievalCount === 1) {
+				if (retrievalCount === 1 && !options.deferCallback) {
 					callbackResults.push(
-						await wakeImageModeration(
-							{
-								assetId,
-								generation: before.verificationGeneration,
-								submissionToken: before.verificationSubmissionToken!,
-							},
-							client,
-						),
+						(
+							await wakeImageModeration(
+								{
+									assetId,
+									generation: before.verificationGeneration,
+									submissionToken: before.verificationSubmissionToken!,
+								},
+								client,
+							)
+						).status,
 					);
 					snapshots.push(await read());
 				}
@@ -135,7 +139,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			const status = !isSubmission && retrievalCount > 1 ? finalStatus : "processing";
 			if (!isSubmission && retrievalCount > 1 && options.queryHttpError)
 				return Response.json({ error: { code: "RATE_LIMITED" } }, { status: 429 });
-			return Response.json({
+			const response = Response.json({
 				id: taskId,
 				object: "inference",
 				model: "nsfw-filter-2",
@@ -163,6 +167,9 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 							}
 						: null,
 			});
+			if (retrievalCount === 2 && options.retryAfter)
+				response.headers.set("retry-after", options.retryAfter);
+			return response;
 		});
 		const adapter = new SeeapiSafetyAdapter({ apiKey: "local-fixture", fetch: fetcher });
 		const submitImage = vi.fn(adapter.submitImage.bind(adapter));
@@ -541,7 +548,12 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			const sleep = vi.fn(async () => {
 				throw new Error("UNEXPECTED_WORKFLOW_SLEEP");
 			});
-			const step: DurableSteps = { do: async (_name, _config, callback) => callback(), sleep };
+			const step: DurableSteps = {
+				do: async (_name, _config, callback) => callback(),
+				sleep,
+				sleepUntil: sleep,
+				waitForEvent: sleep,
+			};
 			const invoke = vi.fn<InvokeTask>(async (request, executionContext) => {
 				const poll = parsePollingTickResult(await executeTask(request, executionContext));
 				polls.push(poll);
@@ -575,6 +587,18 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			expect(afterCallback!.verificationLeasedUntil).toEqual(
 				beforeCallback!.verificationLeasedUntil,
 			);
+			const approved = await f.read();
+			await expect(
+				wakeImageModeration(
+					{
+						assetId: f.assetId,
+						generation: 1,
+						submissionToken: beforeCallback!.verificationSubmissionToken!,
+					},
+					client,
+				),
+			).resolves.toEqual({ status: "terminal" });
+			expect(await f.read()).toEqual(approved);
 			expect(secondQuery!.verificationLeaseToken).not.toBe(beforeCallback!.verificationLeaseToken);
 			expect(secondQuery!.verificationCallbackReceivedAt).toEqual(
 				afterCallback!.verificationCallbackReceivedAt,
@@ -633,11 +657,50 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 					},
 					client,
 				),
-			).toBe("recorded");
+			).toEqual({ status: "recorded" });
 			expect((await f.execute(true)).retryImmediately).toBeUndefined();
 			expect((await f.read()).verificationNextAttemptAt).toEqual(asset.verificationNextAttemptAt);
 			expect(f.retrieveImage).toHaveBeenCalledTimes(2);
 			expect(f.submitImage).toHaveBeenCalledOnce();
+		},
+	);
+
+	it.each([
+		["INPUT", undefined, 1],
+		["INPUT", "7", 7],
+		["OUTPUT", undefined, 5],
+	] as const)(
+		"rechecks only the callback-triggered input query once (%s, Retry-After %s)",
+		async (kind, retryAfter, seconds) => {
+			const f = await fixture(kind, "processing", { deferCallback: true, retryAfter });
+			await f.execute();
+			const submissionToken = (await f.read()).verificationSubmissionToken!;
+			const notify = () =>
+				wakeImageModeration({ assetId: f.assetId, generation: 1, submissionToken }, client);
+			await notify();
+			const before = await f.read();
+			expect(before.verificationCallbackReceivedAt).toBeInstanceOf(Date);
+			expect(before.verificationNextAttemptAt).toEqual(before.verificationCallbackReceivedAt);
+			const follow = await f.execute(true);
+			expect(follow.queryOnly).toBe(true);
+			expect(follow.retryImmediately).toBeUndefined();
+			expect(follow.waitSeconds).toBe(seconds);
+			const pending = await f.read();
+			expect(pending.status).toBe("VERIFYING");
+			expect(pending.verificationNextAttemptAt!.getTime()).toBeGreaterThan(
+				pending.verificationCallbackReceivedAt!.getTime(),
+			);
+			expect(await notify()).toEqual({ status: "recorded" });
+			expect((await f.read()).verificationNextAttemptAt).toEqual(pending.verificationNextAttemptAt);
+			await client.mediaAsset.update({
+				where: { id: f.assetId },
+				data: { verificationNextAttemptAt: new Date(0) },
+			});
+			const next = await f.execute(true);
+			expect(next.waitSeconds).toBe(5);
+			expect(next.retryImmediately).toBeUndefined();
+			expect(f.submitImage).toHaveBeenCalledOnce();
+			expect(f.retrieveImage).toHaveBeenCalledTimes(3);
 		},
 	);
 
@@ -664,7 +727,7 @@ describe("image moderation callbacks through real PostgreSQL and Workflow pollin
 			});
 			expect(
 				await wakeImageModeration({ assetId: f.assetId, generation: 1, submissionToken }, client),
-			).toBe("recorded");
+			).toEqual({ status: "recorded" });
 			const result = await f.execute(true);
 			expect(result).toMatchObject({ done: false });
 			expect(result.retryImmediately).toBeUndefined();

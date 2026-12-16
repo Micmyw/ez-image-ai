@@ -3,6 +3,8 @@ import { getTableConfig as getPostgresTableConfig, PgDialect } from "drizzle-orm
 import { getTableConfig as getSqliteTableConfig } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma as SQL } from "#prisma-runtime-client";
+
 import {
 	isStorageFreshReadEnabled as isDrizzleStorageFreshReadEnabled,
 	lockOwnerStorageUsage as lockDrizzleOwnerStorageUsage,
@@ -47,17 +49,69 @@ describe("owner storage isolation fence", () => {
 		expect(execute).toHaveBeenCalledTimes(1);
 		release();
 		await operation;
-		expect(execute).toHaveBeenCalledTimes(2);
-		const [statement, ...values] = execute.mock.calls[1]!;
-		expect((statement as TemplateStringsArray).join("?")).toContain(
-			"DO UPDATE SET revision = media_owner_storage_fence.revision + 1",
+		expect(execute).toHaveBeenCalledOnce();
+		const [statement, ...args] = execute.mock.calls[0]!;
+		const { sql, values } = SQL.sql(statement, ...args);
+		expect(sql).toMatch(
+			/WITH locked AS MATERIALIZED[\s\S]*pg_advisory_xact_lock[\s\S]*INSERT INTO media_owner_storage_fence[\s\S]*FROM locked/,
 		);
-		expect(values).toEqual(["USER", "owner-1"]);
+		expect(sql).toContain("DO UPDATE SET revision = media_owner_storage_fence.revision + 1");
+		expect(values).toEqual(["media-owner-storage-usage:USER:owner-1", "USER", "owner-1"]);
+	});
+
+	it("checks the unique job key before storage and takes the daily lock after the fence", async () => {
+		const execute = vi.fn().mockResolvedValue(0);
+		await expect(
+			lockOwnerStorageUsage(
+				{ ownerType: "USER", ownerId: "abc" },
+				{
+					$executeRaw: execute,
+				} as unknown as Prisma.TransactionClient,
+				{ idempotencyKey: "same", checkDailyCost: true },
+			),
+		).resolves.toBe(0);
+		const [statement, ...args] = execute.mock.calls[0]!;
+		const { sql, values } = SQL.sql(statement, ...args);
+		expect(sql).toMatch(
+			/WHERE NOT EXISTS[\s\S]*FROM generation_job[\s\S]*"idempotencyKey"[\s\S]*INSERT INTO media_owner_storage_fence[\s\S]*RETURNING pg_advisory_xact_lock/,
+		);
+		expect(values).toEqual([
+			"media-owner-storage-usage:USER:abc",
+			"USER",
+			"abc",
+			"same",
+			"USER",
+			"abc",
+			"USER:abc:media-daily-budget",
+		]);
+	});
+
+	it("skips the storage write when this guest session has already acquired its lease", async () => {
+		const execute = vi.fn().mockResolvedValue(0);
+		await expect(
+			lockOwnerStorageUsage(
+				{ ownerType: "USER", ownerId: "guest" },
+				{ $executeRaw: execute } as unknown as Prisma.TransactionClient,
+				{ guestSessionId: "guest-session" },
+			),
+		).resolves.toBe(0);
+		const [statement, ...args] = execute.mock.calls[0]!;
+		const { sql, values } = SQL.sql(statement, ...args);
+		expect(sql).toMatch(
+			/WHERE NOT EXISTS[\s\S]*FROM media_upload_session[\s\S]*INSERT INTO media_owner_storage_fence/,
+		);
+		expect(sql).not.toContain("generation_job");
+		expect(values).toEqual([
+			"media-owner-storage-usage:USER:guest",
+			"guest-session",
+			"USER",
+			"guest",
+		]);
 	});
 
 	it("propagates the fence serialization failure so the entire admission can retry", async () => {
 		const conflict = new Error("serialization conflict");
-		const execute = vi.fn().mockResolvedValueOnce(1).mockRejectedValueOnce(conflict);
+		const execute = vi.fn().mockRejectedValueOnce(conflict);
 		await expect(
 			lockOwnerStorageUsage({ ownerType: "USER", ownerId: "owner-1" }, {
 				$executeRaw: execute,

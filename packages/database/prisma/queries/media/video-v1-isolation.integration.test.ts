@@ -191,7 +191,7 @@ describe("video V1 database engine ownership", () => {
 		await expect(bindProviderTask(attempt.id, "other", db)).rejects.toThrow();
 		expect(
 			await wakeKieGenerationAttempt({ attemptId: attempt.id, providerTaskId: taskId }, db),
-		).toBe("invalid");
+		).toEqual({ status: "invalid" });
 		expect(
 			(
 				await transitionGenerationJob(

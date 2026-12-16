@@ -3,10 +3,8 @@ import {
 	countAllOrganizations,
 	getOrganizationById as getOrganizationByIdFn,
 	getOrganizations,
-	InvitationSchema,
-	MemberSchema,
-	OrganizationSchema,
 } from "@repo/database";
+import { InvitationSchema, MemberSchema, OrganizationSchema } from "@repo/database/schema";
 import { z } from "zod";
 
 import { adminProcedure } from "../../../orpc/procedures";

@@ -1,45 +1,53 @@
 "use client";
 
-import { useJob } from "@media/hooks/use-job";
-import { getJobPresentation } from "@media/lib/job-status";
+import { useCachedJobStage } from "@media/hooks/use-job";
+import { scrollToResult } from "@media/hooks/use-result-reveal";
 import { ArrowUpIcon, ImageIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import dockStyles from "./EditorDock.module.css";
 
+function DockJobStage({ jobId, loading }: { jobId: string; loading: string }) {
+	const stage = useCachedJobStage(jobId);
+	const stages = useTranslations("media.status.stages");
+	return <output>{stage ? stages(stage) : loading}</output>;
+}
+
 export function RegisteredEditorDock({ prompt, jobId }: { prompt: string; jobId: string | null }) {
 	const t = useTranslations("studio");
-	const stages = useTranslations("media.status.stages");
-	const job = useJob(jobId);
 	const [visible, setVisible] = useState(false);
 	useEffect(() => {
 		const editor = document.getElementById("registered-generator");
 		if (!editor || typeof IntersectionObserver === "undefined") return;
 		const page = editor.closest(".model-page, .studio-home, [data-image-to-image-page]");
 		const footer = page?.querySelector(".model-footer, [data-editor-end]");
-		const examples = [...(page?.querySelectorAll("[data-editor-dock-clear]") ?? [])];
+		const clearRegions = [...(page?.querySelectorAll("[data-editor-dock-clear]") ?? [])];
+		const result = jobId && document.getElementById("current-editor-result");
+		if (result) clearRegions.push(result);
 		const observer = new IntersectionObserver(() => {
 			const hasPassedEditor = editor.getBoundingClientRect().bottom < 0;
 			const beforeFooter = !footer || footer.getBoundingClientRect().top >= window.innerHeight;
-			const readingExamples = examples.some((example) => {
-				const rect = example.getBoundingClientRect();
+			const reading = clearRegions.some((region) => {
+				const rect = region.getBoundingClientRect();
 				return rect.bottom > 0 && rect.top < window.innerHeight;
 			});
-			setVisible(hasPassedEditor && beforeFooter && !readingExamples);
+			setVisible(hasPassedEditor && beforeFooter && !reading);
 		});
 		observer.observe(editor);
 		if (footer) observer.observe(footer);
-		for (const example of examples) observer.observe(example);
+		for (const region of clearRegions) observer.observe(region);
 		return () => observer.disconnect();
-	}, []);
+	}, [jobId]);
 	if (!visible) return null;
 	function returnToEditor(result: boolean) {
 		const element = document.getElementById(result ? "current-editor-result" : "generation-prompt");
-		element?.scrollIntoView({
-			block: "center",
-			behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-		});
+		const preview = result && element?.querySelector<HTMLImageElement>("[data-result-preview]");
+		const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+			? "instant"
+			: "smooth";
+		if (preview && preview.naturalWidth) scrollToResult(preview, behavior);
+		else element?.scrollIntoView({ block: "center", behavior });
 		if (element instanceof HTMLElement) element.focus({ preventScroll: true });
 	}
 	return (
@@ -65,14 +73,7 @@ export function RegisteredEditorDock({ prompt, jobId }: { prompt: string; jobId:
 					onClick={() => returnToEditor(true)}
 					aria-label={t("dock.result")}
 				>
-					<output>
-						{job.data
-							? stages(
-									getJobPresentation({ ...job.data, hasReadyOutput: job.data.assets.length > 0 })
-										.stage,
-								)
-							: t("loading")}
-					</output>
+					<DockJobStage jobId={jobId} loading={t("loading")} />
 				</button>
 			)}
 			<button

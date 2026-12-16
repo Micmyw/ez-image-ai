@@ -634,6 +634,9 @@ describe("video V1 actual-domain Mock end-to-end and measured concurrency", () =
 				async waitForEvent() {
 					throw new Error("SYNCHRONOUS_TERMINAL_MUST_NOT_SLEEP");
 				},
+				async sleepUntil() {
+					throw new Error("Unexpected absolute wait");
+				},
 				async sleep() {
 					throw new Error("SYNCHRONOUS_TERMINAL_MUST_NOT_SLEEP");
 				},

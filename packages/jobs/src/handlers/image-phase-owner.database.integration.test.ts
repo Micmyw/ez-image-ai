@@ -292,7 +292,10 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 		await replaceOwner(f.phase, prior);
 		const before = await f.read();
 		const store = createDatabaseDispatchStore(client);
-		await expect(store.recordSubmissionStarted(f.phase.attemptId, prior)).resolves.toBe(false);
+		await expect(
+			// @ts-expect-error A stale phase and attempt ID are not a bound claim.
+			store.consumeSubmissionPermit({ attemptId: f.phase.attemptId, phaseOwner: prior }),
+		).resolves.toBe(false);
 		expect(await f.read()).toEqual(before);
 	});
 
@@ -302,7 +305,7 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 		const current = await replaceOwner(f.phase, prior);
 		const store = createDatabaseDispatchStore(client);
 		await expect(
-			store.recordSynchronousCompletion(f.phase.attemptId, f.submission, f.result, prior),
+			store.recordSubmission(f.phase.attemptId, f.submission, f.result, prior),
 		).resolves.toEqual({ phaseOwnershipLost: true, phaseOwner: current });
 		const preserved = await f.read();
 		expect(preserved).toMatchObject({
@@ -321,7 +324,7 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 		const envelope = await client.generationAttemptTransferEnvelope.findUniqueOrThrow({
 			where: { attemptId: f.phase.attemptId },
 		});
-		await store.recordSynchronousCompletion(
+		await store.recordSubmission(
 			f.phase.attemptId,
 			f.submission,
 			{
@@ -410,7 +413,7 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 		});
 		const before = await f.read();
 		await expect(
-			createDatabaseDispatchStore(client).recordSynchronousCompletion(
+			createDatabaseDispatchStore(client).recordSubmission(
 				f.phase.attemptId,
 				f.submission,
 				f.result,
@@ -557,7 +560,9 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 					}),
 			};
 			const workerId = `phase-delivery-${event.id}`;
-			await expect(dispatchOutbox({ workerId, limit: 1 }, delivery)).resolves.toEqual({
+			await expect(
+				dispatchOutbox({ scope: "recovery", workerId, limit: 1 }, delivery),
+			).resolves.toEqual({
 				claimed: 1,
 				delivered: 0,
 			});
@@ -585,7 +590,9 @@ describe("runtime phase ownership with real PostgreSQL", () => {
 				where: { id: outbox.id },
 				data: { availableAt: new Date("1900-01-01T00:00:00Z") },
 			});
-			await expect(dispatchOutbox({ workerId, limit: 1 }, delivery)).resolves.toEqual({
+			await expect(
+				dispatchOutbox({ scope: "recovery", workerId, limit: 1 }, delivery),
+			).resolves.toEqual({
 				claimed: 1,
 				delivered: 1,
 			});

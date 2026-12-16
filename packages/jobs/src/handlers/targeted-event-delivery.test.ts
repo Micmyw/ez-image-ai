@@ -27,7 +27,7 @@ const event = {
 	eventType: "GENERATION_DISPATCH",
 	aggregateType: "GENERATION_JOB",
 	aggregateId: "job",
-	payload: { version: 0 },
+	payload: { jobId: "job", version: 0 },
 	attempts: 1,
 	dedupeKey: "dispatch:job",
 	leaseToken: "lease",
@@ -162,6 +162,7 @@ describe("fused event delivery", () => {
 				eventType: "MEDIA_ASSET_VERIFY",
 				aggregateType: "MEDIA_ASSET",
 				aggregateId: "asset",
+				payload: { assetId: "asset" },
 			},
 		} as never);
 		deps.execution.execute.mockResolvedValue({
@@ -329,7 +330,7 @@ describe("same Workflow event execution", () => {
 		expect(deps.execute).toHaveBeenCalledOnce();
 	});
 	it("prepares one claimed event without creating a child Workflow", async () => {
-		const prepare = vi.fn(async () => event);
+		const prepare = vi.fn(async () => ({ event }));
 		const resolve = vi.fn(async () => ({
 			taskId: dispatchTask,
 			provider: "kie" as const,
@@ -344,7 +345,7 @@ describe("same Workflow event execution", () => {
 			eventId: "event",
 			workerId: receipt.workerId,
 		});
-		expect(value).toMatchObject({
+		expect(value.preparedEvent).toMatchObject({
 			taskId: dispatchTask,
 			payload: { jobId: "job", version: 0 },
 			outboxReceipt: receipt,
@@ -353,17 +354,20 @@ describe("same Workflow event execution", () => {
 	});
 	it("does not acknowledge an unavailable lease and completes a resolved no-op", async () => {
 		const deps = {
-			prepare: vi.fn().mockResolvedValueOnce(null).mockResolvedValue(event),
+			prepare: vi
+				.fn()
+				.mockResolvedValueOnce({ event: null, retryAfterMs: 527 })
+				.mockResolvedValue({ event }),
 			resolve: vi.fn(async () => null),
 			complete: vi.fn(async () => true),
 		};
-		expect(
-			await prepareTargetedEvent({ eventId: "event", workerId: receipt.workerId }, deps),
-		).toBeNull();
+		const input = { eventId: "event", workerId: receipt.workerId };
+		expect(await prepareTargetedEvent(input, deps)).toEqual({
+			preparedEvent: null,
+			eventRetryAfterMs: 527,
+		});
 		expect(deps.complete).not.toHaveBeenCalled();
-		expect(
-			await prepareTargetedEvent({ eventId: "event", workerId: receipt.workerId }, deps),
-		).toBeNull();
+		expect(await prepareTargetedEvent(input, deps)).toEqual({ preparedEvent: null });
 		expect(deps.complete).toHaveBeenCalledExactlyOnceWith(receipt);
 	});
 	it("ACKs durable acceptance before handing the accepted attempt back to long polling", async () => {
@@ -481,7 +485,7 @@ describe("same Workflow event execution", () => {
 		expect(() => parseEventDeliveryResult(request, { continuation: { eventIds: [] } })).toThrow();
 		expect(() =>
 			parseEventDeliveryResult(
-				{ taskId: "media-prepare-event", payload: { eventId: "event" } },
+				{ taskId: "media-execute-event", payload: { eventId: "event" } },
 				{},
 			),
 		).toThrow();

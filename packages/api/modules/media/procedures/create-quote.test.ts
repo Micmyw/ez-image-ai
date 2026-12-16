@@ -1,28 +1,59 @@
 import { IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY } from "@repo/config/image-pass";
+import { findGenerationSubmissionQuote } from "@repo/database/media-editor";
 import { fingerprintGenerationQuoteSecurityPayload } from "@repo/database/media-quotes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const timingLog = vi.hoisted(() => vi.fn());
 vi.mock("@repo/logs", () => ({ logger: { info: timingLog } }));
 
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({
+	getRequestSqlDatabase: () => ({}),
+	getSnapshotReader: () => ({}),
+	db: {},
+}));
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-editor", () => ({
+	findGenerationSubmissionQuote: vi.fn(),
 	recordTextModerationOutcome: vi.fn(),
 	findEligibleImageEditParentForOwner: vi.fn(),
 	createGenerationJobTransaction: vi.fn(),
-	getInitialGenerationEventIds: vi.fn(),
 	unexpiredStorageReservations: () => ({}),
 }));
 
 import { toMediaOrpcError } from "../lib/errors";
 import { createFlowTiming } from "../lib/flow-timing";
-import { createGenerationRateLimitReceipt } from "../lib/generation-authorization";
+import { guardGenerationRequest } from "../lib/generation-authorization";
+import { readSubmissionQuote } from "../lib/generation-submission-identity";
 import { signTemporaryReference } from "../lib/temporary-reference-token";
 import { TEXT_MODERATION_RULE_VERSION } from "../lib/text-moderation";
 import { createQuoteInputSchema } from "../types";
 import { createQuoteForUser, prepareGenerationQuoteForUser } from "./create-quote";
 import { submitGenerationForUser } from "./submit-generation";
+
+async function guardedQuote(
+	userId: string,
+	input: Parameters<typeof createQuoteForUser>[1],
+	dependencies: NonNullable<Parameters<typeof createQuoteForUser>[2]>,
+	options: Partial<Parameters<typeof createQuoteForUser>[3]> = {},
+) {
+	const mode = options.mode ?? "prepare";
+	return createQuoteForUser(userId, input, dependencies, {
+		quoteId: "quote-fixture",
+		fingerprint: "a".repeat(64),
+		expectedCredits: "5",
+		rateLimitReceipt:
+			options.rateLimitReceipt ??
+			(
+				await guardGenerationRequest(
+					userId,
+					async () => undefined,
+					mode === "prepare" ? "media:quote" : "media:generation",
+				)
+			).receipt,
+		mode,
+		...options,
+	});
+}
 
 const SOURCE_ASSET_ID = "asset_01J5ABCD1234EFGH5678JKLMNP";
 
@@ -39,6 +70,7 @@ const INPUT = {
 
 describe("createQuoteForUser", () => {
 	it("reuses the same rejection for preparation, Generate and a replacement reference", async () => {
+		vi.stubEnv("MEDIA_SAFETY_ADAPTER", "seeapi");
 		vi.stubEnv("MEDIA_MINIMAX_H3_IMAGE_ENABLED", "true");
 		const verdict = {
 			decision: "REJECT" as const,
@@ -60,22 +92,22 @@ describe("createQuoteForUser", () => {
 		};
 		const moderateText = vi.fn(async () => verdict);
 		const recordDenied = vi.fn();
-		const findRecentRejection = vi.fn(async () =>
-			recordDenied.mock.calls.length ? recordDenied.mock.calls[0]![0] : null,
-		);
+		const lookup = vi.mocked(findGenerationSubmissionQuote).mockImplementation(async () => ({
+			quote: null,
+			busy: false,
+			recentRejection: recordDenied.mock.calls[0]?.[0] ?? null,
+		}));
 		const dependencies = {
 			now: () => new Date(),
 			assertAllowed: vi.fn(async () => undefined),
 			createAdapter: () => ({ provider: "seeapi" as const, adapter: { moderateText } }),
-			findRecentRejection,
 			persistApproved: vi.fn(),
 			recordDenied,
 		};
 		const createQuote: typeof createQuoteForUser = (user, input, _deps, submission, timing) =>
 			createQuoteForUser(user, input, dependencies, submission, timing);
 		const admission = {
-			enforceRateLimit: vi.fn(async () => undefined),
-			findQuote: vi.fn(async () => null),
+			findQuote: readSubmissionQuote,
 			createQuote,
 			createJob: vi.fn(),
 			dispatch: vi.fn(),
@@ -121,22 +153,27 @@ describe("createQuoteForUser", () => {
 			expect(JSON.stringify(spans)).not.toMatch(/violence|private prompt|detector-1|SEEAPI_TEXT/);
 		}
 		expect(moderateText).toHaveBeenCalledOnce();
-		expect(findRecentRejection).toHaveBeenCalledWith({
-			userId: "owner",
-			prompt: INPUT.input.prompt,
-			provider: "seeapi",
-			ruleVersion: TEXT_MODERATION_RULE_VERSION,
-		});
+		expect(lookup).toHaveBeenCalledWith(
+			"owner",
+			expect.any(String),
+			expect.anything(),
+			"image-minimax-h3",
+			expect.objectContaining({
+				prompt: INPUT.input.prompt,
+				provider: "seeapi",
+				ruleVersion: TEXT_MODERATION_RULE_VERSION,
+			}),
+		);
 		expect(recordDenied).toHaveBeenCalledOnce();
 		expect(dependencies.persistApproved).not.toHaveBeenCalled();
-		expect(dependencies.assertAllowed).toHaveBeenCalledTimes(4);
-		expect(admission.enforceRateLimit).toHaveBeenCalledTimes(4);
+		expect(dependencies.assertAllowed).toHaveBeenCalledOnce();
+		expect(lookup).toHaveBeenCalledTimes(4);
 		expect(admission.createJob).not.toHaveBeenCalled();
 	});
 	it("freezes and authorizes a paid template with an editable prompt and basic model", async () => {
 		const assertAllowed = vi.fn(async () => undefined);
 		const persistApproved = vi.fn(async (quote) => ({ id: "paid-template-quote", ...quote }));
-		await createQuoteForUser(
+		await guardedQuote(
 			"owner",
 			createQuoteInputSchema.parse({ ...INPUT, generationAccess: "paid" }),
 			{
@@ -182,8 +219,12 @@ describe("createQuoteForUser", () => {
 				ruleVersion,
 			}));
 			const persistApproved = vi.fn(async (quote) => ({ ...quote, id: quote.quoteId }));
-			const receipt = await createGenerationRateLimitReceipt("user_1", async () => undefined);
-			const pending = createQuoteForUser(
+			const { receipt } = await guardGenerationRequest(
+				"user_1",
+				async () => undefined,
+				"media:quote",
+			);
+			const pending = guardedQuote(
 				"user_1",
 				INPUT,
 				{
@@ -229,7 +270,7 @@ describe("createQuoteForUser", () => {
 			enabledProviders: new Set(["kie" as const]),
 			generationEnabled: true,
 		};
-		const created = await createQuoteForUser(
+		const created = await guardedQuote(
 			"user_1",
 			INPUT,
 			{
@@ -244,7 +285,7 @@ describe("createQuoteForUser", () => {
 				quoteId: "submit_approved",
 				fingerprint: "a".repeat(64),
 				expectedCredits: "5",
-				deferPersistence: true,
+				mode: "submit",
 			},
 		);
 		expect(created.id).toBe("submit_approved");
@@ -267,7 +308,6 @@ describe("createQuoteForUser", () => {
 		const input = createQuoteInputSchema.parse({
 			productKey: "image-gpt-image-2-6-flare",
 			fundingSource: "IMAGE_PASS",
-			imagePassBenefitPolicy: { version: "client-forged" },
 			input: {
 				kind: "text-to-image",
 				prompt: "A looping paper boat",
@@ -277,27 +317,37 @@ describe("createQuoteForUser", () => {
 				frameCount: 16,
 			},
 		});
-		expect(input).not.toHaveProperty("imagePassBenefitPolicy");
-		await createQuoteForUser("user_1", input, {
-			now: () => new Date(),
-			assertAllowed,
-			persistApproved,
-			recordDenied: vi.fn(),
-			getRouteGraphOptions: async () => ({
-				enabledProviders: new Set(["kie" as const]),
-				generationEnabled: true,
-			}),
-			createAdapter: () => ({
-				provider: "waffo",
-				adapter: {
-					moderateText: async ({ ruleVersion }) => ({
-						decision: "ALLOW",
-						reasonCode: "NO_POLICY_MATCH",
-						ruleVersion,
-					}),
-				},
-			}),
-		});
+		expect(
+			createQuoteInputSchema.safeParse({
+				...input,
+				imagePassBenefitPolicy: { version: "client-forged" },
+			}).success,
+		).toBe(false);
+		await guardedQuote(
+			"user_1",
+			input,
+			{
+				now: () => new Date(),
+				assertAllowed,
+				persistApproved,
+				recordDenied: vi.fn(),
+				getRouteGraphOptions: async () => ({
+					enabledProviders: new Set(["kie" as const]),
+					generationEnabled: true,
+				}),
+				createAdapter: () => ({
+					provider: "waffo",
+					adapter: {
+						moderateText: async ({ ruleVersion }) => ({
+							decision: "ALLOW",
+							reasonCode: "NO_POLICY_MATCH",
+							ruleVersion,
+						}),
+					},
+				}),
+			},
+			{ expectedCredits: "80" },
+		);
 		expect(assertAllowed).toHaveBeenCalledWith(
 			expect.objectContaining({
 				fundingSource: "IMAGE_PASS",
@@ -327,7 +377,7 @@ describe("createQuoteForUser", () => {
 		const persistApproved = vi.fn();
 		const assertAllowed = vi.fn();
 		await expect(
-			createQuoteForUser(
+			guardedQuote(
 				"user_1",
 				INPUT,
 				{
@@ -358,7 +408,7 @@ describe("createQuoteForUser", () => {
 		};
 		const assertAllowed = vi.fn(async () => undefined);
 		const persistApproved = vi.fn(async (quote) => ({ id: "temporary-quote", ...quote }));
-		await createQuoteForUser(
+		await guardedQuote(
 			"user_1",
 			{
 				...INPUT,
@@ -409,7 +459,7 @@ describe("createQuoteForUser", () => {
 		}));
 		const persistApproved = vi.fn(async (quote) => ({ id: "forged-quote", ...quote }));
 		await expect(
-			createQuoteForUser(
+			guardedQuote(
 				"user_1",
 				{
 					...INPUT,
@@ -499,7 +549,7 @@ describe("createQuoteForUser", () => {
 		}));
 
 		await expect(
-			createQuoteForUser(
+			guardedQuote(
 				"user_1",
 				{ ...INPUT, parentJobId: "job-parent" } as never,
 				{
@@ -519,6 +569,7 @@ describe("createQuoteForUser", () => {
 			expect.objectContaining({
 				inputSnapshot: {
 					...INPUT.input,
+					submissionFingerprint: "a".repeat(64),
 					editContext: {
 						kind: "CHILD",
 						parentJobId: "job-parent",
@@ -536,7 +587,7 @@ describe("createQuoteForUser", () => {
 		const assertAllowed = vi.fn();
 
 		await expect(
-			createQuoteForUser(
+			guardedQuote(
 				"user_1",
 				{ ...INPUT, parentJobId: "job-hidden" } as never,
 				{
@@ -578,7 +629,7 @@ describe("createQuoteForUser", () => {
 			}));
 			const assertAllowed = vi.fn(async () => undefined);
 			await expect(
-				createQuoteForUser("user_1", request, {
+				guardedQuote("user_1", request, {
 					now: () => new Date("2026-08-14T00:00:00.000Z"),
 					assertAllowed,
 					createAdapter: () => ({ provider: "waffo", adapter: { moderateText } }),
@@ -593,8 +644,12 @@ describe("createQuoteForUser", () => {
 					ownerId: "user_1",
 					inputSnapshot:
 						kind === "image-to-image"
-							? { ...INPUT.input, editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID } }
-							: request.input,
+							? {
+									...INPUT.input,
+									submissionFingerprint: "a".repeat(64),
+									editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID },
+								}
+							: { ...request.input, submissionFingerprint: "a".repeat(64) },
 					moderation: expect.objectContaining({
 						decision: "ALLOW",
 						inputFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -610,7 +665,7 @@ describe("createQuoteForUser", () => {
 		const assertAllowed = vi.fn();
 
 		await expect(
-			createQuoteForUser(
+			guardedQuote(
 				"user_1",
 				{
 					productKey: "image-gpt-image-2",
@@ -656,7 +711,7 @@ describe("createQuoteForUser", () => {
 			const persistApproved = vi.fn();
 			const recordDenied = vi.fn(async () => undefined);
 			await expect(
-				createQuoteForUser("user_1", request, {
+				guardedQuote("user_1", request, {
 					now: () => new Date("2026-08-14T00:00:00.000Z"),
 					assertAllowed: vi.fn(async () => undefined),
 					createAdapter: () => ({

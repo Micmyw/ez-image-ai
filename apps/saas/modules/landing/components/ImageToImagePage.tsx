@@ -1,14 +1,7 @@
-import { getSession } from "@auth/lib/server";
 import { config } from "@config";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { FeedbackRewardEntry } from "@shared/components/FeedbackRewardEntry";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
 import {
 	ArrowDownIcon,
@@ -22,11 +15,11 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { PhotoIdeaRecommendations } from "../../public-content/components/PhotoIdeaRecommendations";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { publicPagePath } from "../../public-content/lib/indexing";
 import { ImageToImageExamples } from "./ImageToImageExamples";
-import { LandingGenerator } from "./LandingGenerator";
 
 import "./image-to-image.css";
 
@@ -70,7 +63,7 @@ export async function ImageToImagePage({
 		],
 	};
 	return (
-		<StudioShell brandName="EzImageAI">
+		<ImageStudioShell brandName="EzImageAI">
 			<script
 				type="application/ld+json"
 				dangerouslySetInnerHTML={{
@@ -87,7 +80,11 @@ export async function ImageToImagePage({
 							aria-label={t("breadcrumb")}
 							className="mb-6 gap-2 text-xs text-slate-400 flex flex-wrap items-center justify-center"
 						>
-							<Link href="/" className="rounded hover:text-white focus-visible:outline-violet-300">
+							<Link
+								prefetch={false}
+								href="/"
+								className="rounded hover:text-white focus-visible:outline-violet-300"
+							>
 								{t("home")}
 							</Link>
 							<span aria-hidden="true">/</span>
@@ -103,7 +100,7 @@ export async function ImageToImagePage({
 						</div>
 						<div className="mt-6">
 							<Suspense fallback={<p className="p-6 text-slate-300 text-center">{t("loading")}</p>}>
-								<ImageToImageWorkspace searchParams={searchParams} />
+								<ImageToolWorkspace searchParams={searchParams} onboardingPath="/image-to-image" />
 							</Suspense>
 						</div>
 						<FeedbackRewardEntry supportEmail={config.supportEmail} />
@@ -181,12 +178,17 @@ export async function ImageToImagePage({
 						<p className="mt-4 max-w-3xl text-sm leading-7 text-slate-300">{t("guide.body")}</p>
 						<div className="mt-5 gap-x-6 gap-y-3 text-sm text-violet-200 flex flex-wrap">
 							<Link
+								prefetch={false}
 								href="/docs/image-editing"
 								className="hover:text-white underline underline-offset-4"
 							>
 								{t("guide.link")}
 							</Link>
-							<Link href="/create" className="hover:text-white underline underline-offset-4">
+							<Link
+								prefetch={false}
+								href="/create"
+								className="hover:text-white underline underline-offset-4"
+							>
 								{t("guide.textToImage")}
 							</Link>
 						</div>
@@ -216,6 +218,7 @@ export async function ImageToImagePage({
 								<p className="mt-3 text-sm leading-7 text-slate-300">{t(`faq.${key}.answer`)}</p>
 								{key === "free" && (
 									<Link
+										prefetch={false}
 										href="/pricing"
 										className="mt-3 text-sm text-violet-200 inline-block underline underline-offset-4"
 									>
@@ -231,30 +234,12 @@ export async function ImageToImagePage({
 					</div>
 				</section>
 				<footer className="gap-6 border-white/10 py-9 text-sm text-slate-400 container flex flex-col items-stretch border-t">
-					<Link href="/" className="font-semibold text-white">
+					<Link prefetch={false} href="/" className="font-semibold text-white">
 						EzImageAI
 					</Link>
 					<PublicFooterLinks />
 				</footer>
 			</main>
-		</StudioShell>
-	);
-}
-
-async function ImageToImageWorkspace({
-	searchParams,
-}: {
-	searchParams: Promise<CreatePageFilters>;
-}) {
-	const session = await getSession();
-	const registered = Boolean(session && !isAnonymousUser(session.user));
-	return registered ? (
-		<RegisteredWorkspaceBoundary>
-			<MainAccountBoundary editor={{ path: "/image-to-image", params: await searchParams }}>
-				<RegisteredEditor searchParams={searchParams} />
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
-	) : (
-		<LandingGenerator />
+		</ImageStudioShell>
 	);
 }

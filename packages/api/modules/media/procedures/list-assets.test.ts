@@ -39,7 +39,7 @@ describe("listAssets", () => {
 					mimeType: "image/png",
 					byteSize: 1024n,
 					createdAt: new Date("2026-08-24T00:00:00.000Z"),
-					jobBindings: [{ jobId: "job-1" }],
+					sourceJobId: "job-1",
 				},
 			],
 			hasMore: false,

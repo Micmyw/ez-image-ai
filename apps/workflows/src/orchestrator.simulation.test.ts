@@ -52,7 +52,7 @@ describe("fixed-delay Outbox handoff simulation", () => {
 					for (let sample = 0; sample < sampleCount; sample++) {
 						samples.push(await replayScenario(implementation, scenario));
 					}
-					const expectedScans = phase === "after" && scenario.startsWith("duplicate") ? 0 : 1;
+					const expectedScans = phase === "after" ? 0 : 1;
 					for (const result of samples) {
 						expect(result.eventDueToFirstTaskStartMs).toBe(0);
 						expect(result.globalOutboxScans).toBe(expectedScans);
@@ -107,7 +107,7 @@ describe("fixed-delay Outbox handoff simulation", () => {
 			}
 		},
 	);
-	it("records no-op work, durable pending waits and unchanged transition delivery", async () => {
+	it("bounds duplicate work and delivers committed transitions by id without scanning", async () => {
 		const wallStarted = performance.now();
 		vi.useFakeTimers();
 		const results: Record<string, unknown>[] = [];
@@ -123,6 +123,7 @@ describe("fixed-delay Outbox handoff simulation", () => {
 				vi.setSystemTime(new Date("2026-09-29T00:00:00Z"));
 				const started = Date.now();
 				let scans = 0;
+				const executed: unknown[] = [];
 				let busy = 0;
 				let checks = 0;
 				const outputs = new Map<string, unknown>();
@@ -132,6 +133,10 @@ describe("fixed-delay Outbox handoff simulation", () => {
 					do: async (name, _config, callback) => {
 						if (!outputs.has(name)) outputs.set(name, await callback());
 						return outputs.get(name) as never;
+					},
+					sleepUntil: async (_name, due) => delay(Math.max(0, Number(due) - Date.now())),
+					waitForEvent: async () => {
+						throw new Error("Unexpected event wait");
 					},
 					sleep: async (_name, duration) => {
 						sleeps.push(duration);
@@ -148,17 +153,26 @@ describe("fixed-delay Outbox handoff simulation", () => {
 						await delay(80);
 						return { status: "ok" };
 					}
+					if (request.taskId === "media-execute-event") {
+						executed.push(request.payload.eventId);
+						return { status: "ok", preparedEvent: null };
+					}
 					checks++;
 					await delay(40);
-					if (scenario === "legacy-finalization") return { status: "ok" };
+					if (scenario === "legacy-finalization")
+						return { status: "ok", continuation: { eventIds: ["review"] } };
 					const done = scenario !== "pending-then-approved" || checks === 2;
 					return {
 						status: "ok",
 						poll: {
 							done,
 							waitSeconds: done ? 0 : 5,
-							outboxCommitted:
-								done && ["committed-verification", "pending-then-approved"].includes(scenario),
+							continuation: {
+								eventIds:
+									done && ["committed-verification", "pending-then-approved"].includes(scenario)
+										? ["dispatch"]
+										: [],
+							},
 						},
 					};
 				};
@@ -182,6 +196,7 @@ describe("fixed-delay Outbox handoff simulation", () => {
 					virtualDurationMs: Date.now() - started,
 					executorChecks: checks,
 					globalOutboxScans: scans,
+					executed,
 					maintenanceBusyResponses: busy,
 					durableSleeps: sleeps,
 				});
@@ -192,12 +207,17 @@ describe("fixed-delay Outbox handoff simulation", () => {
 		expect(results).toHaveLength(6);
 		expect(results.find((row) => row.scenario === "pending-then-approved")).toMatchObject({
 			executorChecks: 2,
-			globalOutboxScans: 1,
+			globalOutboxScans: 0,
+			executed: ["dispatch"],
 			durableSleeps: ["5 seconds"],
 		});
 		expect(results.find((row) => row.scenario === "legacy-finalization")).toMatchObject({
-			globalOutboxScans: 1,
+			globalOutboxScans: 0,
+			executed: ["review"],
 		});
+		expect(
+			results.every((r) => r.globalOutboxScans === 0 && r.maintenanceBusyResponses === 0),
+		).toBe(true);
 		const phase = process.env.GENERATION_OUTBOX_SIMULATION_PHASE;
 		if (phase === "before" || phase === "after") {
 			const directory = resolve(process.cwd(), "../../.cache/generation-batch1");
@@ -269,6 +289,10 @@ async function replayScenario(
 			do: async (name, _config, callback) => {
 				if (!outputs.has(name)) outputs.set(name, await callback());
 				return outputs.get(name) as never;
+			},
+			sleepUntil: async (_name, due) => delay(Math.max(0, Number(due) - Date.now())),
+			waitForEvent: async () => {
+				throw new Error("Unexpected event wait");
 			},
 			sleep: async (_name, duration) => {
 				sleeps.push(duration);

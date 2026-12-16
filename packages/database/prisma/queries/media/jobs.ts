@@ -1,41 +1,46 @@
 import {
 	isPermittedModerationEvidence,
 	MODERATION_BYPASS_REASON,
-	temporaryReferenceObjectKey,
 	temporaryReferenceSchema,
-	type TemporaryReference,
 } from "@repo/config";
 import { EZPIC_PRODUCT_KEYS, LEGACY_EZPIC_PRODUCT_KEYS } from "@repo/config";
 import { maximumMediaStorageBytes } from "@repo/config/server";
 
-import type { Prisma } from "../../generated/client";
+import { Prisma as SQL } from "#prisma-runtime-client";
+
+import { quoteEditContext } from "../../../shared/image-edit-context";
+import { getRequestSqlDatabase, type SqlExecutor, type SnapshotReader } from "../../client";
+import type { Prisma, AssetModerationResult } from "../../generated/client";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
 import { getInitialGenerationEventIds } from "./continuations";
-import { reserveCreditsInTransaction } from "./credits";
+import { reserveNewImageJobCredits } from "./credits";
+import { findEligibleImageEditParentForOwner } from "./edit-sessions";
 import { loadCurrentGenerationAdmission } from "./generation-admission";
-import {
-	generationFundingSource,
-	getGenerationFundingReservation,
-	reserveImagePassForJobInTransaction,
-} from "./image-passes";
+import { readCurrentGenerationPolicy } from "./generation-preflight";
+import { generationFundingSource, reserveImagePassForJobInTransaction } from "./image-passes";
 import {
 	assertQuoteModerationPermitted,
 	recordNewQuoteTextModerationOutcome,
 } from "./moderation-operations";
 import {
 	createModeratedGenerationQuoteRecord,
+	getGenerationQuote,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
 import { canTransition, type GenerationJobStatusValue } from "./state-machine";
-import { effectiveMediaStorageLimit, freezeAggregateStoragePolicy } from "./storage-quota";
+import { freezeAggregateStoragePolicy } from "./storage-quota";
 import { isStorageFreshReadEnabled, lockOwnerStorageUsage } from "./storage-usage-locks";
-import { adoptTemporaryReference, unexpiredStorageReservations } from "./temporary-references";
+import {
+	adoptTemporaryReference,
+	loadAdmissionAssets,
+	type AdmissionAsset,
+} from "./temporary-references";
 import type {
 	CreateGenerationJobInput,
 	CreateGenerationJobResult,
 	MediaTransactionClient,
 } from "./types";
-import { isDatabaseUniqueConflict, runReadCommitted, runSerializable } from "./types";
+import { isDatabaseUniqueConflict, runMediaMutation, type MediaMutation } from "./types";
 
 class SerializableAdmissionRequired extends Error {}
 
@@ -117,39 +122,21 @@ function isInitialTemporaryImageInput(
 	);
 }
 
-async function fenceInitialTemporaryInput(
-	input: { reference: TemporaryReference; ownerId: string },
-	tx: Prisma.TransactionClient,
-): Promise<"READY" | "VERIFYING" | null> {
-	// Owner storage and binding locks precede verification ownership. The write
-	// also makes an older SSI deletion snapshot retry before it can miss the new
-	// job binding; SELECT FOR UPDATE alone would not provide that MVCC fence.
-	const { reference } = input;
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${reference.assetId}`}, 0))`;
-	const [fenced] = await tx.$queryRaw<Array<{ status: "READY" | "VERIFYING" }>>`
-		UPDATE "media_asset" SET "updatedAt" = "updatedAt"
-		WHERE "id" = ${reference.assetId} AND "ownerType" = 'USER' AND "ownerId" = ${input.ownerId}
-		  AND "kind" = 'INPUT' AND "retentionClass" = 'ACCOUNT'
-		  AND "objectKey" = ${temporaryReferenceObjectKey(reference)}
-		  AND "checksum" = ${reference.checksum} AND "byteSize" = ${BigInt(reference.bytes)}
-		  AND "mimeType" = ${reference.contentType} AND "deleteAfter" = ${new Date(reference.expiresAt)}
-		  AND "verificationEngine" = 'legacy' AND "deletedAt" IS NULL
-		  AND "verificationGeneration" = 1 AND "verificationExhaustedAt" IS NULL
-		  AND (
-			("status" = 'READY' AND "verificationAttemptCount" > 0
-			 AND "verificationSubmissionUncertain" = false
-			 AND "verificationLeaseToken" IS NULL AND "verificationLeasedUntil" IS NULL
-			 AND "verificationNextAttemptAt" IS NULL AND "verificationLastErrorCode" IS NULL)
-			OR ("status" = 'VERIFYING' AND "finalizedAt" IS NOT NULL AND "verificationValidUntil" IS NULL)
-		  )
-		RETURNING "status"::text AS "status"
-	`;
-	return fenced?.status ?? null;
+// Decisions need the immutable identity and verdict, never full provider responses.
+type InputReview = Omit<AssetModerationResult, "rawEnvelope" | "categories" | "id" | "createdAt">;
+async function inputReviews(assets: AdmissionAsset[], tx: SnapshotReader) {
+	if (!assets.length) return [];
+	return tx.$queryRaw<InputReview[]>`
+		SELECT r."assetId",r."verificationGeneration",r."attemptNumber",r."assetChecksum",r."evidenceKind"::text,
+			r.provider,r."providerTaskId",r."ruleVersion",r."policyVersion",r.status::text,r."reasonCode",r."validUntil"
+		FROM unnest(${assets.map((a) => a.id)}::text[],${assets.map((a) => a.verificationGeneration)}::int[]) AS requested(id,generation)
+		JOIN asset_moderation_result r ON r."assetId"=requested.id AND r."verificationGeneration"=requested.generation
+		ORDER BY r."assetId",r."attemptNumber" DESC,r."createdAt" DESC`;
 }
 
 function isInitialPendingReview(
-	asset: Prisma.MediaAssetGetPayload<Record<string, never>>,
-	evidence: Prisma.AssetModerationResultGetPayload<Record<string, never>>[],
+	asset: AdmissionAsset,
+	evidence: InputReview[],
 	input: CreateGenerationJobInput,
 	now: Date,
 ): boolean {
@@ -252,66 +239,41 @@ function assertPreparedSubmissionMatches(
 		throw new Error("IDEMPOTENCY_CONFLICT");
 }
 
-async function getDatabaseNow(
-	client: MediaTransactionClient | Prisma.TransactionClient,
-): Promise<Date> {
-	const [clock] = await client.$queryRaw<Array<{ now: Date }>>`
-		SELECT clock_timestamp() AS "now"`;
+async function getDatabaseNow(client: SnapshotReader, ownerLock?: string): Promise<Date> {
+	const [clock] = ownerLock
+		? await client.$queryRaw<Array<{ now: Date }>>`
+			SELECT clock_timestamp() AS "now" FROM pg_advisory_xact_lock(hashtextextended(${ownerLock}, 0))`
+		: await client.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
 	if (!clock) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
 	return clock.now;
 }
 
-export async function getCommittedDailyGenerationCost(
-	input: { ownerType: "USER" | "ORGANIZATION"; ownerId: string; now?: Date },
-	client: MediaTransactionClient | Prisma.TransactionClient,
-): Promise<bigint> {
-	const startOfDay = new Date(input.now ?? new Date());
-	startOfDay.setUTCHours(0, 0, 0, 0);
-	const [result] = await client.$queryRaw<Array<{ total: bigint | null }>>`
-		SELECT COALESCE(SUM(quote."costMicros"), 0)::bigint AS "total"
-		FROM "generation_job" job
-		JOIN "generation_quote" quote ON quote."id" = job."quoteId"
-		WHERE job."ownerType" = ${input.ownerType}::"OwnerType"
-		  AND job."ownerId" = ${input.ownerId}
-		  AND job."createdAt" >= ${startOfDay}`;
-	return result?.total ?? 0n;
-}
-
-export async function getCommittedGlobalDailyGenerationCost(
-	input: { now?: Date },
-	client: MediaTransactionClient | Prisma.TransactionClient,
-): Promise<bigint> {
-	const startOfDay = new Date(input.now ?? new Date());
-	startOfDay.setUTCHours(0, 0, 0, 0);
-	const [result] = await client.$queryRaw<Array<{ total: bigint | null }>>`
-		SELECT COALESCE(SUM(quote."costMicros"), 0)::bigint AS "total"
-		FROM "generation_job" job
-		JOIN "generation_quote" quote ON quote."id" = job."quoteId"
-		WHERE job."createdAt" >= ${startOfDay}`;
-	return result?.total ?? 0n;
-}
-
 async function findExistingJob(
 	input: CreateGenerationJobInput,
-	client: MediaTransactionClient | Prisma.TransactionClient,
+	client: SnapshotReader,
 ): Promise<CreateGenerationJobResult | null> {
-	const existing = await client.generationJob.findUnique({
-		where: {
-			ownerType_ownerId_idempotencyKey: {
-				ownerType: input.ownerType,
-				ownerId: input.ownerId,
-				idempotencyKey: input.idempotencyKey,
-			},
-		},
-		include: { reservation: true, editSession: true },
-	});
-	if (!existing) return null;
-	const reservation =
-		existing.reservation ??
-		(existing.fundingSource === "IMAGE_PASS"
-			? await getGenerationFundingReservation(existing.id, client, null)
-			: null);
-	if (!reservation) return null;
+	type Existing = CreateGenerationJobResult["job"] &
+		Parameters<typeof existingJobMatchesEdit>[1] & {
+			quoteId: string;
+			submittedByUserId: string;
+			reservationId: string | null;
+			amount: bigint;
+			reservationStatus: CreateGenerationJobResult["reservation"]["status"];
+		};
+	const [existing] = await client.$queryRaw<Existing[]>`
+		SELECT j.id,j.status::text,j.version,j."createdAt",j."creditsReserved",j."quoteId",j."submittedByUserId",
+			j."editSessionId",j."parentJobId",
+			CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('ownerType',s."ownerType",'ownerId',s."ownerId",'rootAssetId',s."rootAssetId") END AS "editSession",
+			COALESCE(c.id,p.id) AS "reservationId",COALESCE(c.amount,1::bigint) AS amount,
+			COALESCE(c.status::text,p.status) AS "reservationStatus"
+		FROM generation_job j
+		LEFT JOIN image_edit_session s ON s.id=j."editSessionId"
+		LEFT JOIN credit_reservation c ON c."jobId"=j.id AND j."fundingSource"='CREDITS'
+		LEFT JOIN image_pass_reservation p ON p."jobId"=j.id AND p."ownerId"=j."ownerId"
+			AND j."fundingSource"='IMAGE_PASS' AND j."creditsReserved"=0
+		WHERE j."ownerType"=${input.ownerType}::"OwnerType" AND j."ownerId"=${input.ownerId}
+			AND j."idempotencyKey"=${input.idempotencyKey} AND j."executionEngine"='legacy'`;
+	if (!existing?.reservationId) return null;
 	if (
 		existing.quoteId !== input.quoteId ||
 		existing.submittedByUserId !== input.submittedByUserId ||
@@ -321,24 +283,28 @@ async function findExistingJob(
 	}
 	let committedQuote: CreateGenerationJobResult["committedQuote"];
 	if (input.preparedQuote) {
-		const quote = await client.generationQuote.findUnique({ where: { id: existing.quoteId } });
+		const quote = await getGenerationQuote(existing.quoteId, client);
 		if (!quote) throw new Error("Quote not found for owner");
 		assertPreparedSubmissionMatches(input, quote);
 		committedQuote = committedQuoteSummary(quote);
 	}
 	return {
 		...(committedQuote ? { committedQuote } : {}),
-		continuationEventIds: await getInitialGenerationEventIds(existing.id, client),
+		continuationEventIds:
+			existing.status === "RESERVED" || existing.status === "DISPATCH_QUEUED"
+				? await getInitialGenerationEventIds(existing.id, client)
+				: [],
 		job: {
 			id: existing.id,
+			createdAt: existing.createdAt,
 			status: existing.status,
 			version: existing.version,
 			creditsReserved: existing.creditsReserved,
 		},
 		reservation: {
-			id: reservation.id,
-			amount: reservation.amount,
-			status: reservation.status,
+			id: existing.reservationId,
+			amount: existing.amount,
+			status: existing.reservationStatus,
 		},
 		replayed: true,
 	};
@@ -373,11 +339,15 @@ export async function createGenerationJobTransaction(
 	// other existing assets and edit continuations retain their SSI protocol.
 	const initialTemporaryAdmission = Boolean(
 		isStorageFreshReadEnabled() &&
-		input.preparedQuote &&
 		input.validateCurrentEligibility &&
-		isImageEditProduct(input.preparedQuote.productKey) &&
-		generationFundingSource(input.preparedQuote.pricingSnapshot) === "CREDITS" &&
-		isInitialTemporaryImageInput(input, input.preparedQuote.inputSnapshot),
+		input.ownerType === "USER" &&
+		input.submittedByUserId === input.ownerId &&
+		input.edit?.kind === "ROOT" &&
+		(input.preparedQuote
+			? isImageEditProduct(input.preparedQuote.productKey) &&
+				generationFundingSource(input.preparedQuote.pricingSnapshot) === "CREDITS" &&
+				isInitialTemporaryImageInput(input, input.preparedQuote.inputSnapshot)
+			: input.storedTemporaryRoot),
 	);
 	let serializable =
 		!initialTemporaryAdmission &&
@@ -388,25 +358,30 @@ export async function createGenerationJobTransaction(
 				(generationFundingSource(input.preparedQuote.pricingSnapshot) === "IMAGE_PASS" ||
 					!isAssetFreeTextInput(input.preparedQuote.inputSnapshot)),
 			));
-	const runAdmission = async <T>(operation: (tx: Prisma.TransactionClient) => Promise<T>) => {
-		if (serializable) return runSerializable(client, operation);
+	const runAdmission = async <T>(operation: (tx: MediaMutation) => Promise<T>) => {
 		try {
-			return await runReadCommitted(client, operation);
+			return await runMediaMutation(
+				client,
+				operation,
+				serializable ? "Serializable" : "ReadCommitted",
+			);
 		} catch (error) {
-			if (!(error instanceof SerializableAdmissionRequired)) throw error;
+			if (serializable || !(error instanceof SerializableAdmissionRequired)) throw error;
 			serializable = true;
-			return runSerializable(client, operation);
+			return runMediaMutation(client, operation, "Serializable");
 		}
 	};
 	try {
 		return await runAdmission(async (tx) => {
-			const operationNow = await getDatabaseNow(tx);
-			if (input.validateCurrentEligibility) {
-				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.ownerType}:${input.ownerId}:generation-concurrency`}, 0))`;
-			}
+			const operationNow = await getDatabaseNow(
+				tx,
+				input.validateCurrentEligibility
+					? `${input.ownerType}:${input.ownerId}:generation-concurrency`
+					: undefined,
+			);
 			const quote = input.preparedQuote
 				? await createModeratedGenerationQuoteRecord(input.preparedQuote, tx)
-				: await tx.generationQuote.findUnique({ where: { id: input.quoteId } });
+				: await getGenerationQuote(input.quoteId, tx);
 			if (
 				!quote ||
 				quote.ownerType !== input.ownerType ||
@@ -415,7 +390,7 @@ export async function createGenerationJobTransaction(
 			) {
 				throw new Error("Quote not found for owner");
 			}
-			if (quote.expiresAt <= operationNow) throw new Error("Quote expired");
+			if (quote.expiresAt <= operationNow) throw new Error("QUOTE_EXPIRED");
 			if (quote.credits <= 0n) throw new Error("Quote credits are invalid");
 			const fundingSource = generationFundingSource(quote.pricingSnapshot);
 			// Keep pass eligibility and its independent financial reservation under SSI,
@@ -434,24 +409,36 @@ export async function createGenerationJobTransaction(
 			}
 			if (
 				!serializable &&
-				!isAssetFreeTextInput(quote.inputSnapshot) &&
-				!(initialTemporaryAdmission && isInitialTemporaryImageInput(input, quote.inputSnapshot))
+				!(initialTemporaryAdmission
+					? isImageEditProduct(quote.productKey) &&
+						isInitialTemporaryImageInput(input, quote.inputSnapshot)
+					: isAssetFreeTextInput(quote.inputSnapshot))
 			) {
 				// The authoritative quote guards isolation, including omitted asset IDs.
 				// Roll back any provisional quote/audit writes before restarting.
 				throw new SerializableAdmissionRequired();
 			}
 			await assertQuoteModerationPermitted(quote, tx);
-			const replay = await findExistingJob(input, tx);
-			if (replay) return replay;
-			await lockOwnerStorageUsage(input, tx);
-			// Reuse subscription facts only after the storage lock, with fresh DB time.
-			const policyNow = await getDatabaseNow(tx);
+			const policyRequest = {
+				ownerType: input.ownerType,
+				ownerId: input.ownerId,
+				now: operationNow,
+				checkDailyCost: input.maximumDailyCostMicros !== undefined,
+			};
+			const claimed = await lockOwnerStorageUsage(input, tx, {
+				idempotencyKey: input.idempotencyKey,
+				checkDailyCost: policyRequest.checkDailyCost,
+			});
+			if (claimed !== 1) {
+				const replay = claimed === 0 && (await findExistingJob(input, tx));
+				if (!replay) throw new Error("GENERATION_ADMISSION_CONFLICT");
+				return replay;
+			}
 			const admission =
 				input.validateCurrentEligibility || fundingSource === "IMAGE_PASS"
 					? await loadCurrentGenerationAdmission(
 							{
-								ownerId: input.ownerId,
+								...policyRequest,
 								fundingSource,
 								requiresPaidImageAccess:
 									isJsonObject(quote.pricingSnapshot) &&
@@ -467,43 +454,23 @@ export async function createGenerationJobTransaction(
 									: undefined,
 								productKey: quote.productKey,
 								costMicros: quote.costMicros,
-								now: policyNow,
 							},
 							tx,
 						)
 					: undefined;
 			const freeMaximumStorageBytes = input.maximumStorageBytes ?? maximumMediaStorageBytes();
 			if (freeMaximumStorageBytes <= 0n) throw new Error("MEDIA_STORAGE_QUOTA_INVALID");
-			const maximumStorageBytes = admission
-				? admission.hasEffectivePaidSubscription
-					? null
-					: freeMaximumStorageBytes
-				: await effectiveMediaStorageLimit(input, freeMaximumStorageBytes, tx, policyNow);
-			const usage = await tx.storageUsageReservation.aggregate({
-				where: {
-					ownerType: input.ownerType,
-					ownerId: input.ownerId,
-					status: { in: ["ACTIVE", "COMMITTED"] },
-					...unexpiredStorageReservations(operationNow),
-				},
-				_sum: { bytes: true },
-			});
-			if (maximumStorageBytes !== null && (usage._sum.bytes ?? 0n) >= maximumStorageBytes) {
+			const policy = admission ?? (await readCurrentGenerationPolicy(policyRequest, tx));
+			const maximumStorageBytes = policy.paidPlan ? null : freeMaximumStorageBytes;
+			if (maximumStorageBytes !== null && policy.storageUsageBytes >= maximumStorageBytes)
 				throw new Error("STORAGE_QUOTA_EXCEEDED");
-			}
-			if (input.maximumDailyCostMicros !== undefined) {
-				await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.ownerType}:${input.ownerId}:media-daily-budget`}, 0))`;
-			}
-			if (input.maximumDailyCostMicros !== undefined) {
-				const committed = await getCommittedDailyGenerationCost(
-					{ ownerType: input.ownerType, ownerId: input.ownerId, now: operationNow },
-					tx,
-				);
-				if (committed + quote.costMicros > input.maximumDailyCostMicros) {
-					throw new Error("BUDGET_EXCEEDED");
-				}
-			}
-			await lockMediaAssetGenerationBindings(input.inputAssetIds, tx);
+			if (
+				input.maximumDailyCostMicros !== undefined &&
+				policy.dailyCostMicros + quote.costMicros > input.maximumDailyCostMicros
+			)
+				throw new Error("BUDGET_EXCEEDED");
+			const fenceInitialReview = !serializable && initialTemporaryAdmission;
+			await lockMediaAssetGenerationBindings(input.inputAssetIds, tx, fenceInitialReview);
 			const temporaryValue = isJsonObject(quote.inputSnapshot)
 				? quote.inputSnapshot.temporaryReference
 				: undefined;
@@ -513,46 +480,32 @@ export async function createGenerationJobTransaction(
 					: await adoptTemporaryReference(
 							{
 								value: temporaryValue,
+								fenceInitialReview,
 								ownerId: input.ownerId,
 								assetIds: input.inputAssetIds,
 								now: operationNow,
-								expectedRuleVersion: input.expectedAssetModerationRuleVersion,
-								expectedPolicyVersion: input.expectedAssetModerationPolicyVersion,
+								verification: {
+									provider: input.expectedAssetModerationProvider,
+									ruleVersion: input.expectedAssetModerationRuleVersion,
+									policyVersion: input.expectedAssetModerationPolicyVersion,
+								},
 							},
 							tx,
 						);
 			const temporaryReference = adoptedTemporaryReference?.reference ?? null;
-			// A newly created input retains its original INSERT + review-event path.
-			// Reuse must fence the complete immutable tuple after taking verification
-			// ownership, then independently re-read current asset/evidence below.
-			const fencedTemporaryInputStatus =
-				!serializable &&
-				initialTemporaryAdmission &&
-				temporaryReference &&
-				!adoptedTemporaryReference?.createdVerificationEventId
-					? await fenceInitialTemporaryInput(
-							{ reference: temporaryReference, ownerId: input.ownerId },
-							tx,
-						)
-					: null;
+			const fencedInput = adoptedTemporaryReference?.fencedInput;
 			if (
-				!serializable &&
-				initialTemporaryAdmission &&
+				fenceInitialReview &&
 				!adoptedTemporaryReference?.createdVerificationEventId &&
-				!fencedTemporaryInputStatus
+				!fencedInput
 			)
 				throw new SerializableAdmissionRequired();
 			const edit = input.edit;
-			if (!edit && imageEditContext(quote.inputSnapshot)) throw new Error("NOT_FOUND");
-			const inputAssets = input.inputAssetIds.length
-				? await tx.mediaAsset.findMany({
-						where: {
-							id: { in: input.inputAssetIds },
-							ownerType: "USER",
-							ownerId: input.ownerId,
-						},
-					})
-				: [];
+			if (!edit && quoteEditContext(quote.inputSnapshot)) throw new Error("NOT_FOUND");
+			const adopted = fencedInput ?? adoptedTemporaryReference?.asset;
+			const inputAssets = adopted
+				? [adopted]
+				: await loadAdmissionAssets(input.inputAssetIds, input.ownerId, tx);
 			const editBinding = edit
 				? await resolveImageEditBinding({ ...input, edit }, quote, tx, inputAssets)
 				: null;
@@ -566,7 +519,7 @@ export async function createGenerationJobTransaction(
 						!/^[a-f0-9]{64}$/i.test(asset.checksum),
 				)
 			) {
-				throw new Error("Every input asset must be READY and owned by the user");
+				throw new Error("ASSET_NOT_READY");
 			}
 			if (
 				admission &&
@@ -583,17 +536,7 @@ export async function createGenerationJobTransaction(
 				)
 			)
 				throw new Error("ASSET_NOT_READY");
-			const moderationEvidence = inputAssets.length
-				? await tx.assetModerationResult.findMany({
-						where: {
-							OR: inputAssets.map((asset) => ({
-								assetId: asset.id,
-								verificationGeneration: asset.verificationGeneration,
-							})),
-						},
-						orderBy: [{ assetId: "asc" }, { attemptNumber: "desc" }, { createdAt: "desc" }],
-					})
-				: [];
+			const moderationEvidence = await inputReviews(inputAssets, tx);
 			if (
 				inputAssets.some(
 					(asset) => asset.deleteAfter && asset.deleteAfter.getTime() <= operationNow.getTime(),
@@ -632,7 +575,7 @@ export async function createGenerationJobTransaction(
 				throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
 			}
 			if (
-				fencedTemporaryInputStatus === "READY" &&
+				fencedInput?.status === "READY" &&
 				(inputAssets.some(
 					(asset) => latestEvidenceByAssetId.get(asset.id)?.reasonCode !== "NO_POLICY_MATCH",
 				) ||
@@ -645,7 +588,7 @@ export async function createGenerationJobTransaction(
 			)
 				throw new SerializableAdmissionRequired();
 			if (
-				fencedTemporaryInputStatus === "VERIFYING" &&
+				fencedInput?.status === "VERIFYING" &&
 				!isInitialPendingReview(inputAssets[0]!, moderationEvidence, input, operationNow)
 			)
 				throw new SerializableAdmissionRequired();
@@ -677,88 +620,58 @@ export async function createGenerationJobTransaction(
 					)
 				: currentChecksumById;
 
-			const account = await tx.creditAccount.findUnique({
-				where: { ownerType_ownerId: { ownerType: input.ownerType, ownerId: input.ownerId } },
-			});
-			if (!account && fundingSource === "CREDITS") throw new Error("Credit account not found");
-			if (fundingSource === "IMAGE_PASS" && (account?.creditDebt ?? 0n) > 0n)
-				throw new Error("CREDIT_DEBT_OUTSTANDING");
-			const editSession =
-				input.edit?.kind === "ROOT"
-					? await tx.imageEditSession.create({
-							data: {
-								ownerType: input.ownerType,
-								ownerId: input.ownerId,
-								rootAssetId: input.edit.rootAssetId,
-							},
-						})
-					: null;
-			const job = await tx.generationJob.create({
-				data: {
-					ownerType: input.ownerType,
-					ownerId: input.ownerId,
-					submittedByUserId: input.submittedByUserId,
-					quoteId: quote.id,
-					idempotencyKey: input.idempotencyKey,
-					productKey: quote.productKey,
-					catalogVersion: quote.catalogVersion,
-					pricingVersion: quote.pricingVersion,
-					creditsReserved: fundingSource === "IMAGE_PASS" ? 0n : quote.credits,
-					fundingSource,
-					inputSnapshot: generationJobInputSnapshot(quote.inputSnapshot),
-					pricingSnapshot: freezeAggregateStoragePolicy(quote.pricingSnapshot, maximumStorageBytes),
-					editSessionId: editSession?.id ?? editBinding?.editSessionId,
-					parentJobId: editBinding?.parentJobId,
-				},
-			});
+			if (fundingSource === "IMAGE_PASS") {
+				const [account] = await tx.$queryRaw<{ creditDebt: bigint }[]>`
+					SELECT "creditDebt" FROM credit_account WHERE "ownerType"='USER' AND "ownerId"=${input.ownerId}`;
+				if ((account?.creditDebt ?? 0n) > 0n) throw new Error("CREDIT_DEBT_OUTSTANDING");
+			}
+			// Only the committed job can supply the identity for the bindings and reservation.
+			const root = input.edit?.kind === "ROOT" ? input.edit.rootAssetId : null;
+			const rootInsert =
+				root === null
+					? SQL.empty
+					: SQL.sql`
+				root AS (
+					INSERT INTO image_edit_session (id,"ownerType","ownerId","rootAssetId","updatedAt")
+					VALUES (gen_random_uuid()::text,'USER',${input.ownerId},${root},clock_timestamp())
+					RETURNING id
+				),`;
+			const bindings = !inputAssets.length
+				? SQL.empty
+				: SQL.sql`, bindings AS (
+				INSERT INTO generation_job_asset (id,"jobId","assetId","assetChecksum",role,position)
+				SELECT gen_random_uuid()::text,job.id,b.id,b.checksum,'INPUT',b.ordinal-1
+				FROM job CROSS JOIN unnest(${input.inputAssetIds}::text[],
+					${input.inputAssetIds.map((id) => inputChecksumById.get(id)!)}::text[]) WITH ORDINALITY b(id,checksum,ordinal)
+				RETURNING 1
+			)`;
+			const [job] = await tx.$queryRaw<CreateGenerationJobResult["job"][]>`
+				WITH ${rootInsert} job AS (
+					INSERT INTO generation_job (id,"ownerType","ownerId","submittedByUserId","quoteId","idempotencyKey",
+						"productKey","catalogVersion","pricingVersion","creditsReserved","fundingSource",
+						"inputSnapshot","pricingSnapshot","editSessionId","parentJobId","updatedAt")
+					VALUES (gen_random_uuid()::text,'USER',${input.ownerId},${input.submittedByUserId},${quote.id},${input.idempotencyKey},
+						${quote.productKey},${quote.catalogVersion},${quote.pricingVersion},${fundingSource === "IMAGE_PASS" ? 0n : quote.credits},${fundingSource},
+						${JSON.stringify(generationJobInputSnapshot(quote.inputSnapshot))}::jsonb,
+						${JSON.stringify(freezeAggregateStoragePolicy(quote.pricingSnapshot, maximumStorageBytes))}::jsonb,
+						${root === null ? (editBinding?.editSessionId ?? null) : SQL.sql`(SELECT id FROM root)`},
+						${editBinding?.parentJobId ?? null},clock_timestamp())
+					RETURNING id,status::text,version,"createdAt","creditsReserved","editSessionId"
+				) ${bindings}
+				SELECT id,status,version,"createdAt","creditsReserved" FROM job
+				WHERE true ${root === null ? SQL.empty : SQL.sql`AND "editSessionId" IS NOT NULL`}
+					${!inputAssets.length ? SQL.empty : SQL.sql`AND (SELECT count(*) FROM bindings)=${input.inputAssetIds.length}`}`;
+			if (!job) throw new Error("GENERATION_ADMISSION_CONFLICT");
 			const reservation =
 				fundingSource === "IMAGE_PASS"
 					? await reserveImagePassForJobInTransaction({ ownerId: input.ownerId, jobId: job.id }, tx)
-					: await reserveCreditsInTransaction(
-							{
-								accountId: account!.id,
-								jobId: job.id,
-								amount: quote.credits,
-								referenceKey: `job:${job.id}:reserve`,
-								paceFreeGeneration: true,
-							},
-							tx,
-						);
-			if (inputAssets.length) {
-				await tx.generationJobAsset.createMany({
-					data: input.inputAssetIds.map((assetId, position) => ({
-						jobId: job.id,
-						assetId,
-						assetChecksum: inputChecksumById.get(assetId)!,
-						role: "INPUT",
-						position,
-					})),
-				});
-			}
-			const createdJobEvent = await tx.outboxEvent.create({
-				data: {
-					eventType: "JOB_CREATED",
-					aggregateType: "GENERATION_JOB",
-					aggregateId: job.id,
-					dedupeKey: `job:${job.id}:created`,
-					payload: { jobId: job.id },
-				},
-				select: { id: true },
-			});
+					: await reserveNewImageJobCredits(job.id, tx, Boolean(policy.paidPlan));
 			if (editBinding?.editSessionId) {
-				await tx.imageEditSession.update({
-					where: { id: editBinding.editSessionId },
-					data: { updatedAt: new Date() },
-				});
+				const touched = await tx.$executeRaw`
+					UPDATE image_edit_session SET "updatedAt"=clock_timestamp()
+					WHERE id=${editBinding.editSessionId} AND "ownerType"='USER' AND "ownerId"=${input.ownerId}`;
+				if (touched !== 1) throw new Error("NOT_FOUND");
 			}
-			// The fresh transaction already owns these exact durable receipts. Re-reading
-			// bindings and scanning Outbox here adds cross-owner SSI predicate conflicts.
-			// Previously adopted VERIFYING assets still use their current pending events.
-			const continuationEventIds = !inputAssets.some((asset) => asset.status === "VERIFYING")
-				? [createdJobEvent.id]
-				: adoptedTemporaryReference?.createdVerificationEventId
-					? [adoptedTemporaryReference.createdVerificationEventId]
-					: await getInitialGenerationEventIds(job.id, tx);
 			if (input.preparedQuote) {
 				// Fresh failure-free ALLOW shares the incident fence. Retried outcomes still
 				// acquire its exclusive form last, after the rest of admission is complete.
@@ -767,34 +680,56 @@ export async function createGenerationJobTransaction(
 					tx,
 				);
 			}
-			if (!serializable && initialTemporaryAdmission) {
-				// All owner/binding, credit and moderation locks are now held. A
-				// deadline crossed during any wait rolls back the entire admission.
-				const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`
-					SELECT clock_timestamp() AS "now"`;
-				if (!clock) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
-				if (quote.expiresAt <= clock.now) throw new Error("Quote expired");
-				if (!temporaryReference) throw new Error("TEMPORARY_REFERENCE_INVALID");
-				if (Date.parse(temporaryReference.expiresAt) <= clock.now.getTime())
-					throw new Error("TEMPORARY_REFERENCE_EXPIRED");
-				if (inputAssets.some((asset) => asset.deleteAfter && asset.deleteAfter <= clock.now))
-					throw new Error("TEMPORARY_REFERENCE_EXPIRED");
-				if (
-					fencedTemporaryInputStatus === "READY" &&
-					inputAssets.some(
-						(asset) => !asset.verificationValidUntil || asset.verificationValidUntil <= clock.now,
-					)
-				)
-					throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
-				if (
-					fencedTemporaryInputStatus === "VERIFYING" &&
-					!isInitialPendingReview(inputAssets[0]!, moderationEvidence, input, clock.now)
-				)
-					throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
-			}
+			// Free-credit pacing is decided by the locked allocation above. Schedule the
+			// original receipt at that database deadline, avoiding a premature dispatch.
+			const [dispatchEvent] = await tx.$queryRaw<
+				Array<{ id: string; availableAt: Date; now: Date }>
+			>`
+				INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload,"availableAt")
+				SELECT ${crypto.randomUUID()},'GENERATION_DISPATCH','GENERATION_JOB',id,
+					'generation-dispatch:' || id || ':0',jsonb_build_object('jobId',id,'version',version),
+					COALESCE("dispatchEligibleAt",clock_timestamp())
+				FROM generation_job WHERE id=${job.id} AND "executionEngine"='legacy' AND version=0
+				RETURNING id, "availableAt", clock_timestamp() AS now`;
+			if (!dispatchEvent) throw new Error("GENERATION_DISPATCH_MISSING");
+			// Read the database clock in the dispatch write after the last financial,
+			// binding and incident lock, under both transaction isolation levels.
+			const { now } = dispatchEvent;
+			if (!now) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
+			if (quote.expiresAt <= now) throw new Error("QUOTE_EXPIRED");
+			if (fenceInitialReview && !temporaryReference) throw new Error("TEMPORARY_REFERENCE_INVALID");
+			if (
+				(temporaryReference && Date.parse(temporaryReference.expiresAt) <= now.getTime()) ||
+				inputAssets.some((asset) => asset.deleteAfter && asset.deleteAfter <= now)
+			)
+				throw new Error("TEMPORARY_REFERENCE_EXPIRED");
+			if (
+				inputAssets.some(
+					(asset) =>
+						asset.status === "READY" &&
+						(!asset.verificationValidUntil || asset.verificationValidUntil <= now),
+				) ||
+				(fencedInput?.status === "VERIFYING" &&
+					!isInitialPendingReview(fencedInput, moderationEvidence, input, now))
+			)
+				throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
+			// The fresh transaction already owns these exact durable receipts. Re-reading
+			// bindings and scanning Outbox here adds cross-owner SSI predicate conflicts.
+			// Previously adopted VERIFYING assets still use their current pending events.
+			const awaitingReview = inputAssets.some((asset) => asset.status === "VERIFYING");
+			const continuationEventIds = !awaitingReview
+				? [dispatchEvent.id]
+				: adoptedTemporaryReference?.createdVerificationEventId
+					? [adoptedTemporaryReference.createdVerificationEventId]
+					: await getInitialGenerationEventIds(job.id, tx);
 			return {
+				...("creditUpdate" in reservation && { creditUpdate: reservation.creditUpdate }),
 				...(input.preparedQuote ? { committedQuote: committedQuoteSummary(quote) } : {}),
 				continuationEventIds,
+				// Timestamp(3) can round an immediate event up by a millisecond.
+				...(!awaitingReview && dispatchEvent.availableAt.getTime() > now.getTime() + 1
+					? { notBefore: dispatchEvent.availableAt.getTime() }
+					: {}),
 				...(temporaryReference &&
 				inputAssets.some(
 					(asset) => asset.id === temporaryReference.assetId && asset.status === "VERIFYING",
@@ -803,6 +738,7 @@ export async function createGenerationJobTransaction(
 					: {}),
 				job: {
 					id: job.id,
+					createdAt: job.createdAt,
 					status: job.status,
 					version: job.version,
 					creditsReserved: job.creditsReserved,
@@ -817,12 +753,12 @@ export async function createGenerationJobTransaction(
 		});
 	} catch (error) {
 		if (isDatabaseUniqueConflict(error)) {
-			const replay = await findExistingJob(input, client);
+			const database = getRequestSqlDatabase(client);
+			const replay = await findExistingJob(input, database);
 			if (replay) return replay;
 			if (input.preparedQuote) {
-				// A receiver from the previous rollout may have committed only its quote.
-				// Reuse that immutable quote, including its original moderation evidence.
-				const quote = await client.generationQuote.findUnique({ where: { id: input.quoteId } });
+				// Preparation may have committed this exact quote while Generate was in flight.
+				const quote = await getGenerationQuote(input.quoteId, database);
 				if (quote) {
 					assertPreparedSubmissionMatches(input, quote);
 					// An accepted job may replay its frozen price. An unconsumed old quote
@@ -836,7 +772,11 @@ export async function createGenerationJobTransaction(
 					)
 						throw new Error("PRICE_CHANGED");
 					const result = await createGenerationJobTransaction(
-						{ ...input, preparedQuote: undefined },
+						{
+							...input,
+							preparedQuote: undefined,
+							storedTemporaryRoot: initialTemporaryAdmission ? true : undefined,
+						},
 						client,
 					);
 					return { ...result, committedQuote: committedQuoteSummary(quote) };
@@ -894,16 +834,14 @@ function existingJobMatchesEdit(
 async function resolveImageEditBinding(
 	input: CreateGenerationJobInput & { edit: NonNullable<CreateGenerationJobInput["edit"]> },
 	quote: { productKey: string; inputSnapshot: Prisma.JsonValue },
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 	inputAssets: Array<{ id: string; status: string; deletedAt: Date | null; mimeType: string }>,
 ): Promise<{ editSessionId: string | null; parentJobId: string | null }> {
-	const sourceAssetId = imageEditSourceAssetId(quote.inputSnapshot);
-	const frozenEditContext = imageEditContext(quote.inputSnapshot);
+	const frozenEditContext = quoteEditContext(quote.inputSnapshot);
 	const expectedSourceAssetId =
 		input.edit.kind === "CHILD" ? input.edit.sourceAssetId : input.edit.rootAssetId;
 	if (
 		!isImageEditProduct(quote.productKey) ||
-		sourceAssetId !== expectedSourceAssetId ||
 		input.inputAssetIds.length !== 1 ||
 		input.inputAssetIds[0] !== expectedSourceAssetId
 	) {
@@ -912,26 +850,20 @@ async function resolveImageEditBinding(
 
 	if (input.edit.kind === "ROOT" || input.edit.kind === "ROOT_RETRY") {
 		if (
-			input.edit.kind === "ROOT"
-				? frozenEditContext &&
-					(frozenEditContext.kind !== "ROOT" ||
-						frozenEditContext.rootAssetId !== input.edit.rootAssetId)
-				: frozenEditContext?.kind !== "ROOT_RETRY" ||
-					frozenEditContext.editSessionId !== input.edit.editSessionId ||
-					frozenEditContext.rootAssetId !== input.edit.rootAssetId
-		) {
+			frozenEditContext?.kind !== input.edit.kind ||
+			frozenEditContext.rootAssetId !== input.edit.rootAssetId
+		)
 			throw new Error("NOT_FOUND");
-		}
 		if (input.edit.kind === "ROOT_RETRY") {
-			const session = await tx.imageEditSession.findFirst({
-				where: {
-					id: input.edit.editSessionId,
-					ownerType: input.ownerType,
-					ownerId: input.ownerId,
-					rootAssetId: input.edit.rootAssetId,
-				},
-				select: { id: true },
-			});
+			if (
+				frozenEditContext.kind !== "ROOT_RETRY" ||
+				frozenEditContext.editSessionId !== input.edit.editSessionId
+			)
+				throw new Error("NOT_FOUND");
+			const [session] = await tx.$queryRaw<{ id: string }[]>`
+				SELECT id FROM image_edit_session WHERE id=${input.edit.editSessionId}
+				AND "ownerType"=${input.ownerType}::"OwnerType" AND "ownerId"=${input.ownerId}
+				AND "rootAssetId"=${input.edit.rootAssetId}`;
 			if (!session) throw new Error("NOT_FOUND");
 		}
 		const rootAsset = inputAssets.find((asset) => asset.id === expectedSourceAssetId);
@@ -962,100 +894,17 @@ async function resolveImageEditBinding(
 		throw new Error("NOT_FOUND");
 	}
 
-	const parent = await tx.generationJob.findFirst({
-		where: {
-			id: input.edit.parentJobId,
-			ownerType: "USER",
+	const parent = await findEligibleImageEditParentForOwner(
+		{
+			ownerType: input.ownerType,
 			ownerId: input.ownerId,
+			parentJobId: input.edit.parentJobId,
+			sourceAssetId: input.edit.sourceAssetId,
 		},
-		select: {
-			status: true,
-			productKey: true,
-			editSessionId: true,
-			editSession: { select: { ownerType: true, ownerId: true } },
-			assets: {
-				where: { role: "OUTPUT", assetId: input.edit.sourceAssetId },
-				select: {
-					asset: {
-						select: {
-							ownerType: true,
-							ownerId: true,
-							status: true,
-							deletedAt: true,
-							mimeType: true,
-							moderationResults: {
-								orderBy: [{ attemptNumber: "desc" }, { createdAt: "desc" }],
-								take: 1,
-								select: { status: true },
-							},
-						},
-					},
-				},
-			},
-		},
-	});
-	const output = parent?.assets[0]?.asset;
-	if (
-		!parent ||
-		!["SUCCEEDED", "FINALIZING", "PROVIDER_PENDING", "PROVIDER_RUNNING"].includes(parent.status) ||
-		!isImageEditProduct(parent.productKey) ||
-		!parent.editSessionId ||
-		parent.editSessionId !== input.edit.editSessionId ||
-		parent.editSession?.ownerType !== input.ownerType ||
-		parent.editSession.ownerId !== input.ownerId ||
-		!output ||
-		output.ownerType !== input.ownerType ||
-		output.ownerId !== input.ownerId ||
-		output.status !== "READY" ||
-		output.deletedAt !== null ||
-		!["image/jpeg", "image/png", "image/webp"].includes(output.mimeType) ||
-		!isPermittedModerationEvidence(output.moderationResults[0])
-	) {
-		throw new Error("NOT_FOUND");
-	}
-	return { editSessionId: input.edit.editSessionId, parentJobId: input.edit.parentJobId };
-}
-
-type FrozenImageEditContext =
-	| { kind: "ROOT"; rootAssetId: string }
-	| { kind: "ROOT_RETRY"; editSessionId: string; rootAssetId: string }
-	| { kind: "CHILD"; parentJobId: string; editSessionId: string; sourceAssetId: string };
-
-function imageEditContext(inputSnapshot: Prisma.JsonValue): FrozenImageEditContext | null {
-	if (!isJsonObject(inputSnapshot)) return null;
-	const context = inputSnapshot.editContext;
-	if (context === undefined) return null;
-	if (!isJsonObject(context)) throw new Error("NOT_FOUND");
-	if (context.kind === "ROOT" && typeof context.rootAssetId === "string") {
-		return { kind: "ROOT", rootAssetId: context.rootAssetId };
-	}
-	if (
-		context.kind === "ROOT_RETRY" &&
-		typeof context.editSessionId === "string" &&
-		context.editSessionId &&
-		typeof context.rootAssetId === "string" &&
-		context.rootAssetId
-	) {
-		return {
-			kind: "ROOT_RETRY",
-			editSessionId: context.editSessionId,
-			rootAssetId: context.rootAssetId,
-		};
-	}
-	if (
-		context.kind === "CHILD" &&
-		typeof context.parentJobId === "string" &&
-		typeof context.editSessionId === "string" &&
-		typeof context.sourceAssetId === "string"
-	) {
-		return {
-			kind: "CHILD",
-			parentJobId: context.parentJobId,
-			editSessionId: context.editSessionId,
-			sourceAssetId: context.sourceAssetId,
-		};
-	}
-	throw new Error("NOT_FOUND");
+		tx,
+	);
+	if (!parent || parent.editSessionId !== input.edit.editSessionId) throw new Error("NOT_FOUND");
+	return { editSessionId: parent.editSessionId, parentJobId: parent.parentJobId };
 }
 
 function generationJobInputSnapshot(inputSnapshot: Prisma.JsonValue): Prisma.InputJsonValue {
@@ -1071,15 +920,6 @@ function generationJobInputSnapshot(inputSnapshot: Prisma.JsonValue): Prisma.Inp
 
 function isJsonObject(value: unknown): value is Prisma.JsonObject {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function imageEditSourceAssetId(inputSnapshot: Prisma.JsonValue): string | null {
-	if (!inputSnapshot || typeof inputSnapshot !== "object" || Array.isArray(inputSnapshot))
-		return null;
-	const input = inputSnapshot as Record<string, unknown>;
-	return input.kind === "image-to-image" && typeof input.sourceAssetId === "string"
-		? input.sourceAssetId
-		: null;
 }
 
 function isImageEditProduct(productKey: string): boolean {

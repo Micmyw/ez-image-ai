@@ -1,31 +1,25 @@
 import { ORPCError } from "@orpc/server";
-import { getCatalogEntry, getCatalogImageSpecCell, imageAspectRatioSchema } from "@repo/ai";
-import { isPermittedModerationEvidence } from "@repo/config";
-import {
-	EZPIC_PRODUCT_KEYS,
-	imageSkuKeySchema,
-	LEGACY_EZPIC_PRODUCT_KEYS,
-	productModelKeySchema,
-	type ImageAspectRatio,
-	type ImageSkuKey,
-} from "@repo/config";
-import { getImageEditSessionForOwner } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import { getImageEditSessionForOwner } from "@repo/database/media-edit-sessions";
 
 import { protectedProcedure } from "../../../orpc/procedures";
-import { editSessionIdInputSchema, jsonBigInt } from "../types";
-
-type ImageEditProductKey =
-	| (typeof EZPIC_PRODUCT_KEYS)[number]
-	| (typeof LEGACY_EZPIC_PRODUCT_KEYS)[number];
+import { currentMediaAssetVerificationBoundary } from "../lib/asset-authorization";
+import { publicImageGenerationInput } from "../lib/public-generation-input";
+import { editSessionIdInputSchema } from "../types";
 
 export const getEditSession = protectedProcedure
 	.route({ method: "GET", path: "/media/edit-sessions/{sessionId}", tags: ["Media"] })
 	.input(editSessionIdInputSchema)
-	.handler(async ({ context: { user }, input }) => {
+	.handler(async ({ context: { user, responseHeaders }, input }) => {
+		responseHeaders?.set("Cache-Control", "private, no-store");
 		const session = await getImageEditSessionForOwner(
-			{ ownerType: "USER", ownerId: user.id, sessionId: input.sessionId },
-			db,
+			{
+				ownerType: "USER",
+				ownerId: user.id,
+				sessionId: input.sessionId,
+				verification: currentMediaAssetVerificationBoundary(),
+			},
+			getSnapshotReader(),
 		);
 		if (!session) throw new ORPCError("NOT_FOUND");
 		return {
@@ -34,124 +28,33 @@ export const getEditSession = protectedProcedure
 			title: session.title,
 			createdAt: session.createdAt.toISOString(),
 			updatedAt: session.updatedAt.toISOString(),
-			versions: session.jobs.map((job) => versionDto(job, user.id)),
+			versions: session.jobs.map((job) => {
+				const selection = publicImageGenerationInput(job.productKey, job.inputSnapshot);
+				const pass = job.fundingSource === "IMAGE_PASS";
+				const state = job.deleted
+					? ("DELETED" as const)
+					: job.outputId
+						? ("READY" as const)
+						: ("UNAVAILABLE" as const);
+				return {
+					id: job.id,
+					parentJobId: job.parentJobId,
+					productKey: job.productKey,
+					prompt: selection?.prompt ?? "",
+					sourceAssetId: selection?.sourceAssetId ?? null,
+					skuKey: selection?.skuKey ?? null,
+					aspectRatio: selection?.aspectRatio ?? null,
+					credits: job.credits,
+					fundingSource: pass ? ("IMAGE_PASS" as const) : ("CREDITS" as const),
+					imagePassUnits: pass ? 1 : 0,
+					status: job.status,
+					createdAt: new Date(job.createdAt).toISOString(),
+					output: { state, assetId: state === "READY" ? job.outputId : null },
+					canEditAgain:
+						state === "READY" &&
+						["SUCCEEDED", "FINALIZING"].includes(job.status) &&
+						["image/jpeg", "image/png", "image/webp"].includes(job.mimeType ?? ""),
+				};
+			}),
 		};
 	});
-
-function versionDto(
-	job: {
-		id: string;
-		parentJobId: string | null;
-		productKey: string;
-		status: string;
-		creditsReserved: bigint;
-		fundingSource?: string;
-		inputSnapshot: unknown;
-		createdAt: Date;
-		assets: Array<{
-			role: string;
-			position: number;
-			asset: {
-				id: string;
-				ownerType: string;
-				ownerId: string;
-				status: string;
-				deletedAt: Date | null;
-				mimeType: string;
-				moderationResults: Array<{ status: string }>;
-			};
-		}>;
-	},
-	userId: string,
-) {
-	const input = imageEditInput(job.inputSnapshot, job.productKey);
-	const outputBinding = job.assets.find(({ role }) => role === "OUTPUT");
-	const output = outputState(outputBinding?.asset, userId);
-	return {
-		id: job.id,
-		parentJobId: job.parentJobId,
-		productKey: job.productKey as ImageEditProductKey,
-		prompt: input.prompt,
-		sourceAssetId: input.sourceAssetId,
-		skuKey: input.skuKey,
-		aspectRatio: input.aspectRatio,
-		credits: jsonBigInt(job.creditsReserved),
-		fundingSource:
-			job.fundingSource === "IMAGE_PASS" ? ("IMAGE_PASS" as const) : ("CREDITS" as const),
-		imagePassUnits: job.fundingSource === "IMAGE_PASS" ? 1 : 0,
-		status: job.status,
-		createdAt: job.createdAt.toISOString(),
-		output,
-		canEditAgain:
-			["SUCCEEDED", "FINALIZING"].includes(job.status) &&
-			output.state === "READY" &&
-			Boolean(
-				outputBinding &&
-				["image/jpeg", "image/png", "image/webp"].includes(outputBinding.asset.mimeType),
-			),
-	};
-}
-
-function imageEditInput(
-	value: unknown,
-	rawProductKey: string,
-): {
-	prompt: string;
-	sourceAssetId: string | null;
-	skuKey: ImageSkuKey | null;
-	aspectRatio: ImageAspectRatio | null;
-} {
-	if (!value || typeof value !== "object" || Array.isArray(value)) {
-		return { prompt: "", sourceAssetId: null, skuKey: null, aspectRatio: null };
-	}
-	const input = value as Record<string, unknown>;
-	if (input.kind !== "image-to-image") {
-		return { prompt: "", sourceAssetId: null, skuKey: null, aspectRatio: null };
-	}
-	const productKey = productModelKeySchema.safeParse(rawProductKey);
-	const skuKey = imageSkuKeySchema.safeParse(input.skuKey);
-	const aspectRatio = imageAspectRatioSchema.safeParse(input.aspectRatio);
-	const cell =
-		productKey.success && skuKey.success
-			? getCatalogImageSpecCell(getCatalogEntry(productKey.data), skuKey.data)
-			: undefined;
-	return {
-		prompt: typeof input.prompt === "string" ? input.prompt : "",
-		sourceAssetId: typeof input.sourceAssetId === "string" ? input.sourceAssetId : null,
-		skuKey: cell?.skuKey ?? null,
-		aspectRatio:
-			cell && aspectRatio.success && cell.aspectRatios.includes(aspectRatio.data)
-				? aspectRatio.data
-				: null,
-	};
-}
-
-function outputState(
-	asset:
-		| {
-				id: string;
-				ownerType: string;
-				ownerId: string;
-				status: string;
-				deletedAt: Date | null;
-				mimeType: string;
-				moderationResults: Array<{ status: string }>;
-		  }
-		| undefined,
-	userId: string,
-): { state: "READY" | "DELETED" | "UNAVAILABLE"; assetId: string | null } {
-	if (!asset || asset.ownerType !== "USER" || asset.ownerId !== userId) {
-		return { state: "UNAVAILABLE", assetId: null };
-	}
-	if (asset.deletedAt !== null || asset.status === "DELETED") {
-		return { state: "DELETED", assetId: null };
-	}
-	if (
-		asset.status === "READY" &&
-		asset.mimeType.startsWith("image/") &&
-		isPermittedModerationEvidence(asset.moderationResults[0])
-	) {
-		return { state: "READY", assetId: asset.id };
-	}
-	return { state: "UNAVAILABLE", assetId: null };
-}

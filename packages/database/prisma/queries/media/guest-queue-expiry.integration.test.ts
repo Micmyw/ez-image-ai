@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");
@@ -27,10 +29,10 @@ beforeAll(async () => {
 	pool = new Pool({ connectionString: raw });
 	await pool.query(`CREATE SCHEMA "${schema}"`);
 	await pool.query(
-		`CREATE TABLE "${schema}".generation_job (id text PRIMARY KEY, "serviceClass" public."GenerationServiceClass", status public."GenerationJobStatus", "createdAt" timestamptz, "guestTrialId" text)`,
+		`CREATE TABLE "${schema}".generation_job (id text PRIMARY KEY, "serviceClass" public."GenerationServiceClass", status public."GenerationJobStatus", "createdAt" timestamptz, "guestTrialId" text, "executionEngine" text DEFAULT 'legacy')`,
 	);
 	await pool.query(
-		`CREATE TABLE "${schema}".guest_media_trial (id text PRIMARY KEY, "expiresAt" timestamptz, "sourceAssetId" text)`,
+		`CREATE TABLE "${schema}".guest_media_trial (id text PRIMARY KEY, "expiresAt" timestamptz, "sourceAssetId" text, "currentJobId" text, "consumedJobId" text, "providerBoundaryAt" timestamptz, "riskState" text DEFAULT 'HELD')`,
 	);
 	await pool.query(
 		`CREATE TABLE "${schema}".media_asset (id text PRIMARY KEY, "deleteAfter" timestamptz, "deletedAt" timestamptz, status public."MediaAssetStatus")`,
@@ -48,7 +50,7 @@ beforeAll(async () => {
 			`INSERT INTO "${schema}".generation_job VALUES ($1,'GUEST_SLOW','DISPATCH_QUEUED',$2,$1)`,
 			[id, new Date(now.getTime() - ageMinutes * 60_000)],
 		);
-		await pool.query(`INSERT INTO "${schema}".guest_media_trial VALUES ($1,$2,$1)`, [
+		await pool.query(`INSERT INTO "${schema}".guest_media_trial VALUES ($1,$2,$1,$1)`, [
 			id,
 			new Date(now.getTime() + trialMinutes * 60_000),
 		]);
@@ -72,27 +74,20 @@ describe("guest provider queue expiry", () => {
 	it("selects real trial or file expiry, keeps a valid 30-minute wait, and excludes any send-fenced request", async () => {
 		const client = await pool.connect();
 		const selected: string[] = [];
-		const noCleanup = { deleteMany: vi.fn(async () => ({ count: 0 })) };
 		try {
 			await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
 			await client.query(`SET LOCAL search_path TO "${schema}", public`);
 			const tx = {
 				$queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-					const text = strings.reduce((sql, part, i) => sql + (i ? `$${i}` : "") + part, "");
-					if (!text.includes('FROM "generation_job" job')) return [];
-					const result = await client.query<{ id: string }>(text, values);
+					const sql = Prisma.sql(strings, ...values);
+					if (!sql.text.includes("FOR UPDATE OF job, trial SKIP LOCKED")) return [];
+					const result = await client.query<{ id: string }>(sql.text, sql.values);
 					selected.push(...result.rows.map((row) => row.id));
 					return result.rows;
 				},
 				// Stop after exercising the real expiry selector. Settlement/cancellation
 				// is covered by the existing full Prisma lifecycle integration suite.
-				generationJob: { findUnique: vi.fn(async () => null) },
-				guestResultAccessGrant: noCleanup,
-				guestLinkIntent: noCleanup,
-				guestSessionBootstrap: noCleanup,
-				session: noCleanup,
-				guestAbuseBucket: noCleanup,
-				guestRiskBudgetBucket: noCleanup,
+				$executeRaw: vi.fn(async () => 0),
 			};
 			await expireGuestMediaTransaction({ now, limit: 10 }, {
 				$transaction: async (operation: (value: typeof tx) => Promise<unknown>) => operation(tx),

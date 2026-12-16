@@ -142,7 +142,9 @@ describe("legacy executors cannot mutate video V1 records", () => {
 			expect(await resolveDatabaseDispatchRoute(job.id, { database: client })).toBeNull();
 			expect(await createDatabaseDispatchStore(client).claimDispatch(payload)).toBeNull();
 			expect(await createDatabaseFinalizationStore(client).claimFinalization(payload)).toBeNull();
-			expect(await createDatabaseSettlementStore(client).claimSettlement(payload)).toBeNull();
+			expect(await createDatabaseSettlementStore(client).settleForJob(job.id)).toEqual({
+				outcome: "SKIPPED",
+			});
 			expect(
 				await createDatabaseProviderCancellationStore(client).claimProviderCancellation(payload),
 			).toBeNull();
@@ -316,15 +318,7 @@ describe("legacy executors cannot mutate video V1 records", () => {
 		expect(await settleGeneration({ jobId: job.id, version: 0 }, { store: settlement })).toEqual({
 			outcome: "SKIPPED",
 		});
-		await settlement.settle({
-			jobId: job.id,
-			reservationId: before[4].id,
-			reservedCredits: 5n,
-			chargeCredits: 5n,
-			readyOutputCount: 1,
-			failureCode: null,
-			providerCostMicros: 0n,
-		});
+		expect(await settlement.settleForJob(job.id)).toEqual({ outcome: "SKIPPED" });
 		expect(await snapshot()).toEqual(before);
 	});
 
@@ -355,7 +349,7 @@ describe("legacy executors cannot mutate video V1 records", () => {
 		expect(await dependencies.verify(asset.id)).toEqual({ outboxCommitted: false });
 		expect(
 			await listVerificationRecoveryCandidates(client, { now, limit: 100 }, localSafetyEnvironment),
-		).not.toContainEqual({ assetId: asset.id, allowQuarantinedReverification: false });
+		).not.toContainEqual({ assetId: asset.id });
 		expect(inspect).not.toHaveBeenCalled();
 		expect(moderate).not.toHaveBeenCalled();
 		expect(await client.mediaAsset.findUniqueOrThrow({ where: { id: asset.id } })).toEqual(asset);
@@ -421,6 +415,6 @@ describe("legacy executors cannot mutate video V1 records", () => {
 		expect(asset.verificationEngine).toBe("legacy");
 		expect(
 			await listVerificationRecoveryCandidates(client, { now, limit: 100 }, localSafetyEnvironment),
-		).toContainEqual({ assetId: asset.id, allowQuarantinedReverification: false });
+		).toContainEqual({ assetId: asset.id });
 	});
 });

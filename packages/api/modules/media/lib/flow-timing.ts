@@ -23,10 +23,15 @@ export interface FlowTiming {
 	measure<T>(stage: string, operation: () => Promise<T>, ids?: FlowIds): Promise<T>;
 }
 
-/** Request-local, monotonic timings. Never log payloads or exception details. */
-export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now()): FlowTiming {
+/** Request-local, monotonic, log-only timings. No payloads, errors or persistence. */
+export function createFlowTiming(
+	ids: FlowIds & { groupUntil?: "request.http" | "callback.ingress.total" } = {},
+	now = () => performance.now(),
+): FlowTiming {
+	// Group work through the response. Dispatch may finish later under waitUntil.
+	let stages: object[] | undefined = ids.groupUntil ? [] : undefined;
 	const started = now();
-	let bound = pickIds(ids);
+	const bound = pickIds(ids);
 	function record(
 		stage: string,
 		stageMs: number,
@@ -36,15 +41,25 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 		textPolicyReason?: TextPolicyReason,
 	) {
 		try {
-			logger.info("media.flow.timing", {
-				...bound,
-				...pickIds(extra ?? {}),
+			const span = {
+				...(extra && pickIds(extra)),
 				stage,
 				stageMs: Math.max(0, stageMs),
 				elapsedMs: Math.max(0, now() - started),
 				outcome,
 				...(eligibilityReason === undefined ? {} : { eligibilityReason }),
 				...(textPolicyReason === undefined ? {} : { textPolicyReason }),
+			};
+			if (stages && stage !== ids.groupUntil) {
+				stages.push(span);
+				return;
+			}
+			const completed = stages;
+			stages = undefined;
+			logger.info("media.flow.timing", {
+				...bound,
+				...span,
+				...(completed && { stages: completed }),
 				// Wall time includes I/O. These cannot be inferred from a client-side timer.
 				connectionWaitMs: null,
 				sqlExecutionMs: null,
@@ -55,7 +70,7 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 	}
 	return {
 		bind(extra) {
-			bound = { ...bound, ...pickIds(extra) };
+			pickIds(extra, bound);
 		},
 		mark(stage, stageMs, extra, outcome = "ok") {
 			record(stage, stageMs, outcome, extra);
@@ -71,6 +86,10 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 				outcome = "error";
 				if (stage === "admission.eligibility")
 					eligibilityReason = generationEligibilityReason(error);
+				// A matching past refusal ends this request in the guarded lookup.
+				// Record the decision once, with no new scan or duplicated lookup time.
+				if (stage === "admission.lookup" && error instanceof TextModerationError)
+					record(TEXT_POLICY_RESULT_STAGE, 0, "error", extra, undefined, error.publicCode);
 				if (stage === TEXT_POLICY_RESULT_STAGE)
 					textPolicyReason = error instanceof TextModerationError ? error.publicCode : "unknown";
 				throw error;
@@ -81,10 +100,8 @@ export function createFlowTiming(ids: FlowIds = {}, now = () => performance.now(
 	};
 }
 
-function pickIds(ids: FlowIds): FlowIds {
-	return Object.fromEntries(
-		(["requestId", "jobId", "attemptId", "assetId", "outboxEventId"] as const)
-			.filter((key) => typeof ids[key] === "string")
-			.map((key) => [key, ids[key]]),
-	);
+const idKeys = ["requestId", "jobId", "attemptId", "assetId", "outboxEventId"] as const;
+function pickIds(ids: FlowIds, target: FlowIds = {}): FlowIds {
+	for (const key of idKeys) if (typeof ids[key] === "string") target[key] = ids[key];
+	return target;
 }

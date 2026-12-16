@@ -3,10 +3,12 @@ import { RPCHandler } from "@orpc/server/fetch";
 import { logger } from "@repo/logs";
 
 import { safeRpcError } from "./handler-support";
-import { router } from "./router";
+import type { ApiRequestContext } from "./procedures";
 
-export function createRpcHandler() {
-	return new RPCHandler(router, {
+export function createRpcHandler(
+	router: ConstructorParameters<typeof RPCHandler<ApiRequestContext>>[0],
+) {
+	return new RPCHandler<ApiRequestContext>(router, {
 		clientInterceptors: [
 			onError((error) => {
 				logger.error("oRPC request failed", safeRpcError(error));

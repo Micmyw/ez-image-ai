@@ -69,7 +69,11 @@ export function AssetCard({ asset, onDeleted, onSelect }: AssetCardProps) {
 							<Button
 								size="sm"
 								render={(props) => (
-									<Link {...props} href={"/create?asset=" + encodeURIComponent(asset.id)} />
+									<Link
+										{...props}
+										prefetch={false}
+										href={"/create?asset=" + encodeURIComponent(asset.id)}
+									/>
 								)}
 							>
 								{t("reuse")}
@@ -82,7 +86,9 @@ export function AssetCard({ asset, onDeleted, onSelect }: AssetCardProps) {
 						<Button
 							size="sm"
 							variant="ghost"
-							render={(props) => <Link {...props} href={`/history/${asset.sourceJobId}`} />}
+							render={(props) => (
+								<Link {...props} prefetch={false} href={`/history/${asset.sourceJobId}`} />
+							)}
 						>
 							{t("source")}
 						</Button>

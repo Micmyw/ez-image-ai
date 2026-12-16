@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { Prisma } from "#prisma-runtime-client";
+import type { Prisma } from "#prisma-runtime-client";
 
 vi.mock("../../client", () => ({
 	getDatabaseClient: () => {
@@ -10,6 +10,7 @@ vi.mock("../../client", () => ({
 
 import {
 	evaluateGuestOperationalSafety,
+	guestSafetyDecision,
 	listAdminUncertainGenerationAttempts,
 	monitorGuestOperationalSafety,
 	getAdminMediaHealth,
@@ -83,17 +84,39 @@ describe("guest diagnostic time regression", () => {
 });
 
 describe("scheduled guest safety query budget", () => {
+	it.each([
+		{ heldRiskMicros: 0 },
+		{ committedRiskMicros: "" },
+		{ heldRiskMicros: "-1" },
+		{ watermarkFailure: undefined },
+		{ billedSpendMismatch: 0 },
+		{ overdueCleanup: null },
+	])("refuses incomplete or rounded safety facts %j", (invalid) => {
+		expect(() =>
+			guestSafetyDecision(
+				{
+					heldRiskMicros: "0",
+					committedRiskMicros: "0",
+					watermarkFailure: false,
+					billedSpendMismatch: false,
+					overdueCleanup: false,
+					...invalid,
+				} as never,
+				{ guestRiskBudgetMicros: 100_000n },
+			),
+		).toThrow("GUEST_SAFETY_CHECK_UNAVAILABLE");
+	});
 	it.each([null, 100_000n])(
 		"uses one narrow safety query for open admission (budget=%s)",
 		async (guestRiskBudgetMicros) => {
 			let sql = "";
 			const client = {
-				$queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
-					sql = Prisma.sql(strings, ...values).sql;
+				$queryRaw: vi.fn(async (query: Prisma.Sql) => {
+					sql = query.sql;
 					return [
 						{
-							heldRiskMicros: 0n,
-							committedRiskMicros: 0n,
+							heldRiskMicros: "0",
+							committedRiskMicros: "0",
 							watermarkFailure: false,
 							billedSpendMismatch: false,
 							overdueCleanup: false,

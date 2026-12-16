@@ -4,9 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskRequest } from "./contracts";
 import {
 	assertWorkerInlineTask,
-	workerExecutorForTask,
 	workerExecutorLane,
-	workerServiceForTask,
+	workerExecutionTarget,
 } from "./worker-executors";
 
 describe("Worker executor workload boundaries", () => {
@@ -16,7 +15,7 @@ describe("Worker executor workload boundaries", () => {
 			payload: { assetId: "asset", requiresGeneratedImageProcessing: true },
 		};
 		expect(workerExecutorLane(task)).toBe("heavy");
-		expect(workerServiceForTask(task)).toBeNull();
+		expect(workerExecutionTarget(task)).toBe("heavy");
 		expect(workerExecutorLane({ ...task, payload: { ...task.payload, queryOnly: true } })).toBe(
 			"control",
 		);
@@ -40,16 +39,16 @@ describe("Worker executor workload boundaries", () => {
 	});
 	it("routes new lightweight and preflighted streaming work to request-owned services", () => {
 		expect(
-			workerServiceForTask({ taskId: "media-verify-upload", payload: { assetId: "asset" } }),
+			workerExecutionTarget({ taskId: "media-verify-upload", payload: { assetId: "asset" } }),
 		).toBe("JOBS_CONTROL");
 		expect(
-			workerServiceForTask({
+			workerExecutionTarget({
 				taskId: "media-dispatch-image-kie-nano-banana-2",
 				payload: { jobId: "job", version: 0 },
 			}),
 		).toBe("JOBS_CONTROL");
 		expect(
-			workerServiceForTask({
+			workerExecutionTarget({
 				taskId: "media-finalize-generation",
 				payload: { jobId: "job", version: 0 },
 			}),
@@ -57,13 +56,13 @@ describe("Worker executor workload boundaries", () => {
 		for (const request of [
 			{
 				taskId: "media-verify-upload",
-				payload: { assetId: "asset", allowQuarantinedReverification: true },
+				payload: { assetId: "asset", requiresGeneratedImageProcessing: true },
 			},
 			{ taskId: "media-copy-account-input", payload: { promotionId: "copy" } },
 			{ taskId: "media-deliver-outbox", payload: {} },
 		])
-			expect(workerServiceForTask(request)).toBeNull();
-		expect(() => workerServiceForTask({ taskId: "unknown", payload: {} })).toThrow();
+			expect(workerExecutionTarget(request)).toBe(workerExecutorLane(request));
+		expect(() => workerExecutionTarget({ taskId: "unknown", payload: {} })).toThrow();
 	});
 	it("keeps account-copy byte transfers heavy and isolates orphan cleanup", () => {
 		const parent: TaskRequest = { taskId: "media-deliver-outbox", payload: {} };
@@ -83,37 +82,27 @@ describe("Worker executor workload boundaries", () => {
 			assertWorkerInlineTask({ taskId: "media-deliver-cleanup-outbox", payload: {} }, cleanup),
 		).not.toThrow();
 	});
-	it("keeps the legacy targeted-delivery receiver available during drain", () => {
-		expect(
-			workerExecutorForTask({
-				taskId: "media-deliver-output-review",
-				payload: { eventId: "event" },
-			}),
-		).toEqual({ name: "jobs-control", maxActive: 4 });
-	});
 	it("keeps synchronous image responses serialized and asynchronous submissions on control", () => {
 		for (const route of STATIC_DISPATCH_ROUTE_MANIFEST) {
 			const task = { taskId: route.taskId, payload: { jobId: "job", version: 0 } };
 			const heavy = route.provider === "gemini" || route.provider === "openrouter";
-			expect(workerExecutorForTask(task)).toEqual(
-				heavy ? { name: "jobs-primary", maxActive: 1 } : { name: "jobs-control", maxActive: 4 },
-			);
+			expect(workerExecutionTarget(task)).toBe(heavy ? "heavy" : "JOBS_CONTROL");
 		}
 	});
-	it("preserves the heavy transfer identity and fences explicit legacy reinspection", () => {
+	it("keeps generated image processing on the heavy executor", () => {
 		expect(
-			workerExecutorForTask({
+			workerExecutorLane({
 				taskId: "media-finalize-generation",
 				payload: { jobId: "job", version: 0 },
 			}),
-		).toEqual({ name: "jobs-primary", maxActive: 1 });
+		).toBe("heavy");
 		expect(
 			workerExecutorLane({ taskId: "media-verify-upload", payload: { assetId: "asset" } }),
 		).toBe("control");
 		expect(
 			workerExecutorLane({
 				taskId: "media-verify-upload",
-				payload: { assetId: "asset", allowQuarantinedReverification: true },
+				payload: { assetId: "asset", requiresGeneratedImageProcessing: true },
 			}),
 		).toBe("heavy");
 	});
@@ -143,7 +132,6 @@ describe("Worker executor workload boundaries", () => {
 				},
 			},
 			{ taskId: "media-cancel-generation", payload: { jobId: "job", version: 0 } },
-			{ taskId: "media-admit-guest-generation", payload: { jobId: "job", trialId: "trial" } },
 			{
 				taskId: "media-terminate-refunded-subscription",
 				payload: { subscriptionId: "subscription" },

@@ -87,7 +87,6 @@ vi.mock("../hooks/use-payment-action", () => ({
 }));
 vi.mock("@tanstack/react-query", () => ({
 	useMutation: () => ({ mutateAsync: state.checkout }),
-	useQueries: () => [],
 	useQuery: (options: { enabled: boolean }) => {
 		state.query(options);
 		return {

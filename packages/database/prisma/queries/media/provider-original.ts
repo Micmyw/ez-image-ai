@@ -1,10 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { Prisma } from "#prisma-runtime-client";
 
-import type { PrismaClient } from "../../generated/client";
+import { getRequestSqlDatabase, getSnapshotReader, type SqlExecutor } from "../../client";
+import type { MediaAsset, MediaOutputOrigin, PrismaClient } from "../../generated/client";
 import { lockMediaAssetGenerationBindings } from "./asset-binding-locks";
-import { fenceGenerationOutputBindingJob, reserveGenerationOutputStorage } from "./assets";
-import { lockOwnerStorageUsage } from "./storage-usage-locks";
-import { runReadCommitted, runSerializable } from "./types";
+import { imageJobSelection } from "./job-history";
+import {
+	fenceGenerationOutputBindingJob,
+	outputGuestExpiry,
+	reserveGenerationOutputStorage,
+	GenerationOutputStorageError,
+} from "./output-transfer";
+import { archiveRecoverySql } from "./recovery-sql";
+import { generationOutputStorageReferenceKey } from "./storage-quota";
+import { lockUserStorageAndBinding } from "./storage-usage-locks";
+import { runMediaMutation, type MediaDatabaseClient } from "./types";
 
 /** The authenticated provider envelope, asset binding and both durable intents commit together. */
 export async function createProviderOriginal(
@@ -23,86 +32,89 @@ export async function createProviderOriginal(
 	const position = Number(input.candidateKey.split(":").at(-1));
 	if (!Number.isSafeInteger(position) || position < 0 || position > 3)
 		throw new Error("GENERATION_OUTPUT_POSITION_INVALID");
-	return runSerializable(database, async (tx) => {
-		if (!(await fenceGenerationOutputBindingJob(input, tx)))
-			throw new Error("GENERATION_JOB_NOT_FINALIZING_FOR_OUTPUT");
-		await lockMediaAssetGenerationBindings([input.assetId], tx);
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-		if (input.guest && input.guest.deleteAfter <= clock!.now)
-			throw new Error("GUEST_RETENTION_EXPIRED");
-		const existing = await tx.mediaAsset.findUnique({ where: { id: input.assetId } });
-		if (
-			existing &&
-			(existing.ownerType !== "USER" ||
-				existing.ownerId !== input.ownerId ||
-				existing.kind !== "OUTPUT" ||
-				existing.verificationEngine !== "legacy" ||
-				existing.mimeType !== input.mimeType ||
-				existing.objectKey !== input.objectKey ||
-				existing.sourceUrl !== `provider-output:${input.candidateKey}` ||
-				existing.deletedAt ||
-				existing.status === "DELETED")
-		)
-			throw new Error("GENERATION_OUTPUT_ASSET_CONFLICT");
-		const asset =
-			existing ??
-			(await tx.mediaAsset.create({
-				data: {
-					id: input.assetId,
-					ownerType: "USER",
-					ownerId: input.ownerId,
-					kind: "OUTPUT",
-					status: "VERIFYING",
-					objectKey: input.objectKey,
-					mimeType: input.mimeType,
-					byteSize: 0n,
-					sourceUrl: `provider-output:${input.candidateKey}`,
-					...(input.guest
-						? { retentionClass: "GUEST_TRIAL", deleteAfter: input.guest.deleteAfter }
-						: {}),
-				},
-			}));
-		const origin = await tx.mediaOutputOrigin.upsert({
-			where: { assetId: asset.id },
-			create: { assetId: asset.id, url: input.url },
-			update: {},
-		});
-		if (origin.url !== input.url) throw new Error("GENERATION_OUTPUT_ORIGIN_CONFLICT");
-		await tx.generationJobAsset.upsert({
-			where: { jobId_assetId_role: { jobId: input.jobId, assetId: asset.id, role: "OUTPUT" } },
-			create: {
-				jobId: input.jobId,
-				assetId: asset.id,
-				assetChecksum: asset.checksum ?? "",
-				role: "OUTPUT",
-				position,
-			},
-			update: {},
-		});
-		const review = await tx.outboxEvent.upsert({
-			where: { dedupeKey: `provider-original-review:${asset.id}` },
-			create: {
-				dedupeKey: `provider-original-review:${asset.id}`,
-				eventType: "MEDIA_ASSET_VERIFY",
-				aggregateType: "MEDIA_ASSET",
-				aggregateId: asset.id,
-				payload: { assetId: asset.id },
-			},
-			update: {},
-		});
-		const archive = await tx.outboxEvent.upsert({
-			where: { dedupeKey: `provider-original-archive:${asset.id}:0` },
-			create: {
-				dedupeKey: `provider-original-archive:${asset.id}:0`,
-				eventType: "MEDIA_OUTPUT_ARCHIVE",
-				aggregateType: "MEDIA_ASSET",
-				aggregateId: asset.id,
-				payload: { assetId: asset.id },
-			},
-			update: {},
-		});
-		return { asset, reviewEventId: review.id, archiveEventId: archive.id };
-	});
+	return runMediaMutation(
+		database,
+		async (tx) => {
+			const job = await fenceGenerationOutputBindingJob(input, tx);
+			if (!job) throw new Error("GENERATION_JOB_NOT_FINALIZING_FOR_OUTPUT");
+			await lockMediaAssetGenerationBindings([input.assetId], tx);
+			const { assetId, ownerId, jobId, objectKey, mimeType, guest } = input;
+			if ((job.serviceClass === "GUEST_SLOW") !== Boolean(guest))
+				throw new Error("GENERATION_OUTPUT_GUEST_RETENTION_INVALID");
+			const retention = guest ? "GUEST_TRIAL" : "ACCOUNT";
+			const expires = guest?.deleteAfter ?? null;
+			const source = `provider-output:${input.candidateKey}`;
+			const [current] = await tx.$queryRaw<
+				Array<{
+					now: Date;
+					guestDeleteAfter: Date | null;
+					status: MediaAsset["status"] | null;
+					matches: boolean;
+					url: string | null;
+					checksum: string | null;
+					position: number | null;
+				}>
+			>`
+			SELECT clock_timestamp() AS "now",
+				${outputGuestExpiry(job, ownerId)} AS "guestDeleteAfter",a.status, a.checksum, o.url, b.position,
+				(a."ownerType"='USER' AND a."ownerId"=${ownerId} AND a.kind='OUTPUT'
+				AND a."verificationEngine"='legacy' AND a."mimeType"=${mimeType}
+				AND a."objectKey"=${objectKey} AND a."sourceUrl"=${source}
+				AND a."deletedAt" IS NULL AND a.status<>'DELETED'
+				AND a."retentionClass"=${retention}::"MediaRetentionClass"
+				AND a."deleteAfter" IS NOT DISTINCT FROM ${expires}::timestamptz) IS TRUE AS matches
+			FROM (SELECT ${assetId}::text AS id) target
+			LEFT JOIN media_asset a ON a.id=target.id
+			LEFT JOIN media_output_origin o ON o."assetId"=target.id
+			LEFT JOIN generation_job_asset b ON b."jobId"=${jobId} AND b."assetId"=target.id AND b.role='OUTPUT'`;
+			if (
+				!current ||
+				(current.status && !current.matches) ||
+				(current.position !== null && current.position !== position)
+			)
+				throw new Error("GENERATION_OUTPUT_ASSET_CONFLICT");
+			if (expires && current.guestDeleteAfter?.getTime() !== expires.getTime())
+				throw new Error("GENERATION_OUTPUT_GUEST_RETENTION_INVALID");
+			if (expires && expires <= current.now) throw new Error("GUEST_RETENTION_EXPIRED");
+			if (current.url !== null && current.url !== input.url)
+				throw new Error("GENERATION_OUTPUT_ORIGIN_CONFLICT");
+
+			// Keep replays read-only for existing rows, including live leases and receipts.
+			const intents = await tx.$queryRaw<Array<{ id: string; eventType: string }>>`
+			WITH inserted AS (
+				INSERT INTO media_asset (id,"ownerType","ownerId",kind,status,"objectKey","mimeType","byteSize","sourceUrl","retentionClass","deleteAfter","updatedAt")
+				SELECT ${assetId},'USER',${ownerId},'OUTPUT','VERIFYING',${objectKey},${mimeType},0,${source},
+					${retention}::"MediaRetentionClass",${expires}::timestamptz,clock_timestamp() WHERE ${!current.status} RETURNING id
+			), asset AS (
+				SELECT id FROM inserted UNION ALL SELECT ${assetId}::text WHERE ${Boolean(current.status)}
+			), origin AS (
+				INSERT INTO media_output_origin ("assetId", url) SELECT id, ${input.url} FROM asset WHERE ${current.url === null}
+			), binding AS (
+				INSERT INTO generation_job_asset (id,"jobId","assetId","assetChecksum",role,position)
+				SELECT gen_random_uuid()::text,${jobId},id,${current.checksum ?? ""},'OUTPUT',${position}::int
+				FROM asset WHERE ${current.position === null}
+			), wanted(kind, key) AS (VALUES
+				('MEDIA_ASSET_VERIFY', ${`provider-original-review:${assetId}`}::text),
+				('MEDIA_OUTPUT_ARCHIVE', ${`provider-original-archive:${assetId}:0`}::text)
+			), queued AS (
+				INSERT INTO outbox_event (id,"dedupeKey","eventType","aggregateType","aggregateId",payload)
+				SELECT gen_random_uuid()::text, key, kind,'MEDIA_ASSET',id,jsonb_build_object('assetId',id) FROM asset, wanted
+				ON CONFLICT ("dedupeKey") DO NOTHING RETURNING id,"eventType"
+			)
+			SELECT id,"eventType" FROM queued UNION ALL
+			SELECT e.id,e."eventType" FROM outbox_event e JOIN wanted w ON w.key=e."dedupeKey" AND w.kind=e."eventType"
+			WHERE e."aggregateType"='MEDIA_ASSET' AND e."aggregateId"=${assetId} AND e.payload->>'assetId'=${assetId}`;
+			const review = intents.find((e) => e.eventType === "MEDIA_ASSET_VERIFY");
+			const archive = intents.find((e) => e.eventType === "MEDIA_OUTPUT_ARCHIVE");
+			if (!review || !archive) throw new Error("GENERATION_OUTPUT_EVENT_CONFLICT");
+			return {
+				status: current.status ?? "VERIFYING",
+				reviewEventId: review.id,
+				archiveEventId: archive.id,
+			};
+		},
+		"Serializable",
+	);
 }
 
 /** The review identity is independent of the archive and cannot change after submission. */
@@ -124,84 +136,192 @@ export async function commitProviderOriginalIdentity(
 		input.bytes > 25 * 1024 * 1024
 	)
 		throw new Error("ORIGINAL_IDENTITY_INVALID");
-	return runReadCommitted(database, async (tx) => {
+	return runMediaMutation(database, async (tx) => {
 		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${input.assetId}`}, 0))`;
 		await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${input.assetId} FOR UPDATE`;
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-		const changed = await tx.mediaAsset.updateMany({
-			where: {
-				id: input.assetId,
-				kind: "OUTPUT",
-				status: "VERIFYING",
-				deletedAt: null,
-				verificationEngine: "legacy",
-				verificationLeaseToken: input.leaseToken,
-				verificationGeneration: input.generation,
-				verificationLeasedUntil: { gt: clock!.now },
-				AND: [
-					{ OR: [{ checksum: null }, { checksum: input.checksum }] },
-					{ OR: [{ deleteAfter: null }, { deleteAfter: { gt: clock!.now } }] },
-				],
-			},
-			data: {
-				checksum: input.checksum,
-				byteSize: BigInt(input.bytes),
-				finalizedAt: clock!.now,
-				...(input.guest
-					? { watermarkVersion: "ezpic-guest-origin-v1", watermarkedAt: clock!.now }
-					: {}),
-			},
-		});
-		if (changed.count !== 1) return false;
-		await tx.generationJobAsset.updateMany({
-			where: { assetId: input.assetId, role: "OUTPUT" },
-			data: { assetChecksum: input.checksum },
-		});
-		// Archival may win the race. Keep a mismatching copy private and diagnosable.
-		await tx.mediaOutputOrigin.updateMany({
-			where: {
-				assetId: input.assetId,
-				archiveState: "ARCHIVED",
-				OR: [
-					{ archiveChecksum: { not: input.checksum } },
-					{ archiveBytes: { not: BigInt(input.bytes) } },
-				],
-			},
-			data: { archiveState: "FAILED", lastErrorCode: "ORIGINAL_ARCHIVE_IDENTITY_CHANGED" },
-		});
-		return true;
+		const { assetId, checksum, guest } = input;
+		const bytes = BigInt(input.bytes);
+		// The clock must be sampled after both lock waits. All writes depend on
+		// the same still-live lease. A divergent archive never becomes deliverable.
+		const [changed] = await tx.$queryRaw<Array<{ id: string }>>`
+			WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS at), changed AS (
+				UPDATE media_asset a SET checksum=${checksum},"byteSize"=${bytes},"finalizedAt"=tick.at,"updatedAt"=tick.at,
+					"watermarkVersion"=CASE WHEN ${guest} THEN 'ezpic-guest-origin-v1' ELSE a."watermarkVersion" END,
+					"watermarkedAt"=CASE WHEN ${guest} THEN tick.at ELSE a."watermarkedAt" END
+				FROM tick WHERE a.id=${assetId} AND a.kind='OUTPUT' AND a.status='VERIFYING' AND a."deletedAt" IS NULL
+					AND a."verificationEngine"='legacy' AND (a."retentionClass"='GUEST_TRIAL')=${guest}
+					AND a."verificationLeaseToken"=${input.leaseToken} AND a."verificationGeneration"=${input.generation}
+					AND a."verificationLeasedUntil">tick.at AND (a.checksum IS NULL OR a.checksum=${checksum})
+					AND (a."deleteAfter" IS NULL OR a."deleteAfter">tick.at) RETURNING a.id
+			), bound AS (
+				UPDATE generation_job_asset b SET "assetChecksum"=${checksum}
+				FROM changed WHERE b."assetId"=changed.id AND b.role='OUTPUT'
+			), mismatch AS (
+				UPDATE media_output_origin o SET "archiveState"='FAILED',"lastErrorCode"='ORIGINAL_ARCHIVE_IDENTITY_CHANGED'
+				FROM changed WHERE o."assetId"=changed.id AND o."archiveState"='ARCHIVED'
+				AND (o."archiveChecksum" IS DISTINCT FROM ${checksum} OR o."archiveBytes" IS DISTINCT FROM ${bytes})
+			) SELECT id FROM changed`;
+		return Boolean(changed);
 	});
 }
 
-export async function claimProviderOriginalArchive(assetId: string, database: PrismaClient) {
-	return runReadCommitted(database, async (tx) => {
-		await lockMediaAssetGenerationBindings([assetId], tx);
-		await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${assetId} FOR UPDATE`;
-		await tx.$queryRaw`SELECT "assetId" FROM "media_output_origin" WHERE "assetId" = ${assetId} FOR UPDATE`;
-		const asset = await tx.mediaAsset.findUnique({ where: { id: assetId } });
-		const origin = await tx.mediaOutputOrigin.findUnique({ where: { assetId } });
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-		if (
-			!asset ||
-			!origin ||
-			asset.verificationEngine !== "legacy" ||
-			asset.deletedAt ||
-			asset.status === "DELETED" ||
-			(asset.deleteAfter && asset.deleteAfter <= clock!.now) ||
-			origin.archiveState === "ARCHIVED" ||
-			origin.archiveState === "FAILED"
+/** One immutable binding and its current attempt. No signed envelope or prompt. */
+export async function readProviderOriginalReview(assetId: string, database: MediaDatabaseClient) {
+	const [row, other] = await getSnapshotReader(database).$queryRaw<
+		Array<
+			Pick<MediaOutputOrigin, "url" | "archiveState" | "archiveChecksum" | "archiveBytes"> & {
+				jobId: string;
+				ownerId: string;
+				productKey: string;
+				inputSnapshot: unknown;
+				guestExpiresAt: Date | null;
+				attemptId: string | null;
+				providerTaskId: string | null;
+				providerModelId: string | null;
+				direct: boolean;
+			}
+		>
+	>(Prisma.sql`
+		SELECT o.url, o."archiveState", o."archiveChecksum", o."archiveBytes",
+			job.id AS "jobId", job."ownerId", job."productKey", ${imageJobSelection} AS "inputSnapshot",
+			trial."expiresAt" AS "guestExpiresAt", a.id AS "attemptId", a."providerTaskId", a."providerModelId",
+			(a.provider='kie' AND a."requestSnapshot"->'directOutputReview'='true'::jsonb) IS TRUE AS direct
+		FROM media_output_origin o JOIN generation_job_asset b ON b."assetId"=o."assetId" AND b.role='OUTPUT'
+		JOIN generation_job job ON job.id=b."jobId" AND job."executionEngine"='legacy'
+		LEFT JOIN guest_media_trial trial ON trial.id=job."guestTrialId"
+		LEFT JOIN LATERAL (
+			SELECT id,provider,"providerTaskId","providerModelId","requestSnapshot"
+			FROM generation_attempt WHERE "jobId"=job.id ORDER BY "attemptNumber" DESC LIMIT 1
+		) a ON TRUE WHERE o."assetId"=${assetId} LIMIT 2
+	`);
+	if (!row || other) throw new Error("IMAGE_RESULT_IDENTITY_CONFLICT");
+	return row;
+}
+
+type ArchiveSource = Pick<MediaAsset, "mimeType" | "retentionClass"> &
+	Pick<MediaOutputOrigin, "url" | "attempts">;
+
+/** Header inspection only. Never use a preflight read as a lease or a quota decision. */
+export async function getProviderOriginalArchiveSource(assetId: string, database: PrismaClient) {
+	const [source] = await getSnapshotReader(database).$queryRaw<
+		Array<ArchiveSource & { ownerId: string }>
+	>`
+		SELECT o."url", o."attempts", a."ownerId", a."mimeType", a."retentionClass"::text AS "retentionClass"
+		FROM "media_asset" a JOIN "media_output_origin" o ON o."assetId" = a."id"
+		WHERE a."id" = ${assetId} AND a."verificationEngine" = 'legacy'
+			AND a."deletedAt" IS NULL AND a."status" <> 'DELETED'
+			AND (a."deleteAfter" IS NULL OR a."deleteAfter" > clock_timestamp())
+			AND o."archiveState" = 'PENDING'`;
+	return source ?? null;
+}
+
+async function lockArchiveRows(assetId: string, tx: SqlExecutor, ownerId?: string) {
+	if (ownerId !== undefined) await lockUserStorageAndBinding(assetId, [ownerId], tx);
+	else await lockMediaAssetGenerationBindings([assetId], tx);
+	// Take the asset row first, then fence recovery on the origin. The following
+	// statement gets a fresh ReadCommitted snapshot and clock after both waits.
+	const [locked] = await tx.$queryRaw<Array<{ assetId: string }>>`
+		WITH asset AS MATERIALIZED (
+			SELECT "id" FROM "media_asset" WHERE "id" = ${assetId} FOR UPDATE
 		)
-			return null;
-		if (origin.leasedUntil && origin.leasedUntil > clock!.now)
-			throw new Error("ORIGINAL_ARCHIVE_LEASE_HELD");
-		const token = randomUUID();
-		const leasedUntil = new Date(clock!.now.getTime() + 15 * 60_000);
-		await tx.mediaOutputOrigin.update({
-			where: { assetId },
-			data: { leaseToken: token, leasedUntil, attempts: { increment: 1 } },
-		});
-		return { asset, origin, token, leasedUntil };
+		SELECT o."assetId" FROM "media_output_origin" o JOIN asset ON asset."id" = o."assetId"
+		FOR UPDATE OF o`;
+	return Boolean(locked);
+}
+
+export type InspectedArchiveSource = Pick<MediaAsset, "ownerId" | "mimeType"> & {
+	url: string;
+	bytes: number;
+	maximumStorageBytes: bigint;
+	captured?: { checksum: string; guest: boolean; taskId: string };
+};
+
+export async function claimProviderOriginalArchive(
+	assetId: string,
+	database: PrismaClient,
+	inspected?: InspectedArchiveSource,
+) {
+	return runMediaMutation(database, async (tx) => {
+		if (!(await lockArchiveRows(assetId, tx, inspected?.ownerId))) return null;
+		const captured = inspected?.captured;
+		const matches =
+			captured && inspected
+				? Prisma.sql`a.status='READY' AND a."byteSize"=${BigInt(inspected.bytes)}
+				AND a.checksum=${captured.checksum} AND a."verificationProviderTaskId"=${captured.taskId}
+				AND a."verificationGeneration"=1 AND a."verificationValidUntil">clock_timestamp()
+				AND a."retentionClass"::text=${captured.guest ? "GUEST_TRIAL" : "ACCOUNT"}
+				AND (${!captured.guest} OR a."watermarkVersion"='ezpic-guest-origin-v1')`
+				: Prisma.sql`a."retentionClass"<>'GUEST_TRIAL'`;
+		const [row] = await tx.$queryRaw<
+			Array<
+				ArchiveSource &
+					Pick<MediaAsset, "id" | "ownerId" | "objectKey"> & {
+						matches: boolean;
+						token: string | null;
+						leasedUntil: Date | null;
+					}
+			>
+		>`
+			WITH source AS MATERIALIZED (
+				SELECT a."id",a."ownerId",a."objectKey",a."mimeType",a."retentionClass"::text,
+					a."deleteAfter",o."url",o."attempts",o."leasedUntil",clock_timestamp() AS "now",
+					(${matches}) IS TRUE AS matches
+				FROM "media_asset" a JOIN "media_output_origin" o ON o."assetId"=a.id
+				WHERE a.id=${assetId} AND a."verificationEngine"='legacy' AND a."ownerType"='USER'
+					AND a."deletedAt" IS NULL AND a.status<>'DELETED' AND o."archiveState"='PENDING'
+			), active AS (
+				SELECT * FROM source WHERE "deleteAfter" IS NULL OR "deleteAfter">"now"
+			), leased AS (
+				UPDATE media_output_origin o SET "leaseToken"=gen_random_uuid()::text,
+					"leasedUntil"=a."now"+interval '15 minutes', attempts=a.attempts+1
+				FROM active a WHERE o."assetId"=a.id AND (a."leasedUntil" IS NULL OR a."leasedUntil"<=a."now")
+				RETURNING o."leaseToken" AS token,o."leasedUntil"
+			)
+			SELECT a.id,a."ownerId",a."objectKey",a."mimeType",a."retentionClass",a.url,a.attempts,a.matches,l.token,l."leasedUntil"
+			FROM active a LEFT JOIN leased l ON true`;
+		if (!row) return null;
+		const { id, ownerId, objectKey, mimeType, retentionClass, url, attempts, token, leasedUntil } =
+			row;
+		if (!token || !leasedUntil) throw new Error("ORIGINAL_ARCHIVE_LEASE_HELD");
+		const claim = {
+			asset: { id, ownerId, objectKey, mimeType, retentionClass },
+			origin: { url, attempts },
+			token,
+			leasedUntil,
+		};
+
+		// Only the inspected stream or the exact approved bytes can reserve. Keep a
+		// mismatched or denied lease so the normal bounded retry can release it.
+		let reservedBytes: number | undefined;
+		if (
+			inspected &&
+			inspected.ownerId === ownerId &&
+			inspected.url === url &&
+			inspected.mimeType === mimeType &&
+			attempts === 0 &&
+			row.matches
+		) {
+			try {
+				await reserveGenerationOutputStorage(
+					{ bytes: BigInt(inspected.bytes), maximumStorageBytes: inspected.maximumStorageBytes },
+					{ id, ownerId, ownerType: "USER", outputTransferLeaseExpiresAt: leasedUntil },
+					tx,
+				);
+				reservedBytes = inspected.bytes;
+			} catch (error) {
+				if (!(error instanceof GenerationOutputStorageError)) throw error;
+			}
+		}
+		return { ...claim, reservedBytes };
 	});
+}
+
+type ArchiveFence = Pick<MediaAsset, "id" | "ownerType" | "ownerId"> &
+	Pick<MediaOutputOrigin, "leasedUntil" | "leaseToken"> & { now: Date };
+
+async function lockArchiveStorage(input: { assetId: string; ownerId: string }, tx: SqlExecutor) {
+	if (!(await lockArchiveRows(input.assetId, tx, input.ownerId)))
+		throw new Error("ORIGINAL_ARCHIVE_FENCE_LOST");
 }
 
 export async function reserveProviderOriginalArchive(
@@ -214,27 +334,25 @@ export async function reserveProviderOriginalArchive(
 	},
 	database: PrismaClient,
 ) {
-	return runReadCommitted(database, async (tx) => {
-		await lockOwnerStorageUsage({ ownerType: "USER", ownerId: input.ownerId }, tx);
-		await lockMediaAssetGenerationBindings([input.assetId], tx);
-		await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${input.assetId} FOR UPDATE`;
-		const asset = await tx.mediaAsset.findUnique({ where: { id: input.assetId } });
-		const origin = await tx.mediaOutputOrigin.findUnique({ where: { assetId: input.assetId } });
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+	return runMediaMutation(database, async (tx) => {
+		await lockArchiveStorage(input, tx);
+		const [asset] = await tx.$queryRaw<Array<ArchiveFence & Pick<MediaAsset, "deleteAfter">>>`
+			SELECT a."id", a."ownerType"::text AS "ownerType", a."ownerId", a."deleteAfter",
+				o."leaseToken", o."leasedUntil", clock_timestamp() AS "now"
+			FROM "media_asset" a JOIN "media_output_origin" o ON o."assetId" = a."id"
+			WHERE a."id" = ${input.assetId} AND a."ownerId" = ${input.ownerId}
+				AND a."deletedAt" IS NULL AND a."status" <> 'DELETED' AND o."archiveState" = 'PENDING'`;
 		if (
 			!asset ||
-			asset.ownerId !== input.ownerId ||
-			asset.deletedAt ||
-			asset.status === "DELETED" ||
-			(asset.deleteAfter && asset.deleteAfter <= clock!.now) ||
-			origin?.leaseToken !== input.token ||
-			!origin.leasedUntil ||
-			origin.leasedUntil <= clock!.now
+			(asset.deleteAfter && asset.deleteAfter <= asset.now) ||
+			asset.leaseToken !== input.token ||
+			!asset.leasedUntil ||
+			asset.leasedUntil <= asset.now
 		)
 			throw new Error("ORIGINAL_ARCHIVE_FENCE_LOST");
 		return reserveGenerationOutputStorage(
 			{ bytes: BigInt(input.bytes), maximumStorageBytes: input.maximumStorageBytes },
-			{ ...asset, outputTransferLeaseExpiresAt: origin.leasedUntil },
+			{ ...asset, outputTransferLeaseExpiresAt: asset.leasedUntil },
 			tx,
 		);
 	});
@@ -252,217 +370,166 @@ export async function completeProviderOriginalArchive(
 	},
 	database: PrismaClient,
 ) {
-	return runReadCommitted(database, async (tx) => {
-		await lockOwnerStorageUsage({ ownerType: "USER", ownerId: input.ownerId }, tx);
-		await lockMediaAssetGenerationBindings([input.assetId], tx);
-		await tx.$queryRaw`SELECT "id" FROM "media_asset" WHERE "id" = ${input.assetId} FOR UPDATE`;
-		const asset = await tx.mediaAsset.findUniqueOrThrow({ where: { id: input.assetId } });
-		const origin = await tx.mediaOutputOrigin.findUniqueOrThrow({
-			where: { assetId: input.assetId },
-		});
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-		const deleted = Boolean(asset.deletedAt || asset.status === "DELETED");
-		// A confirmed late PUT still needs metering/cleanup after its lease expired.
-		// Tombstones are irreversible; this branch cannot release a live asset.
-		if (
-			asset.ownerId !== input.ownerId ||
-			(!deleted &&
-				(origin.leaseToken !== input.token ||
-					!origin.leasedUntil ||
-					origin.leasedUntil <= clock!.now))
-		)
-			throw new Error("ORIGINAL_ARCHIVE_FENCE_LOST");
-		const referenceKey = `generation-output:${input.assetId}`;
-		const reserved = await tx.storageUsageReservation.updateMany({
-			where: {
-				referenceKey,
-				ownerId: input.ownerId,
-				status: "ACTIVE",
-				bytes: { gte: BigInt(input.bytes) },
-			},
-			data: { bytes: BigInt(input.bytes), status: "COMMITTED", expiresAt: clock!.now },
-		});
-		if (reserved.count !== 1) {
-			if (!asset.deletedAt && asset.status !== "DELETED")
-				throw new Error("ORIGINAL_ARCHIVE_RESERVATION_LOST");
-			// A delete may finish before an already-issued PUT. Meter the late physical
-			// copy until its new cleanup receipt confirms removal.
-			await tx.storageUsageReservation.upsert({
-				where: { referenceKey },
-				create: {
-					referenceKey,
-					ownerType: asset.ownerType,
-					ownerId: asset.ownerId,
-					bytes: BigInt(input.bytes),
-					status: "COMMITTED",
-					expiresAt: clock!.now,
-				},
-				update: {
-					bytes: BigInt(input.bytes),
-					status: "COMMITTED",
-					expiresAt: clock!.now,
-					releasedAt: null,
-				},
-			});
-		}
-		await tx.mediaOutputOrigin.update({
-			where: { assetId: input.assetId },
-			data: {
-				archiveState: asset.checksum && asset.checksum !== input.checksum ? "FAILED" : "ARCHIVED",
-				archiveChecksum: input.checksum,
-				archiveBytes: BigInt(input.bytes),
-				archivedAt: clock!.now,
-				leaseToken: null,
-				leasedUntil: null,
-				lastErrorCode:
-					asset.checksum && asset.checksum !== input.checksum
-						? "ORIGINAL_ARCHIVE_IDENTITY_CHANGED"
-						: null,
-			},
-		});
-		// The detector owns checksum/READY; storage never overwrites its identity or verdict.
-		if (asset.deletedAt || asset.status === "DELETED") {
-			await tx.outboxEvent.upsert({
-				where: { dedupeKey: `provider-original-late-delete:${asset.id}:${input.token}` },
-				create: {
-					dedupeKey: `provider-original-late-delete:${asset.id}:${input.token}`,
-					eventType: "MEDIA_OBJECT_DELETE",
-					aggregateType: "MEDIA_ASSET",
-					aggregateId: asset.id,
-					payload: {
-						assetId: asset.id,
-						objectKey: asset.objectKey,
-						storageReservationReferenceKey: referenceKey,
-					},
-				},
-				update: {},
-			});
+	return runMediaMutation(database, async (tx) => {
+		await lockArchiveStorage(input, tx);
+		const referenceKey = generationOutputStorageReferenceKey(input.assetId);
+		const bytes = BigInt(input.bytes);
+		if (bytes <= 0n) throw new Error("ORIGINAL_ARCHIVE_RESERVATION_LOST");
+		// Storage records its own digest, never the moderation verdict. The
+		// post-lock clock fences the lease and committed bytes in the same write.
+		const [asset] = await tx.$queryRaw<
+			Array<{
+				id: string;
+				objectKey: string;
+				now: Date;
+				deleted: boolean;
+				committed: boolean;
+			}>
+		>`
+			WITH observed AS MATERIALIZED (
+				SELECT a.id,a."objectKey",a."deletedAt" IS NOT NULL OR a.status='DELETED' AS deleted,
+					a.checksum IS NOT NULL AND a.checksum<>${input.checksum} AS mismatch,
+					o."leaseToken",o."leasedUntil",clock_timestamp() AS "now"
+				FROM "media_asset" a JOIN "media_output_origin" o ON o."assetId"=a.id
+				WHERE a.id=${input.assetId} AND a."ownerType"='USER' AND a."ownerId"=${input.ownerId}
+					AND a."verificationEngine"='legacy'
+			), eligible AS (
+				SELECT * FROM observed WHERE deleted OR ("leaseToken"=${input.token} AND "leasedUntil">"now")
+			), metered AS (
+				UPDATE storage_usage_reservation r SET bytes=${bytes},status='COMMITTED',"expiresAt"=a."now"
+				FROM eligible a WHERE NOT a.deleted AND r."referenceKey"=${referenceKey}
+					AND r."ownerType"='USER' AND r."ownerId"=${input.ownerId} AND r.status='ACTIVE' AND r.bytes>=${bytes}
+				RETURNING r.id
+			), stored AS (
+				UPDATE media_output_origin o SET
+					"archiveState"=CASE WHEN a.mismatch THEN 'FAILED' ELSE 'ARCHIVED' END,
+					"lastErrorCode"=CASE WHEN a.mismatch THEN 'ORIGINAL_ARCHIVE_IDENTITY_CHANGED' END,
+					"archiveChecksum"=${input.checksum},"archiveBytes"=${bytes},"archivedAt"=a."now",
+					"leaseToken"=NULL,"leasedUntil"=NULL
+				FROM eligible a WHERE o."assetId"=a.id AND (a.deleted OR EXISTS (SELECT FROM metered))
+				RETURNING o."assetId"
+			)
+			SELECT id,"objectKey","now",deleted,EXISTS(SELECT FROM stored) AS committed FROM eligible`;
+		if (!asset) throw new Error("ORIGINAL_ARCHIVE_FENCE_LOST");
+		if (!asset.committed) throw new Error("ORIGINAL_ARCHIVE_RESERVATION_LOST");
+		if (asset.deleted) {
+			// An irreversible tombstone can precede a late successful PUT. Keep
+			// metering the physical bytes until this cleanup receipt succeeds.
+			const [late] = await tx.$queryRaw<Array<{ id: string }>>`
+				WITH physical AS (
+					INSERT INTO storage_usage_reservation (id,"referenceKey","ownerType","ownerId",bytes,status,"expiresAt")
+					VALUES(gen_random_uuid()::text,${referenceKey},'USER',${input.ownerId},${bytes},'COMMITTED',${asset.now})
+					ON CONFLICT ("referenceKey") DO UPDATE SET bytes=EXCLUDED.bytes,status='COMMITTED',
+						"expiresAt"=EXCLUDED."expiresAt","releasedAt"=NULL
+					WHERE storage_usage_reservation."ownerType"='USER' AND storage_usage_reservation."ownerId"=EXCLUDED."ownerId"
+					RETURNING id
+				), cleanup AS (
+					INSERT INTO outbox_event (id,"dedupeKey","eventType","aggregateType","aggregateId",payload)
+					SELECT gen_random_uuid()::text,${`provider-original-late-delete:${asset.id}:${input.token}`},
+						'MEDIA_OBJECT_DELETE','MEDIA_ASSET',${asset.id},${JSON.stringify({ assetId: asset.id, objectKey: asset.objectKey, storageReservationReferenceKey: referenceKey })}::jsonb
+					FROM physical ON CONFLICT ("dedupeKey") DO NOTHING
+				) SELECT id FROM physical`;
+			if (!late) throw new Error("ORIGINAL_ARCHIVE_RESERVATION_LOST");
 		}
 	});
+}
+
+const dueArchives = archiveRecoverySql(Prisma.sql`statement_timestamp()`);
+
+// The caller selects and locks the exact transfers. Releasing the lease and
+// publishing the delayed retry must succeed or roll back together.
+function releaseArchives(candidates: Prisma.Sql) {
+	return Prisma.sql`
+		WITH due AS (${candidates}), released AS (
+			UPDATE media_output_origin o SET "leaseToken"=NULL, "leasedUntil"=NULL,
+				"archiveState"=CASE WHEN o.attempts>=8 THEN 'FAILED' ELSE 'PENDING' END,
+				"lastErrorCode"='ORIGINAL_ARCHIVE_RETRYABLE'
+			FROM due d WHERE o."assetId"=d."assetId"
+			RETURNING o."assetId", o.attempts,
+				'provider-original-archive:'||o."assetId"||':'||o.attempts AS key
+		), queued AS (
+			INSERT INTO outbox_event (id,"dedupeKey","eventType","aggregateType","aggregateId",payload,"availableAt")
+			SELECT gen_random_uuid()::text,key,'MEDIA_OUTPUT_ARCHIVE','MEDIA_ASSET',"assetId",
+				jsonb_build_object('assetId',"assetId"),clock_timestamp()+interval '1 second'*power(2,attempts)
+			FROM released WHERE attempts<8
+			ON CONFLICT ("dedupeKey") DO NOTHING
+			RETURNING id,"availableAt"
+		)`;
 }
 
 export async function retryProviderOriginalArchive(
 	assetId: string,
 	token: string,
-	database: PrismaClient,
+	database: MediaDatabaseClient,
 ) {
-	return runReadCommitted(database, async (tx) => {
-		const origin = await tx.mediaOutputOrigin.findUnique({ where: { assetId } });
-		if (!origin || origin.leaseToken !== token) return null;
-		const exhausted = origin.attempts >= 8;
-		const changed = await tx.mediaOutputOrigin.updateMany({
-			where: { assetId, leaseToken: token },
-			data: {
-				leaseToken: null,
-				leasedUntil: null,
-				archiveState: exhausted ? "FAILED" : "PENDING",
-				lastErrorCode: "ORIGINAL_ARCHIVE_RETRYABLE",
-			},
-		});
-		if (changed.count !== 1 || exhausted) return null;
-		const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-		const availableAt = new Date(clock!.now.getTime() + Math.min(300, 2 ** origin.attempts) * 1000);
-		const key = `provider-original-archive:${assetId}:${origin.attempts}`;
-		return tx.outboxEvent.upsert({
-			where: { dedupeKey: key },
-			create: {
-				dedupeKey: key,
-				eventType: "MEDIA_OUTPUT_ARCHIVE",
-				aggregateType: "MEDIA_ASSET",
-				aggregateId: assetId,
-				payload: { assetId },
-				availableAt,
-			},
-			update: {},
-		});
+	const release = releaseArchives(Prisma.sql`
+		SELECT "assetId" FROM media_output_origin
+		WHERE "assetId"=${assetId} AND "leaseToken"=${token} AND "archiveState"='PENDING'
+		FOR UPDATE`);
+	const [retry] = await getRequestSqlDatabase(database).$queryRaw<
+		Array<{ id: string; availableAt: Date }>
+	>`
+		${release}
+		SELECT * FROM queued
+		UNION ALL
+		SELECT e.id,e."availableAt" FROM released r JOIN outbox_event e ON e."dedupeKey"=r.key
+		WHERE r.attempts<8 AND e."eventType"='MEDIA_OUTPUT_ARCHIVE' AND e."aggregateType"='MEDIA_ASSET'
+			AND e."aggregateId"=r."assetId" AND e.payload->>'assetId'=r."assetId"
+			AND e.status IN ('PENDING','LEASED')`;
+	return retry ?? null;
+}
+
+/** Scanned delivery can ACK an enqueue before its Workflow has claimed storage. */
+function recoverLostArchives(database: PrismaClient) {
+	return runMediaMutation(database, async (tx) => {
+		const rows = await tx.$queryRaw<Array<{ assetId: string }>>`
+			${dueArchives.stranded} ORDER BY latest."createdAt",o."assetId"
+			LIMIT 50 FOR UPDATE OF o SKIP LOCKED`;
+		if (!rows.length) return 0;
+		// Recheck the latest receipt and any live retry in a fresh post-lock snapshot.
+		return tx.$executeRaw`
+			WITH lost AS (
+				${dueArchives.stranded} AND o."assetId"=ANY(${rows.map((row) => row.assetId)}::text[])
+			), changed AS (
+				UPDATE media_output_origin o SET attempts=o.attempts+1,
+					"archiveState"=CASE WHEN o.attempts>=8 THEN 'FAILED' ELSE 'PENDING' END,
+					"lastErrorCode"='ORIGINAL_ARCHIVE_EXECUTION_LOST'
+				FROM lost WHERE o."assetId"=lost."assetId"
+				RETURNING o."assetId",o."archiveState",lost."eventId"
+			)
+			INSERT INTO outbox_event (id,"dedupeKey","eventType","aggregateType","aggregateId",payload)
+			SELECT gen_random_uuid()::text,'provider-original-recovery:'||"assetId"||':'||"eventId",
+				'MEDIA_OUTPUT_ARCHIVE','MEDIA_ASSET',"assetId",jsonb_build_object('assetId',"assetId")
+			FROM changed WHERE "archiveState"='PENDING'
+			ON CONFLICT ("dedupeKey") DO NOTHING`;
 	});
 }
 
-/** Independent of job success: archival survives a worker crash after delivery/settlement. */
+/** Independent of job success. Never reopen provider submission or moderation. */
 export async function recoverProviderOriginalArchives(database: PrismaClient) {
-	const rows = await database.$queryRaw<Array<{ assetId: string; leaseToken: string }>>`
-    SELECT "assetId", "leaseToken" FROM "media_output_origin"
-    WHERE "archiveState" = 'PENDING' AND "leaseToken" IS NOT NULL AND "leasedUntil" <= clock_timestamp()
-    ORDER BY "leasedUntil" LIMIT 50`;
-	for (const row of rows) await retryProviderOriginalArchive(row.assetId, row.leaseToken, database);
-	// A receiver may die after its Outbox begin but before claiming an archive
-	// (including header preflight). Only this idempotent, conditional storage task
-	// can reopen that guard; no provider submission or moderation is replayed.
-	const reopened = await database.$executeRaw`
-    WITH stale AS (
-      SELECT event."id" FROM "outbox_event" event
-      JOIN "media_output_origin" origin ON origin."assetId" = event."aggregateId"
-      WHERE event."eventType" = 'MEDIA_OUTPUT_ARCHIVE' AND event."aggregateType" = 'MEDIA_ASSET'
-        AND event."status" IN ('PENDING', 'LEASED')
-        AND (event."leasedUntil" IS NULL OR event."leasedUntil" <= clock_timestamp())
-        AND (origin."leasedUntil" IS NULL OR origin."leasedUntil" <= clock_timestamp())
-        AND split_part(event."lastError", ':', 1) IN ('RECOVERY_REQUIRED', 'EXECUTION_IN_PROGRESS')
-      ORDER BY event."createdAt" LIMIT 50 FOR UPDATE OF event SKIP LOCKED
-    )
-    UPDATE "outbox_event" event SET "status" = 'PENDING', "leaseOwner" = NULL,
-      "leaseToken" = NULL, "leasedUntil" = NULL, "lastError" = NULL
-    FROM stale WHERE event."id" = stale."id"`;
-	// Scanned delivery ACKs a successful enqueue. If that Workflow dies before
-	// claiming storage, recover its source intent even though the image job is done.
-	const stranded = await database.$queryRaw<Array<{ assetId: string; eventId: string }>>`
-    SELECT origin."assetId", latest."id" AS "eventId" FROM "media_output_origin" origin
-    JOIN LATERAL (
-      SELECT event."id", event."createdAt" FROM "outbox_event" event
-      WHERE event."aggregateType" = 'MEDIA_ASSET' AND event."aggregateId" = origin."assetId"
-        AND event."eventType" = 'MEDIA_OUTPUT_ARCHIVE'
-      ORDER BY event."createdAt" DESC, event."id" DESC LIMIT 1
-    ) latest ON true
-    WHERE origin."archiveState" = 'PENDING' AND origin."leaseToken" IS NULL
-      AND latest."createdAt" < clock_timestamp() - interval '15 minutes'
-      AND NOT EXISTS (SELECT 1 FROM "outbox_event" live WHERE live."aggregateType" = 'MEDIA_ASSET'
-        AND live."aggregateId" = origin."assetId" AND live."eventType" = 'MEDIA_OUTPUT_ARCHIVE'
-        AND live."status" IN ('PENDING', 'LEASED'))
-    ORDER BY latest."createdAt" LIMIT 50`;
+	const [due] = await getSnapshotReader(database).$queryRaw<
+		Array<{ expired: boolean; guards: boolean; stranded: boolean }>
+	>`
+		SELECT EXISTS (${dueArchives.expired}) AS expired, EXISTS (${dueArchives.guards}) AS guards,
+			EXISTS (${dueArchives.stranded}) AS stranded`;
 	let recovered = 0;
-	for (const row of stranded) {
-		recovered += await runReadCommitted(database, async (tx) => {
-			await tx.$queryRaw`SELECT "assetId" FROM "media_output_origin" WHERE "assetId" = ${row.assetId} FOR UPDATE`;
-			const origin = await tx.mediaOutputOrigin.findUniqueOrThrow({
-				where: { assetId: row.assetId },
-			});
-			if (
-				origin.archiveState !== "PENDING" ||
-				origin.leaseToken ||
-				(await tx.outboxEvent.findFirst({
-					where: {
-						aggregateType: "MEDIA_ASSET",
-						aggregateId: row.assetId,
-						eventType: "MEDIA_OUTPUT_ARCHIVE",
-						status: { in: ["PENDING", "LEASED"] },
-					},
-					select: { id: true },
-				}))
-			)
-				return 0;
-			const exhausted = origin.attempts >= 8;
-			await tx.mediaOutputOrigin.update({
-				where: { assetId: row.assetId },
-				data: {
-					attempts: { increment: 1 },
-					archiveState: exhausted ? "FAILED" : "PENDING",
-					lastErrorCode: "ORIGINAL_ARCHIVE_EXECUTION_LOST",
-				},
-			});
-			if (exhausted) return 0;
-			const dedupeKey = `provider-original-recovery:${row.assetId}:${row.eventId}`;
-			await tx.outboxEvent.upsert({
-				where: { dedupeKey },
-				create: {
-					dedupeKey,
-					eventType: "MEDIA_OUTPUT_ARCHIVE",
-					aggregateType: "MEDIA_ASSET",
-					aggregateId: row.assetId,
-					payload: { assetId: row.assetId },
-				},
-				update: {},
-			});
-			return 1;
-		});
+	if (due?.expired) {
+		const release = releaseArchives(Prisma.sql`
+			${dueArchives.expired} ORDER BY o."leasedUntil",o."assetId" LIMIT 50 FOR UPDATE OF o SKIP LOCKED`);
+		const [batch] = await getRequestSqlDatabase(database).$queryRaw<Array<{ count: number }>>`
+			${release} SELECT count(*)::int AS count FROM released`;
+		recovered += batch!.count;
 	}
-	return rows.length + reopened + recovered;
+	if (due?.guards) {
+		// The receiver may die between beginning the Outbox event and claiming storage.
+		recovered += await getRequestSqlDatabase(database).$executeRaw`
+			WITH stale AS (
+				${dueArchives.guards} ORDER BY e."createdAt",e.id LIMIT 50 FOR UPDATE OF e SKIP LOCKED
+			)
+			UPDATE outbox_event e SET status='PENDING',"leaseOwner"=NULL,
+				"leaseToken"=NULL,"leasedUntil"=NULL,"lastError"=NULL
+			FROM stale WHERE e.id=stale.id`;
+	}
+	if (due?.stranded) recovered += await recoverLostArchives(database);
+	return recovered;
 }

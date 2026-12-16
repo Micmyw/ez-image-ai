@@ -13,12 +13,20 @@ and sponsored anonymous trials keep their independent funding contracts.
 
 ## Automatic closure
 
-The authenticated Kie `jobs/recordInfo` response must identify the same task, report `state=fail`,
-`failCode=400`, the exact supported sensitive-content rejection message, explicit
-`creditsConsumed=0`, and no output. HTTP failures, missing consumption, another 400 message,
-unknown result shapes and callback JSON are insufficient. Dashboard `consumeCredits` is not
-silently substituted for the API field. The evidence is retained with its source and UTC
-observation time in the attempt response and audit log.
+The authenticated Kie `jobs/recordInfo` response must identify the same task, report
+`state=fail`, explicit `creditsConsumed=0`, no output and a supported code/message pair.
+
+| Code | Exact provider message                                                                | Model scope                        |
+| ---- | ------------------------------------------------------------------------------------- | ---------------------------------- |
+| 400  | The input or output was flagged as sensitive. Please try again with different inputs. | Existing supported Kie image tasks |
+| 422  | The input or output was flagged as sensitive. Please try again with different inputs. | `gpt-image-2-image-to-image`       |
+| 400  | Sorry, but the image we created may violate OpenAI's content policies.                | `gpt-image-2-image-to-image`       |
+
+The two GPT Image 2 edit variants require authenticated API retrieval. The separate
+administrator dashboard procedure still requires the first pair and `consumeCredits=0`.
+Unrecognized fields on a failed API record, unexpected result shapes, conflicting aliases,
+missing consumption and callback-only observations keep financial settlement on hold.
+The evidence retains its source and UTC observation time.
 
 Any conflicting prior cost, charge, output URL, transfer envelope, output asset or additional
 attempt retains the reservation for manual reconciliation. A recognized rejection uses the
@@ -27,6 +35,51 @@ references. The locked settlement reloads the same attempt evidence before a new
 An unmarked historical job ends `FAILED` with `PROVIDER_POLICY_REJECTED_NO_CHARGE`; its owner
 receives only the amount restorable under the existing lot expiry/refund/debt rules. An unknown
 policy version or conflicting evidence stays held without charging or releasing the reservation.
+
+## Displaying the outcome while billing is open
+
+Guests within their result window see the provider rejection, the absence of an image and
+their actual trial status. The signed-in editor, detail and history views show the failed edit.
+The detail response uses `PROVIDER_POLICY_REJECTED_BILLING_PENDING` while accounting is open.
+The underlying job remains in reconciliation or finalization until its funding contract settles.
+An expired guest link keeps its existing expiry.
+
+For a historical reconciliation hold, the status reader checks the owner, single Kie attempt,
+absence of output, and matching authenticated terminal and diagnostic receipts from the same
+task and observation. The public response describes a provider policy refusal. The specific
+trigger can be unknown. The display check has no authority to settle, reopen a trial or retry
+the task. New conflict audits capture both the authenticated zero and the previously recorded
+provider cost.
+
+### 2026-12-12 incident
+
+Production database reads and authenticated lookups of all four original Kie tasks confirmed
+their failure. All four used GPT Image 2 image editing and had a single attempt.
+Times below are job creation times in Asia/Shanghai.
+
+| Local time      | Funding         | Job ID suffix | Provider response            |
+| --------------- | --------------- | ------------- | ---------------------------- |
+| Dec 12 04:45:01 | Guest trial     | `tp8uil2q`    | 400, flagged as sensitive    |
+| Dec 11 04:09:58 | Guest trial     | `vq366sld`    | 422, flagged as sensitive    |
+| Dec 11 03:58:46 | Account credits | `y0chevgd`    | 400, OpenAI content policies |
+| Dec 10 22:19:54 | Guest trial     | `7eo4t4db`    | 400, OpenAI content policies |
+
+Each final task record reported zero provider credits consumed. EzPic had already retained
+`providerCharged=true` and a provider cost of 15,000 USD micros per attempt. None had a result
+URL, transfer envelope, or output asset. Each reservation still held five EzPic credits with
+no settlement or release entry. The three guest reservations were sponsor-funded, and their
+one-time trials were consumed when Kie accepted the tasks.
+
+The production records establish the generation outcome. Reconciling the conflicting costs
+requires the Kie debit and any reversal for each exact task. An account-wide balance or a
+repeat of the final task status cannot establish those amounts. Keep the four reservations
+open pending that evidence. The existing administrator zero-cost repair below rejects a
+conflicting stored charge. In a read-only replay against the four original records, the local
+code recognized all four refusals and the automatic settlement check returned false for each.
+It showed the Dec 12 guest rejection and preserved both expired guest result windows.
+The available browser session opened the Kie logs sign-in screen. No authenticated
+per-task debit or reversal was available in that session. Verification and code changes for
+this incident were local. Production records were read only.
 
 ## Held historical tasks
 

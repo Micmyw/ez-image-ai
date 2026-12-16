@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { readMediaJobHeartbeat, readMediaJobNotification } from "./contracts";
+import { readMediaJobHeartbeat, readMediaJobHint } from "./contracts";
 
 describe("identity-only notification and heartbeat contracts", () => {
 	it("projects only replay hints and discards client identity or expiry overrides", () => {
@@ -14,7 +14,10 @@ describe("identity-only notification and heartbeat contracts", () => {
 			}),
 		).toEqual({ type: "heartbeat", nonce: 1, cursor: null });
 		const value = { eventId: `mju_${"a".repeat(64)}`, jobId: "job", version: "ready" };
-		expect(readMediaJobNotification({ ...value, privateUrl: "never-return" })).toEqual(value);
+		expect(readMediaJobHint({ ...value, privateUrl: "never-return" })).toEqual({
+			jobId: value.jobId,
+			eventId: value.eventId,
+		});
 	});
 	it.each([
 		null,

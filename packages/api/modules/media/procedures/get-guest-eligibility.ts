@@ -1,5 +1,12 @@
-import { imageAspectRatioSchema } from "@repo/ai";
-import { parseImageSelection, imageBackgroundSchema, type ImageBackground } from "@repo/config";
+import { ORPCError } from "@orpc/server";
+import { imageAspectRatioSchema } from "@repo/ai/media/catalog/schemas";
+import {
+	IMAGE_CATALOG_SWITCH_KEYS,
+	parseImageSelection,
+	imageBackgroundSchema,
+	type ImageBackground,
+} from "@repo/config";
+import { guestPromotionPeriod } from "@repo/config/guest-media";
 import {
 	GUEST_TRIAL_PRODUCT_KEYS,
 	GUEST_TRIAL_SKU_KEYS,
@@ -7,16 +14,19 @@ import {
 	type GuestTrialProductKey,
 	type GuestTrialSkuKey,
 } from "@repo/config/guest-trial";
-import { ACTIVE_GENERATION_JOB_STATUSES, getGuestLifetimeAllowance } from "@repo/database";
-import { db } from "@repo/database/client";
+import { getSnapshotReader } from "@repo/database/client";
+import {
+	getGuestEligibilitySnapshot,
+	type GuestEligibilitySnapshot,
+} from "@repo/database/media-guest-runtime";
 import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 import { z } from "zod";
 
 import { guestMediaProcedure } from "../guest-procedure";
 import { readGuestBrowserSubject } from "../lib/guest-browser";
-import { loadGuestCapability } from "../lib/guest-capability";
-
-const RECOVERABLE_DRAFT_PRODUCTS: readonly string[] = [...GUEST_TRIAL_PRODUCT_KEYS, "image-fast"];
+import { resolveGuestCapability } from "../lib/guest-capability";
+import { guestJobOutputSchema } from "../lib/guest-job-response";
+import { readGuestJob } from "../lib/guest-result";
 
 export const getGuestEligibility = guestMediaProcedure
 	.route({
@@ -27,7 +37,7 @@ export const getGuestEligibility = guestMediaProcedure
 		description:
 			"Returns the one-time guest allowance and recoverable edit for this anonymous owner.",
 	})
-	.input(z.object({ deviceId: z.string().uuid() }).strict().optional())
+	.input(z.strictObject({}))
 	.output(
 		z
 			.object({
@@ -42,7 +52,7 @@ export const getGuestEligibility = guestMediaProcedure
 					"REGION_UNVERIFIED",
 					"BROWSER_UNVERIFIED",
 				]),
-				existingJobId: z.string().min(1).nullable(),
+				job: guestJobOutputSchema.nullable(),
 				trialAllowance: z
 					.object({
 						limit: z.number().int(),
@@ -66,144 +76,80 @@ export const getGuestEligibility = guestMediaProcedure
 	)
 	.handler(async ({ context }) => {
 		context.responseHeaders?.set("Cache-Control", "no-store");
-		const loaded = await loadGuestCapability();
-		if (!loaded.config.enabled || !loaded.config.promotionPeriod) {
-			return {
-				capabilityVersion: loaded.snapshot.version,
-				eligible: false,
-				reason: "DISABLED" as const,
-				existingJobId: null,
-				claimedDraft: null,
-				trialAllowance: null,
-			};
-		}
-		const now = new Date();
-		const freeEligibility = getRequestGuestTrialEligibility();
+		const promotionPeriod = guestPromotionPeriod(process.env.GUEST_PROMOTION_PERIOD);
+		if (!promotionPeriod || process.env.GUEST_MEDIA_ENABLED !== "true") return unavailable();
 		const browserSubjectHash = readGuestBrowserSubject(context.headers);
-		const [trial, linkIntent, bootstrap, allowance, activeJob] = await Promise.all([
-			db.guestMediaTrial.findFirst({
-				where: {
-					ownerId: context.user.id,
-					promotionPeriod: loaded.config.promotionPeriod,
-				},
-				orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-				select: { currentJobId: true, consumedJobId: true },
-			}),
-			db.guestLinkIntent.findUnique({
-				where: {
-					anonymousOwnerId_promotionPeriod: {
-						anonymousOwnerId: context.user.id,
-						promotionPeriod: loaded.config.promotionPeriod,
-					},
-				},
-				select: { id: true },
-			}),
-			db.guestSessionBootstrap.findFirst({
-				where: {
-					ownerId: context.user.id,
-					promotionPeriod: loaded.config.promotionPeriod,
-					completedAt: { not: null },
-					guestMediaTrial: { is: null },
-					expiresAt: { gt: now },
-					claimedDraft: {
-						is: {
-							ownerType: "USER",
-							ownerId: context.user.id,
-							submittedByUserId: context.user.id,
-							status: "SUBMITTED",
-							productKey: {
-								in: [...RECOVERABLE_DRAFT_PRODUCTS],
-							},
-							expiresAt: { gt: now },
-						},
-					},
-				},
-				orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-				select: {
-					ownerId: true,
-					sourceAssetId: true,
-					completedAt: true,
-					expiresAt: true,
-					claimedDraft: {
-						select: {
-							ownerType: true,
-							ownerId: true,
-							submittedByUserId: true,
-							status: true,
-							productKey: true,
-							assetId: true,
-							inputSnapshot: true,
-							expiresAt: true,
-						},
-					},
-				},
-			}),
-			getGuestLifetimeAllowance(
-				{ ownerId: context.user.id, browserSubjectHash: browserSubjectHash ?? undefined },
-				db,
-			),
-			db.generationJob.findFirst({
-				where: {
-					ownerType: "USER",
-					ownerId: context.user.id,
-					serviceClass: "GUEST_SLOW",
-					status: { in: [...ACTIVE_GENERATION_JOB_STATUSES] },
-				},
-				select: { id: true },
-			}),
-		]);
-		const claimedDraft = resolveClaimedDraft(bootstrap, context.user.id, now);
-		context.responseHeaders?.set("Cache-Control", "no-store");
+		const snapshot = await getGuestEligibilitySnapshot(
+			{
+				ownerId: context.user.id,
+				browserSubjectHash: browserSubjectHash ?? undefined,
+				promotionPeriod,
+				catalogKeys: IMAGE_CATALOG_SWITCH_KEYS,
+				now: new Date(),
+			},
+			getSnapshotReader(),
+		);
+		if (!snapshot) throw new ORPCError("UNAUTHORIZED");
+		const loaded = resolveGuestCapability(process.env, snapshot.switches);
+		if (!loaded.config.enabled || loaded.config.promotionPeriod !== promotionPeriod)
+			return unavailable();
+		const freeEligibility = getRequestGuestTrialEligibility();
+		const { activeJobId, trialJobId, trialUsed, draft } = snapshot;
+		const jobId = activeJobId ?? trialJobId;
+		const claimedDraft = resolveClaimedDraft(draft);
+		// A running job remains recoverable while new trials or its model are off.
+		const available =
+			loaded.snapshot.enabled &&
+			GUEST_TRIAL_PRODUCT_KEYS.some(
+				(key) =>
+					(!claimedDraft || key === claimedDraft.productKey) &&
+					!loaded.snapshot.disabledProducts.includes(key),
+			);
+		const reason = eligibilityReason(
+			freeEligibility.status,
+			browserSubjectHash,
+			snapshot,
+			available,
+		);
 		return {
 			capabilityVersion: loaded.snapshot.version,
-			eligible:
-				freeEligibility.status === "eligible" &&
-				Boolean(browserSubjectHash) &&
-				allowance.remaining > 0 &&
-				!linkIntent &&
-				!activeJob,
-			reason:
-				freeEligibility.status !== "eligible"
-					? freeEligibility.status === "excluded"
-						? ("REGION_EXCLUDED" as const)
-						: ("REGION_UNVERIFIED" as const)
-					: !browserSubjectHash
-						? ("BROWSER_UNVERIFIED" as const)
-						: activeJob || allowance.remaining === 0
-							? ("EXISTING_TRIAL" as const)
-							: linkIntent
-								? ("LINK_IN_PROGRESS" as const)
-								: ("AVAILABLE" as const),
-			existingJobId: activeJob?.id ?? trial?.currentJobId ?? trial?.consumedJobId ?? null,
+			eligible: reason === "AVAILABLE",
+			reason,
+			job: jobId ? await readGuestJob({ jobId }, context.guestReader) : null,
 			trialAllowance: {
-				limit: allowance.limit,
-				remaining: freeEligibility.status === "eligible" ? allowance.remaining : 0,
+				limit: 1,
+				remaining: available && freeEligibility.status === "eligible" && !trialUsed ? 1 : 0,
 				resetsAt: null,
 			},
 			claimedDraft,
 		};
 	});
 
-function resolveClaimedDraft(
-	bootstrap: {
-		ownerId: string | null;
-		sourceAssetId: string | null;
-		completedAt: Date | null;
-		expiresAt: Date;
-		claimedDraft: {
-			ownerType: string;
-			ownerId: string;
-			submittedByUserId: string;
-			status: string;
-			productKey: string | null;
-			assetId: string | null;
-			inputSnapshot: unknown;
-			expiresAt: Date;
-		} | null;
-	} | null,
-	ownerId: string,
-	now: Date,
-): {
+function eligibilityReason(
+	region: ReturnType<typeof getRequestGuestTrialEligibility>["status"],
+	browser: string | null | undefined,
+	snapshot: GuestEligibilitySnapshot,
+	available: boolean,
+) {
+	if (region !== "eligible") return region === "excluded" ? "REGION_EXCLUDED" : "REGION_UNVERIFIED";
+	if (!browser) return "BROWSER_UNVERIFIED";
+	if (snapshot.activeJobId || snapshot.trialUsed) return "EXISTING_TRIAL";
+	if (snapshot.linkInProgress) return "LINK_IN_PROGRESS";
+	return available ? "AVAILABLE" : "DISABLED";
+}
+
+function unavailable() {
+	return {
+		capabilityVersion: "guest-disabled",
+		eligible: false,
+		reason: "DISABLED" as const,
+		job: null,
+		claimedDraft: null,
+		trialAllowance: null,
+	};
+}
+
+function resolveClaimedDraft(draft: GuestEligibilitySnapshot["draft"]): {
 	sourceAssetId: string;
 	prompt: string;
 	productKey: GuestTrialProductKey;
@@ -211,53 +157,24 @@ function resolveClaimedDraft(
 	aspectRatio: z.infer<typeof imageAspectRatioSchema>;
 	background?: ImageBackground;
 } | null {
-	const draft = bootstrap?.claimedDraft;
-	if (
-		!bootstrap ||
-		bootstrap.ownerId !== ownerId ||
-		!bootstrap.completedAt ||
-		bootstrap.expiresAt <= now ||
-		!bootstrap.sourceAssetId ||
-		!draft ||
-		draft.ownerType !== "USER" ||
-		draft.ownerId !== ownerId ||
-		draft.submittedByUserId !== ownerId ||
-		draft.status !== "SUBMITTED" ||
-		!RECOVERABLE_DRAFT_PRODUCTS.includes(draft.productKey ?? "") ||
-		draft.assetId !== bootstrap.sourceAssetId ||
-		draft.expiresAt <= now ||
-		!isRecord(draft.inputSnapshot) ||
-		draft.inputSnapshot.kind !== "image-to-image" ||
-		typeof draft.inputSnapshot.prompt !== "string"
-	) {
-		return null;
-	}
-	const prompt = draft.inputSnapshot.prompt.trim();
-	const aspectRatio = imageAspectRatioSchema.safeParse(draft.inputSnapshot.aspectRatio ?? "auto");
-	if (!prompt || !aspectRatio.success) return null;
-	const productKey = (
-		draft.productKey === "image-fast" ? "image-nano-banana-2-lite" : draft.productKey
-	) as GuestTrialProductKey;
-	const skuKey = (
-		draft.productKey === "image-fast" ? "nano-banana-2-lite-1k" : draft.inputSnapshot.skuKey
-	) as GuestTrialSkuKey;
+	if (!draft?.sourceAssetId || typeof draft.prompt !== "string") return null;
+	const prompt = draft.prompt.trim();
+	if (!prompt) return null;
+	const productKey = draft.productKey as GuestTrialProductKey;
+	const skuKey = draft.skuKey as GuestTrialSkuKey;
 	if (!isGuestTrialModel(productKey, skuKey)) return null;
 	const selection = parseImageSelection(productKey, {
 		skuKey,
-		aspectRatio: aspectRatio.data,
-		background: draft.inputSnapshot.background,
+		aspectRatio: draft.aspectRatio ?? "auto",
+		background: draft.background ?? undefined,
 	});
 	if (!selection) return null;
 	return {
-		sourceAssetId: bootstrap.sourceAssetId,
+		sourceAssetId: draft.sourceAssetId,
 		prompt,
 		productKey,
 		skuKey,
 		aspectRatio: selection.aspectRatio,
 		...(selection.background === undefined ? {} : { background: selection.background }),
 	};
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }

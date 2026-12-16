@@ -1,19 +1,13 @@
 import { config as i18nConfig, isLocale, type Locale } from "@repo/i18n/config";
+import { hasBetterAuthCookie } from "@repo/utils/auth-cookie";
 import { ANALYTICS_CONSENT_VERSION } from "@repo/utils/lib/analytics-policy";
 import { parseCookie } from "next/dist/compiled/@edge-runtime/cookies";
 import { getBotType } from "next/dist/shared/lib/router/utils/is-bot";
 
+import type { PublicMetadataAssets } from "./public-metadata";
+import { documentHeaders, editorDocumentPath } from "./public-metadata-paths.mjs";
 import type { WorkerExecutionContext } from "./request-scope";
 
-// Both anonymous documents are scoped to a deployment. Allow one hour for background refresh.
-const documentCachePolicy = {
-	freshSeconds: 86_400,
-	staleWhileRevalidateSeconds: 3_600,
-	ssrTimeoutMs: 8_000,
-	maxCachedBytes: 2_000_000,
-} as const;
-const retainSeconds =
-	documentCachePolicy.freshSeconds + documentCachePolicy.staleWhileRevalidateSeconds;
 type DocumentPath = "/" | "/create";
 
 const navigationHeaders = [
@@ -36,14 +30,14 @@ const documentBypassHeaders = [
 ];
 const documentInternalHeader =
 	/^(?:next-|x-next-|x-nextjs-|x-middleware-|x-opennext-|x-prerender-|x-invoke-)/;
+// The trial browser ID is consumed only by APIs. It cannot select HTML or
+// start a session. ASSETS receives no cookies, including this identifier.
 const privateDocumentCookie =
-	/(?:^|;)\s*(?:(?:__Secure-|__Host-)?better-auth\.[^=;]+|(?:__Host-)?ezpic_guest|__prerender_bypass|__next_preview_data|next-instant-navigation-testing)\s*(?:=|;|$)/;
-const documentVaryHeaders = new Set([...navigationHeaders, "accept-encoding"]);
-const nextDynamicCacheControl = "private, no-cache, no-store, max-age=0, must-revalidate";
+	/(?:^|[;,])\s*(?:__prerender_bypass|__next_preview_data|next-instant-navigation-testing)\s*(?:=|;|$)/;
 const versionId = /^[\w-]{1,128}$/;
-const refreshLimitMs = 30_000;
-// Only deadlines cross request boundaries. Responses and refresh I/O stay in the owning request.
-const activeRefreshes = new Map<string, number>();
+// Attribution reads the browser URL. These fields do not change editor HTML
+// and must never be forwarded to the static asset or interpolated into it.
+const campaignKey = /^utm_(?:source|medium|campaign|term|content)$/;
 const localeAlternates = Object.keys(i18nConfig.locales)
 	.map((locale) => locale.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
 	.join("|");
@@ -53,15 +47,11 @@ const sessionCookieNames = new Set([
 	"__Secure-better-auth.session_token",
 ]);
 
-export interface EdgeCache {
-	match(request: Request): Promise<Response | undefined>;
-	put(request: Request, response: Response): Promise<void>;
-}
-
-export interface AnonymousDocumentEdgeOptions {
-	cacheVersion?: string;
-	clock?: () => number;
+interface DocumentOptions {
+	version?: string;
+	assets?: PublicMetadataAssets;
 	timeoutMs?: number;
+	url?: URL;
 }
 
 const fallbackCopy: Record<Locale, { body: string; retry: string; create: string }> = {
@@ -87,16 +77,13 @@ const fallbackCopy: Record<Locale, { body: string; retry: string; create: string
 	},
 };
 
-export function readDefaultCache(): EdgeCache | null {
-	const cache = (globalThis as { caches?: { default?: EdgeCache } }).caches?.default;
-	if (!cache || typeof cache.match !== "function" || typeof cache.put !== "function") return null;
-	return cache;
-}
-
 /** Liveness only. Same JSON contract as `/api/health`, without a session lookup. */
-export function publicHealthResponse(request: Request): Response | null {
+export function publicHealthResponse(
+	request: Request,
+	path = new URL(request.url).pathname,
+): Response | null {
 	if (request.method !== "GET" && request.method !== "HEAD") return null;
-	const pathname = normalizePath(new URL(request.url).pathname);
+	const pathname = normalizePath(path);
 	if (pathname !== "/health" && !healthPath.test(pathname)) return null;
 	const body = JSON.stringify({ status: "alive" });
 	const headers = new Headers({
@@ -112,108 +99,53 @@ export function publicHealthResponse(request: Request): Response | null {
 export async function serveAnonymousDocument(
 	request: Request,
 	executionContext: WorkerExecutionContext,
-	cache: EdgeCache | null,
 	render: (request: Request) => Promise<Response>,
-	options: AnonymousDocumentEdgeOptions = {},
+	{ version, assets, timeoutMs = 8000, url = new URL(request.url) }: DocumentOptions,
 ): Promise<Response> {
-	const variant = anonymousDocumentVariant(request);
+	const variant = anonymousDocumentVariant(request, url);
 	if (!variant) return render(request);
 
-	const retainMs = retainSeconds * 1000;
-	const clock = options.clock ?? Date.now;
-	const timeoutMs = options.timeoutMs ?? documentCachePolicy.ssrTimeoutMs;
-	const cacheVersion = options.cacheVersion;
-	const cacheKey =
-		cache && cacheVersion && versionId.test(cacheVersion)
-			? documentCacheRequest(variant, cacheVersion)
-			: null;
-	const cached = cache && cacheKey ? await matchCache(cache, cacheKey) : undefined;
-	const age = cached ? cachedAgeMs(cached, clock()) : null;
-	if (cached && cache && cacheKey && age !== null && age <= retainMs && !bypassCacheRead(request)) {
-		if (age <= documentCachePolicy.freshSeconds * 1000)
-			return present(cached, "HIT", age, request.method);
-		refresh(render, request, executionContext, cache, cacheKey, clock);
-		return present(cached, "STALE", age, request.method);
+	// The deployed ASSETS binding is the origin of this version's HTML, including
+	// on reload. Never populate a shared cache from a visitor's SSR response.
+	if (assets && version && versionId.test(version)) {
+		const document = await readBuiltDocument(variant, request.method, assets);
+		if (document) return document;
 	}
 
-	const documentRequest =
-		request.method === "HEAD" ? new Request(request, { method: "GET" }) : request;
-	const pending = render(documentRequest).then(
-		(response) => ({ ok: true as const, response }),
-		(error: unknown) => ({ ok: false as const, error }),
-	);
-	const outcome = await Promise.race([
-		pending,
-		delay(timeoutMs).then(() => ({ ok: "timeout" as const })),
-	]);
-	if (outcome.ok === "timeout") {
-		executionContext.waitUntil(
-			pending
-				.then(async (result) => {
-					if (!result.ok) return;
-					if (cache && cacheKey && cacheableDocument(result.response)) {
-						await store(cache, cacheKey, result.response, clock);
-					} else {
-						await result.response.body?.cancel();
-					}
-				})
-				.catch(() => undefined),
-		);
-		if (cached && age !== null && age <= retainMs)
-			return present(cached, "STALE", age, request.method);
-		return degradedDocument(variant.path, variant.lang, request.method);
-	}
-	if (!outcome.ok) throw outcome.error;
-	if (!cacheableDocument(outcome.response))
-		return documentResponse(outcome.response, request.method);
-	if (cache && cacheKey) {
-		try {
-			const copy = outcome.response.clone();
-			executionContext.waitUntil(store(cache, cacheKey, copy, clock).catch(() => undefined));
-		} catch {
-			return documentResponse(outcome.response, request.method);
+	// Only a missing build asset needs SSR. Keep the existing bounded wait and
+	// cancel an unused stream so the owning request can release its database.
+	const pending = render(request);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const rendered = await Promise.race([
+			pending,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), timeoutMs);
+			}),
+		]);
+		if (!rendered) {
+			executionContext.waitUntil(
+				pending.then((response) => response.body?.cancel()).catch(() => {}),
+			);
+			return degradedDocument(variant.path, variant.lang, request.method);
 		}
+		const headers = new Headers(rendered.headers);
+		headers.set("cache-control", "private, no-store");
+		headers.set("cdn-cache-control", "no-store");
+		headers.set("x-edge-cache", "MISS");
+		if (request.method === "HEAD") void rendered.body?.cancel().catch(() => {});
+		return new Response(request.method === "HEAD" ? null : rendered.body, {
+			status: rendered.status,
+			statusText: rendered.statusText,
+			headers,
+		});
+	} finally {
+		clearTimeout(timer);
 	}
-	return present(outcome.response, "MISS", 0, request.method);
 }
 
-function refresh(
-	render: (request: Request) => Promise<Response>,
-	request: Request,
-	executionContext: WorkerExecutionContext,
-	cache: EdgeCache,
-	cacheKey: Request,
-	clock: () => number,
-) {
-	const key = cacheKey.url;
-	const now = clock();
-	if ((activeRefreshes.get(key) ?? -Infinity) > now) return;
-	// The platform can cancel waitUntil work. Bound ownership even if its cleanup is interrupted.
-	const deadline = now + refreshLimitMs;
-	activeRefreshes.set(key, deadline);
-	const ownsRefresh = () => activeRefreshes.get(key) === deadline && clock() < deadline;
-	const update = async () => {
-		try {
-			const documentRequest =
-				request.method === "HEAD" ? new Request(request, { method: "GET" }) : request;
-			const response = await render(documentRequest);
-			if (ownsRefresh() && cacheableDocument(response)) {
-				await store(cache, cacheKey, response, clock, ownsRefresh);
-			} else {
-				await response.body?.cancel();
-			}
-		} catch {
-			// Keep the previous document until another request can refresh it.
-		} finally {
-			if (activeRefreshes.get(key) === deadline) activeRefreshes.delete(key);
-		}
-	};
-	executionContext.waitUntil(update());
-}
-
-function anonymousDocumentVariant(request: Request) {
+function anonymousDocumentVariant(request: Request, url: URL) {
 	if (request.method !== "GET" && request.method !== "HEAD") return null;
-	const url = new URL(request.url);
 	const path = url.pathname;
 	if (path !== "/" && path !== "/create") return null;
 	if (request.headers.has("authorization") || request.headers.has("range")) return null;
@@ -231,9 +163,9 @@ function anonymousDocumentVariant(request: Request) {
 	)
 		return null;
 	const cookie = request.headers.get("cookie") ?? "";
-	if (bypassDocumentCache(request, cookie, accept)) return null;
-	const keys = [...new Set(url.searchParams.keys())];
-	if (keys.some((key) => key !== "lang")) return null;
+	if (bypassBuiltDocument(request, cookie, accept)) return null;
+	for (const key of url.searchParams.keys())
+		if (key !== "lang" && !campaignKey.test(key)) return null;
 	const langValues = url.searchParams.getAll("lang");
 	if (langValues.length > 1) return null;
 	const requested = langValues[0] ?? "en";
@@ -248,24 +180,55 @@ function anonymousDocumentVariant(request: Request) {
 	} as const;
 }
 
-function documentCacheRequest(
+async function readBuiltDocument(
 	variant: NonNullable<ReturnType<typeof anonymousDocumentVariant>>,
-	version: string,
+	method: string,
+	assets: PublicMetadataAssets,
 ) {
-	const url = new URL("https://homepage-cache.internal/");
-	// Preserve already-populated homepage keys and use a distinct pathname for Create.
-	url.pathname = variant.path;
-	url.searchParams.set("version", version);
-	url.searchParams.set("origin", variant.origin);
-	url.searchParams.set("lang", variant.lang);
-	url.searchParams.set("consent", variant.consent);
-	url.searchParams.set("bot", variant.bot);
-	return new Request(url, { method: "GET" });
+	try {
+		const asset = await assets.fetch(
+			new Request(new URL(editorDocumentPath(variant), variant.origin), { method }),
+		);
+		const headers = asset.headers;
+		if (
+			asset.status !== 200 ||
+			headers.get("x-editor-origin") !== variant.origin ||
+			headers.get("content-type")?.split(";")[0] !== "application/octet-stream" ||
+			headers.has("set-cookie") ||
+			headers.has("location") ||
+			headers.has("content-range") ||
+			!headers.get("content-security-policy")?.includes("default-src 'self'") ||
+			headers.get("x-frame-options") !== "DENY" ||
+			headers.get("x-content-type-options") !== "nosniff" ||
+			(variant.origin.startsWith("https:") && !headers.has("strict-transport-security"))
+		) {
+			await asset.body?.cancel();
+			return null;
+		}
+		const outgoing = new Headers({ "content-type": "text/html; charset=utf-8" });
+		for (const name of documentHeaders) {
+			const value = headers.get(name);
+			if (value) outgoing.set(name, value);
+		}
+		outgoing.set("cache-control", "private, no-store");
+		outgoing.set("cdn-cache-control", "no-store");
+		outgoing.set("x-edge-cache", "STATIC");
+		if (method === "HEAD") void asset.body?.cancel().catch(() => {});
+		return new Response(method === "HEAD" ? null : asset.body, { headers: outgoing });
+	} catch {
+		// A missing asset cannot disable authorized server rendering.
+		return null;
+	}
 }
 
-function bypassDocumentCache(request: Request, cookie: string, accept: string | null) {
+function bypassBuiltDocument(request: Request, cookie: string, accept: string | null) {
 	const { headers } = request;
-	if (privateDocumentCookie.test(cookie) || accept?.includes("text/x-component")) return true;
+	if (
+		hasBetterAuthCookie(cookie) ||
+		privateDocumentCookie.test(cookie) ||
+		accept?.includes("text/x-component")
+	)
+		return true;
 	if (documentBypassHeaders.some((header) => headers.has(header))) return true;
 	for (const name of headers.keys()) if (documentInternalHeader.test(name)) return true;
 	const mode = headers.get("sec-fetch-mode");
@@ -275,14 +238,6 @@ function bypassDocumentCache(request: Request, cookie: string, accept: string | 
 		Boolean(mode && mode !== "navigate") ||
 		Boolean(destination && destination !== "document") ||
 		/\b(?:prefetch|prerender)\b/i.test(purpose)
-	);
-}
-
-function bypassCacheRead(request: Request) {
-	const cacheControl = request.headers.get("cache-control") ?? "";
-	return (
-		request.headers.get("pragma") === "no-cache" ||
-		/(?:^|,)\s*(?:no-cache|no-store)\s*(?:,|$)/i.test(cacheControl)
 	);
 }
 
@@ -298,110 +253,6 @@ function consentVariant(cookie: string) {
 	if (consent === "true" && version === ANALYTICS_CONSENT_VERSION) return "accepted";
 	if (consent === "false") return "declined";
 	return "undecided";
-}
-
-function cacheableDocument(response: Response) {
-	const { headers } = response;
-	if (
-		response.status !== 200 ||
-		!(headers.get("content-type") ?? "").includes("text/html") ||
-		headers.has("set-cookie")
-	)
-		return false;
-	// Next marks dynamic HTML private by default, including the identified anonymous shell.
-	// Explicit CDN policy or additional request variance can describe a different representation.
-	const cacheControl = headers.get("cache-control")?.trim().toLowerCase() ?? "";
-	if (
-		cacheControl !== nextDynamicCacheControl &&
-		/(?:^|,)\s*(?:private|no-cache|no-store)\b/i.test(cacheControl)
-	)
-		return false;
-	if (
-		headers.has("cdn-cache-control") ||
-		headers.has("cloudflare-cdn-cache-control") ||
-		headers.has("content-range") ||
-		headers.has("location") ||
-		headers.has("x-nextjs-postponed") ||
-		headers.has("x-nextjs-rewritten-path") ||
-		headers.has("x-nextjs-rewritten-query") ||
-		headers.has("x-robots-tag")
-	)
-		return false;
-	const encoding = headers.get("content-encoding");
-	if (encoding && encoding !== "identity") return false;
-	const vary = headers.get("vary");
-	return (
-		!vary || vary.split(",").every((name) => documentVaryHeaders.has(name.trim().toLowerCase()))
-	);
-}
-
-async function matchCache(cache: EdgeCache, key: Request) {
-	try {
-		const response = await cache.match(key);
-		if (!response) return undefined;
-		if (!(response.headers.get("content-type") ?? "").includes("text/html")) return undefined;
-		return response;
-	} catch {
-		return undefined;
-	}
-}
-
-async function store(
-	cache: EdgeCache,
-	key: Request,
-	response: Response,
-	clock: () => number,
-	ownsRefresh?: () => boolean,
-) {
-	const body = await response.arrayBuffer();
-	if (body.byteLength === 0 || body.byteLength > documentCachePolicy.maxCachedBytes) return;
-	if (ownsRefresh && !ownsRefresh()) return;
-	const headers = new Headers(response.headers);
-	headers.set("cache-control", `public, max-age=${retainSeconds}`);
-	headers.set("x-edge-cached-at", String(clock()));
-	headers.delete("cdn-cache-control");
-	headers.delete("cloudflare-cdn-cache-control");
-	headers.delete("content-length");
-	headers.delete("set-cookie");
-	headers.delete("transfer-encoding");
-	headers.delete("vary");
-	await cache.put(key, new Response(body, { status: 200, headers }));
-}
-
-function cachedAgeMs(response: Response, now: number) {
-	const header = response.headers.get("x-edge-cached-at");
-	const cachedAt = Number(header);
-	if (header === null || !Number.isSafeInteger(cachedAt) || cachedAt < 0) return null;
-	return Math.max(0, now - cachedAt);
-}
-
-function present(
-	source: Response,
-	disposition: "HIT" | "STALE" | "MISS",
-	ageMs: number,
-	method: string,
-) {
-	const headers = new Headers(source.headers);
-	// The zone and browser must not reuse this copy: the cache key is anonymous-only.
-	headers.set("cache-control", "private, no-store");
-	headers.set("cdn-cache-control", "no-store");
-	headers.set("x-edge-cache", disposition);
-	headers.set("x-edge-cache-age", String(Math.floor(ageMs / 1000)));
-	headers.set(
-		"x-edge-cache-control",
-		`public, s-maxage=${documentCachePolicy.freshSeconds}, stale-while-revalidate=${documentCachePolicy.staleWhileRevalidateSeconds}`,
-	);
-	headers.delete("x-edge-cached-at");
-	headers.delete("set-cookie");
-	return documentResponse(source, method, headers);
-}
-
-function documentResponse(source: Response, method: string, headers?: Headers) {
-	if (method === "HEAD") {
-		void source.body?.cancel().catch(() => undefined);
-		return new Response(null, { status: source.status, headers: headers ?? source.headers });
-	}
-	return headers ? new Response(source.body, { status: source.status, headers }) : source;
 }
 
 function degradedDocument(path: DocumentPath, lang: Locale, method: string) {
@@ -423,10 +274,4 @@ function degradedDocument(path: DocumentPath, lang: Locale, method: string) {
 function normalizePath(pathname: string) {
 	if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
 	return pathname;
-}
-
-function delay(ms: number) {
-	return new Promise<void>((resolve) => {
-		setTimeout(resolve, ms);
-	});
 }

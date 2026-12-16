@@ -17,15 +17,17 @@ describe("published Photo Idea handoff allowlist", () => {
 			resolvePublishedEffectReturnPath("/blog/1980s-ai-photo?preset=private-prompt"),
 		).toBeNull();
 	});
-	it.each(["/effects/1980s-ai-photo", "/blog/1980s-ai-photo"])(
-		"normalizes %s to the published article and drops consumed recovery flags",
-		(path) => {
-			mocks.idea.mockReturnValue(idea);
-			expect(
-				resolvePublishedEffectReturnPath(`${path}?preset=studio-portrait&upgrade=complete`),
-			).toBe("/blog/1980s-ai-photo?preset=studio-portrait");
-		},
-	);
+	it("requires the published article path and drops consumed recovery flags", () => {
+		mocks.idea.mockReturnValue(idea);
+		expect(
+			resolvePublishedEffectReturnPath("/effects/1980s-ai-photo?preset=studio-portrait"),
+		).toBeNull();
+		expect(
+			resolvePublishedEffectReturnPath(
+				"/blog/1980s-ai-photo?preset=studio-portrait&upgrade=complete",
+			),
+		).toBe("/blog/1980s-ai-photo?preset=studio-portrait");
+	});
 	it("never accepts ordinary or arbitrary Blog pages as generation return routes", () => {
 		mocks.idea.mockReturnValue(idea);
 		expect(

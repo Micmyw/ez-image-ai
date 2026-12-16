@@ -78,20 +78,20 @@ export async function QuickStartIdeas() {
 			key: "restore-photo",
 			copy: "restorePhoto",
 			href: examplePath("restore-photo"),
-			image: "/images/effects/1980s-ai-photo/family-snapshot-v3.webp",
+			image: "/images/landing/frames/album-640.62c77765b26ef8bb.webp",
 			prompt: t("home.quickStartPrompts.restorePhoto"),
 		},
 		{
 			key: "gta-6-wallpaper",
 			copy: "gtaWallpaper",
 			href: `${publicPagePath("/gta-6-wallpaper", locale)}#scene=sports-car&format=phone&mode=photo`,
-			image: "/images/quick-start/wallpaper-car-photo.webp",
+			image: "/images/landing/frames/coupe-640.2d9d98dbdc627b19.webp",
 		},
 		{
 			key: "christmas",
 			copy: "christmas",
 			href: publicPagePath("/christmas-wallpaper", locale),
-			image: "/images/christmas/globe.webp",
+			image: "/images/landing/frames/winter-640.ac8bf0b3650724ea.webp",
 		},
 	] as const;
 	const localizedCards: QuickStartCardData[] = cards.map((card) => ({
@@ -103,7 +103,7 @@ export async function QuickStartIdeas() {
 	return (
 		<section
 			id="quick-start"
-			className="quick-start container"
+			className="quick-start"
 			aria-labelledby="motion-title"
 			data-editor-dock-clear=""
 		>

@@ -1,7 +1,8 @@
 import type { NormalizedResult, ProviderTaskSnapshot } from "@repo/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@repo/database")>()),
 	getImagePhaseOwner: async () => undefined,
 	getProviderEventDeliveryWait: async () => 0,
 	getGenerationFundingReservation: async (
@@ -16,7 +17,10 @@ vi.mock("@repo/database", () => ({
 		return reservation ? { ...reservation, fundingSource: "CREDITS" } : null;
 	},
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", async (original) => ({
+	...(await original<typeof import("@repo/database/client")>()),
+	db: {},
+}));
 
 import type { ReconciliationLease } from "./contracts";
 import {
@@ -81,8 +85,18 @@ function fixture() {
 		job: { productKey: "image-nano-banana-2-lite", status: "PROVIDER_RUNNING" },
 	};
 	const tx = {
-		$queryRaw: vi.fn(
-			async (_query: unknown, ..._values: unknown[]) => [{ id: "attempt" }] as unknown[],
+		$queryRaw: vi.fn(async (query: unknown, ..._values: unknown[]) =>
+			String(query).includes('AS "callbackPending"')
+				? [
+						{
+							...attempt,
+							productKey: attempt.job.productKey,
+							jobStatus: attempt.job.status,
+							callbackPending: false,
+							phaseOwner: null,
+						},
+					]
+				: ([{ id: "attempt" }] as unknown[]),
 		),
 		generationAttempt: {
 			findFirst: vi.fn(async () => attempt),
@@ -113,19 +127,35 @@ describe("authenticated terminal observations release only supplier occupancy", 
 	it("does not let late submission acknowledgement erase a verified terminal observation", async () => {
 		const f = fixture();
 		f.attempt.responseSnapshot = { providerTerminalEvidence: evidence };
-		await createDatabaseDispatchStore(f.database as never).recordSubmission("attempt", {
-			outcome: "accepted",
-			providerTaskId: "task",
-			status: "RUNNING",
-			idempotency: { providerSupported: false, replayed: false },
-			reconciliation: { submissionToken: "attempt" },
-			snapshot: { providerTaskId: "task", status: "RUNNING", raw: {} },
-		});
+		f.tx.$queryRaw
+			.mockResolvedValueOnce([{ id: "attempt" }])
+			.mockResolvedValueOnce([
+				{
+					...f.attempt,
+					productKey: f.attempt.job.productKey,
+					phaseOwner: null,
+					callbackPending: false,
+				},
+			])
+			.mockResolvedValueOnce([
+				{ id: f.attempt.id, poll: false, owner: null, eventIds: ["winner"] },
+			]);
+		const continuation = await createDatabaseDispatchStore(f.database as never).recordSubmission(
+			"attempt",
+			{
+				outcome: "accepted",
+				providerTaskId: "task",
+				status: "RUNNING",
+				idempotency: { providerSupported: false, replayed: false },
+				reconciliation: { submissionToken: "attempt" },
+				snapshot: { providerTaskId: "task", status: "RUNNING", raw: {} },
+			},
+		);
 		expect(f.tx.generationAttempt.update).not.toHaveBeenCalled();
 		expect(f.tx.generationJob.updateMany).not.toHaveBeenCalled();
-		expect(f.tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-			f.tx.generationAttempt.findUniqueOrThrow.mock.invocationCallOrder[0]!,
-		);
+		expect(continuation).toEqual({ eventIds: ["winner"] });
+		expect(String(f.tx.$queryRaw.mock.calls[0]?.[0])).toContain("FOR UPDATE");
+		expect(String(f.tx.$queryRaw.mock.calls[1]?.[0])).toContain('AS "callbackPending"');
 	});
 
 	it("preserves verified capacity evidence when a late usable callback recovers manual output", async () => {

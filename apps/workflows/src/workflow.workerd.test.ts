@@ -91,8 +91,7 @@ describe("local Workflows runtime", () => {
 				const instance = await jobs.create({
 					id,
 					params: {
-						kind: "continuation",
-						executionVersion: 2,
+						kind: "task",
 						...(signal === "delivered" ? { notBefore } : {}),
 						request: { taskId, payload },
 					},
@@ -174,8 +173,7 @@ describe("local Workflows runtime", () => {
 			const instance = await jobs.create({
 				id,
 				params: {
-					kind: "continuation",
-					executionVersion: 2,
+					kind: "task",
 					notBefore,
 					request: {
 						taskId: "media-verify-upload",
@@ -244,7 +242,6 @@ describe("local Workflows runtime", () => {
 				id,
 				params: {
 					kind: "task",
-					executionVersion: 2,
 					request: {
 						taskId: "media-deliver-events",
 						payload: { eventIds: ["review-0", "review-1"] },
@@ -316,7 +313,6 @@ describe("local Workflows runtime", () => {
 					outboxReceipt: { eventId: "event", workerId: "worker", leaseToken: "lease" },
 				},
 				context: { attempt: 1, maxAttempts, runId: "run" },
-				supportsDatabaseConflictRetry: true,
 			});
 			const response = await handler(
 				new Request("https://executor/internal/execute", {
@@ -359,7 +355,7 @@ describe("local Workflows runtime", () => {
 				await jobs.create({
 					id,
 					params: {
-						kind: "continuation",
+						kind: "task",
 						request: {
 							taskId,
 							payload: { jobId: "job", version: 0 },
@@ -421,9 +417,9 @@ describe("local Workflows runtime", () => {
 			await inspection.dispose();
 		}
 	});
-	it.each([undefined, 2] as const)(
-		"reprepares an unclaimed event whose durable due time already elapsed with version %s",
-		async (executionVersion) => {
+	it.each([false, true])(
+		"reprepares an unclaimed event whose durable due time already elapsed (resumed=%s)",
+		async (resumed) => {
 			const id = `elapsed-event-${crypto.randomUUID()}`;
 			const inspection = await introspectWorkflowInstance(jobs, id);
 			const prefix = "media-deliver-events-event-0-0";
@@ -455,7 +451,7 @@ describe("local Workflows runtime", () => {
 					id,
 					params: {
 						kind: "task",
-						...(executionVersion ? { executionVersion } : {}),
+						...(resumed ? { notBefore: Date.now() - 1 } : {}),
 						request: { taskId: "media-deliver-events", payload: { eventIds: ["settle"] } },
 					},
 				});
@@ -483,8 +479,7 @@ describe("local Workflows runtime", () => {
 			await jobs.create({
 				id,
 				params: {
-					kind: "continuation",
-					executionVersion: 2,
+					kind: "task",
 					notBefore: Date.now() - 1,
 					request: {
 						taskId: "media-settle-generation",

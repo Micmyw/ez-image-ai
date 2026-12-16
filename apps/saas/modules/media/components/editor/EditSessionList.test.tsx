@@ -59,6 +59,13 @@ describe("EditSessionList", () => {
 		});
 	});
 
+	it("distinguishes unavailable history from an empty account", () => {
+		mocks.useEditSessions.mockReturnValue({ isError: true, hasNextPage: true });
+		const markup = renderToStaticMarkup(<EditSessionList />);
+		expect(markup).toContain("loadFailed");
+		expect(markup).not.toMatch(/No edit sessions yet|Load more/);
+	});
+
 	it("renders owner-scoped sessions in API order with stable detail links", () => {
 		const markup = renderToStaticMarkup(<EditSessionList />);
 

@@ -1,62 +1,23 @@
-import { isPermittedModerationEvidence, parseImageSelection } from "@repo/config";
-import {
-	GUEST_TRIAL_PRODUCT_KEYS,
-	GUEST_TRIAL_MODELS,
-	isGuestTrialModel,
-	type GuestTrialProductKey,
-	type GuestTrialSkuKey,
-} from "@repo/config/guest-trial";
-import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
-import { z } from "zod";
+import { isDeepStrictEqual } from "node:util";
 
-import type { Prisma } from "../../generated/client";
-import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
-import { createCreditGrant, reserveCreditsInTransaction } from "./credits";
-import { consumeGuestTurnstileTokenHash, incrementGuestBucket } from "./guest-bootstrap";
-import {
-	getGuestLifetimeAllowance,
-	guestEntitlementSubjects,
-	reserveGuestLifetimeEntitlement,
-} from "./guest-entitlement";
+import { isGuestTrialModel, type GuestTrialProductKey } from "@repo/config/guest-trial";
+import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
+
+import { Prisma } from "#prisma-runtime-client";
+
+import { getRequestSqlDatabase, type SnapshotReader, type SqlExecutor } from "../../client";
+import { reserveSponsoredGuestCredits } from "./credits";
+import { insertGuestTurnstileReceipt, enforceGuestBoundaryRateLimits } from "./guest-bootstrap";
+import { guestEntitlementSubjects, guestTrialUsedSql } from "./guest-entitlement";
+import { getGuestJobSnapshot, guestSelection, type GuestJobSnapshot } from "./guest-job-status";
 import { deriveGuestQueueEstimate } from "./guest-retention";
-import {
-	createModeratedGenerationQuote,
-	fingerprintGenerationQuoteSecurityPayload,
-} from "./quotes";
+import { guestOverride, guestPolicyQuery, type GuestPolicyRow } from "./guest-runtime";
+import { recordNewQuoteTextModerationOutcome } from "./moderation-operations";
+import { fingerprintGenerationQuoteSecurityPayload, moderatedGenerationQuoteSql } from "./quotes";
+import { imageSubmissionClaimSql, releaseImageSubmissionSql } from "./rate-limit";
 import { ACTIVE_GENERATION_JOB_STATUSES } from "./state-machine";
 import type { CreateModeratedGenerationQuoteInput, MediaTransactionClient } from "./types";
-import { isDatabaseUniqueConflict, runReadCommitted } from "./types";
-
-export const GUEST_GENERATION_ELIGIBLE_EVENT = "GUEST_GENERATION_ELIGIBLE";
-const GUEST_JOB_PRODUCT_KEYS = [...GUEST_TRIAL_PRODUCT_KEYS, "image-fast"] as const;
-
-export type GuestJobStage =
-	| "WAITING"
-	| "EDITING"
-	| "FINISHING"
-	| "READY"
-	| "REJECTED"
-	| "FAILED"
-	| "EXPIRED";
-
-export interface GuestJobSnapshot {
-	versionSelection?: { productKey: GuestTrialProductKey; skuKey: GuestTrialSkuKey } & NonNullable<
-		ReturnType<typeof parseImageSelection>
-	>;
-	/** Server-only frozen input, filtered to a public preset header by the status API. */
-	inputPrompt?: string;
-	/** Server-only evidence summary; the API maps this to public categories. */
-	outputSafety?: { status: string; reasonCode?: string; sexualContentConfirmed?: true };
-	jobId: string;
-	stage: GuestJobStage;
-	projectedDispatchAt: Date;
-	estimateExpiresAt: Date;
-	resultExpiresAt: Date;
-	resultAssetId: string | null;
-	watermarked: boolean;
-	trialConsumed: boolean;
-	linkReady: boolean;
-}
+import { isDatabaseUniqueConflict, runMediaMutation } from "./types";
 
 export interface CreateGuestGenerationTransactionInput {
 	ownerId: string;
@@ -83,26 +44,11 @@ export interface CreateGuestGenerationTransactionInput {
 	sourceAssetChecksum: string;
 	now: Date;
 	retentionMs: number;
-	/** @deprecated Queue estimates never reject a valid guest entitlement. */
-	queueTtlMs?: number;
 	serviceTimeMs: number;
 	queueCapacity?: number;
 	maximumBytes: number;
-	/** @deprecated Older callers may send these; task counts do not gate admission. */
-	maximumGlobalQueueDepth?: number;
-	maximumActiveJobsPerGuest?: number;
-	maximumRequestsPerMinute: number;
-	/** Retired transport field; ignored even when an older caller supplies it. */
-	maximumRequestsPerIpPerHour?: number;
-	maximumAcceptedTrialsPerSessionPerDay?: number;
-	maximumActiveJobsPerDevice?: number;
-	maximumAcceptedTrialsPerDevicePerDay?: number;
-	maximumActiveJobsPerIp?: number;
-	maximumRequestsPerIpPerTenMinutes?: number;
-	maximumRequestsPerIpPerDay?: number;
-	maximumRequestsPerSubnetPerDay?: number;
-	maximumGlobalRequestsPerMinute?: number;
-	maximumGlobalRequestsPerHour?: number;
+	maximumGlobalRequestsPerMinute: number;
+	maximumGlobalRequestsPerHour: number;
 	abuseEvidenceTtlMs: number;
 	riskBudgetMicros: bigint | null;
 	sponsorCredits: bigint;
@@ -114,9 +60,10 @@ export interface CreateGuestGenerationTransactionInput {
 	quote: CreateModeratedGenerationQuoteInput;
 }
 
-export interface CreateGuestGenerationTransactionResult extends GuestJobSnapshot {
-	trialId: string;
-}
+export type CreateGuestGenerationTransactionResult = GuestJobSnapshot & { trialId: string } & (
+		| { created: true; eventId: string }
+		| { created: false }
+	);
 
 export interface CanonicalGuestGenerationQuote {
 	productKey: string;
@@ -132,47 +79,52 @@ export type ResolveCanonicalGuestGenerationQuote = (input: {
 	inputSnapshot: Prisma.InputJsonValue;
 }) => CanonicalGuestGenerationQuote | Promise<CanonicalGuestGenerationQuote>;
 
-export interface GuestGrantedAsset {
-	id: string;
-	objectKey: string;
-	verificationValidUntil: Date;
-	deleteAfter: Date;
-	resultExpiresAt: Date;
+export interface ReviewedGuestClaimSource {
+	bootstrapId: string;
+	promotionPeriod: string;
+	draftId: string;
+	assetId: string;
+	ownerId: string;
+	mimeType: string;
+	byteSize: number;
+	checksum: string | null;
+	validUntilMs: number;
 }
 
-/** Recovery of an already admitted identity does not request another free benefit. */
-export async function getGuestSubmissionReplay(
-	input: {
-		ownerId: string;
-		idempotencyKey: string;
-		productKey: string;
-		skuKey: string;
-		sourceAssetId: string;
-		prompt: string;
-		aspectRatio?: string;
-		background?: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	client: MediaTransactionClient,
-): Promise<CreateGuestGenerationTransactionResult | null> {
-	const job = await client.generationJob.findUnique({
-		where: {
-			ownerType_ownerId_idempotencyKey: {
-				ownerType: "USER",
-				ownerId: input.ownerId,
-				idempotencyKey: input.idempotencyKey,
-			},
-		},
-		select: {
-			id: true,
-			productKey: true,
-			inputSnapshot: true,
-			serviceClass: true,
-			guestTrialId: true,
-		},
-	});
-	if (!job) return null;
+type GuestSubmission = {
+	ownerId: string;
+	idempotencyKey: string;
+	browserSubjectHash?: string;
+	turnstileTokenHash: string;
+	productKey: string;
+	skuKey: string;
+	sourceAssetId: string;
+	prompt: string;
+	aspectRatio?: string;
+	background?: string;
+	now: Date;
+	verification: { provider: string; ruleVersion: string; policyVersion: string };
+};
+
+type SubmittedGuestJob = {
+	id: string;
+	productKey: string;
+	serviceClass: string;
+	guestTrialId: string | null;
+	inputSnapshot: Prisma.JsonValue;
+};
+
+function submittedGuestJob(input: GuestSubmission) {
+	return Prisma.sql`SELECT id,"productKey","serviceClass","guestTrialId","inputSnapshot"
+		FROM generation_job WHERE "ownerType"='USER' AND "ownerId"=${input.ownerId}
+			AND "idempotencyKey"=${input.idempotencyKey}`;
+}
+
+function replayGuestSubmission(
+	job: SubmittedGuestJob,
+	input: GuestSubmission,
+	client: SnapshotReader,
+) {
 	const snapshot = job.inputSnapshot as Record<string, unknown> | null;
 	if (
 		job.serviceClass !== "GUEST_SLOW" ||
@@ -187,11 +139,80 @@ export async function getGuestSubmissionReplay(
 		snapshot.background !== input.background
 	)
 		throw new Error("IDEMPOTENCY_CONFLICT");
-	const replay = await getGuestJobSnapshot(
-		{ ownerId: input.ownerId, jobId: job.id, now: input.now, verification: input.verification },
-		client,
-	);
-	return replay ? { ...replay, trialId: job.guestTrialId } : null;
+	return acceptedGuestSnapshot(job.id, job.guestTrialId, input, client);
+}
+
+export async function findGuestSubmission(input: GuestSubmission, client: SnapshotReader) {
+	const [job] = await client.$queryRaw<SubmittedGuestJob[]>(submittedGuestJob(input));
+	return job ? replayGuestSubmission(job, input, client) : null;
+}
+
+// One short-lived claim per anonymous owner, independent of request keys and challenge tokens.
+// It only suppresses duplicate external calls. The admission transaction owns every permission.
+export async function claimGuestSubmission(
+	input: GuestSubmission & { subjectHash: string },
+	catalogKeys: readonly string[],
+	client: SqlExecutor,
+) {
+	const [job] = await client.$queryRaw<
+		Array<
+			GuestPolicyRow & {
+				accepted: SubmittedGuestJob | null;
+				leaseId: string | null;
+				denial: "TURNSTILE_REPLAY" | "TRIAL_UNAVAILABLE" | null;
+				source: ReviewedGuestClaimSource | null;
+			}
+		>
+	>`
+	WITH candidate AS MATERIALIZED (
+		SELECT CASE WHEN job.id IS NOT NULL THEN to_json(job) END AS accepted, checks.*
+		FROM (VALUES (1)) anchor(n)
+		LEFT JOIN (${submittedGuestJob(input)}) job ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT policy.*,
+				CASE WHEN EXISTS (SELECT 1 FROM guest_abuse_bucket
+					WHERE scope='guest-turnstile-token' AND "subjectHash"=${input.turnstileTokenHash} AND "windowStart"=to_timestamp(0))
+					THEN 'TURNSTILE_REPLAY'
+					WHEN ${guestTrialUsedSql(input)} THEN 'TRIAL_UNAVAILABLE'
+				END AS denial, (
+					SELECT row_to_json(source) FROM (
+						SELECT b.id AS "bootstrapId", b."promotionPeriod", d.id AS "draftId", a.id AS "assetId", a."ownerId",
+							a."mimeType", a."byteSize", a.checksum,
+							(extract(epoch FROM least(b."expiresAt", d."expiresAt", a."deleteAfter", a."verificationValidUntil")) * 1000)::bigint AS "validUntilMs"
+						FROM guest_session_bootstrap b
+						JOIN generation_draft d ON d.id=b."claimedDraftId" AND d."assetId"=b."sourceAssetId"
+						JOIN media_asset a ON a.id=b."sourceAssetId" AND a."ownerId"=b."ownerId"
+						WHERE b."sourceAssetId"=${input.sourceAssetId} AND b."ownerId"=${input.ownerId}
+							AND b."completedAt" IS NOT NULL AND d."ownerType"='USER' AND d."ownerId"=b."ownerId"
+							AND d."submittedByUserId"=b."ownerId" AND d.status='SUBMITTED' AND a."ownerType"='USER'
+							AND a.kind='INPUT' AND a.status='READY' AND a."retentionClass"='GUEST_TRIAL' AND a."deletedAt" IS NULL
+							AND b."expiresAt">statement_timestamp() AND d."expiresAt">statement_timestamp()
+							AND a."verificationEngine"='legacy' AND a."verificationProvider"=${input.verification.provider}
+							AND a."verificationRuleVersion"=${input.verification.ruleVersion} AND a."verificationPolicyVersion"=${input.verification.policyVersion}
+							AND a."deleteAfter">statement_timestamp() AND a."verificationValidUntil">statement_timestamp()
+					) source
+				) AS source
+			FROM (${guestPolicyQuery(catalogKeys)}) policy
+			LIMIT CASE WHEN job.id IS NULL THEN 1 ELSE 0 END
+		) checks ON TRUE
+	), claimed AS (${imageSubmissionClaimSql(
+		Prisma.sql`${input.subjectHash}`,
+		Prisma.sql`accepted IS NULL AND denial IS NULL AND source IS NOT NULL`,
+	)})
+	SELECT candidate.*, (SELECT id FROM claimed) AS "leaseId" FROM candidate`;
+	if (!job) throw new Error("GUEST_RUNTIME_UNAVAILABLE");
+	if (job.accepted) return replayGuestSubmission(job.accepted, input, client);
+	if (job.source && !job.denial && !job.leaseId) return { busy: true } as const;
+	return {
+		switches: { override: guestOverride(job), disabledKeys: job.disabledKeys },
+		denial: job.denial ?? undefined,
+		source: job.source ?? undefined,
+		leaseId: job.leaseId,
+	};
+}
+
+export function releaseGuestSubmission(leaseId: string, client: SqlExecutor) {
+	return client.$executeRaw(releaseImageSubmissionSql(leaseId));
 }
 
 export type GuestAdmissionDenialReason =
@@ -236,25 +257,13 @@ export async function recordGuestAdmissionDenial(
 	const windowStart = new Date(Math.floor(input.now.getTime() / windowMs) * windowMs);
 	const windowEnd = new Date(windowStart.getTime() + windowMs);
 	const expiresAt = new Date(input.now.getTime() + input.evidenceTtlMs);
-	await client.guestAbuseBucket.upsert({
-		where: {
-			scope_subjectHash_windowStart: {
-				scope: `guest-denial:${input.promotionPeriod}:${input.reason}`,
-				subjectHash: input.subjectHash,
-				windowStart,
-			},
-		},
-		create: {
-			scope: `guest-denial:${input.promotionPeriod}:${input.reason}`,
-			subjectHash: input.subjectHash,
-			windowStart,
-			windowEnd,
-			rejectionCount: 1n,
-			expiresAt,
-		},
-		// Aggregate repeated denials without extending the original retention deadline.
-		update: { rejectionCount: { increment: 1n } },
-	});
+	// Aggregate repeated denials without extending the original retention deadline.
+	await getRequestSqlDatabase(client).$executeRaw`
+        INSERT INTO guest_abuse_bucket (id,scope,"subjectHash","windowStart","windowEnd","rejectionCount","expiresAt","updatedAt")
+        VALUES (gen_random_uuid()::text,${"guest-denial:" + input.promotionPeriod + ":" + input.reason},
+            ${input.subjectHash},${windowStart},${windowEnd},1,${expiresAt},clock_timestamp())
+        ON CONFLICT (scope,"subjectHash","windowStart")
+        DO UPDATE SET "rejectionCount"=guest_abuse_bucket."rejectionCount"+1,"updatedAt"=clock_timestamp()`;
 }
 
 export async function createGuestGenerationTransaction(
@@ -264,183 +273,126 @@ export async function createGuestGenerationTransaction(
 ): Promise<CreateGuestGenerationTransactionResult> {
 	validateAdmissionInput(input);
 	try {
-		return await runReadCommitted(client, async (tx) => {
+		if (!(input.turnstile.expiresAt > input.now)) throw new Error("TURNSTILE_EXPIRED");
+		return await runMediaMutation<CreateGuestGenerationTransactionResult>(client, async (tx) => {
 			await acquireGuestAdmissionLocks(input, tx);
-			const replay = await findGuestAdmissionReplay(input, tx);
-			if (replay) return replay;
-			if (!input.browserSubjectHash || !/^[a-f0-9]{64}$/.test(input.browserSubjectHash))
-				throw new Error("GUEST_BROWSER_COOKIE_REQUIRED");
-			if (input.freeEligibility !== "eligible")
-				throw new Error(
-					input.freeEligibility === "excluded" ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
-				);
-			if (!(await consumeGuestTurnstileTokenHash(input.turnstile, tx))) {
-				throw new Error("TURNSTILE_REPLAYED");
-			}
-
-			const linkIntent = await tx.guestLinkIntent.findUnique({
-				where: {
-					anonymousOwnerId_promotionPeriod: {
-						anonymousOwnerId: input.ownerId,
-						promotionPeriod: input.promotionPeriod,
-					},
-				},
-				select: { state: true },
-			});
-			if (linkIntent) throw new Error("GUEST_LINK_IN_PROGRESS");
-
-			const allowance = await getGuestLifetimeAllowance(input, tx);
-			if (allowance.remaining === 0) {
-				throw new Error("GUEST_TRIAL_UNAVAILABLE");
-			}
-
-			await assertAnonymousOwner(input.ownerId, tx);
-			const source = await loadAdmissionSource(input, tx);
-			await enforceAdmissionBuckets(input, tx);
-			const queueDepth = await tx.generationJob.count({
-				where: {
-					serviceClass: "GUEST_SLOW",
-					guestTrial: { promotionPeriod: input.promotionPeriod },
-					status: { in: [...ACTIVE_GENERATION_JOB_STATUSES] },
-				},
-			});
-			const riskAdmission = await guestRiskAdmissionAction(input, tx);
-			if (riskAdmission === "REJECT") throw new Error("GUEST_RISK_CAPACITY");
-			const resultExpiresAt = new Date(
-				Math.min(input.now.getTime() + input.retentionMs, source.asset.deleteAfter!.getTime()),
+			const admission = await loadAdmissionSource(input, tx);
+			if (admission.replay) return acceptedReplay(input, admission.replay, tx);
+			await enforceGuestBoundaryRateLimits(
+				tx,
+				"guest-generate",
+				input.now,
+				input,
+				input.abuseEvidenceTtlMs,
 			);
+			const resultExpiresAt = new Date(
+				Math.min(input.now.getTime() + input.retentionMs, admission.deleteAfter.getTime()),
+			);
+			// Budget refusals take precedence over stale prices. The same transaction
+			// rolls back this hold if the canonical quote or any later check fails.
+			const { slow, queueDepth } = await holdQuotedRisk(input, resultExpiresAt, tx);
 			const queueCapacity = input.queueCapacity ?? 1;
 			// A display estimate may exceed the asset lifetime. It is never an
 			// admission or scheduling constraint; actual expiry stays authoritative.
 			const estimate = deriveGuestQueueEstimate({
 				now: input.now,
-				queueDepth: riskAdmission === "SLOW" ? Math.max(queueDepth, queueCapacity) : queueDepth,
+				queueDepth: slow ? Math.max(queueDepth, queueCapacity) : queueDepth,
 				queueCapacity,
-				serviceTimeMs: riskAdmission === "SLOW" ? input.serviceTimeMs * 2 : input.serviceTimeMs,
+				serviceTimeMs: slow ? input.serviceTimeMs * 2 : input.serviceTimeMs,
 				immutableExpiry: resultExpiresAt,
 			}) ?? { projectedDispatchAt: input.now, estimateExpiresAt: resultExpiresAt };
 			const { projectedDispatchAt, estimateExpiresAt } = estimate;
 
 			await assertCanonicalGuestQuote(input, resolveCanonicalQuote);
-			await holdQuotedRisk(input, resultExpiresAt, tx);
-			const trial = await tx.guestMediaTrial.create({
-				data: {
-					createdAt: input.now,
+			// The trial and job refer to one another. Allocate their IDs together and
+			// bind the exact approved snapshot without reading it back into the Worker.
+			// All constraints, funding, receipts and the wake commit or roll back together.
+			const subjects = guestEntitlementSubjects(input);
+			const [created] = await tx.$queryRaw<
+				Array<{ jobId: string; trialId: string; quoteId: string; eventId: string }>
+			>`
+				WITH ${moderatedGenerationQuoteSql(input.quote)}, trial AS (
+					INSERT INTO guest_media_trial (id,"ownerId","promotionPeriod",eligibility,"sponsorCredits",
+						"sourceDraftId","sourceBootstrapId","sourceAssetId","sourceSessionHash","deviceHash",
+						"ipHash","subnetHash","capabilityVersion","idempotencyFingerprint","abuseEvidenceExpiresAt",
+						"frozenQuotedRiskMicros","projectedDispatchAt","estimateExpiresAt","expiresAt","currentJobId",
+						"createdAt","updatedAt")
+					SELECT gen_random_uuid()::text,"ownerId",${input.promotionPeriod},'IN_FLIGHT',credits,
+						${input.sourceDraftId},${input.sourceBootstrapId},${input.sourceAssetId},${input.sourceSessionHash},
+						${input.deviceHash},${input.ipHash},${input.subnetHash},${input.capabilityVersion},
+						${input.idempotencyFingerprint},${new Date(input.now.getTime() + input.abuseEvidenceTtlMs)},
+						"costMicros",${projectedDispatchAt},${estimateExpiresAt},${resultExpiresAt},gen_random_uuid()::text,
+						${input.now},clock_timestamp()
+					FROM reviewed_quote WHERE "expiresAt">clock_timestamp() AND ${resultExpiresAt}::timestamptz>clock_timestamp()
+					RETURNING id,"currentJobId","sourceAssetId"
+				), job AS (
+					INSERT INTO generation_job (id,"ownerType","ownerId","submittedByUserId","quoteId","idempotencyKey",
+						"productKey","catalogVersion","pricingVersion","creditsReserved","inputSnapshot","pricingSnapshot",
+						"serviceClass",status,"guestTrialId","updatedAt")
+					SELECT t."currentJobId",q."ownerType",q."ownerId",q."submittedByUserId",q.id,${input.idempotencyKey},
+						q."productKey",q."catalogVersion",q."pricingVersion",q.credits,q."inputSnapshot",q."pricingSnapshot",
+						'GUEST_SLOW','DISPATCH_QUEUED',t.id,clock_timestamp()
+					FROM trial t CROSS JOIN reviewed_quote q RETURNING id,"quoteId","guestTrialId"
+				), receipts AS (
+					INSERT INTO guest_trial_entitlement ("subjectKey","trialId","reservedJobId","createdAt")
+					SELECT unnest(${subjects}::text[]),"guestTrialId",id,${input.now} FROM job RETURNING "trialId"
+				), binding AS (
+					INSERT INTO generation_job_asset (id,"jobId","assetId","assetChecksum",role,position)
+					SELECT gen_random_uuid()::text,j.id,t."sourceAssetId",${input.sourceAssetChecksum},'INPUT',0
+					FROM job j JOIN trial t ON j."guestTrialId"=t.id RETURNING "jobId"
+				), queued AS (
+					INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
+					SELECT gen_random_uuid()::text,'GENERATION_DISPATCH','GENERATION_JOB',"jobId",
+						'generation-dispatch:' || "jobId" || ':0',jsonb_build_object('jobId',"jobId",'version',0)
+					FROM binding WHERE (SELECT count(*) FROM receipts)=${subjects.length}
+					RETURNING id,"aggregateId"
+				)
+				SELECT j.id AS "jobId",j."quoteId",j."guestTrialId" AS "trialId",e.id AS "eventId"
+				FROM job j JOIN queued e ON j.id=e."aggregateId"`;
+			if (!created) throw new Error("GUEST_TRIAL_UNAVAILABLE");
+			const { jobId, trialId, quoteId, eventId } = created;
+			await recordNewQuoteTextModerationOutcome(
+				{ quoteId, moderation: input.quote.moderation },
+				tx,
+			);
+			const reservedAt = await reserveSponsoredGuestCredits(
+				{
 					ownerId: input.ownerId,
+					trialId,
+					jobId,
 					promotionPeriod: input.promotionPeriod,
-					eligibility: "IN_FLIGHT",
-					sponsorCredits: input.sponsorCredits,
-					sourceDraftId: input.sourceDraftId,
-					sourceBootstrapId: input.sourceBootstrapId,
-					sourceAssetId: input.sourceAssetId,
-					sourceSessionHash: input.sourceSessionHash,
-					deviceHash: input.deviceHash,
-					ipHash: input.ipHash,
-					subnetHash: input.subnetHash,
-					capabilityVersion: input.capabilityVersion,
-					idempotencyFingerprint: input.idempotencyFingerprint,
-					abuseEvidenceExpiresAt: new Date(input.now.getTime() + input.abuseEvidenceTtlMs),
-					abuseEvidenceDeletedAt: null,
-					frozenQuotedRiskMicros: input.quote.costMicros ?? 0n,
-					riskState: "HELD",
-					projectedDispatchAt,
-					estimateExpiresAt,
+					amount: input.sponsorCredits,
 					expiresAt: resultExpiresAt,
 				},
-			});
-			const account = await tx.creditAccount.upsert({
-				where: { ownerType_ownerId: { ownerType: "USER", ownerId: input.ownerId } },
-				create: { ownerType: "USER", ownerId: input.ownerId },
-				update: {},
-			});
-			await createCreditGrant(
-				{
-					accountId: account.id,
-					amount: input.sponsorCredits,
-					referenceKey: `guest-trial:${trial.id}:grant`,
-					expiresAt: resultExpiresAt,
-					metadata: { guestTrialId: trial.id, promotionPeriod: input.promotionPeriod },
-				},
 				tx,
 			);
-			const quote = await createModeratedGenerationQuote(input.quote, tx);
-			const job = await tx.generationJob.create({
-				data: {
-					ownerType: "USER",
-					ownerId: input.ownerId,
-					submittedByUserId: input.ownerId,
-					quoteId: quote.id,
-					idempotencyKey: input.idempotencyKey,
-					productKey: quote.productKey,
-					catalogVersion: quote.catalogVersion,
-					pricingVersion: quote.pricingVersion,
-					creditsReserved: quote.credits,
-					inputSnapshot: input.quote.inputSnapshot,
-					pricingSnapshot: input.quote.pricingSnapshot ?? {},
-					serviceClass: "GUEST_SLOW",
-					dispatchEligibleAt: input.now,
-					guestTrialId: trial.id,
-				},
-			});
-			await reserveGuestLifetimeEntitlement(
-				{
-					ownerId: input.ownerId,
-					browserSubjectHash: input.browserSubjectHash!,
-					trialId: trial.id,
-					jobId: job.id,
-					now: input.now,
-				},
-				tx,
-			);
-			await reserveCreditsInTransaction(
-				{
-					accountId: account.id,
-					jobId: job.id,
-					amount: input.sponsorCredits,
-					referenceKey: `job:${job.id}:reserve`,
-				},
-				tx,
-			);
-			await tx.generationJobAsset.create({
-				data: {
-					jobId: job.id,
-					assetId: input.sourceAssetId,
-					assetChecksum: input.sourceAssetChecksum,
-					role: "INPUT",
-					position: 0,
-				},
-			});
-			await tx.guestMediaTrial.update({
-				where: { id: trial.id },
-				data: { currentJobId: job.id },
-			});
-			await tx.outboxEvent.create({
-				data: {
-					eventType: GUEST_GENERATION_ELIGIBLE_EVENT,
-					aggregateType: "GENERATION_JOB",
-					aggregateId: job.id,
-					dedupeKey: `guest-job:${job.id}:eligible`,
-					payload: { jobId: job.id, trialId: trial.id },
-					availableAt: input.now,
-				},
-			});
+			// Recheck after the last budget, incident and credit lock. The
+			// draft and review deadlines do not shorten an accepted result's TTL.
+			if (input.turnstile.expiresAt <= reservedAt) throw new Error("TURNSTILE_EXPIRED");
+			if (input.quote.expiresAt <= reservedAt) throw new Error("GUEST_CONFIGURATION_ERROR");
+			if (admission.validUntil <= reservedAt || resultExpiresAt <= reservedAt)
+				throw new Error("GUEST_INPUT_UNAVAILABLE");
 			return {
-				jobId: job.id,
-				trialId: trial.id,
+				jobId,
+				trialId,
+				created: true,
+				eventId,
+				...guestSelection(input.quote.productKey, input.quote.inputSnapshot),
 				stage: "WAITING",
 				projectedDispatchAt,
 				estimateExpiresAt,
 				resultExpiresAt,
-				resultAssetId: null,
-				watermarked: false,
+				approvedResult: null,
 				trialConsumed: false,
 				linkReady: true,
 			};
 		});
 	} catch (error) {
-		if (isDatabaseUniqueConflict(error) || isErrorCode(error, "TURNSTILE_REPLAYED")) {
-			const replay = await findGuestAdmissionReplay(input, client);
-			if (replay) return replay;
+		if (isDatabaseUniqueConflict(error)) {
+			const [job] = await getRequestSqlDatabase(client).$queryRaw<GuestAdmissionReplay[]>(
+				guestAdmissionReplaySql(input),
+			);
+			if (job) return acceptedReplay(input, job, getRequestSqlDatabase(client));
 		}
 		const denialReason = guestAdmissionDenialReason(error);
 		if (denialReason) {
@@ -472,15 +424,8 @@ async function assertCanonicalGuestQuote(
 	} catch {
 		throw new Error("GUEST_PRICE_CHANGED");
 	}
-	const canonicalPayload = {
-		...input.quote,
-		productKey: canonical.productKey,
-		catalogVersion: canonical.catalogVersion,
-		pricingVersion: canonical.pricingVersion,
-		credits: canonical.credits,
-		costMicros: canonical.costMicros,
-		pricingSnapshot: canonical.pricingSnapshot,
-	};
+	// The quote writer verifies the entire moderation fingerprint. Compare only
+	// the pricing fields that the canonical resolver owns here.
 	if (
 		canonical.productKey !== input.quote.productKey ||
 		canonical.catalogVersion !== input.quote.catalogVersion ||
@@ -490,703 +435,235 @@ async function assertCanonicalGuestQuote(
 		canonical.credits !== input.quote.credits ||
 		canonical.costMicros <= 0n ||
 		canonical.costMicros !== (input.quote.costMicros ?? 0n) ||
-		fingerprintGenerationQuoteSecurityPayload(canonicalPayload) !==
-			fingerprintGenerationQuoteSecurityPayload(input.quote)
+		!isDeepStrictEqual(canonical.pricingSnapshot, input.quote.pricingSnapshot ?? {})
 	) {
 		throw new Error("GUEST_PRICE_CHANGED");
 	}
 }
 
-function isErrorCode(error: unknown, code: string): boolean {
-	return error instanceof Error && error.message === code;
-}
-
-export async function getGuestJobSnapshot(
-	input: {
-		ownerId: string;
-		jobId: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	client: MediaTransactionClient,
-): Promise<GuestJobSnapshot | null> {
-	const job = await client.generationJob.findFirst({
-		where: {
-			id: input.jobId,
-			ownerType: "USER",
-			ownerId: input.ownerId,
-			productKey: { in: [...GUEST_JOB_PRODUCT_KEYS] },
-			serviceClass: "GUEST_SLOW",
-			guestTrialId: { not: null },
-		},
-		include: {
-			guestTrial: { include: { linkIntents: { take: 1, select: { state: true } } } },
-			assets: {
-				where: { role: "OUTPUT" },
-				include: {
-					asset: {
-						include: {
-							moderationResults: {
-								orderBy: [
-									{ verificationGeneration: "desc" },
-									{ attemptNumber: "desc" },
-									{ createdAt: "desc" },
-									{ id: "desc" },
-								],
-								take: 1,
-							},
-						},
-					},
-				},
-				orderBy: [{ position: "asc" }, { createdAt: "asc" }],
-			},
-		},
-	});
-	const trial = job?.guestTrial;
-	if (
-		!job ||
-		!trial ||
-		trial.ownerId !== input.ownerId ||
-		(job.id !== trial.currentJobId && job.id !== trial.consumedJobId)
-	) {
-		return null;
-	}
-	const outputBinding = job.assets[0];
-	const model = GUEST_TRIAL_MODELS.find((item) => item.productKey === job.productKey);
-	const selection = model && parseImageSelection(model.productKey, job.inputSnapshot);
-	const output = outputBinding?.asset;
-	const outputEvidence = output?.moderationResults[0];
-	const watermarked = Boolean(
-		["FINALIZING", "SUCCEEDED"].includes(job.status) &&
-		isGuestWatermarkedOutput(outputBinding, input.ownerId, trial.expiresAt, input.now) &&
-		output &&
-		hasCurrentApprovedMediaAssetEvidence(output, { ...input.verification, now: input.now }),
-	);
-	return {
-		jobId: job.id,
-		...(model && selection?.skuKey === model.skuKey
-			? { versionSelection: { ...selection, productKey: model.productKey, skuKey: model.skuKey } }
-			: {}),
-		stage: watermarked
-			? "READY"
-			: job.status === "SUCCEEDED"
-				? "FINISHING"
-				: guestStage(job.status, trial.expiresAt, input.now),
-		projectedDispatchAt: trial.projectedDispatchAt,
-		estimateExpiresAt: trial.estimateExpiresAt,
-		resultExpiresAt: trial.expiresAt,
-		resultAssetId: watermarked ? output!.id : null,
-		watermarked,
-		trialConsumed: trial.eligibility === "CONSUMED" || trial.consumedJobId !== null,
-		linkReady: trial.expiresAt > input.now && trial.linkIntents.length === 0,
-		...(job.inputSnapshot &&
-		typeof job.inputSnapshot === "object" &&
-		!Array.isArray(job.inputSnapshot) &&
-		typeof job.inputSnapshot.prompt === "string"
-			? { inputPrompt: job.inputSnapshot.prompt }
-			: {}),
-		...(job.status === "FAILED" &&
-		trial.expiresAt > input.now &&
-		outputBinding?.role === "OUTPUT" &&
-		output?.kind === "OUTPUT" &&
-		output.ownerType === "USER" &&
-		output.ownerId === input.ownerId &&
-		!output.deletedAt &&
-		["QUARANTINED", "VERIFICATION_FAILED"].includes(output.status)
-			? {
-					outputSafety: {
-						status: outputEvidence?.status ?? "ERROR",
-						reasonCode: outputEvidence?.reasonCode,
-						...(hasGuestOutputSexualContentReason(output, outputBinding.assetChecksum)
-							? { sexualContentConfirmed: true as const }
-							: {}),
-					},
-				}
-			: {}),
-	};
-}
-
-// A display hint, not a verdict. Until the current, exact output's provider proof
-// identifies only documented adult-content categories, the public reason stays generic.
-// https://www.seeapi.com/docs/nsfw-filter-2/image-moderation/
-const seeapiGuestOutputSexualEvidence = z.object({
-	evidence: z.object({
-		requestId: z.string().min(1),
-		models: z.tuple([z.literal("nsfw-filter-2")]),
-		seeapi: z.object({
-			taskId: z.string().min(1),
-			flagged: z.literal(true),
-			nsfw: z
-				.array(z.enum(["nudity", "sexual_activity", "sexual_suggestive"]))
-				.min(1)
-				.max(3),
-			specialCare: z.tuple([]),
-		}),
-	}),
-});
-
-function hasGuestOutputSexualContentReason(
-	asset: Prisma.MediaAssetGetPayload<{ include: { moderationResults: true } }>,
-	bindingChecksum: string,
-): boolean {
-	const evidence = asset.moderationResults[0];
-	if (
-		asset.status !== "QUARANTINED" ||
-		!asset.checksum ||
-		!/^[0-9a-f]{64}$/i.test(asset.checksum) ||
-		bindingChecksum !== asset.checksum ||
-		!evidence ||
-		evidence.status !== "REJECTED" ||
-		evidence.evidenceKind !== "OUTPUT" ||
-		evidence.assetChecksum !== asset.checksum ||
-		evidence.verificationGeneration !== asset.verificationGeneration ||
-		evidence.attemptNumber < 1 ||
-		evidence.attemptNumber !== asset.verificationAttemptCount ||
-		evidence.provider !== asset.verificationProvider ||
-		evidence.providerTaskId !== asset.verificationProviderTaskId ||
-		evidence.ruleVersion !== asset.verificationRuleVersion ||
-		evidence.policyVersion !== asset.verificationPolicyVersion
-	)
-		return false;
-
-	if (evidence.reasonCode === "SEXUAL_CONTENT") return true;
-	if (evidence.provider !== "seeapi" || evidence.reasonCode !== "SEEAPI_CONTENT_NOT_ALLOWED")
-		return false;
-	const proof = seeapiGuestOutputSexualEvidence.safeParse(evidence.rawEnvelope);
-	return (
-		proof.success &&
-		proof.data.evidence.requestId === evidence.providerTaskId &&
-		proof.data.evidence.seeapi.taskId === evidence.providerTaskId
-	);
-}
-
-export async function getRegisteredGuestJobSnapshot(
-	input: {
-		registeredUserId: string;
-		jobId: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	client: MediaTransactionClient,
-): Promise<GuestJobSnapshot | null> {
-	const grant = await client.guestResultAccessGrant.findFirst({
-		where: {
-			registeredUserId: input.registeredUserId,
-			guestJobId: input.jobId,
-			expiresAt: { gt: input.now },
-			trial: { expiresAt: { gt: input.now } },
-			guestJob: {
-				serviceClass: "GUEST_SLOW",
-				productKey: { in: [...GUEST_JOB_PRODUCT_KEYS] },
-			},
-		},
-		include: { trial: true, guestJob: { select: { guestTrialId: true } } },
-	});
-	if (
-		!grant ||
-		grant.trial.ownerId === null ||
-		grant.trialId !== grant.guestJob.guestTrialId ||
-		grant.expiresAt.getTime() !== grant.trial.expiresAt.getTime()
-	) {
-		return null;
-	}
-	return getGuestJobSnapshot(
-		{
-			ownerId: grant.trial.ownerId,
-			jobId: input.jobId,
-			now: input.now,
-			verification: input.verification,
-		},
-		client,
-	);
-}
-
-export async function getGuestOwnedResultAssetForAccess(
-	input: {
-		ownerId: string;
-		jobId: string;
-		assetId: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	client: MediaTransactionClient,
-): Promise<GuestGrantedAsset | null> {
-	const binding = await client.generationJobAsset.findFirst({
-		where: {
-			jobId: input.jobId,
-			assetId: input.assetId,
-			role: "OUTPUT",
-			job: {
-				ownerType: "USER",
-				ownerId: input.ownerId,
-				productKey: { in: [...GUEST_JOB_PRODUCT_KEYS] },
-				serviceClass: "GUEST_SLOW",
-				status: { in: ["FINALIZING", "SUCCEEDED"] },
-				guestTrial: { is: { ownerId: input.ownerId, expiresAt: { gt: input.now } } },
-			},
-		},
-		include: {
-			job: { include: { guestTrial: true } },
-			asset: {
-				include: {
-					moderationResults: {
-						orderBy: [
-							{ verificationGeneration: "desc" },
-							{ attemptNumber: "desc" },
-							{ createdAt: "desc" },
-							{ id: "desc" },
-						],
-						take: 1,
-					},
-				},
-			},
-		},
-	});
-	if (!binding?.job.guestTrial) return null;
-	return guestAccessAsset(binding, binding.job.guestTrial.expiresAt, input, input.ownerId);
-}
-
-export async function getRegisteredGuestResultAssetForAccess(
-	input: {
-		registeredUserId: string;
-		jobId?: string;
-		assetId: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	client: MediaTransactionClient,
-): Promise<GuestGrantedAsset | null> {
-	const grant = await client.guestResultAccessGrant.findFirst({
-		where: {
-			registeredUserId: input.registeredUserId,
-			expiresAt: { gt: input.now },
-			...(input.jobId ? { guestJobId: input.jobId } : {}),
-			trial: { expiresAt: { gt: input.now } },
-			guestJob: {
-				productKey: { in: [...GUEST_JOB_PRODUCT_KEYS] },
-				serviceClass: "GUEST_SLOW",
-				status: { in: ["FINALIZING", "SUCCEEDED"] },
-				assets: { some: { assetId: input.assetId, role: "OUTPUT" } },
-			},
-		},
-		include: {
-			trial: true,
-			guestJob: {
-				include: {
-					assets: {
-						where: { assetId: input.assetId, role: "OUTPUT" },
-						include: {
-							asset: {
-								include: {
-									moderationResults: {
-										orderBy: [
-											{ verificationGeneration: "desc" },
-											{ attemptNumber: "desc" },
-											{ createdAt: "desc" },
-											{ id: "desc" },
-										],
-										take: 1,
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	});
-	const binding = grant?.guestJob.assets[0];
-	if (
-		!grant ||
-		!binding ||
-		grant.trial.ownerId === null ||
-		grant.trialId !== grant.guestJob.guestTrialId ||
-		grant.expiresAt.getTime() !== grant.trial.expiresAt.getTime()
-	) {
-		return null;
-	}
-	return guestAccessAsset(binding, grant.expiresAt, input, grant.trial.ownerId);
-}
-
-type GuestAccessBinding = Prisma.GenerationJobAssetGetPayload<{
-	include: { asset: { include: { moderationResults: true } } };
-}>;
-
-function guestAccessAsset(
-	binding: GuestAccessBinding,
-	resultExpiresAt: Date,
-	input: {
-		assetId: string;
-		now: Date;
-		verification: { provider: string; ruleVersion: string; policyVersion: string };
-	},
-	anonymousOwnerId: string,
-): GuestGrantedAsset | null {
-	const asset = binding.asset;
-	if (
-		asset.id !== input.assetId ||
-		asset.ownerType !== "USER" ||
-		asset.ownerId !== anonymousOwnerId ||
-		asset.kind !== "OUTPUT" ||
-		asset.status !== "READY" ||
-		asset.retentionClass !== "GUEST_TRIAL" ||
-		asset.deletedAt !== null ||
-		asset.checksum !== binding.assetChecksum ||
-		!asset.watermarkVersion ||
-		!asset.watermarkedAt ||
-		(!asset.cleanStagingDeletedAt && asset.watermarkVersion !== "ezpic-guest-origin-v1") ||
-		!asset.deleteAfter ||
-		asset.deleteAfter <= input.now ||
-		asset.deleteAfter > resultExpiresAt ||
-		!hasCurrentApprovedMediaAssetEvidence(asset, { ...input.verification, now: input.now }) ||
-		!asset.verificationValidUntil
-	) {
-		return null;
-	}
-	return {
-		id: asset.id,
-		objectKey: asset.objectKey,
-		verificationValidUntil: asset.verificationValidUntil,
-		deleteAfter: asset.deleteAfter,
-		resultExpiresAt,
-	};
+function ownerPromotionKey(ownerId: string, promotionPeriod: string) {
+	return `guest-owner-promotion:${ownerId}:${promotionPeriod}`;
 }
 
 export async function lockGuestOwnerPromotion(
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 	ownerId: string,
 	promotionPeriod: string,
 ): Promise<void> {
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-owner-promotion:${ownerId}:${promotionPeriod}`}, 0))`;
+	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${ownerPromotionKey(ownerId, promotionPeriod)}, 0))`;
 }
 
 async function acquireGuestAdmissionLocks(
 	input: CreateGuestGenerationTransactionInput,
-	tx: Prisma.TransactionClient,
+	tx: SqlExecutor,
 ): Promise<void> {
-	for (const key of [
-		`guest-promotion:${input.promotionPeriod}`,
+	// The sorted entitlement keys include every owner, across promotion changes
+	// and request ids. Global rate and campaign funds use their own atomic holds.
+	const keys = [
 		`guest-device:${input.deviceHash}`,
 		...guestEntitlementSubjects(input).map((subject) => `guest-entitlement:${subject}`),
-	]) {
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
-	}
-	await lockGuestOwnerPromotion(tx, input.ownerId, input.promotionPeriod);
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-idempotency:${input.ownerId}:${input.idempotencyKey}`}, 0))`;
+		ownerPromotionKey(input.ownerId, input.promotionPeriod),
+	];
+	await tx.$executeRaw`
+		SELECT pg_advisory_xact_lock(hashtextextended(key,0))
+		FROM jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb) WITH ORDINALITY AS locks(key,position)
+		ORDER BY position`;
 }
 
-async function findGuestAdmissionReplay(
+type GuestAdmissionReplay = {
+	id: string;
+	guestTrialId: string | null;
+	matches: boolean | null;
+	inputFingerprint: string | null;
+	expiresAtMs: number | null;
+};
+
+function guestAdmissionReplaySql(input: CreateGuestGenerationTransactionInput) {
+	return Prisma.sql`
+		SELECT job.id,job."guestTrialId",quote."inputFingerprint",
+			(extract(epoch FROM quote."expiresAt") * 1000)::double precision AS "expiresAtMs", (
+			trial."ownerId"=job."ownerId" AND trial."promotionPeriod"=${input.promotionPeriod}
+			AND trial."idempotencyFingerprint"=${input.idempotencyFingerprint}
+			AND job."serviceClass"='GUEST_SLOW' AND job."productKey"=${input.quote.productKey}
+			AND EXISTS(SELECT 1 FROM generation_job_asset WHERE "jobId"=job.id AND role='INPUT'
+				AND "assetId"=${input.sourceAssetId} AND "assetChecksum"=${input.sourceAssetChecksum})
+		) AS matches
+		FROM generation_job job LEFT JOIN guest_media_trial trial ON trial.id=job."guestTrialId"
+		LEFT JOIN generation_quote quote ON quote.id=job."quoteId"
+		WHERE job."ownerType"='USER' AND job."ownerId"=${input.ownerId}
+			AND job."idempotencyKey"=${input.idempotencyKey}`;
+}
+
+function acceptedReplay(
 	input: CreateGuestGenerationTransactionInput,
-	client: Prisma.TransactionClient | MediaTransactionClient,
-): Promise<CreateGuestGenerationTransactionResult | null> {
-	const existing = await client.generationJob.findUnique({
-		where: {
-			ownerType_ownerId_idempotencyKey: {
-				ownerType: "USER",
-				ownerId: input.ownerId,
-				idempotencyKey: input.idempotencyKey,
-			},
-		},
-		include: {
-			quote: true,
-			guestTrial: { include: { linkIntents: { take: 1, select: { state: true } } } },
-			assets: {
-				include: {
-					asset: {
-						include: {
-							moderationResults: {
-								orderBy: [
-									{ verificationGeneration: "desc" },
-									{ attemptNumber: "desc" },
-									{ createdAt: "desc" },
-									{ id: "desc" },
-								],
-								take: 1,
-							},
-						},
-					},
-				},
-			},
-		},
-	});
-	if (!existing) return null;
-	const trial = existing.guestTrial;
-	const binding = existing.assets.find((asset) => asset.role === "INPUT");
+	job: GuestAdmissionReplay,
+	client: SnapshotReader,
+) {
+	if (!job.matches || !job.guestTrialId || !job.inputFingerprint || job.expiresAtMs == null) {
+		throw new Error("IDEMPOTENCY_CONFLICT");
+	}
+	// Concurrent requests mint different server deadlines. Verify the incoming review,
+	// then bind the same payload to the winner's deadline without renewing the quote.
+	const { quote } = input;
+	const submitted = fingerprintGenerationQuoteSecurityPayload(quote);
+	const accepted =
+		quote.expiresAt.getTime() === job.expiresAtMs
+			? submitted
+			: fingerprintGenerationQuoteSecurityPayload({
+					...quote,
+					expiresAt: new Date(job.expiresAtMs),
+				});
 	if (
-		!trial ||
-		trial.ownerId !== input.ownerId ||
-		trial.promotionPeriod !== input.promotionPeriod ||
-		trial.idempotencyFingerprint !== input.idempotencyFingerprint ||
-		existing.productKey !== input.quote.productKey ||
-		existing.serviceClass !== "GUEST_SLOW" ||
-		existing.quote.inputFingerprint !== input.quote.moderation.inputFingerprint ||
-		binding?.assetId !== input.sourceAssetId ||
-		binding.assetChecksum !== input.sourceAssetChecksum
+		quote.moderation.decision !== "ALLOW" ||
+		submitted !== quote.moderation.inputFingerprint ||
+		accepted !== job.inputFingerprint
 	) {
 		throw new Error("IDEMPOTENCY_CONFLICT");
 	}
-	const outputBinding = existing.assets.find((asset) => asset.role === "OUTPUT");
-	const output = outputBinding?.asset;
-	const watermarked = Boolean(
-		["FINALIZING", "SUCCEEDED"].includes(existing.status) &&
-		isGuestWatermarkedOutput(outputBinding, input.ownerId, trial.expiresAt, input.now) &&
-		output &&
-		hasCurrentApprovedMediaAssetEvidence(output, { ...input.assetModeration, now: input.now }),
-	);
-	return {
-		jobId: existing.id,
-		trialId: trial.id,
-		stage: watermarked
-			? "READY"
-			: existing.status === "SUCCEEDED"
-				? "FINISHING"
-				: guestStage(existing.status, trial.expiresAt, input.now),
-		projectedDispatchAt: trial.projectedDispatchAt,
-		estimateExpiresAt: trial.estimateExpiresAt,
-		resultExpiresAt: trial.expiresAt,
-		resultAssetId: watermarked ? output!.id : null,
-		watermarked,
-		trialConsumed: trial.eligibility === "CONSUMED" || trial.consumedJobId !== null,
-		linkReady: trial.expiresAt > input.now && trial.linkIntents.length === 0,
-	};
-}
-
-function isGuestWatermarkedOutput(
-	binding:
-		| {
-				assetChecksum: string;
-				asset: {
-					ownerType: string;
-					ownerId: string;
-					kind: string;
-					status: string;
-					retentionClass: string;
-					checksum: string | null;
-					watermarkVersion: string | null;
-					watermarkedAt: Date | null;
-					cleanStagingDeletedAt: Date | null;
-					verificationValidUntil: Date | null;
-					deleteAfter: Date | null;
-					deletedAt: Date | null;
-				};
-		  }
-		| undefined,
-	ownerId: string,
-	resultExpiresAt: Date,
-	now: Date,
-): boolean {
-	const asset = binding?.asset;
-	return Boolean(
-		asset &&
-		asset.ownerType === "USER" &&
-		asset.ownerId === ownerId &&
-		asset.kind === "OUTPUT" &&
-		asset.status === "READY" &&
-		asset.retentionClass === "GUEST_TRIAL" &&
-		asset.deletedAt === null &&
-		asset.checksum &&
-		asset.checksum === binding.assetChecksum &&
-		asset.watermarkVersion &&
-		asset.watermarkedAt &&
-		(asset.cleanStagingDeletedAt || asset.watermarkVersion === "ezpic-guest-origin-v1") &&
-		asset.verificationValidUntil &&
-		asset.verificationValidUntil > now &&
-		asset.deleteAfter &&
-		asset.deleteAfter > now &&
-		asset.deleteAfter <= resultExpiresAt,
+	return acceptedGuestSnapshot(
+		job.id,
+		job.guestTrialId,
+		{ ownerId: input.ownerId, now: input.now, verification: input.assetModeration },
+		client,
 	);
 }
 
-async function assertAnonymousOwner(ownerId: string, tx: Prisma.TransactionClient): Promise<void> {
-	const owner = await tx.user.findUnique({ where: { id: ownerId }, select: { isAnonymous: true } });
-	if (!owner?.isAnonymous) throw new Error("GUEST_OWNER_UNAVAILABLE");
-}
-
-async function loadAdmissionSource(
-	input: CreateGuestGenerationTransactionInput,
-	tx: Prisma.TransactionClient,
-) {
-	const bootstrap = await tx.guestSessionBootstrap.findFirst({
-		where: {
-			id: input.sourceBootstrapId,
-			ownerId: input.ownerId,
-			promotionPeriod: input.promotionPeriod,
-			claimedDraftId: input.sourceDraftId,
-			sourceAssetId: input.sourceAssetId,
-			completedAt: { not: null },
-			expiresAt: { gt: input.now },
-		},
-		include: {
-			claimedDraft: true,
-			sourceAsset: {
-				include: {
-					moderationResults: {
-						orderBy: [{ attemptNumber: "desc" }, { createdAt: "desc" }],
-						take: 1,
-					},
-				},
-			},
-		},
-	});
-	const draft = bootstrap?.claimedDraft;
-	const asset = bootstrap?.sourceAsset;
-	const evidence = asset?.moderationResults[0];
-	if (
-		!bootstrap ||
-		!draft ||
-		draft.ownerType !== "USER" ||
-		draft.ownerId !== input.ownerId ||
-		draft.submittedByUserId !== input.ownerId ||
-		draft.status !== "SUBMITTED" ||
-		draft.assetId !== input.sourceAssetId ||
-		!asset ||
-		asset.ownerType !== "USER" ||
-		asset.ownerId !== input.ownerId ||
-		asset.kind !== "INPUT" ||
-		asset.status !== "READY" ||
-		asset.retentionClass !== "GUEST_TRIAL" ||
-		asset.deletedAt !== null ||
-		asset.deleteAfter === null ||
-		asset.deleteAfter <= input.now ||
-		asset.byteSize > BigInt(input.maximumBytes) ||
-		asset.checksum !== input.sourceAssetChecksum ||
-		!isPermittedModerationEvidence(evidence) ||
-		evidence.assetChecksum !== asset.checksum ||
-		evidence.verificationGeneration !== asset.verificationGeneration ||
-		evidence.attemptNumber !== asset.verificationAttemptCount ||
-		evidence.evidenceKind !== asset.kind ||
-		evidence.provider !== input.assetModeration.provider ||
-		evidence.provider !== asset.verificationProvider ||
-		evidence.providerTaskId !== asset.verificationProviderTaskId ||
-		evidence.ruleVersion !== input.assetModeration.ruleVersion ||
-		evidence.ruleVersion !== asset.verificationRuleVersion ||
-		evidence.policyVersion !== input.assetModeration.policyVersion ||
-		evidence.policyVersion !== asset.verificationPolicyVersion ||
-		evidence.validUntil === null ||
-		evidence.validUntil <= input.now ||
-		asset.verificationValidUntil === null ||
-		asset.verificationValidUntil.getTime() !== evidence.validUntil.getTime()
-	) {
-		throw new Error("GUEST_INPUT_UNAVAILABLE");
-	}
-	return { bootstrap, draft, asset };
-}
-
-async function enforceAdmissionBuckets(
-	input: CreateGuestGenerationTransactionInput,
-	tx: Prisma.TransactionClient,
-): Promise<void> {
-	const minuteStart = new Date(Math.floor(input.now.getTime() / 60_000) * 60_000);
-	const hourStart = new Date(Math.floor(input.now.getTime() / 3_600_000) * 3_600_000);
-	const evidenceTtlMs = input.abuseEvidenceTtlMs;
-	if (
-		!(await incrementGuestBucket(
-			tx,
-			"guest-generate:global:minute",
-			"global",
-			minuteStart,
-			60_000,
-			input.maximumGlobalRequestsPerMinute ?? input.maximumRequestsPerMinute,
-			evidenceTtlMs,
-		))
-	) {
-		throw new Error("GUEST_GLOBAL_RATE_LIMIT");
-	}
-	if (
-		!(await incrementGuestBucket(
-			tx,
-			"guest-generate:global:hour",
-			"global",
-			hourStart,
-			3_600_000,
-			input.maximumGlobalRequestsPerHour ?? 30,
-			evidenceTtlMs,
-		))
-	) {
-		throw new Error("GUEST_GLOBAL_RATE_LIMIT");
-	}
-}
-
-async function guestRiskAdmissionAction(
-	input: CreateGuestGenerationTransactionInput,
-	tx: Prisma.TransactionClient,
-): Promise<"OPEN" | "SLOW" | "REJECT"> {
-	const existing = await tx.guestRiskBudgetBucket.findUnique({
-		where: {
-			promotionPeriod_subjectHash: {
-				promotionPeriod: input.promotionPeriod,
-				subjectHash: "global",
-			},
-		},
-	});
-	const hardLimit = effectiveGuestRiskLimit(
-		input.riskBudgetMicros,
-		existing?.hardLimitMicros ?? null,
+async function acceptedGuestSnapshot(
+	jobId: string,
+	trialId: string,
+	input: Pick<GuestSubmission, "ownerId" | "now" | "verification">,
+	client: SnapshotReader,
+): Promise<CreateGuestGenerationTransactionResult> {
+	const replay = await getGuestJobSnapshot(
+		{ jobId, ownerId: input.ownerId, now: input.now, verification: input.verification },
+		client,
 	);
-	if (hardLimit === null) return "OPEN";
-	const projectedRiskMicros =
-		(existing?.reservedMicros ?? 0n) +
-		(existing?.consumedMicros ?? 0n) +
-		(input.quote.costMicros ?? 0n);
-	if (hardLimit <= 0n || projectedRiskMicros * 100n >= hardLimit * 90n) return "REJECT";
-	if (projectedRiskMicros * 100n >= hardLimit * 75n) return "SLOW";
-	return "OPEN";
+	if (!replay) throw new Error("GUEST_JOB_UNAVAILABLE");
+	return { ...replay, trialId, created: false };
+}
+
+async function loadAdmissionSource(input: CreateGuestGenerationTransactionInput, tx: SqlExecutor) {
+	// The first statement after the issuance locks sees both concurrent winners
+	// and newer denials. A replay never spends another token or reads draft data.
+	const browser = Boolean(
+		input.browserSubjectHash && /^[a-f0-9]{64}$/.test(input.browserSubjectHash),
+	);
+	const token = insertGuestTurnstileReceipt(
+		input.turnstile,
+		Prisma.sql`WHERE ${browser && input.freeEligibility === "eligible"} AND NOT EXISTS (SELECT FROM replay)`,
+	);
+	const [source] = await tx.$queryRaw<
+		Array<{
+			now: Date;
+			replay: GuestAdmissionReplay | null;
+			tokenAccepted: boolean;
+			linkInProgress: boolean;
+			trialUsed: boolean;
+			anonymous: boolean;
+			deleteAfter: Date | null;
+			validUntil: Date | null;
+		}>
+	>`
+		WITH replay AS MATERIALIZED (${guestAdmissionReplaySql(input)}), token AS (${token} RETURNING 1)
+		SELECT (SELECT to_jsonb(r) FROM replay r) AS replay, boundary."now", EXISTS (SELECT FROM token) AS "tokenAccepted", principal."id" IS NOT NULL AS anonymous,
+		EXISTS (SELECT 1 FROM "guest_link_intent"
+			WHERE "anonymousOwnerId"=boundary."ownerId" AND "promotionPeriod"=boundary."period") AS "linkInProgress",
+		${guestTrialUsedSql(input)} AS "trialUsed",
+		approved."deleteAfter",approved."validUntil"
+		FROM (SELECT GREATEST(clock_timestamp(), ${input.now}::timestamptz) AS "now",
+			${input.ownerId}::text AS "ownerId", ${input.promotionPeriod}::text AS "period") boundary
+		LEFT JOIN "user" principal ON principal."id"=boundary."ownerId" AND principal."isAnonymous"
+		LEFT JOIN LATERAL (
+			SELECT asset."deleteAfter",LEAST(bootstrap."expiresAt",draft."expiresAt",review."validUntil") AS "validUntil"
+			FROM "guest_session_bootstrap" bootstrap
+			JOIN "generation_draft" draft ON draft."id"=bootstrap."claimedDraftId"
+			JOIN "media_asset" asset ON asset."id"=bootstrap."sourceAssetId" AND asset."id"=draft."assetId"
+			JOIN LATERAL (
+				SELECT r."status", r."assetChecksum", r."verificationGeneration", r."attemptNumber",
+					r."evidenceKind", r."provider", r."providerTaskId", r."ruleVersion", r."policyVersion", r."validUntil"
+				FROM "asset_moderation_result" r WHERE r."assetId"=asset."id"
+				ORDER BY r."verificationGeneration" DESC, r."attemptNumber" DESC, r."createdAt" DESC, r."id" DESC LIMIT 1
+			) review ON TRUE
+			WHERE bootstrap."id"=${input.sourceBootstrapId} AND bootstrap."ownerId"=principal."id"
+				AND bootstrap."promotionPeriod"=boundary."period" AND bootstrap."completedAt" IS NOT NULL
+				AND bootstrap."expiresAt">boundary."now"
+				AND draft."id"=${input.sourceDraftId} AND draft."ownerType"='USER' AND draft."ownerId"=principal."id"
+				AND draft."submittedByUserId"=principal."id" AND draft."status"='SUBMITTED' AND draft."expiresAt">boundary."now"
+				AND asset."id"=${input.sourceAssetId} AND asset."ownerType"='USER' AND asset."ownerId"=principal."id"
+				AND asset."kind"='INPUT' AND asset."status"='READY' AND asset."retentionClass"='GUEST_TRIAL'
+				AND asset."deletedAt" IS NULL AND asset."deleteAfter">boundary."now"
+				AND asset."byteSize" BETWEEN 1 AND ${BigInt(input.maximumBytes)} AND asset."checksum"=${input.sourceAssetChecksum}
+				AND asset."verificationEngine"='legacy' AND review."status"='APPROVED'
+				AND review."assetChecksum"=asset."checksum" AND review."evidenceKind"=asset."kind"
+				AND review."verificationGeneration"=asset."verificationGeneration"
+				AND review."attemptNumber"=asset."verificationAttemptCount" AND review."attemptNumber">0
+				AND review."provider"=asset."verificationProvider" AND review."provider"=${input.assetModeration.provider}
+				AND review."providerTaskId" IS NOT DISTINCT FROM asset."verificationProviderTaskId"
+				AND review."ruleVersion"=asset."verificationRuleVersion" AND review."ruleVersion"=${input.assetModeration.ruleVersion}
+				AND review."policyVersion"=asset."verificationPolicyVersion" AND review."policyVersion"=${input.assetModeration.policyVersion}
+				AND review."validUntil"=asset."verificationValidUntil" AND review."validUntil">boundary."now"
+			LIMIT CASE WHEN EXISTS (SELECT FROM token) THEN 1 ELSE 0 END
+		) approved ON TRUE
+	`;
+	if (!source) throw new Error("GUEST_OWNER_UNAVAILABLE");
+	if (source.replay) return { replay: source.replay } as const;
+	if (!browser) throw new Error("GUEST_BROWSER_COOKIE_REQUIRED");
+	if (input.freeEligibility !== "eligible")
+		throw new Error(
+			input.freeEligibility === "excluded" ? "FREE_REGION_EXCLUDED" : "FREE_REGION_UNVERIFIED",
+		);
+	if (!source.tokenAccepted) throw new Error("TURNSTILE_REPLAYED");
+	if (source.linkInProgress) throw new Error("GUEST_LINK_IN_PROGRESS");
+	if (source.trialUsed) throw new Error("GUEST_TRIAL_UNAVAILABLE");
+	if (!source.anonymous) throw new Error("GUEST_OWNER_UNAVAILABLE");
+	if (!(input.turnstile.expiresAt > source.now)) throw new Error("TURNSTILE_EXPIRED");
+	if (!(input.quote.expiresAt > source.now)) throw new Error("GUEST_CONFIGURATION_ERROR");
+	if (!source.deleteAfter || !source.validUntil) throw new Error("GUEST_INPUT_UNAVAILABLE");
+	return { deleteAfter: source.deleteAfter, validUntil: source.validUntil } as const;
 }
 
 async function holdQuotedRisk(
 	input: CreateGuestGenerationTransactionInput,
 	expiresAt: Date,
-	tx: Prisma.TransactionClient,
-): Promise<void> {
+	tx: SqlExecutor,
+) {
 	const risk = input.quote.costMicros ?? 0n;
-	const existing = await tx.guestRiskBudgetBucket.findUnique({
-		where: {
-			promotionPeriod_subjectHash: {
-				promotionPeriod: input.promotionPeriod,
-				subjectHash: "global",
-			},
-		},
-	});
-	const hardLimit = effectiveGuestRiskLimit(
-		input.riskBudgetMicros,
-		existing?.hardLimitMicros ?? null,
-	);
-	const aggregateExpiresAt =
-		existing && existing.expiresAt > expiresAt ? existing.expiresAt : expiresAt;
-	if (
-		risk <= 0n ||
-		(hardLimit !== null &&
-			(existing?.reservedMicros ?? 0n) + (existing?.consumedMicros ?? 0n) + risk > hardLimit)
-	) {
+	if (risk <= 0n) throw new Error("GUEST_PRICE_CHANGED");
+	// PostgreSQL checks a candidate insert before resolving a unique conflict.
+	if (input.riskBudgetMicros !== null && risk * 100n >= input.riskBudgetMicros * 90n)
 		throw new Error("GUEST_RISK_CAPACITY");
-	}
-	await tx.guestRiskBudgetBucket.upsert({
-		where: {
-			promotionPeriod_subjectHash: {
-				promotionPeriod: input.promotionPeriod,
-				subjectHash: "global",
-			},
-		},
-		create: {
-			promotionPeriod: input.promotionPeriod,
-			subjectHash: "global",
-			reservedMicros: risk,
-			hardLimitMicros: hardLimit,
-			expiresAt: aggregateExpiresAt,
-		},
-		update: {
-			reservedMicros: { increment: risk },
-			hardLimitMicros: hardLimit,
-			expiresAt: aggregateExpiresAt,
-			version: { increment: 1 },
-		},
-	});
-}
-
-function effectiveGuestRiskLimit(configured: bigint | null, stored: bigint | null): bigint | null {
-	if (configured === null) return stored;
-	if (stored === null) return configured;
-	return configured < stored ? configured : stored;
+	// LEAST ignores NULL in PostgreSQL, so only two uncapped controls remove the
+	// limit. Test the current locked counters, including concurrent settlements.
+	// Once the projection reaches expiry, counting more jobs cannot change the display.
+	const maxDepth = Math.min(
+		2_147_483_647,
+		Math.ceil((expiresAt.getTime() - input.now.getTime()) / input.serviceTimeMs) *
+			(input.queueCapacity ?? 1),
+	);
+	const [held] = await tx.$queryRaw<Array<{ slow: boolean; queueDepth: number }>>`
+		INSERT INTO guest_risk_budget_bucket AS budget
+			(id, "promotionPeriod", "subjectHash", "reservedMicros", "hardLimitMicros", "expiresAt", "updatedAt")
+		VALUES (gen_random_uuid()::text, ${input.promotionPeriod}, 'global', ${risk},
+			${input.riskBudgetMicros}, ${expiresAt}, clock_timestamp())
+		ON CONFLICT ("promotionPeriod", "subjectHash") DO UPDATE SET
+			"reservedMicros" = budget."reservedMicros" + EXCLUDED."reservedMicros",
+			"hardLimitMicros" = LEAST(budget."hardLimitMicros", EXCLUDED."hardLimitMicros"),
+			"expiresAt" = GREATEST(budget."expiresAt", EXCLUDED."expiresAt"),
+			version = budget.version + 1, "updatedAt" = clock_timestamp()
+		WHERE (budget."hardLimitMicros" IS NULL AND EXCLUDED."hardLimitMicros" IS NULL)
+			OR (budget."reservedMicros"::numeric + budget."consumedMicros" + EXCLUDED."reservedMicros") * 100
+				< LEAST(budget."hardLimitMicros", EXCLUDED."hardLimitMicros")::numeric * 90
+		RETURNING COALESCE(("reservedMicros"::numeric + "consumedMicros") * 100
+			>= "hardLimitMicros"::numeric * 75, false) AS slow, (
+			SELECT count(*)::integer FROM (
+				SELECT 1 FROM generation_job j JOIN guest_media_trial t ON t.id=j."guestTrialId"
+				WHERE j."serviceClass"='GUEST_SLOW' AND t."promotionPeriod"=${input.promotionPeriod}
+					AND j.status=ANY(${[...ACTIVE_GENERATION_JOB_STATUSES]}::"GenerationJobStatus"[])
+				LIMIT ${maxDepth}
+			) queued
+		) AS "queueDepth"`;
+	if (!held) throw new Error("GUEST_RISK_CAPACITY");
+	return held;
 }
 
 function guestAdmissionDenialReason(error: unknown): GuestAdmissionDenialReason | null {
@@ -1203,6 +680,7 @@ function guestAdmissionDenialReason(error: unknown): GuestAdmissionDenialReason 
 		GUEST_RISK_CAPACITY: "RISK_CAPACITY",
 		GUEST_SUBNET_RATE_LIMIT: "SUBNET_RATE_LIMIT",
 		GUEST_TRIAL_UNAVAILABLE: "TRIAL_UNAVAILABLE",
+		TURNSTILE_EXPIRED: "TURNSTILE",
 		TURNSTILE_REPLAYED: "TURNSTILE_REPLAY",
 	};
 	return reasonByCode[error.message] ?? null;
@@ -1239,11 +717,8 @@ function validateAdmissionInput(input: CreateGuestGenerationTransactionInput): v
 		input.serviceTimeMs,
 		input.queueCapacity ?? 1,
 		input.maximumBytes,
-		input.maximumRequestsPerMinute,
-		input.maximumAcceptedTrialsPerSessionPerDay ?? 1,
-		input.maximumAcceptedTrialsPerDevicePerDay ?? 1,
-		input.maximumGlobalRequestsPerMinute ?? input.maximumRequestsPerMinute,
-		input.maximumGlobalRequestsPerHour ?? 30,
+		input.maximumGlobalRequestsPerMinute,
+		input.maximumGlobalRequestsPerHour,
 		input.abuseEvidenceTtlMs,
 	]) {
 		if (!Number.isSafeInteger(value) || value <= 0) throw new Error("GUEST_CONFIGURATION_ERROR");
@@ -1253,8 +728,7 @@ function validateAdmissionInput(input: CreateGuestGenerationTransactionInput): v
 			(typeof input.riskBudgetMicros !== "bigint" || input.riskBudgetMicros <= 0n)) ||
 		input.quote.expiresAt <= input.now ||
 		Number.isNaN(input.turnstile.challengeTimestamp.getTime()) ||
-		input.turnstile.expiresAt <= input.turnstile.challengeTimestamp ||
-		input.turnstile.expiresAt <= input.now
+		input.turnstile.expiresAt <= input.turnstile.challengeTimestamp
 	) {
 		throw new Error("GUEST_CONFIGURATION_ERROR");
 	}
@@ -1264,15 +738,4 @@ function isCurrentGuestQuoteInput(productKey: string, value: Prisma.InputJsonVal
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
 	const input = value as Record<string, unknown>;
 	return input.kind === "image-to-image" && isGuestTrialModel(productKey, input.skuKey);
-}
-
-function guestStage(status: string, expiresAt: Date, now: Date): GuestJobStage {
-	if (expiresAt <= now) return "EXPIRED";
-	if (status === "RESERVED") return "WAITING";
-	if (["DISPATCH_QUEUED", "SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"].includes(status)) {
-		return "EDITING";
-	}
-	if (["NEEDS_RECONCILIATION", "FINALIZING"].includes(status)) return "FINISHING";
-	if (status === "SUCCEEDED") return "READY";
-	return "FAILED";
 }

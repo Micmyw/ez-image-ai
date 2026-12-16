@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { FIGURINE_PATH, FIGURINE_PRESETS, figurineHref } from "../modules/figurine/lib/presets";
+
 test("all sitemap targets publish consistent indexable HTML without JavaScript", async ({
 	request,
 }) => {
@@ -9,8 +11,10 @@ test("all sitemap targets publish consistent indexable HTML without JavaScript",
 	const xml = await sitemapResponse.text();
 	const modifiedDates = [...xml.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)];
 	const urls = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]!);
-	expect(urls).toHaveLength(54);
-	expect(modifiedDates).toHaveLength(urls.length - 12);
+	// 56 canonical pages plus 31 reviewed language variants. The four pages
+	// with no maintained editorial date each have four language versions.
+	expect(urls).toHaveLength(87);
+	expect(modifiedDates).toHaveLength(urls.length - 16);
 	for (const [, date] of modifiedDates) expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 	const evidence = [];
 	for (const url of urls) {
@@ -60,20 +64,34 @@ test("image sitemap lists crawlable images present on their public pages", async
 		},
 		await response.text(),
 	);
-	expect(entries).toHaveLength(15);
+	expect(entries).toHaveLength(23);
 	const imageUrls = new Set<string>();
 	for (const entry of entries) {
-		const pageResponse = await request.get(entry.url);
-		expect(pageResponse.status(), entry.url).toBe(200);
-		const html = await pageResponse.text();
-		const renderedImages = await page.evaluate((markup) => {
-			const doc = new DOMParser().parseFromString(markup, "text/html");
-			return Array.from(doc.querySelectorAll("img[src]")).map((image) => {
-				const src = image.getAttribute("src")!;
-				const url = new URL(src, "https://image.test");
-				return url.pathname === "/_next/image" ? url.searchParams.get("url") : src;
-			});
-		}, html);
+		// A preset changes the visible sample, while the page keeps one canonical URL.
+		const views = [entry.url];
+		if (new URL(entry.url).pathname === FIGURINE_PATH)
+			views.push(...FIGURINE_PRESETS.map((preset) => figurineHref("en", preset)));
+		const renderedImages = new Set<string>();
+		for (const view of views) {
+			const pageResponse = await request.get(view);
+			expect(pageResponse.status(), view).toBe(200);
+			const rendered = await page.evaluate(
+				(markup) => {
+					const doc = new DOMParser().parseFromString(markup, "text/html");
+					const canonical = doc.querySelector('link[rel="canonical"]')?.getAttribute("href");
+					const images = Array.from(doc.querySelectorAll("img[src]")).map((image) => {
+						const src = image.getAttribute("src")!;
+						const url = new URL(src, canonical!);
+						return url.pathname === "/_next/image" ? url.searchParams.get("url") : src;
+					});
+					return { canonical, images };
+				},
+				await pageResponse.text(),
+			);
+			expect(rendered.canonical, view).toBeTruthy();
+			expect(new URL(rendered.canonical!).href, view).toBe(new URL(entry.url).href);
+			for (const image of rendered.images) if (image) renderedImages.add(image);
+		}
 		for (const image of entry.images) {
 			expect(renderedImages, `${entry.url}: ${image}`).toContain(new URL(image).pathname);
 			imageUrls.add(image);
@@ -206,21 +224,24 @@ test("an unavailable editor provides recovery without submitting an edit", async
 				version: "public-seo-e2e",
 				enabled: false,
 				reason: "GUEST_ENVIRONMENT_DISABLED",
-				products: [],
-				upload: { mimeTypes: ["image/jpeg", "image/png", "image/webp"], maximumBytes: 10485760 },
-				queueEstimate: { kind: "capacity" },
+				disabledProducts: [],
 			},
 		});
 	});
 	await page.goto("/image-to-image");
 	const editor = page.locator('[data-test="landing-generator"]');
+	await expect(editor.locator('[data-test="landing-model-trigger"]')).toBeEnabled();
+	expect(capabilityRequests).toBe(0);
+	await editor
+		.locator("#landing-source-image")
+		.setInputFiles("public/images/coloring/dog-photo.webp");
 	await expect(page.locator('[data-test="landing-stage"]')).toContainText(
 		/generation is unavailable right now/i,
 	);
 	await expect(page.locator('[data-test="landing-stage"]')).toBeVisible();
 	await expect(editor.getByRole("button", { name: /try .* free/i })).toHaveCount(0);
 	await editor
-		.getByRole("textbox", { name: "Image prompt", exact: true })
+		.getByRole("textbox", { name: "Edit instruction", exact: true })
 		.fill("Keep the mug and soften the background");
 	await expect(editor.getByRole("link", { name: /prompt guide/i })).toHaveAttribute(
 		"href",
@@ -233,7 +254,7 @@ test("an unavailable editor provides recovery without submitting an edit", async
 	const beforeRetry = capabilityRequests;
 	await editor.getByRole("button", { name: /check availability/i }).click();
 	await expect.poll(() => capabilityRequests).toBe(beforeRetry + 1);
-	await expect(editor.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
+	await expect(editor.getByRole("textbox", { name: "Edit instruction", exact: true })).toHaveValue(
 		"Keep the mug and soften the background",
 	);
 	expect(draftRequests).toBe(0);

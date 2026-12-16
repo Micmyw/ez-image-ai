@@ -1,4 +1,5 @@
 import { DEFAULT_PRODUCT_CONFIG } from "@repo/config";
+import { isCanonicalBase64 } from "@repo/utils/lib/base64";
 import { z } from "zod";
 
 import { MediaProviderError } from "../errors";
@@ -178,28 +179,9 @@ function parseSingleRasterOutput(
 	if (!parsed.success || parsed.data.data.length !== 1) return null;
 	const data = parsed.data.data[0]!.b64_json;
 	if (!isCanonicalBase64(data, maxInlineImageBytes)) return null;
-	const bytes = Buffer.from(data, "base64");
-	const mimeType = rasterMimeType(bytes);
+	// All supported signatures fit in the first twelve bytes.
+	const mimeType = rasterMimeType(Buffer.from(data.slice(0, 16), "base64"));
 	return mimeType ? { data, mimeType } : null;
-}
-
-function isCanonicalBase64(value: string, maxDecodedBytes: number): boolean {
-	if (
-		!value ||
-		value.length % 4 !== 0 ||
-		!Number.isSafeInteger(maxDecodedBytes) ||
-		maxDecodedBytes <= 0 ||
-		decodedBase64ByteLength(value) > maxDecodedBytes ||
-		!/^[A-Za-z0-9+/]+={0,2}$/.test(value)
-	) {
-		return false;
-	}
-	return Buffer.from(value, "base64").toString("base64") === value;
-}
-
-function decodedBase64ByteLength(value: string): number {
-	const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-	return (value.length / 4) * 3 - padding;
 }
 
 function rasterMimeType(bytes: Uint8Array): "image/jpeg" | "image/png" | "image/webp" | null {

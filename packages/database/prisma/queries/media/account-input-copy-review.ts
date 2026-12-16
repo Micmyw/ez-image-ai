@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
-import type { Prisma } from "../../generated/client";
+import { Prisma } from "#prisma-runtime-client";
+
 import { hasCurrentApprovedMediaAssetEvidence } from "./assets";
 
 type Tx = Prisma.TransactionClient;
@@ -57,11 +58,15 @@ const normalSeeapiApproval = z
 	})
 	.strict();
 
-function sourceSnapshot(source: Asset, policy: AccountInputCopyReviewPolicy, now: Date) {
+function sourceSnapshot(
+	source: Asset,
+	policy: AccountInputCopyReviewPolicy | undefined,
+	now: Date,
+) {
+	if (policy?.provider !== "seeapi") return null;
 	const evidence = source.moderationResults[0];
 	const raw = normalSeeapiApproval.safeParse(evidence?.rawEnvelope);
 	if (
-		policy.provider !== "seeapi" ||
 		source.verificationProvider !== policy.provider ||
 		source.ownerType !== "USER" ||
 		source.kind !== "INPUT" ||
@@ -115,21 +120,11 @@ function sourceSnapshot(source: Asset, policy: AccountInputCopyReviewPolicy, now
 	};
 }
 
-async function reusableSource(
-	source: Asset,
-	policy: AccountInputCopyReviewPolicy | undefined,
-	now: Date,
-	tx: Tx,
-) {
-	if (!policy) return null;
-	const snapshot = sourceSnapshot(source, policy, now);
-	if (!snapshot) return null;
-	// Polls do not add verdicts. Any earlier verdict, failure, bypass, administrator
-	// action or previous generation keeps this copy on the normal review path.
-	const [row] = await tx.$queryRaw<
-		Array<{ count: number }>
-	>`SELECT count(*)::int AS "count" FROM "asset_moderation_result" WHERE "assetId"=${source.id}`;
-	return row?.count === 1 ? snapshot : null;
+// Evaluate under the same locks in both statements. Require the exact verdict
+// and stop at the first conflict instead of counting the entire history.
+function soleApproval(sourceId: string, evidenceId: string) {
+	return Prisma.sql`EXISTS (SELECT FROM "asset_moderation_result" WHERE "assetId"=${sourceId} AND id=${evidenceId})
+		AND NOT EXISTS (SELECT FROM "asset_moderation_result" WHERE "assetId"=${sourceId} AND id<>${evidenceId})`;
 }
 
 type CopyIdentity = {
@@ -143,7 +138,7 @@ type CopyIdentity = {
 
 /** Called under source verification/asset locks, before any storage I/O. */
 export async function freezeAccountInputCopyReview(input: CopyIdentity, tx: Tx) {
-	const snapshot = await reusableSource(input.source, input.policy, input.now, tx);
+	const snapshot = sourceSnapshot(input.source, input.policy, input.now);
 	if (!snapshot) return;
 	const payload = {
 		schemaVersion: 1,
@@ -152,7 +147,12 @@ export async function freezeAccountInputCopyReview(input: CopyIdentity, tx: Tx) 
 		target: input.target,
 		...snapshot,
 	};
-	await tx.$executeRaw`INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt") VALUES (${randomUUID()},'ACCOUNT_INPUT_COPY_REVIEW_SOURCE','ACCOUNT_INPUT_COPY',${input.promotionId},${`account-input-copy-review-source:${input.promotionId}:${input.leaseToken}`},${JSON.stringify(payload)}::jsonb,'PROCESSED',${input.now})`;
+	await tx.$executeRaw`INSERT INTO "outbox_event"
+		("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt")
+		SELECT ${randomUUID()},'ACCOUNT_INPUT_COPY_REVIEW_SOURCE','ACCOUNT_INPUT_COPY',${input.promotionId},
+			${`account-input-copy-review-source:${input.promotionId}:${input.leaseToken}`},${JSON.stringify(payload)}::jsonb,
+			'PROCESSED',${input.now}
+		WHERE ${soleApproval(input.source.id, snapshot.evidence.id)}`;
 }
 
 /** Missing/old/uncertain proofs never grant approval: the caller queues ordinary review. */
@@ -188,11 +188,8 @@ export async function inheritAccountInputCopyReview(
 		p.storageVersionId !== (input.storageVersionId ?? null)
 	)
 		return false;
-	const snapshot = await reusableSource(input.source, input.policy, input.now, tx);
+	const snapshot = sourceSnapshot(input.source, input.policy, input.now);
 	if (!snapshot) return false;
-	const [frozen] = await tx.$queryRaw<
-		Array<{ id: string; payload: unknown }>
-	>`SELECT "id","payload" FROM "outbox_event" WHERE "dedupeKey"=${`account-input-copy-review-source:${input.promotionId}:${input.leaseToken}`} AND "eventType"='ACCOUNT_INPUT_COPY_REVIEW_SOURCE'`;
 	const expected = {
 		schemaVersion: 1,
 		promotionId: input.promotionId,
@@ -200,8 +197,14 @@ export async function inheritAccountInputCopyReview(
 		target: input.target,
 		...snapshot,
 	};
-	// PostgreSQL jsonb reorders keys; compare the normalized JSON values, not strings.
-	if (!frozen || !sameJson(frozen.payload, expected)) return false;
+	// Match the normalized JSON value in PostgreSQL. A changed identity, lease,
+	// verdict, expiry or policy cannot reuse the frozen review.
+	const [frozen] = await tx.$queryRaw<Array<{ id: string }>>`
+		SELECT "id" FROM "outbox_event"
+		WHERE "dedupeKey"=${`account-input-copy-review-source:${input.promotionId}:${input.leaseToken}`}
+			AND "eventType"='ACCOUNT_INPUT_COPY_REVIEW_SOURCE' AND "payload"=${JSON.stringify(expected)}::jsonb
+			AND ${soleApproval(input.source.id, snapshot.evidence.id)}`;
+	if (!frozen) return false;
 	const receiptId = randomUUID();
 	const receipt = {
 		...p,
@@ -211,7 +214,6 @@ export async function inheritAccountInputCopyReview(
 		targetOwnerId: input.target.ownerId,
 		committedAt: input.now.toISOString(),
 	};
-	await tx.$executeRaw`INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt") VALUES (${receiptId},'ACCOUNT_INPUT_COPY_READBACK','MEDIA_ASSET',${input.target.assetId},${`account-input-copy-readback:${input.target.assetId}`},${JSON.stringify(receipt)}::jsonb,'PROCESSED',${input.now})`;
 	// This is derived approval, not a new SeeAPI task for the target. Never attach
 	// the source provider task to the target callback/polling identity.
 	const rawEnvelope = {
@@ -220,23 +222,9 @@ export async function inheritAccountInputCopyReview(
 		receiptId,
 		receipt,
 	};
-	await tx.$executeRaw`INSERT INTO "asset_moderation_result" ("id","assetId","assetChecksum","verificationGeneration","attemptNumber","evidenceKind","provider","providerTaskId","ruleVersion","policyVersion","status","reasonCode","categories","rawEnvelope","validUntil","createdAt") VALUES (${randomUUID()},${input.target.assetId},${p.checksum},1,1,'INPUT',${snapshot.evidence.provider},NULL,${snapshot.evidence.ruleVersion},${snapshot.evidence.policyVersion},'APPROVED','IMMUTABLE_ACCOUNT_INPUT_COPY_V1','{}'::jsonb,${JSON.stringify(rawEnvelope)}::jsonb,${new Date(snapshot.evidence.validUntil)},${input.now})`;
+	await tx.$executeRaw`WITH receipt AS (
+		INSERT INTO "outbox_event" ("id","eventType","aggregateType","aggregateId","dedupeKey","payload","status","processedAt") VALUES (${receiptId},'ACCOUNT_INPUT_COPY_READBACK','MEDIA_ASSET',${input.target.assetId},${`account-input-copy-readback:${input.target.assetId}`},${JSON.stringify(receipt)}::jsonb,'PROCESSED',${input.now})
+	) INSERT INTO "asset_moderation_result" ("id","assetId","assetChecksum","verificationGeneration","attemptNumber","evidenceKind","provider","providerTaskId","ruleVersion","policyVersion","status","reasonCode","categories","rawEnvelope","validUntil","createdAt") VALUES (${randomUUID()},${input.target.assetId},${p.checksum},1,1,'INPUT',${snapshot.evidence.provider},NULL,${snapshot.evidence.ruleVersion},${snapshot.evidence.policyVersion},'APPROVED','IMMUTABLE_ACCOUNT_INPUT_COPY_V1','{}'::jsonb,${JSON.stringify(rawEnvelope)}::jsonb,${new Date(snapshot.evidence.validUntil)},${input.now})`;
 	await tx.$executeRaw`UPDATE "media_asset" SET "status"='READY',"verificationAttemptCount"=1,"verificationProvider"=${snapshot.evidence.provider},"verificationProviderTaskId"=NULL,"verificationRuleVersion"=${snapshot.evidence.ruleVersion},"verificationPolicyVersion"=${snapshot.evidence.policyVersion},"verificationValidUntil"=${new Date(snapshot.evidence.validUntil)},"verificationDeadlineAt"=NULL,"updatedAt"=${input.now} WHERE "id"=${input.target.assetId} AND "status"='VERIFYING'`;
 	return true;
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-	if (left === right) return true;
-	if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-	if (Array.isArray(left) !== Array.isArray(right)) return false;
-	const a = Object.keys(left),
-		b = Object.keys(right);
-	return (
-		a.length === b.length &&
-		a.every(
-			(key) =>
-				Object.hasOwn(right, key) &&
-				sameJson((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
-		)
-	);
 }

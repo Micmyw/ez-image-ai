@@ -1,33 +1,39 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { guardGenerationRequest } from "../lib/generation-authorization";
 import { buildMediaQuote } from "../lib/quote";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({
-	createGenerationJobTransaction: vi.fn(),
-	getInitialGenerationEventIds: vi.fn(),
-	unexpiredStorageReservations: vi.fn(),
-	ensureFreeMonthlyCreditGrant: vi.fn(),
-	hasMatchingFreeMonthlyCreditGrant: vi.fn(),
-	findEffectivePaidSubscription: vi.fn(),
-}));
 vi.mock("@repo/database/client", () => ({ db: {} }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-editor", () => ({
 	createGenerationJobTransaction: vi.fn(),
-	getInitialGenerationEventIds: vi.fn(),
 	unexpiredStorageReservations: () => ({}),
 }));
-vi.mock("@repo/jobs", () => ({ resolveDatabaseDispatchRoute: vi.fn() }));
 vi.mock("@repo/logs", () => ({ logger: { info: vi.fn(), warn: vi.fn() } }));
-vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn() }));
 
-import { dispatchJob } from "@repo/jobs/orchestration/client";
+import { createGenerationForUser, type GenerationQuoteForCreation } from "./create-generation";
 
-import {
-	createGenerationForUser,
-	createGenerationFromApprovedQuote,
-	dispatchCreatedGeneration,
-} from "./create-generation";
+async function admitSavedQuote(
+	ownerId: string,
+	request: Parameters<typeof createGenerationForUser>[1],
+	{
+		quote,
+		...dependencies
+	}: NonNullable<Parameters<typeof createGenerationForUser>[3]> & {
+		quote: GenerationQuoteForCreation;
+	},
+) {
+	const { receipt: rateLimitReceipt } = await guardGenerationRequest(
+		ownerId,
+		async () => undefined,
+	);
+	return createGenerationForUser(
+		ownerId,
+		request,
+		{ ownerId, quote, rateLimitReceipt },
+		dependencies,
+	);
+}
 
 const SOURCE_ASSET_ID = "asset_01J5ABCD1234EFGH5678JKLMNP";
 const KIE_ROUTE_OPTIONS = {
@@ -43,6 +49,8 @@ const NANO_INPUT = {
 	aspectRatio: "auto" as const,
 };
 
+const ROOT_INPUT = { ...NANO_INPUT, editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID } };
+
 afterEach(() => vi.unstubAllEnvs());
 
 describe("createGenerationForUser", () => {
@@ -56,17 +64,17 @@ describe("createGenerationForUser", () => {
 		});
 		const createGenerationJob = vi.fn();
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"owner",
 				{ quoteId: "template-quote", idempotencyKey: "template-request" },
 				{
 					now: () => new Date("2026-11-17T00:00:00Z"),
-					findQuote: async () => ({
+					quote: {
 						...priced,
 						id: "template-quote",
-						inputSnapshot: NANO_INPUT,
+						inputSnapshot: ROOT_INPUT,
 						expiresAt: new Date("2026-11-17T00:10:00Z"),
-					}),
+					},
 					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 					assertAllowed,
 					createGenerationJob,
@@ -90,7 +98,7 @@ describe("createGenerationForUser", () => {
 			ownerType: "USER" as const,
 			ownerId: "user-1",
 			submittedByUserId: "user-1",
-			inputSnapshot: NANO_INPUT,
+			inputSnapshot: ROOT_INPUT,
 			expiresAt: new Date(Date.now() + 60_000),
 			moderation: {
 				decision: "ALLOW" as const,
@@ -100,160 +108,38 @@ describe("createGenerationForUser", () => {
 				inputFingerprint: "a".repeat(64),
 			},
 		};
-		const findQuote = vi.fn();
 		const getRouteGraphOptions = vi.fn();
 		const assertAllowed = vi.fn();
 		const createGenerationJob = vi.fn(async () => ({
-			job: { id: "atomic-job", status: "RESERVED", version: 0, creditsReserved: priced.credits },
+			job: {
+				id: "atomic-job",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: priced.credits,
+			},
 			replayed: false,
+			continuationEventIds: ["dispatch"],
 		}));
-		await createGenerationFromApprovedQuote(
+		await createGenerationForUser(
 			"user-1",
 			{ quoteId: preparedQuote.quoteId, idempotencyKey: "atomic-request" },
 			{
-				ownerId: "user-1",
-				quote: { ...preparedQuote, id: preparedQuote.quoteId },
 				preparedQuote,
 				routeGraphOptions: KIE_ROUTE_OPTIONS,
 			},
 			{
 				now: () => new Date(),
-				findQuote,
 				getRouteGraphOptions,
 				assertAllowed,
 				createGenerationJob,
 			},
 		);
-		expect(findQuote).not.toHaveBeenCalled();
 		expect(getRouteGraphOptions).not.toHaveBeenCalled();
 		expect(assertAllowed).not.toHaveBeenCalled();
 		expect(createGenerationJob).toHaveBeenCalledWith(
 			expect.objectContaining({ preparedQuote, validateCurrentEligibility: true }),
 		);
-	});
-	it("replays an accepted pass job even after the quote expires and the pass balance is empty", async () => {
-		const accepted = {
-			id: "accepted-pass-job",
-			quoteId: "accepted-quote",
-			fundingSource: "IMAGE_PASS" as const,
-			parentJobId: null,
-			status: "PROVIDER_PENDING",
-			version: 1,
-			creditsReserved: 0n,
-		};
-		const assertAllowed = vi.fn(async () => {
-			throw new Error("IMAGE_PASS_INSUFFICIENT");
-		});
-		await expect(
-			createGenerationForUser(
-				"user-1",
-				{
-					quoteId: "accepted-quote",
-					idempotencyKey: "same-pass-request",
-					fundingSource: "IMAGE_PASS",
-				},
-				{
-					now: () => new Date(),
-					findExistingGeneration: async () => accepted,
-					findQuote: async () => null,
-					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
-					assertAllowed,
-					createGenerationJob: vi.fn(),
-				},
-			),
-		).resolves.toMatchObject({
-			replayed: true,
-			job: { id: accepted.id, creditsReserved: 0n, fundingSource: "IMAGE_PASS", imagePassUnits: 1 },
-		});
-		expect(assertAllowed).not.toHaveBeenCalled();
-	});
-	it.each([
-		{
-			quoteId: "another-quote",
-			fundingSource: "IMAGE_PASS" as const,
-			error: "IDEMPOTENCY_CONFLICT",
-		},
-		{
-			quoteId: "accepted-quote",
-			fundingSource: "CREDITS" as const,
-			error: "GENERATION_FUNDING_CONFLICT",
-		},
-	])(
-		"rejects a replay with changed quote or funding: $error",
-		async ({ quoteId, fundingSource, error }) => {
-			await expect(
-				createGenerationForUser(
-					"user-1",
-					{ quoteId, idempotencyKey: "same-key", fundingSource },
-					{
-						now: () => new Date(),
-						findExistingGeneration: async () => ({
-							id: "job",
-							quoteId: "accepted-quote",
-							parentJobId: null,
-							fundingSource: "IMAGE_PASS",
-							status: "RESERVED",
-							version: 0,
-							creditsReserved: 0n,
-						}),
-						findQuote: vi.fn(),
-						getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
-						assertAllowed: vi.fn(),
-						createGenerationJob: vi.fn(),
-					},
-				),
-			).rejects.toThrow(error);
-		},
-	);
-	it("recovers a concurrent admission committed after the initial replay lookup", async () => {
-		const findExistingGeneration = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
-			id: "raced-job",
-			quoteId: "accepted-quote",
-			parentJobId: null,
-			fundingSource: "IMAGE_PASS",
-			status: "RESERVED",
-			version: 0,
-			creditsReserved: 0n,
-		});
-		await expect(
-			createGenerationForUser(
-				"user-1",
-				{ quoteId: "accepted-quote", idempotencyKey: "raced-key", fundingSource: "IMAGE_PASS" },
-				{
-					now: () => new Date(),
-					findExistingGeneration,
-					findQuote: async () => null,
-					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
-					assertAllowed: vi.fn(),
-					createGenerationJob: vi.fn(),
-				},
-			),
-		).resolves.toMatchObject({ replayed: true, job: { id: "raced-job", imagePassUnits: 1 } });
-		expect(findExistingGeneration).toHaveBeenCalledTimes(2);
-	});
-	it("requires the same parent echo when replaying an accepted child edit", async () => {
-		await expect(
-			createGenerationForUser(
-				"user-1",
-				{ quoteId: "child-quote", idempotencyKey: "child-key", fundingSource: "IMAGE_PASS" },
-				{
-					now: () => new Date(),
-					findExistingGeneration: async () => ({
-						id: "child-job",
-						quoteId: "child-quote",
-						parentJobId: "parent-job",
-						fundingSource: "IMAGE_PASS",
-						status: "RESERVED",
-						version: 0,
-						creditsReserved: 0n,
-					}),
-					findQuote: vi.fn(),
-					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
-					assertAllowed: vi.fn(),
-					createGenerationJob: vi.fn(),
-				},
-			),
-		).rejects.toThrow("IDEMPOTENCY_CONFLICT");
 	});
 	it("rejects changing the funding source of a frozen pass quote before admission", async () => {
 		const quote = buildMediaQuote(
@@ -268,17 +154,17 @@ describe("createGenerationForUser", () => {
 		const createGenerationJob = vi.fn();
 		const assertAllowed = vi.fn();
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{ quoteId: "pass-quote", idempotencyKey: "funding-change", fundingSource: "CREDITS" },
 				{
 					now: () => new Date(),
-					findQuote: async () => ({
+					quote: {
 						...quote,
 						id: "pass-quote",
-						inputSnapshot: NANO_INPUT,
+						inputSnapshot: ROOT_INPUT,
 						expiresAt: new Date(Date.now() + 60_000),
-					}),
+					},
 					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 					assertAllowed,
 					createGenerationJob,
@@ -286,27 +172,6 @@ describe("createGenerationForUser", () => {
 			),
 		).rejects.toThrow("GENERATION_FUNDING_CONFLICT");
 		expect(createGenerationJob).not.toHaveBeenCalled();
-	});
-	it("wakes only committed admission events, reusing the same identity after response loss", async () => {
-		const wake = vi.mocked(dispatchJob).mockReset();
-		wake.mockRejectedValue(new Error("ACCEPTED_RESPONSE_LOST"));
-		const result = {
-			job: { id: "committed-job", status: "RESERVED", version: 0, creditsReserved: 5n },
-			replayed: false,
-			continuationEventIds: ["committed-input"],
-		};
-		await expect(dispatchCreatedGeneration(result)).resolves.toBeUndefined();
-		await expect(dispatchCreatedGeneration({ ...result, replayed: true })).resolves.toBeUndefined();
-		expect(wake.mock.calls).toEqual(
-			Array.from({ length: 2 }, () => [
-				"media-deliver-events",
-				{ eventIds: ["committed-input"] },
-				{ idempotencyKey: "generation-start:committed-job:0", timeoutMs: 3000 },
-			]),
-		);
-		wake.mockClear();
-		await dispatchCreatedGeneration({ ...result, continuationEventIds: [] });
-		expect(wake).not.toHaveBeenCalled();
 	});
 	it("creates a text job through the existing reservation transaction without input assets or an edit session", async () => {
 		const input = {
@@ -317,23 +182,30 @@ describe("createGenerationForUser", () => {
 		};
 		const quote = buildMediaQuote({ productKey: "image-gpt-image-2", input }, KIE_ROUTE_OPTIONS);
 		const createGenerationJob = vi.fn(async (_request: unknown) => ({
-			job: { id: "text-job", status: "RESERVED", version: 0, creditsReserved: 5n },
+			job: {
+				id: "text-job",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: 5n,
+			},
 			replayed: false,
+			continuationEventIds: ["dispatch"],
 		}));
 		const assertAllowed = vi.fn(async () => undefined);
 		const dependencies = {
 			now: () => new Date("2026-09-14T00:00:00Z"),
-			findQuote: async () => ({
+			quote: {
 				...quote,
 				id: "text-quote",
 				expiresAt: new Date("2026-09-14T00:10:00Z"),
 				inputSnapshot: input,
-			}),
+			},
 			getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 			assertAllowed,
 			createGenerationJob,
 		};
-		await createGenerationForUser(
+		await admitSavedQuote(
 			"user-1",
 			{ quoteId: "text-quote", idempotencyKey: "text-request-1" },
 			dependencies,
@@ -357,7 +229,7 @@ describe("createGenerationForUser", () => {
 		expect(createGenerationJob.mock.calls[0]?.[0]).not.toHaveProperty("maximumConcurrentJobs");
 		createGenerationJob.mockClear();
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{
 					quoteId: "text-quote",
@@ -388,12 +260,12 @@ describe("createGenerationForUser", () => {
 		const createGenerationJob = vi.fn();
 
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{ quoteId: "quote-legacy", idempotencyKey: "idempotency-legacy" },
 				{
 					now: () => new Date("2026-09-07T00:00:00.000Z"),
-					findQuote: async () => ({
+					quote: {
 						id: "quote-legacy",
 						productKey: legacyQuote.productKey,
 						catalogVersion: legacyQuote.catalogVersion,
@@ -407,7 +279,7 @@ describe("createGenerationForUser", () => {
 							sourceAssetId: SOURCE_ASSET_ID,
 						},
 						pricingSnapshot: legacyQuote.pricingSnapshot,
-					}),
+					},
 					getRouteGraphOptions: async () => ({
 						enabledProviders: new Set(["openrouter"]),
 						generationEnabled: true,
@@ -422,6 +294,42 @@ describe("createGenerationForUser", () => {
 		expect(createGenerationJob).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		undefined,
+		null,
+		{ kind: "ROOT", rootAssetId: "different" },
+		{ kind: "ROOT_RETRY", rootAssetId: SOURCE_ASSET_ID, editSessionId: "other" },
+	])(
+		"rejects an absent or invalid edit binding before eligibility or reservation (%j)",
+		async (editContext) => {
+			const priced = buildMediaQuote(
+				{ productKey: "image-nano-banana-2-lite", input: NANO_INPUT },
+				KIE_ROUTE_OPTIONS,
+			);
+			const assertAllowed = vi.fn(),
+				createGenerationJob = vi.fn();
+			await expect(
+				admitSavedQuote(
+					"owner",
+					{ quoteId: "q", idempotencyKey: "request-key" },
+					{
+						now: () => new Date(),
+						quote: {
+							...priced,
+							id: "q",
+							expiresAt: new Date(Date.now() + 60_000),
+							inputSnapshot: { ...NANO_INPUT, editContext },
+						},
+						getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
+						assertAllowed,
+						createGenerationJob,
+					},
+				),
+			).rejects.toThrow("NOT_FOUND");
+			expect(assertAllowed).not.toHaveBeenCalled();
+			expect(createGenerationJob).not.toHaveBeenCalled();
+		},
+	);
 	it("binds a first confirmed image edit as a root session transaction", async () => {
 		vi.stubEnv("MEDIA_DAILY_PROVIDER_COST_BUDGET_MICROS", "250000000");
 		const quote = buildMediaQuote(
@@ -432,16 +340,23 @@ describe("createGenerationForUser", () => {
 			KIE_ROUTE_OPTIONS,
 		);
 		const createGenerationJob = vi.fn(async () => ({
-			job: { id: "job-1", status: "RESERVED", version: 0, creditsReserved: 5n },
+			job: {
+				id: "job-1",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: 5n,
+			},
 			replayed: false,
+			continuationEventIds: ["dispatch"],
 		}));
 
-		await createGenerationForUser(
+		await admitSavedQuote(
 			"user-1",
 			{ quoteId: "quote-1", idempotencyKey: "idempotency-key-1" },
 			{
 				now: () => new Date("2026-08-25T00:00:00.000Z"),
-				findQuote: async () => ({
+				quote: {
 					id: "quote-1",
 					productKey: quote.productKey,
 					catalogVersion: quote.catalogVersion,
@@ -454,7 +369,7 @@ describe("createGenerationForUser", () => {
 						editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID },
 					},
 					pricingSnapshot: quote.pricingSnapshot,
-				}),
+				},
 				getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 				assertAllowed: vi.fn(async () => undefined),
 				createGenerationJob,
@@ -469,7 +384,7 @@ describe("createGenerationForUser", () => {
 		);
 	});
 
-	it("uses the child parent and session frozen in the quote when confirmation omits the echo", async () => {
+	it("uses the matching parent and session frozen in the child quote", async () => {
 		const quote = buildMediaQuote(
 			{
 				productKey: "image-nano-banana-2-lite",
@@ -481,16 +396,23 @@ describe("createGenerationForUser", () => {
 			KIE_ROUTE_OPTIONS,
 		);
 		const createGenerationJob = vi.fn(async () => ({
-			job: { id: "job-2", status: "RESERVED", version: 0, creditsReserved: 5n },
+			job: {
+				id: "job-2",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date("2026-12-12T01:00:00Z"),
+				creditsReserved: 5n,
+			},
 			replayed: false,
+			continuationEventIds: ["dispatch"],
 		}));
 
-		await createGenerationForUser(
+		await admitSavedQuote(
 			"user-1",
-			{ quoteId: "quote-2", idempotencyKey: "idempotency-key-2" },
+			{ quoteId: "quote-2", idempotencyKey: "idempotency-key-2", parentJobId: "job-parent" },
 			{
 				now: () => new Date("2026-08-25T00:00:00.000Z"),
-				findQuote: async () => ({
+				quote: {
 					id: "quote-2",
 					productKey: quote.productKey,
 					catalogVersion: quote.catalogVersion,
@@ -509,7 +431,7 @@ describe("createGenerationForUser", () => {
 						},
 					},
 					pricingSnapshot: quote.pricingSnapshot,
-				}),
+				},
 				getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 				assertAllowed: vi.fn(async () => undefined),
 				createGenerationJob,
@@ -529,58 +451,61 @@ describe("createGenerationForUser", () => {
 		);
 	});
 
-	it("rejects a confirmation that replaces the child parent frozen in the quote", async () => {
-		const quote = buildMediaQuote(
-			{
-				productKey: "image-nano-banana-2-lite",
-				input: {
-					...NANO_INPUT,
-					prompt: "A second edit",
+	it.each([undefined, "job-replacement"])(
+		"requires the exact child parent, received %s",
+		async (parentJobId) => {
+			const quote = buildMediaQuote(
+				{
+					productKey: "image-nano-banana-2-lite",
+					input: {
+						...NANO_INPUT,
+						prompt: "A second edit",
+					},
 				},
-			},
-			KIE_ROUTE_OPTIONS,
-		);
-		const createGenerationJob = vi.fn();
+				KIE_ROUTE_OPTIONS,
+			);
+			const createGenerationJob = vi.fn();
 
-		await expect(
-			createGenerationForUser(
-				"user-1",
-				{
-					quoteId: "quote-2",
-					idempotencyKey: "idempotency-key-2",
-					parentJobId: "job-replacement",
-				},
-				{
-					now: () => new Date("2026-08-25T00:00:00.000Z"),
-					findQuote: async () => ({
-						id: "quote-2",
-						productKey: quote.productKey,
-						catalogVersion: quote.catalogVersion,
-						pricingVersion: quote.pricingVersion,
-						expiresAt: new Date("2026-08-25T00:10:00.000Z"),
-						credits: quote.credits,
-						costMicros: quote.costMicros,
-						inputSnapshot: {
-							...NANO_INPUT,
-							prompt: "A second edit",
-							editContext: {
-								kind: "CHILD",
-								parentJobId: "job-parent",
-								editSessionId: "session-1",
-								sourceAssetId: SOURCE_ASSET_ID,
+			await expect(
+				admitSavedQuote(
+					"user-1",
+					{
+						quoteId: "quote-2",
+						idempotencyKey: "idempotency-key-2",
+						parentJobId,
+					},
+					{
+						now: () => new Date("2026-08-25T00:00:00.000Z"),
+						quote: {
+							id: "quote-2",
+							productKey: quote.productKey,
+							catalogVersion: quote.catalogVersion,
+							pricingVersion: quote.pricingVersion,
+							expiresAt: new Date("2026-08-25T00:10:00.000Z"),
+							credits: quote.credits,
+							costMicros: quote.costMicros,
+							inputSnapshot: {
+								...NANO_INPUT,
+								prompt: "A second edit",
+								editContext: {
+									kind: "CHILD",
+									parentJobId: "job-parent",
+									editSessionId: "session-1",
+									sourceAssetId: SOURCE_ASSET_ID,
+								},
 							},
+							pricingSnapshot: quote.pricingSnapshot,
 						},
-						pricingSnapshot: quote.pricingSnapshot,
-					}),
-					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
-					assertAllowed: vi.fn(async () => undefined),
-					createGenerationJob,
-				},
-			),
-		).rejects.toThrow("NOT_FOUND");
+						getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
+						assertAllowed: vi.fn(async () => undefined),
+						createGenerationJob,
+					},
+				),
+			).rejects.toThrow("NOT_FOUND");
 
-		expect(createGenerationJob).not.toHaveBeenCalled();
-	});
+			expect(createGenerationJob).not.toHaveBeenCalled();
+		},
+	);
 
 	it("rejects a parent injected while confirming a root quote", async () => {
 		const quote = buildMediaQuote(
@@ -593,7 +518,7 @@ describe("createGenerationForUser", () => {
 		const createGenerationJob = vi.fn();
 
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{
 					quoteId: "quote-1",
@@ -602,7 +527,7 @@ describe("createGenerationForUser", () => {
 				},
 				{
 					now: () => new Date("2026-08-25T00:00:00.000Z"),
-					findQuote: async () => ({
+					quote: {
 						id: "quote-1",
 						productKey: quote.productKey,
 						catalogVersion: quote.catalogVersion,
@@ -615,7 +540,7 @@ describe("createGenerationForUser", () => {
 							editContext: { kind: "ROOT", rootAssetId: SOURCE_ASSET_ID },
 						},
 						pricingSnapshot: quote.pricingSnapshot,
-					}),
+					},
 					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 					assertAllowed: vi.fn(async () => undefined),
 					createGenerationJob,
@@ -637,12 +562,12 @@ describe("createGenerationForUser", () => {
 		const createGenerationJob = vi.fn();
 
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{ quoteId: "quote-1", idempotencyKey: "idempotency-key-1" },
 				{
 					now: () => new Date("2026-08-23T00:00:00.000Z"),
-					findQuote: async () => ({
+					quote: {
 						id: "quote-1",
 						productKey: quote.productKey,
 						catalogVersion: quote.catalogVersion,
@@ -654,7 +579,7 @@ describe("createGenerationForUser", () => {
 							...NANO_INPUT,
 						},
 						pricingSnapshot: quote.pricingSnapshot,
-					}),
+					},
 					getRouteGraphOptions: async () => ({
 						enabledProviders: new Set(["fal"]),
 						generationEnabled: true,
@@ -685,12 +610,12 @@ describe("createGenerationForUser", () => {
 		const createGenerationJob = vi.fn();
 
 		await expect(
-			createGenerationForUser(
+			admitSavedQuote(
 				"user-1",
 				{ quoteId: "quote-1", idempotencyKey: "idempotency-key-1" },
 				{
 					now: () => new Date("2026-08-24T00:00:00.000Z"),
-					findQuote: async () => ({
+					quote: {
 						id: "quote-1",
 						productKey: quote.productKey,
 						catalogVersion: "2026-08-13.1",
@@ -706,7 +631,7 @@ describe("createGenerationForUser", () => {
 							aspectRatio: "1:1",
 						},
 						pricingSnapshot: quote.pricingSnapshot,
-					}),
+					},
 					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
 					assertAllowed: vi.fn(async () => undefined),
 					createGenerationJob,

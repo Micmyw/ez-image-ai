@@ -1,18 +1,12 @@
-import { getSession } from "@auth/lib/server";
-import {
-	RegisteredEditor,
-	type CreatePageFilters,
-} from "@media/components/editor/RegisteredEditor";
-import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
-import { MainAccountBoundary } from "@shared/components/MainAccountBoundary";
-import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
-import { StudioShell } from "@shared/components/studio/StudioShell";
+import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
+import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
+import { Images } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
 
-import { LandingGenerator } from "../../landing/components/LandingGenerator";
+import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorkspace";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { GTA_PAGES, GTA_SCENES, type GtaIntent } from "../lib/config";
 import { GTA_EXAMPLES } from "../lib/examples";
@@ -147,7 +141,7 @@ export function GtaPage({
 		],
 	};
 	return (
-		<StudioShell>
+		<ImageStudioShell>
 			<main className={`gta-page gta-page-${intent}`}>
 				<script
 					type="application/ld+json"
@@ -156,42 +150,58 @@ export function GtaPage({
 					}}
 				/>
 				<div className="gta-container">
-					<nav className="gta-breadcrumb" aria-label="Breadcrumb">
-						<Link href="/">EzImageAI</Link>
-						<span aria-hidden="true">/</span>
-						<span>{wallpaper ? "GTA 6 wallpaper" : "GTA loading-screen art"}</span>
-					</nav>
-					<header className="gta-hero">
-						<div className="gta-hero-copy">
-							<p className="gta-eyebrow">Original AI artwork · GTA-inspired</p>
-							<h1>{page.h1}</h1>
-							<p className="gta-hero-description">
-								{wallpaper
-									? "Your photo. A coastal world. Make a wallpaper for your phone or desktop, or download an original scene from the gallery."
-									: "Your portrait, in the spotlight. Choose a coastal scene, place yourself in the frame and add your name to your loading-screen illustration."}
-							</p>
-							<div className="gta-hero-actions">
-								<a className="gta-button" href="#gta-editor">
-									{wallpaper ? "Make my wallpaper" : "Make my loading-screen art"}
-									<span aria-hidden="true">↗</span>
-								</a>
-								<a className="gta-text-link" href={wallpaper ? "#gta-gallery" : "#gta-comparisons"}>
-									{wallpaper ? "Browse original wallpapers" : "Explore portrait styles"}
-								</a>
+					{wallpaper ? (
+						<header className="gta-title">
+							<div>
+								<h1>
+									<span>GTA 6</span>
+									{page.h1.slice("GTA 6".length)}
+								</h1>
+								<p>Turn your portrait or a coastal scene into a phone or desktop wallpaper.</p>
 							</div>
-						</div>
-						<figure className="gta-hero-art">
-							<Image
-								src={hero.src}
-								alt={hero.alt}
-								width={hero.width}
-								height={hero.height}
-								sizes="(max-width: 760px) 100vw, 50vw"
-								priority
-							/>
-							<figcaption>Style preview</figcaption>
-						</figure>
-					</header>
+							<a href="#gta-gallery">
+								<Images size={16} aria-hidden="true" /> Wallpaper gallery
+							</a>
+						</header>
+					) : (
+						<>
+							<nav className="gta-breadcrumb" aria-label="Breadcrumb">
+								<Link href="/">EzImageAI</Link>
+								<span aria-hidden="true">/</span>
+								<span>GTA loading-screen art</span>
+							</nav>
+							<header className="gta-hero">
+								<div className="gta-hero-copy">
+									<p className="gta-eyebrow">Original AI artwork · GTA-inspired</p>
+									<h1>{page.h1}</h1>
+									<p className="gta-hero-description">
+										Your portrait, in the spotlight. Choose a coastal scene, place yourself in the
+										frame and add your name to your loading-screen illustration.
+									</p>
+									<div className="gta-hero-actions">
+										<a className="gta-button" href="#gta-editor">
+											Make my loading-screen art
+											<span aria-hidden="true">↗</span>
+										</a>
+										<a className="gta-text-link" href="#gta-comparisons">
+											Explore portrait styles
+										</a>
+									</div>
+								</div>
+								<figure className="gta-hero-art">
+									<Image
+										src={hero.src}
+										alt={hero.alt}
+										width={hero.width}
+										height={hero.height}
+										sizes="(max-width: 760px) 100vw, 50vw"
+										priority
+									/>
+									<figcaption>Style preview</figcaption>
+								</figure>
+							</header>
+						</>
+					)}
 					<GtaWorkbench key={intent} intent={intent}>
 						<Suspense
 							fallback={
@@ -200,7 +210,7 @@ export function GtaPage({
 								</p>
 							}
 						>
-							<GtaWorkspace searchParams={searchParams} />
+							<ImageToolWorkspace searchParams={searchParams} />
 						</Suspense>
 					</GtaWorkbench>
 					<section
@@ -233,7 +243,11 @@ export function GtaPage({
 												alt="Fictional portrait used as the identity reference for this style study"
 												width={example.sourceWidth ?? 1024}
 												height={example.sourceHeight ?? 1536}
-												sizes="(max-width: 760px) 25vw, 12vw"
+												sizes={
+													wallpaper
+														? "(max-width: 760px) 44vw, 275px"
+														: "(max-width: 760px) 25vw, 12vw"
+												}
 											/>
 											<figcaption>Reference portrait</figcaption>
 										</figure>
@@ -243,7 +257,11 @@ export function GtaPage({
 												alt={example.alt}
 												width={example.width}
 												height={example.height}
-												sizes="(max-width: 760px) 65vw, 38vw"
+												sizes={
+													wallpaper
+														? "(max-width: 760px) 44vw, 275px"
+														: "(max-width: 760px) 65vw, 38vw"
+												}
 											/>
 											<figcaption>Style preview</figcaption>
 										</figure>
@@ -353,19 +371,6 @@ export function GtaPage({
 					<PublicFooterLinks />
 				</footer>
 			</main>
-		</StudioShell>
+		</ImageStudioShell>
 	);
-}
-
-async function GtaWorkspace({ searchParams }: { searchParams: Promise<CreatePageFilters> }) {
-	const session = await getSession();
-	if (session && !isAnonymousUser(session.user))
-		return (
-			<RegisteredWorkspaceBoundary>
-				<MainAccountBoundary>
-					<RegisteredEditor searchParams={searchParams} />
-				</MainAccountBoundary>
-			</RegisteredWorkspaceBoundary>
-		);
-	return <LandingGenerator />;
 }

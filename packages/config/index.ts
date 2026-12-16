@@ -10,6 +10,7 @@ export * from "./credit-packs";
 export * from "./image-pass";
 export * from "./plans";
 export * from "./product";
+export * from "./product-schemas";
 export * from "./image-product-contract";
 export * from "./image-generation-pricing";
 export * from "./public";

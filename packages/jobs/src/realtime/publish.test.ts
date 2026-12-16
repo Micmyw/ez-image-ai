@@ -6,7 +6,9 @@ vi.mock("@repo/database/media-job-notifications", () => ({
 	acknowledgePublishedMediaJobNotification: db.ack,
 }));
 
-import { runWithMediaJobEvents } from "./context";
+import { runWithMediaJobEvents, type MediaJobHub } from "./context";
+import type { MediaJobHint } from "./contracts";
+import { jobEventsFixture } from "./job-events.fixture";
 import {
 	deliverMediaJobNotification,
 	publishCommittedMediaJobNotification,
@@ -14,10 +16,7 @@ import {
 } from "./publish";
 
 const event = { eventId: `mju_${"a".repeat(64)}`, jobId: "job", version: "asset:a:g1:ready" };
-const namespace = (send: (request: Request) => Promise<Response>) => ({
-	idFromName: (name: string) => name,
-	get: () => ({ fetch: send }),
-});
+const namespace = (publish: MediaJobHub["publish"]) => jobEventsFixture({ publish });
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -39,10 +38,10 @@ afterEach(() => {
 
 describe("durable notification publication", () => {
 	it("ACKs only after a matching durable receipt and sends identity fields only", async () => {
-		const send = vi.fn(async (request: Request) => {
+		const send = vi.fn(async (notification: MediaJobHint) => {
 			expect(db.ack).not.toHaveBeenCalled();
-			expect(await request.json()).toEqual(event);
-			return Response.json({ persisted: true, eventId: event.eventId });
+			expect(notification).toEqual({ jobId: event.jobId, eventId: event.eventId });
+			return event.eventId;
 		});
 		expect(
 			await runWithMediaJobEvents(namespace(send), () =>
@@ -51,17 +50,30 @@ describe("durable notification publication", () => {
 		).toBe(true);
 		expect(db.ack).toHaveBeenCalledExactlyOnceWith(event, undefined);
 	});
-	it.each([
-		new Response("unavailable", { status: 503 }),
-		Response.json({ accepted: true }),
-		Response.json({ persisted: true, eventId: "other" }),
-	])("keeps the Outbox intent on an unconfirmed delivery", async (response) => {
+	it.each([null, { accepted: true }, "other"])(
+		"keeps the Outbox intent on an unconfirmed delivery",
+		async (response) => {
+			expect(
+				await runWithMediaJobEvents(namespace(vi.fn().mockResolvedValue(response)), () =>
+					publishCommittedMediaJobNotification(event),
+				),
+			).toBe(false);
+			expect(db.ack).not.toHaveBeenCalled();
+		},
+	);
+	it("does not switch to HTTP when an RPC receipt is lost", async () => {
+		const rpc = vi.fn().mockRejectedValue(new Error("disconnected"));
+		const http = vi.fn();
+		vi.stubGlobal("fetch", http);
+		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "x".repeat(32));
+		vi.stubEnv("WORKFLOWS_DISPATCH_URL", "https://jobs.example/dispatch");
 		expect(
-			await runWithMediaJobEvents(
-				namespace(async () => response),
-				() => publishCommittedMediaJobNotification(event),
+			await runWithMediaJobEvents(namespace(rpc), () =>
+				publishCommittedMediaJobNotification(event),
 			),
 		).toBe(false);
+		expect(rpc).toHaveBeenCalledOnce();
+		expect(http).not.toHaveBeenCalled();
 		expect(db.ack).not.toHaveBeenCalled();
 	});
 	it("bounds the fast path while a slow hub leaves the recovery intent pending", async () => {
@@ -76,9 +88,9 @@ describe("durable notification publication", () => {
 	});
 	it("stops producers when disabled but still drains accepted events", async () => {
 		vi.stubEnv("MEDIA_JOB_EVENTS_ENABLED", "false");
-		const send = vi.fn(async (request: Request) => {
-			expect(await request.json()).toEqual(event);
-			return Response.json({ persisted: true, eventId: event.eventId });
+		const send = vi.fn(async (notification: MediaJobHint) => {
+			expect(notification).toEqual({ jobId: event.jobId, eventId: event.eventId });
+			return event.eventId;
 		});
 		expect(
 			await runWithMediaJobEvents(namespace(send), () =>
@@ -96,7 +108,7 @@ describe("durable notification publication", () => {
 describe("committed notification continuation", () => {
 	it("starts publication before continuation and retains the delayed receipt and DB ACK", async () => {
 		vi.useFakeTimers();
-		const receipt = deferred<Response>();
+		const receipt = deferred<string>();
 		const ack = deferred<void>();
 		const retained: Promise<unknown>[] = [];
 		const send = vi.fn(() => receipt.promise);
@@ -116,7 +128,7 @@ describe("committed notification continuation", () => {
 		const background = retained[0]!.then(() => {
 			finished = true;
 		});
-		receipt.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipt.resolve(event.eventId);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(db.ack).toHaveBeenCalledExactlyOnceWith(event, undefined);
 		expect(finished).toBe(false);
@@ -128,7 +140,7 @@ describe("committed notification continuation", () => {
 	it("leaves a timed-out notification recoverable without holding the continuation", async () => {
 		vi.useFakeTimers();
 		const retained: Promise<unknown>[] = [];
-		const receipt = deferred<Response>();
+		const receipt = deferred<string>();
 		const send = vi.fn(() => receipt.promise);
 		await runWithRequestDefer(
 			(work) => retained.push(work),
@@ -141,12 +153,12 @@ describe("committed notification continuation", () => {
 		await Promise.all(retained);
 		expect(db.ack).not.toHaveBeenCalled();
 		// A late fast-path receipt cannot ACK after its timeout; the durable consumer retries.
-		receipt.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+		receipt.resolve(event.eventId);
 		await receipt.promise;
 		expect(db.ack).not.toHaveBeenCalled();
 		expect(
 			await runWithMediaJobEvents(
-				namespace(async () => Response.json({ persisted: true, eventId: event.eventId })),
+				namespace(async () => event.eventId),
 				() => publishCommittedMediaJobNotification(event),
 			),
 		).toBe(true);
@@ -157,7 +169,7 @@ describe("committed notification continuation", () => {
 		"waits safely without a registrar or when registration throws (%s)",
 		async (throwing) => {
 			vi.useFakeTimers();
-			const receipt = deferred<Response>();
+			const receipt = deferred<string>();
 			const send = vi.fn(() => receipt.promise);
 			const start = () =>
 				runWithMediaJobEvents(namespace(send), () =>
@@ -175,7 +187,7 @@ describe("committed notification continuation", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(finished).toBe(false);
 			expect(db.ack).not.toHaveBeenCalled();
-			receipt.resolve(Response.json({ persisted: true, eventId: event.eventId }));
+			receipt.resolve(event.eventId);
 			await observed;
 			expect(db.ack).toHaveBeenCalledOnce();
 		},
@@ -184,9 +196,7 @@ describe("committed notification continuation", () => {
 	it("retains every notification but schedules nothing for disabled or empty producers", async () => {
 		const other = { ...event, eventId: `mju_${"b".repeat(64)}`, jobId: "other" };
 		const retained: Promise<unknown>[] = [];
-		const send = vi.fn(async (request: Request) =>
-			Response.json({ persisted: true, eventId: ((await request.json()) as typeof event).eventId }),
-		);
+		const send = vi.fn(async (notification: MediaJobHint) => notification.eventId);
 		const publish = (events: (typeof event)[]) =>
 			runWithRequestDefer(
 				(work) => retained.push(work),

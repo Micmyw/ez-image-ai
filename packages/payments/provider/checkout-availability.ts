@@ -2,7 +2,6 @@ import { z } from "zod";
 
 import type { PaymentProviderName } from "../types";
 import { isPaymentProviderConfigured } from "./registry";
-import { createWaffoClient } from "./waffo";
 
 type Environment = Record<string, string | undefined>;
 
@@ -71,6 +70,7 @@ export function createPaymentProviderCheckoutAvailability(
 export const isPaymentProviderCheckoutAvailable = createPaymentProviderCheckoutAvailability();
 
 async function readWaffoStore(environment: Environment): Promise<unknown> {
+	const { createWaffoClient } = await import("./waffo");
 	const client = createWaffoClient(environment, {
 		fetch: async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());

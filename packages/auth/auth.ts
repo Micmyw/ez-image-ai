@@ -1,6 +1,5 @@
 import { passkey } from "@better-auth/passkey";
 import {
-	db,
 	ensureOneTimeLoginCreditGrant,
 	getInvitationById,
 	getOrganizationMembership,
@@ -10,18 +9,15 @@ import {
 	getUserById,
 	setUserRegistrationAttributionOnce,
 	recordGrowthEvent,
-} from "@repo/database";
+} from "@repo/database/auth";
+import { db } from "@repo/database/client";
 import { config as i18nConfig, type Locale } from "@repo/i18n/config";
 import { logger } from "@repo/logs";
-import { sendEmail } from "@repo/mail";
-import { createWelcomeNotification } from "@repo/notifications";
-import { cancelProviderSubscription } from "@repo/payments";
-import { getBaseUrl } from "@repo/utils";
 import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
 import { ATTRIBUTION_COOKIE_NAME } from "@repo/utils/lib/acquisition-attribution";
-import { betterAuth } from "better-auth";
-import { prismaAdapter } from "better-auth/adapters/prisma";
+import { getBaseUrl } from "@repo/utils/lib/base-url";
 import { APIError, createAuthMiddleware } from "better-auth/api";
+import { betterAuth } from "better-auth/minimal";
 import {
 	admin,
 	anonymous,
@@ -36,6 +32,7 @@ import { parseCookie as parseCookies } from "cookie";
 import { config } from "./config";
 import {
 	getAnonymousBootstrapEmail,
+	isAnonymousBootstrap,
 	runRegisteredUserCreatedLifecycle,
 } from "./lib/anonymous-boundary";
 import { finalSessionJourneyPlugin } from "./lib/final-session-journey";
@@ -47,6 +44,7 @@ import {
 	shouldClearRegistrationAttributionCookie,
 } from "./lib/registration-attribution";
 import { persistRegistrationConversion } from "./lib/registration-conversion";
+import { sessionAdapter } from "./lib/session-adapter";
 import { invitationOnlyPlugin } from "./plugins/invitation-only";
 
 const getLocaleFromRequest = (request?: Request) => {
@@ -56,12 +54,12 @@ const getLocaleFromRequest = (request?: Request) => {
 
 const appUrl = getBaseUrl(process.env.NEXT_PUBLIC_SAAS_URL, 3000);
 
+// Prisma owns the database and migrations. Session reads keep the full plugin
+// chain but do not initialize a second database engine, mail or payment SDKs.
 export const auth = betterAuth({
 	baseURL: appUrl,
 	trustedOrigins: [appUrl],
-	database: prismaAdapter(db, {
-		provider: "postgresql",
-	}),
+	database: sessionAdapter,
 	advanced: {
 		database: {
 			generateId: false,
@@ -75,6 +73,8 @@ export const auth = betterAuth({
 		session: {
 			create: {
 				before: async (session) => {
+					// A newly created anonymous principal has no active organization.
+					if (isAnonymousBootstrap()) return { data: { ...session, activeOrganizationId: null } };
 					const user = await getUserById(session.userId);
 					return {
 						data: {
@@ -84,7 +84,7 @@ export const auth = betterAuth({
 					};
 				},
 				after: async (session) => {
-					if (!canReceiveNewFreeAllowance()) return;
+					if (isAnonymousBootstrap() || !canReceiveNewFreeAllowance()) return;
 					try {
 						await ensureOneTimeLoginCreditGrant({ ownerId: session.userId }, db);
 					} catch (error) {
@@ -130,6 +130,7 @@ export const auth = betterAuth({
 					}
 					await runRegisteredUserCreatedLifecycle(createdUser, async (userId) => {
 						try {
+							const { createWelcomeNotification } = await import("@repo/notifications");
 							await createWelcomeNotification(userId);
 						} catch (error) {
 							logger.error(error, {
@@ -196,6 +197,7 @@ export const auth = betterAuth({
 					);
 
 					if (subscriptions.length > 0) {
+						const { cancelProviderSubscription } = await import("@repo/payments");
 						for (const subscription of subscriptions) {
 							await cancelProviderSubscription(
 								subscription.provider,
@@ -230,6 +232,7 @@ export const auth = betterAuth({
 			enabled: true,
 			sendChangeEmailConfirmation: async ({ user: { email, name }, url }, request) => {
 				const locale = getLocaleFromRequest(request);
+				const { sendEmail } = await import("@repo/mail");
 				await sendEmail({
 					to: email,
 					templateId: "emailVerification",
@@ -250,6 +253,7 @@ export const auth = betterAuth({
 		requireEmailVerification: config.enableSignup,
 		sendResetPassword: async ({ user, url }, request) => {
 			const locale = getLocaleFromRequest(request);
+			const { sendEmail } = await import("@repo/mail");
 			await sendEmail({
 				to: user.email,
 				templateId: "forgotPassword",
@@ -267,6 +271,7 @@ export const auth = betterAuth({
 		autoSignInAfterVerification: true,
 		sendVerificationEmail: async ({ user: { email, name }, url }, request) => {
 			const locale = getLocaleFromRequest(request);
+			const { sendEmail } = await import("@repo/mail");
 			await sendEmail({
 				to: email,
 				templateId: "emailVerification",
@@ -304,6 +309,7 @@ export const auth = betterAuth({
 				const request = ctx?.request as Request;
 
 				const locale = getLocaleFromRequest(request);
+				const { sendEmail } = await import("@repo/mail");
 				await sendEmail({
 					to: email,
 					templateId: "magicLink",
@@ -319,6 +325,7 @@ export const auth = betterAuth({
 				beforeCreateOrganization: validateOrganizationSlugBeforeCreate,
 				beforeUpdateOrganization: validateOrganizationSlugBeforeCreate,
 				beforeDeleteOrganization: async ({ organization, user }) => {
+					const { cancelProviderSubscription } = await import("@repo/payments");
 					await cancelOrganizationSubscriptionsBeforeDeletion(
 						{
 							organizationId: organization.id,
@@ -344,6 +351,7 @@ export const auth = betterAuth({
 				url.searchParams.set("invitationId", id);
 				url.searchParams.set("email", email);
 
+				const { sendEmail } = await import("@repo/mail");
 				await sendEmail({
 					to: email,
 					templateId: "organizationInvitation",

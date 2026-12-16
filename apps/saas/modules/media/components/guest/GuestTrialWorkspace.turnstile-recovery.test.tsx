@@ -1,4 +1,4 @@
-import React, { isValidElement, type ReactElement, type ReactNode } from "react";
+import React, { isValidElement, useEffect, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const testState = vi.hoisted(() => {
@@ -19,6 +19,7 @@ vi.mock("react", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("react")>();
 	return {
 		...actual,
+		useCallback: (fn: unknown) => fn,
 		useEffect: vi.fn(),
 		useRef: <T,>(initial: T) => {
 			const index = testState.refCursor++;
@@ -93,6 +94,35 @@ describe("GuestTrialWorkspace Turnstile recovery", () => {
 		vi.clearAllMocks();
 	});
 
+	it("consumes the generation token prepared during upload once on the original click", () => {
+		const tree = GuestTrialWorkspace({
+			autoSubmit: true,
+			initialGenerationToken: "proof-for-generation",
+			inlineDraft: {
+				sourceAssetId: "source-1",
+				prompt: "Keep the subject",
+				productKey: "image-nano-banana-2-lite",
+				skuKey: "nano-banana-2-lite-1k",
+				aspectRatio: "1:1",
+				capabilityVersion: "v1",
+			},
+		});
+		expect(findElement(tree, (element) => element.type === Turnstile)).toBeUndefined();
+		for (const [effect] of vi.mocked(useEffect).mock.calls) {
+			effect()?.();
+			effect();
+		}
+		expect(testState.submit).toHaveBeenCalledExactlyOnceWith("proof-for-generation", undefined);
+	});
+
+	it("requires a new challenge after a reload", () => {
+		const tree = GuestTrialWorkspace({ initialGenerationToken: "stale" });
+		expect(findElement(tree, (element) => element.type === Turnstile)).toBeDefined();
+		expect(findElement(tree, (element) => element.type === Button)?.props.disabled).toBe(true);
+		for (const [effect] of vi.mocked(useEffect).mock.calls) effect();
+		expect(testState.submit).not.toHaveBeenCalled();
+	});
+
 	it("remounts every consumed challenge and accepts a fresh token for retry", async () => {
 		let tree = renderWorkspace();
 		callbackProp<(token: string) => void>(
@@ -134,6 +164,14 @@ describe("GuestTrialWorkspace Turnstile recovery", () => {
 
 		expect(findElement(tree, (element) => element.type === Turnstile)?.props.resetKey).toBe(1);
 		expect(visibleText(tree)).toContain("retryChallenge");
+		callbackProp<() => void>(
+			findElement(tree, (element) => element.type === Turnstile),
+			"onError",
+		)?.();
+		expect(
+			findElement(renderWorkspace(), (element) => element.type === Turnstile)?.props.resetKey,
+		).toBe(1);
+		expect(testState.submit).not.toHaveBeenCalled();
 	});
 
 	it("routes the guest Quality upgrade through the existing signup link fence", () => {

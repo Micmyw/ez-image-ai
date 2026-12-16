@@ -23,7 +23,7 @@ vi.mock("../lib/guest-capability", () => ({
 		snapshot: {
 			enabled: true,
 			reason: null,
-			products: [{ key: "image-nano-banana-2-lite", accessHint: "guest-trial" }],
+			disabledProducts: [],
 		},
 	})),
 }));

@@ -7,10 +7,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: mocks.getSession } } }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/media-edit-sessions", () => ({
 	renameImageEditSessionForOwner: mocks.renameImageEditSessionForOwner,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ getRequestSqlDatabase: () => ({}) }));
 
 import { renameEditSession } from "./rename-edit-session";
 

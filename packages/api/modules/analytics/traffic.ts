@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import { recordAggregateTraffic } from "@repo/database";
+import { recordAggregateTraffic } from "@repo/database/analytics";
 import { AGGREGATE_PATHS, AGGREGATE_SOURCES } from "@repo/utils/lib/aggregate-traffic";
 import { analyticsDevice } from "@repo/utils/lib/analytics-dimensions";
 import { hasAnalyticsPrivacySignal } from "@repo/utils/lib/analytics-policy";

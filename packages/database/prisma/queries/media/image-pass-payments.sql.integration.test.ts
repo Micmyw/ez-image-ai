@@ -1,3 +1,4 @@
+import { sqltag } from "@prisma/client/runtime/client";
 import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_LEGACY_OFFER,
@@ -39,11 +40,10 @@ const pool = enabled ? new Pool({ connectionString: url, max: 8 }) : null;
 async function transaction<T>(operation: (tx: never) => Promise<T>) {
 	if (!pool) throw new Error("ISOLATED_IMAGE_PASS_DATABASE_REQUIRED");
 	const c = await pool.connect();
-	const query = (parts: TemplateStringsArray, ...values: unknown[]) =>
-		c.query(
-			parts.reduce((text, part, i) => text + (i ? `$${i}` : "") + part, ""),
-			values,
-		);
+	const query = (parts: TemplateStringsArray, ...values: unknown[]) => {
+		const statement = sqltag(parts, ...values);
+		return c.query(statement.text, statement.values);
+	};
 	const tx = {
 		$queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) =>
 			(await query(parts, ...values)).rows,

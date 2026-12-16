@@ -21,7 +21,7 @@ type Call = { sql: string; params: unknown[] };
 
 // Only SQL construction and returned-record handling are exercised here. This
 // does not execute PostgreSQL, acquire database locks or certify cleanup races.
-function harness(adapter: Adapter, responses: Record<string, unknown>[][], changes = [1]) {
+function harness(adapter: Adapter, responses: Record<string, unknown>[][]) {
 	const calls: Call[] = [];
 	const record = (sql: string, params: unknown[]) => {
 		calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
@@ -38,10 +38,6 @@ function harness(adapter: Adapter, responses: Record<string, unknown>[][], chang
 			$queryRaw: vi.fn(async (strings: TemplateStringsArray, ...params: unknown[]) => {
 				capture(strings, params);
 				return responses.shift() ?? [];
-			}),
-			$executeRaw: vi.fn(async (strings: TemplateStringsArray, ...params: unknown[]) => {
-				capture(strings, params);
-				return changes.shift() ?? 0;
 			}),
 		} as unknown as Parameters<typeof prisma.claimImagePhaseOwnerInTransaction>[1];
 		return {
@@ -65,10 +61,6 @@ function harness(adapter: Adapter, responses: Record<string, unknown>[][], chang
 		execute: vi.fn(async (statement: SQL) => {
 			const query = dialect.sqlToQuery(statement);
 			record(query.sql, query.params);
-			if (/^\s*(INSERT|UPDATE)\b/i.test(query.sql)) {
-				const count = changes.shift() ?? 0;
-				return { rows: Array.from({ length: count }, () => ({ phaseKey: uuid })), rowCount: count };
-			}
 			const rows = responses.shift() ?? [];
 			return { rows, rowCount: rows.length };
 		}),
@@ -112,95 +104,58 @@ describe.each(["Prisma", "Drizzle"] as const)(
 				await expect(test.wait()).rejects.toThrow("INVALID_PROVIDER_EVENT_WAIT");
 			},
 		);
-		it("reads the exact subject and database clock even when no owner exists", async () => {
-			vi.spyOn(crypto, "randomUUID").mockReturnValue(uuid);
-			const test = harness(adapter, [[{ now, phaseKey: null }]]);
-			expect(await test.claim({ phase, workflowId: owner.workflowId })).toEqual({
-				owned: true,
-				phaseOwner: { workflowId: owner.workflowId, phaseKey: uuid, epoch: 1 },
-			});
-			expect(test.calls[0]?.sql).toContain('SELECT clock_timestamp() AS "now"');
-			expect(test.calls[0]?.sql).toContain(
-				'FROM (SELECT 1) anchor LEFT JOIN "media_workflow_phase_owner"',
-			);
-			expect(test.calls[0]?.params).toEqual(["verification", "asset-1", 7]);
-			expect(test.calls[1]?.sql).toContain(
-				'ON CONFLICT ("phaseKind", "subjectId", "generation") DO NOTHING',
-			);
-			expect(test.calls[1]?.params).toEqual([
-				uuid,
-				"verification",
-				"asset-1",
-				7,
-				owner.workflowId,
-				1,
-				new Date(now.getTime() + 600_000),
-			]);
-		});
-
-		it("does not continue without a database clock row", async () => {
-			const test = harness(adapter, [[]]);
-			await expect(test.claim({ phase, workflowId: owner.workflowId })).rejects.toThrow(
-				"IMAGE_PHASE_CLOCK_UNAVAILABLE",
-			);
-			expect(test.calls).toHaveLength(1);
-		});
-
-		it("renews using all prior receipt and lease fields in the persisted CAS", async () => {
-			const test = harness(adapter, [[{ ...lease, now }]]);
-			expect(
-				await test.claim({ phase, workflowId: owner.workflowId, expectedOwner: owner }),
-			).toEqual({ owned: true, phaseOwner: owner });
-			expect(test.calls[1]?.sql).toMatch(
-				/WHERE "phaseKey" = \$\d+ AND "workflowId" = \$\d+ AND "epoch" = \$\d+ AND "leasedUntil" = \$\d+/,
-			);
-			expect(test.calls[1]?.params.slice(-4)).toEqual([
-				owner.phaseKey,
-				owner.workflowId,
-				owner.epoch,
-				lease.leasedUntil,
-			]);
-			expect(test.calls[1]?.params.slice(0, 3)).toEqual([
-				owner.workflowId,
-				owner.epoch,
-				new Date(now.getTime() + 600_000),
-			]);
-		});
-
-		it.each([0, 2])(
-			"reports no ownership unless exactly one write wins (changed=%s)",
-			async (changed) => {
-				const test = harness(adapter, [[{ ...lease, now }]], [changed]);
+		it.each([phase, { kind: "generation", attemptId: "attempt-1" }] as const)(
+			"performs one locked claim for %j",
+			async (subject) => {
+				const test = harness(adapter, [[{ ...owner, owned: true }]]);
 				expect(
-					await test.claim({ phase, workflowId: owner.workflowId, expectedOwner: owner }),
-				).toEqual({ owned: false });
+					await test.claim({ phase: subject, workflowId: owner.workflowId, expectedOwner: owner }),
+				).toEqual({ owned: true, phaseOwner: owner });
+				expect(test.calls).toHaveLength(1);
+				const statement = test.calls[0]!;
+				expect(statement.params.slice(0, 3)).toEqual(
+					subject.kind === "verification"
+						? ["verification", "asset-1", 7]
+						: ["generation", "attempt-1", 0],
+				);
+				expect(statement.params).toEqual(
+					expect.arrayContaining([owner.phaseKey, owner.epoch, owner.workflowId, 600000]),
+				);
+				expect(statement.sql).toMatch(/FOR NO KEY UPDATE.*clock_timestamp\(\).*ON CONFLICT/);
+				expect(statement.sql).not.toContain(owner.phaseKey);
 			},
 		);
-
-		it("does not issue a write for a live foreign owner", async () => {
-			const test = harness(adapter, [[{ ...lease, now }]]);
-			expect(await test.claim({ phase, workflowId: "workflow-other" })).toEqual({
+		it("returns the current owner on contention and no grant for an absent or expired receipt", async () => {
+			const test = harness(adapter, [[{ owned: false, ...owner }], []]);
+			expect(await test.claim({ phase, workflowId: "other" })).toEqual({
 				owned: false,
 				phaseOwner: owner,
 			});
-			expect(test.calls).toHaveLength(1);
-		});
-
-		it("does not renew an expired expected owner from either adapter", async () => {
-			const test = harness(adapter, [[{ ...lease, leasedUntil: now, now }]]);
 			expect(
 				await test.claim({ phase, workflowId: owner.workflowId, expectedOwner: owner }),
 			).toEqual({ owned: false });
-			expect(test.calls).toHaveLength(1);
 		});
-
-		it("binds generation ownership to the provider attempt, with generation zero", async () => {
-			const test = harness(adapter, [[{ ...lease, now }]]);
-			await test.claim({
-				phase: { kind: "generation", attemptId: "attempt-1" },
-				workflowId: owner.workflowId,
-			});
-			expect(test.calls[0]?.params).toEqual(["generation", "attempt-1", 0]);
+		it.each([
+			{},
+			{ owned: true, ...owner, epoch: 0 },
+			{ owned: "true", ...owner },
+			{ owned: true, ...owner, phaseKey: "" },
+		])("rejects an invalid grant %j", async (row) => {
+			const test = harness(adapter, [[row]]);
+			await expect(test.claim({ phase, workflowId: owner.workflowId })).rejects.toThrow(
+				"INVALID_IMAGE_PHASE_CLAIM",
+			);
+		});
+		it("rejects multiple grants", async () => {
+			const test = harness(adapter, [
+				[
+					{ owned: true, ...owner },
+					{ owned: false, ...owner },
+				],
+			]);
+			await expect(test.claim({ phase, workflowId: owner.workflowId })).rejects.toThrow(
+				"INVALID_IMAGE_PHASE_CLAIM",
+			);
 		});
 
 		it("reads only live owner identities for the matching phase", async () => {

@@ -14,9 +14,9 @@ const defaults = vi.hoisted(() => ({
 	dispatchJob: vi.fn(),
 }));
 vi.mock("@repo/database/media-kie-callback", () => ({
-	wakeKieGenerationAttemptWithOwner: defaults.wakeAttempt,
+	wakeKieGenerationAttempt: defaults.wakeAttempt,
 }));
-vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/client", () => ({ db: {}, getRequestSqlDatabase: () => ({}) }));
 vi.mock("@repo/jobs/orchestration/client", () => ({
 	wakeJob: defaults.wakeJob,
 	dispatchJob: defaults.dispatchJob,
@@ -27,7 +27,7 @@ const phaseOwner = { workflowId: `job-${"a".repeat(64)}`, phaseKey: "attempt-pha
 function fixture(options: { official?: boolean } = {}) {
 	const wake = vi
 		.fn<NonNullable<Parameters<typeof createKieCallbackHandler>[0]>["wake"]>()
-		.mockResolvedValue("ready");
+		.mockResolvedValue({ status: "ready" });
 	const dispatch = vi.fn().mockResolvedValue(undefined);
 	const now = new Date("2026-11-16T08:00:00.000Z");
 	const timestamp = String(Math.floor(now.getTime() / 1000));
@@ -75,63 +75,106 @@ function successBody() {
 	};
 }
 describe("Kie completion wake-up", () => {
-	it("starts review first and publishes approval while the database wake is blocked", async () => {
-		const receipt = imageResultFixture();
-		const now = new Date();
-		const timestamp = String(Math.floor(now.getTime() / 1000));
-		const order: string[] = [];
-		let release!: (value: "ready") => void;
-		const wake = vi.fn(
-			() =>
-				new Promise<"ready">((resolve) => {
-					order.push("database");
-					release = resolve;
-				}),
-		);
-		const poll = vi.fn(async () => {
-			order.push("visible");
-			return receipt;
-		});
-		const handler = createKieCallbackHandler({
-			secret: () => secret,
-			webhookSecret: () => "official",
-			wake,
-			dispatch: vi.fn(),
-			now: () => now,
-			startOutputReview: async () => {
-				order.push("seeapi");
-				return receipt;
-			},
-			pollOutputReview: poll,
-		});
-		const url = kieCompletionCallbackUrl(
-			"attempt-1",
-			{ NEXT_PUBLIC_SAAS_URL: "https://example.test", WORKFLOWS_DISPATCH_SECRET: secret },
-			receipt.context,
-		)!;
-		const pending: Promise<unknown>[] = [];
-		const response = await runWithRequestDefer(
-			(task) => pending.push(task),
-			() =>
-				handler(
-					new Request(url, {
-						method: "POST",
-						body: JSON.stringify(successBody()),
-						headers: {
-							"x-webhook-timestamp": timestamp,
-							"x-webhook-signature": createHmac("sha256", "official")
-								.update(`remote-1.${timestamp}`)
-								.digest("base64"),
-						},
+	it.each(["imported", "failed", "duplicate", "registration failed"])(
+		"publishes independently of the database and defers the wake until import settles (%s)",
+		async (mode) => {
+			const receipt = imageResultFixture();
+			const now = new Date();
+			const timestamp = String(Math.floor(now.getTime() / 1000));
+			const order: string[] = [];
+			let release!: (value: { status: "ready" }) => void;
+			const wake = vi.fn(
+				() =>
+					new Promise<{ status: "ready" }>((resolve) => {
+						order.push("database");
+						release = resolve;
 					}),
-				),
-		);
-		expect(response.status).toBe(202);
-		expect(order).toEqual(["seeapi", "database", "visible"]);
-		expect(pending).toHaveLength(1);
-		release("ready");
-		await Promise.all(pending);
-	});
+			);
+			const poll = vi.fn(async () => {
+				order.push("visible");
+				return receipt;
+			});
+			let finish!: () => void;
+			const blocked = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			const dispatch = vi.fn();
+			const importOutput = vi.fn(async () => {
+				await blocked;
+				if (mode === "failed") throw new Error("transfer interrupted");
+				return true;
+			});
+			const handler = createKieCallbackHandler({
+				secret: () => secret,
+				webhookSecret: () => "official",
+				wake,
+				dispatch,
+				importOutput,
+				now: () => now,
+				startOutputReview: async () => {
+					order.push("seeapi");
+					return { receipt, created: mode !== "duplicate" };
+				},
+				pollOutputReview: poll,
+			});
+			const url = kieCompletionCallbackUrl(
+				"attempt-1",
+				{ NEXT_PUBLIC_SAAS_URL: "https://example.test", WORKFLOWS_DISPATCH_SECRET: secret },
+				receipt.context,
+			)!;
+			const pending: Promise<unknown>[] = [];
+			let responded = false;
+			const completion = runWithRequestDefer(
+				(task) => {
+					pending.push(task);
+					if (mode === "registration failed") throw new Error("closed lifetime");
+				},
+				() =>
+					handler(
+						new Request(url, {
+							method: "POST",
+							body: JSON.stringify(successBody()),
+							headers: {
+								"x-webhook-timestamp": timestamp,
+								"x-webhook-signature": createHmac("sha256", "official")
+									.update(`remote-1.${timestamp}`)
+									.digest("base64"),
+							},
+						}),
+					),
+			).then((response) => {
+				responded = true;
+				return response;
+			});
+			if (mode === "registration failed") {
+				await vi.waitFor(() => expect(pending).toHaveLength(1));
+				expect(responded).toBe(false);
+			} else expect((await completion).status).toBe(202);
+			expect(order).toEqual(
+				mode === "duplicate" ? ["seeapi", "database"] : ["seeapi", "visible", "database"],
+			);
+			expect(pending).toHaveLength(1);
+			expect(dispatch).not.toHaveBeenCalled();
+			release({ status: "ready" });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			if (mode === "duplicate") {
+				expect(poll).not.toHaveBeenCalled();
+				expect(importOutput).not.toHaveBeenCalled();
+			} else {
+				expect(importOutput).toHaveBeenCalledExactlyOnceWith(receipt, {}, "callback");
+				expect(dispatch).not.toHaveBeenCalled();
+			}
+			finish();
+			await Promise.all(pending);
+			expect((await completion).status).toBe(202);
+			expect(wake).toHaveBeenCalledOnce();
+			expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+				"media-poll-generation",
+				{ attemptId: receipt.context.attemptId },
+				{ idempotencyKey: "generation-callback:attempt-1", timeoutMs: 3000 },
+			);
+		},
+	);
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.stubEnv("KIE_WEBHOOK_SECRET", "");
@@ -209,7 +252,7 @@ describe("Kie completion wake-up", () => {
 	});
 	it("uses the direct read-only wake path by default", async () => {
 		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", secret);
-		defaults.wakeAttempt.mockResolvedValue("ready");
+		defaults.wakeAttempt.mockResolvedValue({ status: "ready" });
 		defaults.wakeJob.mockResolvedValue(undefined);
 		const f = fixture();
 		expect((await createKieCallbackHandler()(f.request())).status).toBe(202);
@@ -282,7 +325,7 @@ describe("Kie completion wake-up", () => {
 		"handles %s without dispatching",
 		async (outcome) => {
 			const f = fixture();
-			f.wake.mockResolvedValue(outcome);
+			f.wake.mockResolvedValue({ status: outcome });
 			expect((await f.handler(f.request())).status).toBe(outcome === "invalid" ? 400 : 202);
 			expect(f.dispatch).not.toHaveBeenCalled();
 		},
@@ -297,7 +340,7 @@ describe("Kie completion wake-up", () => {
 	});
 	it("acknowledges a consumed duplicate without waking another query", async () => {
 		const f = fixture();
-		f.wake.mockResolvedValueOnce("ready").mockResolvedValueOnce("recorded");
+		f.wake.mockResolvedValueOnce({ status: "ready" }).mockResolvedValueOnce({ status: "recorded" });
 		expect((await f.handler(f.request())).status).toBe(202);
 		expect((await f.handler(f.request())).status).toBe(202);
 		expect(f.dispatch).toHaveBeenCalledTimes(1);

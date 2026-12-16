@@ -38,17 +38,18 @@ vi.mock("../lib/prepare-image-upload", () => ({ prepareImageUpload: mocks.prepar
 vi.mock("../lib/temporary-reference-upload", () => ({
 	uploadTemporaryReferenceFile: mocks.uploadTemporaryReferenceFile,
 }));
-vi.mock("@shared/lib/orpc-client", () => ({ orpcClient: { media: {} } }));
 
-import { getFileFingerprint } from "../lib/upload-state";
 import { useMediaUpload } from "./use-media-upload";
 
 function render() {
 	runtime.cursor = 0;
 	runtime.refCursor = 0;
-	return useMediaUpload(undefined, true);
+	return useMediaUpload(10 * 1024 * 1024);
 }
 const receipt = { assetId: "asset", token: "receipt", expiresAt: "2035-01-01T00:00:00.000Z" };
+const readPersistedSession = vi.fn(() => {
+	throw new Error("No persisted session");
+});
 let createObjectUrl: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
 	runtime.states = [];
@@ -56,7 +57,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:normalized");
 	vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
-	vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn() });
+	vi.stubGlobal("localStorage", { getItem: readPersistedSession });
 	mocks.uploadTemporaryReferenceFile.mockResolvedValue(receipt);
 });
 afterEach(() => {
@@ -65,7 +66,7 @@ afterEach(() => {
 });
 
 describe("normalized image upload entry", () => {
-	it("previews exactly the prepared upload File and never previews the undecoded source", async () => {
+	it("exposes only the normalized file to the preview panel and never allocates a second preview", async () => {
 		const source = new File(["HEIC bytes"], "photo.heic", { type: "image/heic" });
 		const prepared = new File(["normalized PNG"], "photo.png", { type: "image/png" });
 		let finish!: (file: File) => void;
@@ -74,20 +75,20 @@ describe("normalized image upload entry", () => {
 				finish = resolve;
 			}),
 		);
-		render().addFiles([source]);
+		void render().upload(source);
 		expect(createObjectUrl).not.toHaveBeenCalled();
 		expect(mocks.uploadTemporaryReferenceFile).not.toHaveBeenCalled();
 		finish(prepared);
-		await vi.waitFor(() => expect(render().items[0]?.status).toBe("uploaded"));
-		expect(createObjectUrl).toHaveBeenCalledWith(prepared);
+		await vi.waitFor(() => expect(render().item?.status).toBe("uploaded"));
+		expect(createObjectUrl).not.toHaveBeenCalled();
 		expect(mocks.uploadTemporaryReferenceFile).toHaveBeenCalledWith(
 			prepared,
 			expect.any(AbortSignal),
 		);
-		expect(render().items[0]).toMatchObject({
+		expect(render().item).toMatchObject({
 			file: source,
 			preparedFile: prepared,
-			previewUrl: "blob:normalized",
+			reference: receipt,
 		});
 	});
 	it("does not create a preview or upload after removing a file during normalization", async () => {
@@ -98,12 +99,12 @@ describe("normalized image upload entry", () => {
 				finish = resolve;
 			}),
 		);
-		render().addFiles([source]);
-		await render().remove(getFileFingerprint(source));
+		void render().upload(source);
+		render().remove();
 		finish(new File(["normalized PNG"], "photo.png", { type: "image/png" }));
 		await Promise.resolve();
 		await Promise.resolve();
-		expect(render().items).toEqual([]);
+		expect(render().item).toBeNull();
 		expect(createObjectUrl).not.toHaveBeenCalled();
 		expect(mocks.uploadTemporaryReferenceFile).not.toHaveBeenCalled();
 	});
@@ -112,14 +113,57 @@ describe("normalized image upload entry", () => {
 		const prepared = new File(["normalized JPEG"], "photo.jpg", { type: "image/jpeg" });
 		mocks.prepareImageUpload.mockResolvedValue(prepared);
 		mocks.uploadTemporaryReferenceFile.mockRejectedValueOnce(new Error("UPLOAD_FAILED"));
-		render().addFiles([source]);
-		await vi.waitFor(() => expect(render().items[0]?.status).toBe("error"));
-		render().retry(getFileFingerprint(source));
-		await vi.waitFor(() => expect(render().items[0]?.status).toBe("uploaded"));
-		expect(createObjectUrl).toHaveBeenCalledOnce();
+		void render().upload(source);
+		await vi.waitFor(() => expect(render().item?.status).toBe("error"));
+		render().retry();
+		await vi.waitFor(() => expect(render().item?.status).toBe("uploaded"));
+		expect(mocks.prepareImageUpload).toHaveBeenCalledOnce();
+		expect(createObjectUrl).not.toHaveBeenCalled();
 		expect(mocks.uploadTemporaryReferenceFile.mock.calls.map(([file]) => file)).toEqual([
 			prepared,
 			prepared,
 		]);
+	});
+	it("keeps only the latest file even when two selections have identical metadata", async () => {
+		const first = new File(["A"], "same.png", { type: "image/png", lastModified: 0 });
+		const second = new File(["B"], "same.png", { type: "image/png", lastModified: 0 });
+		mocks.prepareImageUpload.mockImplementation(async (file) => file);
+		let reply!: (value: typeof receipt) => void;
+		mocks.uploadTemporaryReferenceFile.mockReturnValueOnce(
+			new Promise((resolve) => {
+				reply = resolve;
+			}),
+		);
+		const stale = render().upload(first);
+		await vi.waitFor(() => expect(mocks.uploadTemporaryReferenceFile).toHaveBeenCalledOnce());
+		await render().upload(second);
+		reply({ ...receipt, assetId: "stale" });
+		await stale;
+		expect(render().item?.file).toBe(second);
+		expect(render().item?.reference).toEqual(receipt);
+		expect(mocks.uploadTemporaryReferenceFile.mock.calls[0]?.[1].aborted).toBe(true);
+		expect(readPersistedSession).not.toHaveBeenCalled();
+	});
+	it("keeps the same prepared bytes on pause and allows just one resume", async () => {
+		const source = new File(["png"], "image.png", { type: "image/png" });
+		mocks.prepareImageUpload.mockResolvedValue(source);
+		let reply!: (value: typeof receipt) => void;
+		mocks.uploadTemporaryReferenceFile.mockReturnValueOnce(
+			new Promise((resolve) => {
+				reply = resolve;
+			}),
+		);
+		const first = render().upload(source);
+		await vi.waitFor(() => expect(mocks.uploadTemporaryReferenceFile).toHaveBeenCalledOnce());
+		render().pause();
+		expect(render().item?.status).toBe("paused");
+		const paused = render();
+		paused.retry();
+		paused.retry();
+		reply({ ...receipt, assetId: "stale" });
+		await first;
+		await vi.waitFor(() => expect(render().item?.reference).toEqual(receipt));
+		expect(mocks.uploadTemporaryReferenceFile).toHaveBeenCalledTimes(2);
+		expect(mocks.prepareImageUpload).toHaveBeenCalledOnce();
 	});
 });

@@ -22,8 +22,13 @@ vi.mock("@shared/hooks/use-media-query", () => ({ useMediaQuery: () => false }))
 vi.mock("@repo/ui/components/logo", () => ({ Logo: () => <span>EzImageAI</span> }));
 vi.mock("./HeaderPurchaseActions", () => ({ HeaderPurchaseActions: () => null }));
 vi.mock("./PublicHeaderAccount", () => ({ PublicHeaderAccount: () => null }));
-vi.mock("@shared/lib/orpc-client", () => ({
-	orpcClient: { media: { getPublicCatalog: vi.fn() } },
+vi.mock("@media/lib/image-catalog", () => ({
+	imageCatalog: {
+		products: [
+			{ key: "image-gpt-image-2", skuMatrix: { cells: [{}] } },
+			{ key: "image-seedream-5-lite", skuMatrix: { cells: [] } },
+		],
+	},
 }));
 vi.mock("fumadocs-ui/layouts/docs", () => ({
 	useDocsLayout: () => ({
@@ -44,12 +49,6 @@ import { StudioToolNavigation } from "./StudioToolNavigation";
 
 async function renderNavigation(children: ReactNode) {
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-	client.setQueryData(["media-catalog"], {
-		products: [
-			{ key: "image-gpt-image-2", skuMatrix: { cells: [{}] } },
-			{ key: "image-seedream-5-lite", skuMatrix: { cells: [] } },
-		],
-	});
 	try {
 		const stream = await renderToReadableStream(
 			<QueryClientProvider client={client}>{children}</QueryClientProvider>,
@@ -83,7 +82,14 @@ describe("public navigation taxonomy", () => {
 				);
 				expect(markup.includes('href="/happywan"')).toBe(locale === "en");
 				expect(markup).not.toContain("/happywan?lang=");
+				for (const path of ["/compress-image", "/blur-image", "/heic-to-jpg"]) {
+					expect(markup.includes('href="' + path + '"')).toBe(locale === "en");
+					expect(markup).not.toContain(path + "?lang=");
+				}
 			}
+			expect(footer.match(/data-footer-group=/g)).toHaveLength(locale === "en" ? 6 : 5);
+			expect(drawer.includes('data-navigation-group="tools"')).toBe(locale !== "en");
+			expect(drawer.includes('data-navigation-group="free"')).toBe(locale === "en");
 		},
 	);
 
@@ -92,11 +98,16 @@ describe("public navigation taxonomy", () => {
 		const groups = [...markup.matchAll(/data-navigation-group="([^"]+)"/g)].map(
 			(match) => match[1],
 		);
-		expect(groups).toEqual(["image", "video", "tools", "models", "resources"]);
+		expect(groups).toEqual(["image", "video", "free", "models", "resources"]);
 		const toolGroup = markup.match(
-			/<details[^>]*data-navigation-group="tools"[\s\S]*?<\/details>/,
+			/<details[^>]*data-navigation-group="image"[\s\S]*?<\/details>/,
 		)?.[0];
+		expect(toolGroup).toContain('href="/create"');
 		expect(toolGroup).toContain('href="/photo-to-coloring-page"');
+		const free = markup.match(/<details[^>]*data-navigation-group="free"[\s\S]*?<\/details>/)?.[0];
+		expect(free).toContain("Free Tools");
+		expect(free?.match(/<a /g)).toHaveLength(3);
+		expect(free).not.toContain('href="/create"');
 		const videoGroup = markup.match(
 			/<details[^>]*data-navigation-group="video"[\s\S]*?<\/details>/,
 		)?.[0];
@@ -138,7 +149,7 @@ describe("public navigation taxonomy", () => {
 		["Docs", <DocsHeader key="docs" />],
 	])("renders the same five menus on %s with the root query provider", async (_label, element) => {
 		const markup = await renderNavigation(element);
-		for (const group of ["image", "video", "tools", "models", "resources"])
+		for (const group of ["image", "video", "free", "models", "resources"])
 			expect(markup).toContain(`data-test="studio-${group}-menu"`);
 		expect(markup).toContain('href="/pricing"');
 		expect(markup).not.toContain('href="/effects"');
@@ -150,7 +161,7 @@ describe("public navigation taxonomy", () => {
 		const tools = markup.match(/<nav[^>]*data-footer-group="tools"[\s\S]*?<\/nav>/)?.[0];
 		expect(resources).toContain('href="/blog/1980s-ai-photo"');
 		expect(tools).not.toContain("1980s");
-		expect(markup.match(/data-footer-group=/g)).toHaveLength(5);
+		expect(markup.match(/data-footer-group=/g)).toHaveLength(6);
 		expect(markup).toContain('class="public-footer-legal"');
 		expect(markup).toContain('href="/privacy"');
 		expect(markup).toContain('href="/terms"');
@@ -164,6 +175,6 @@ describe("public navigation taxonomy", () => {
 		expect(markup).not.toContain("/blog/1980s-ai-photo");
 		expect(markup).not.toContain("1980s AI Photo");
 		expect(markup).toContain('href="/blog"');
-		expect(markup.match(/data-footer-group=/g)).toHaveLength(5);
+		expect(markup.match(/data-footer-group=/g)).toHaveLength(6);
 	});
 });

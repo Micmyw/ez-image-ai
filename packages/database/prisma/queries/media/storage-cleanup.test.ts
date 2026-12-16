@@ -98,7 +98,7 @@ describe("physical cleanup ownership fence", () => {
 			),
 		).resolves.toBe("DELETE");
 		expect(asset).toMatchObject({ status: "DELETED", deletedAt: now });
-		expect(tx.outboxEvent.createMany).toHaveBeenCalledTimes(3);
+		expect(tx.outboxEvent.createMany).toHaveBeenCalledOnce();
 		expect(tx.outboxEvent.createMany).toHaveBeenCalledWith(
 			expect.objectContaining({
 				data: [
@@ -107,6 +107,21 @@ describe("physical cleanup ownership fence", () => {
 						payload: expect.objectContaining({
 							uploadSessionId: "session",
 							reservationStatus: "RELEASED",
+						}),
+					}),
+					expect.objectContaining({
+						eventType: "MEDIA_MULTIPART_ABORT",
+						payload: expect.objectContaining({
+							objectKey: "stage",
+							multipartUploadId: "source-upload",
+						}),
+					}),
+					expect.objectContaining({
+						eventType: "MEDIA_UPLOAD_CLEANUP",
+						payload: expect.objectContaining({
+							objectKey: "final",
+							multipartUploadId: "promotion-upload",
+							promotionAbortOnly: true,
 						}),
 					}),
 				],

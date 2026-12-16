@@ -97,6 +97,22 @@ describe("BeforeAfterSlider", () => {
 		expect(renderSlider()).not.toContain("clip-path");
 	});
 
+	it("puts the approved image first on mobile and prioritizes it over the comparison", () => {
+		const tree = BeforeAfterSlider(sliderProps);
+		expect(findElements(tree, "img").map((image) => image.props)).toMatchObject([
+			{ src: sliderProps.afterUrl, fetchPriority: "high" },
+			{ src: sliderProps.beforeUrl, fetchPriority: "low" },
+		]);
+		expect(
+			findElements(tree, "button")
+				.slice(0, 2)
+				.map((button) => button.props),
+		).toMatchObject([
+			{ className: expect.stringContaining("sm:order-2") },
+			{ className: expect.stringContaining("sm:order-1") },
+		]);
+	});
+
 	it("displays the output while the optional original is unavailable", () => {
 		const markup = renderToStaticMarkup(
 			<BeforeAfterSlider {...sliderProps} beforeUrl={undefined} outputOnlyAlt="Generated image" />,
@@ -105,7 +121,7 @@ describe("BeforeAfterSlider", () => {
 		expect(markup).toContain('alt="Generated image"');
 		expect(markup).toContain('src="https://signed.test/output"');
 		expect(markup).toContain('data-clarity-mask="true"');
-		expect(markup).toContain("max-h-[42rem]");
+		expect(markup).toContain("max-h-[min(75svh,42rem,var(--result-height))]");
 		expect(markup).not.toContain('type="range"');
 		expect(markup).not.toContain('src="https://signed.test/input"');
 		expect(markup).not.toContain("Show original");

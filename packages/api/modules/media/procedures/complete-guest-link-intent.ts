@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 
 import { isPhotoIdeaRoute } from "@repo/config/photo-ideas";
-import { completeGuestLinkIntentTransaction } from "@repo/database";
 import { db } from "@repo/database/client";
+import { completeGuestLinkIntentTransaction } from "@repo/database/media-editor";
 import { z } from "zod";
 
 import { dispatchCommittedTask } from "../../../lib/dispatch-committed-task";
@@ -12,6 +12,8 @@ import {
 	publicAccountInputCopyStatus,
 } from "../lib/account-input-copy-status";
 import { hashGuestSecret } from "../lib/guest-capability";
+import { guestJobOutputSchema } from "../lib/guest-job-response";
+import { readGuestJob } from "../lib/guest-result";
 import { GUEST_LINK_INTENT_COOKIE, guestLinkIntentCookie } from "./begin-guest-link-intent";
 
 export const completeGuestLinkIntent = protectedProcedure
@@ -37,9 +39,8 @@ export const completeGuestLinkIntent = protectedProcedure
 			z
 				.object({
 					mode: z.literal("RESULT"),
-					jobId: z.string().min(1),
+					job: guestJobOutputSchema,
 					returnPath: z.literal("/try"),
-					expiresAt: z.string().datetime(),
 				})
 				.strict(),
 		]),
@@ -59,6 +60,22 @@ export const completeGuestLinkIntent = protectedProcedure
 			db,
 		);
 		context.responseHeaders?.set("Cache-Control", "no-store");
+		// Keep the one-time cookie retryable if reading the committed grant fails.
+		const completed =
+			result.mode === "RESULT"
+				? {
+						mode: result.mode,
+						returnPath: "/try" as const,
+						job: await readGuestJob({ jobId: result.jobId }, { registeredUserId: context.user.id }),
+					}
+				: {
+						mode: result.mode,
+						draftId: result.draftId,
+						returnPath: result.returnPath,
+						...(result.preparation
+							? { preparation: publicAccountInputCopyStatus(result.preparation) }
+							: {}),
+					};
 		context.responseHeaders?.append(
 			"Set-Cookie",
 			guestLinkIntentCookie("", 0, process.env.NODE_ENV === "production"),
@@ -87,16 +104,7 @@ export const completeGuestLinkIntent = protectedProcedure
 					.join("; "),
 			);
 		}
-		return result.mode === "DRAFT"
-			? {
-					mode: result.mode,
-					draftId: result.draftId,
-					returnPath: result.returnPath,
-					...(result.preparation
-						? { preparation: publicAccountInputCopyStatus(result.preparation) }
-						: {}),
-				}
-			: { ...result, returnPath: "/try" as const, expiresAt: result.expiresAt.toISOString() };
+		return completed;
 	});
 
 function claimedDraftCookiePath(header: string | null): string {

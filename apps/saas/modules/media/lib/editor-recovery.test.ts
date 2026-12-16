@@ -321,28 +321,9 @@ describe("resolveEditorRecovery", () => {
 		).toEqual({ initialDraft: null, restoreState: "error", notice: "unavailable" });
 	});
 
-	it.each([
-		[
-			"image-fast",
-			"16:9",
-			["image-nano-banana-2-lite"] as const,
-			"image-nano-banana-2-lite",
-			"nano-banana-2-lite-1k",
-			"16:9",
-			null,
-		],
-		[
-			"image-quality",
-			"auto",
-			["image-nano-banana-2-lite"] as const,
-			"image-gpt-image-2",
-			"gpt-image-2-2k",
-			"1:1",
-			"quality-upgrade-required",
-		],
-	] as const)(
-		"migrates legacy %s recovery into a legal current selection",
-		(productKey, aspectRatio, allowedProductKeys, targetProduct, skuKey, targetRatio, notice) => {
+	it.each(["image-fast", "image-quality"])(
+		"does not translate a retired %s draft into another paid selection",
+		(productKey) => {
 			expect(
 				resolveEditorRecovery({
 					requested: true,
@@ -350,21 +331,15 @@ describe("resolveEditorRecovery", () => {
 						productKey,
 						input: {
 							kind: "image-to-image",
-							prompt: "Legacy prompt",
 							sourceAssetId: SOURCE_ASSET_ID,
-							aspectRatio,
+							prompt: "Previous draft",
+							aspectRatio: "auto",
 						},
 					},
 					sourceAsset,
-					allowedProductKeys: [...allowedProductKeys],
+					allowedProductKeys: ["image-nano-banana-2-lite"],
 				}),
-			).toMatchObject({
-				initialDraft: {
-					productKey: targetProduct,
-					input: { skuKey, aspectRatio: targetRatio },
-				},
-				notice,
-			});
+			).toEqual({ initialDraft: null, restoreState: "error", notice: "unavailable" });
 		},
 	);
 

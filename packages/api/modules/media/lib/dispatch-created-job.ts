@@ -1,52 +1,53 @@
-interface CreatedJobDispatchInput {
-	jobId: string;
-	version: number;
-	replayed: boolean;
-	serviceClass: "STANDARD" | "GUEST_SLOW";
+import type { CreateGenerationJobResult } from "@repo/database/media-editor";
+import { dispatchJob } from "@repo/jobs/orchestration/client";
+import { logger } from "@repo/logs";
+import { deferOrWait, type RequestDefer } from "@repo/utils/request-lifecycle";
+
+import type { FlowTiming } from "./flow-timing";
+
+export interface CommittedDispatch extends Pick<
+	CreateGenerationJobResult,
+	"replayed" | "continuationEventIds" | "notBefore"
+> {
+	job: { id: string; status: string; version: number };
 }
 
-interface CreatedJobDispatchDependencies {
-	resolveRoute(jobId: string): Promise<{
-		taskId: string;
-		provider: ProviderKey;
-		providerModelId: string;
-	} | null>;
-	dispatch(
-		taskId: string,
-		payload: { jobId: string; version: number; provider: ProviderKey; providerModelId: string },
-		options: { idempotencyKey: string },
-	): Promise<void>;
-	warn?(message: string, context: Record<string, unknown>): void;
+/** Start only after durable admission. The optional hook owns short wake work, not generation. */
+export async function startCreatedGenerationDispatch(
+	result: CommittedDispatch,
+	timing: FlowTiming,
+	defer?: RequestDefer,
+	dispatch: typeof dispatchCreatedGeneration = dispatchCreatedGeneration,
+): Promise<void> {
+	// Observed transaction return, not a database clock. Replays have no new commit.
+	const observedAt = performance.now();
+	const boundary = result.replayed ? "admission.replay_to_wake" : "admission.commit_to_wake";
+	const task = timing.measure(defer ? "background.dispatch" : "admission.dispatch", async () => {
+		timing.mark(`${boundary}.start`, performance.now() - observedAt);
+		try {
+			await dispatch(result);
+		} finally {
+			timing.mark(`${boundary}.complete`, performance.now() - observedAt);
+		}
+	});
+	const background = task.catch(() => {
+		logger.warn("Generation wake deferred to durable recovery", { jobId: result.job.id });
+	});
+	return defer ? deferOrWait(background, defer) : background;
 }
 
-export async function dispatchCreatedJobBestEffort(
-	input: CreatedJobDispatchInput,
-	dependencies: CreatedJobDispatchDependencies,
-): Promise<{ delivered: boolean }> {
-	if (input.serviceClass === "GUEST_SLOW") {
-		throw new Error("GUEST_DISPATCH_REQUIRES_ADMISSION");
-	}
-	if (input.replayed) return { delivered: false };
-	try {
-		const route = await dependencies.resolveRoute(input.jobId);
-		if (!route) throw new Error("Generation dispatch route is unavailable");
-		await dependencies.dispatch(
-			route.taskId,
-			{
-				jobId: input.jobId,
-				version: input.version,
-				provider: route.provider,
-				providerModelId: route.providerModelId,
-			},
-			{ idempotencyKey: `generation:${input.jobId}:${input.version}` },
-		);
-		return { delivered: true };
-	} catch (error) {
-		dependencies.warn?.("Immediate generation dispatch failed; outbox recovery remains pending", {
-			jobId: input.jobId,
-			error: error instanceof Error ? error.message : "Unknown dispatch error",
-		});
-		return { delivered: false };
-	}
+export async function dispatchCreatedGeneration(result: CommittedDispatch): Promise<void> {
+	// Only a job still awaiting admission to the provider can have a send to wake.
+	if (result.job.status !== "RESERVED" && result.job.status !== "DISPATCH_QUEUED") return;
+	const eventIds = result.continuationEventIds;
+	if (!eventIds.length) return;
+	await dispatchJob(
+		"media-deliver-events",
+		{ eventIds },
+		{
+			idempotencyKey: `generation-start:${result.job.id}:${result.job.version}`,
+			...(result.notBefore !== undefined && { notBefore: result.notBefore }),
+			timeoutMs: 3000,
+		},
+	);
 }
-import type { ProviderKey } from "@repo/ai";

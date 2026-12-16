@@ -14,7 +14,7 @@ import {
 	safeAdminImageSelection,
 	validateAdminSafeImageProductDefinitions,
 } from "./admin-safe-image-catalog";
-import { isGuestRuntimeConfigEnabledValue } from "./guest-bootstrap";
+import { GUEST_RUNTIME_CONFIG_KEY, isGuestRuntimeConfigEnabledValue } from "./guest-runtime";
 import type { MediaTransactionClient } from "./types";
 
 interface AggregateCountAge {
@@ -22,7 +22,6 @@ interface AggregateCountAge {
 	oldestAgeSeconds: number | null;
 }
 
-const GUEST_RUNTIME_CONFIG_KEY = "media.guestGeneration.enabled";
 const GUEST_SAFETY_ACTOR = "system:guest-safety-monitor";
 
 function bigintRatio(numerator: bigint, denominator: bigint): number | null {
@@ -1012,6 +1011,98 @@ export async function getAdminGuestDiagnostics(
 	};
 }
 
+export type GuestSafetyFacts = {
+	heldRiskMicros: string;
+	committedRiskMicros: string;
+	watermarkFailure: boolean;
+	billedSpendMismatch: boolean;
+	overdueCleanup: boolean;
+};
+
+// The scheduler and the authoritative monitor use identical evidence and thresholds.
+// Encode the amounts as text to keep the embedded JSON projection integer-exact.
+function guestSafetyFactsSql(options: MonitorGuestOperationalSafetyOptions, autoDelete: boolean) {
+	const promotionPeriod = options.guestPromotionPeriod ?? "";
+	const riskBudgetMicros =
+		options.guestRiskBudgetMicros === undefined ? 0n : options.guestRiskBudgetMicros;
+	// Unlimited/invalid budgets need no historical sum: the policy alone decides
+	// their budget action. This is the guest campaign budget, not a site-wide cap.
+	const riskTotals =
+		riskBudgetMicros !== null && riskBudgetMicros > 0n
+			? Prisma.sql`SELECT
+				COALESCE(SUM("frozenQuotedRiskMicros") FILTER (WHERE "riskState" = 'HELD'), 0) AS "heldRiskMicros",
+				COALESCE(SUM("frozenQuotedRiskMicros") FILTER (WHERE "riskState" = 'COMMITTED'), 0) AS "committedRiskMicros"
+				FROM "guest_media_trial" WHERE "promotionPeriod" = ${promotionPeriod}
+				AND "riskState" IN ('HELD', 'COMMITTED')`
+			: Prisma.sql`SELECT 0::bigint AS "heldRiskMicros", 0::bigint AS "committedRiskMicros"`;
+	const cleanupOverdueBefore = new Date((options.now ?? new Date()).getTime() - 30 * 60_000);
+	return Prisma.sql`
+		WITH risk AS (${riskTotals}), guest_job AS NOT MATERIALIZED (
+			SELECT job."id", job."failureCode", trial."frozenQuotedRiskMicros"
+			FROM "generation_job" job
+			JOIN "guest_media_trial" trial ON trial."id" = job."guestTrialId"
+			WHERE trial."promotionPeriod" = ${promotionPeriod}
+			AND job."serviceClass" = 'GUEST_SLOW'::"GenerationServiceClass"
+		)
+		SELECT risk."heldRiskMicros"::text AS "heldRiskMicros", risk."committedRiskMicros"::text AS "committedRiskMicros",
+			checks."watermarkFailure", checks."billedSpendMismatch",
+			EXISTS (SELECT 1 FROM "media_asset" asset
+				JOIN "generation_job_asset" binding ON binding."assetId" = asset."id"
+				JOIN guest_job job ON job."id" = binding."jobId"
+				WHERE asset."retentionClass" = 'GUEST_TRIAL'::"MediaRetentionClass"
+				AND asset."deleteAfter" <= ${cleanupOverdueBefore} AND asset."deletedAt" IS NULL
+				AND (${autoDelete} OR asset."verificationEngine" <> 'legacy'
+					OR asset."mimeType" NOT LIKE 'image/%')) AS "overdueCleanup"
+		FROM risk CROSS JOIN (
+			SELECT COALESCE(bool_or(job."failureCode" LIKE 'GUEST%WATERMARK%'), false) AS "watermarkFailure",
+				COALESCE(bool_or(attempt."providerCostMicros" > job."frozenQuotedRiskMicros"), false) AS "billedSpendMismatch"
+			FROM guest_job job LEFT JOIN generation_attempt attempt ON attempt."jobId"=job.id
+		) checks`;
+}
+
+export function scheduledGuestSafetySql(
+	options: MonitorGuestOperationalSafetyOptions,
+	autoDelete: boolean,
+) {
+	if (!options.guestEnvironmentEnabled) return Prisma.sql`NULL::jsonb`;
+	// A literal false or an absent switch cannot close admission. Let the
+	// locked monitor check the exact override shape before a possible closure.
+	return Prisma.sql`CASE WHEN (SELECT value <> 'false'::jsonb FROM runtime_config_override
+		WHERE "configKey"=${GUEST_RUNTIME_CONFIG_KEY} AND active ORDER BY version DESC LIMIT 1)
+		THEN (SELECT to_jsonb(facts) FROM (${guestSafetyFactsSql(options, autoDelete)}) facts) END`;
+}
+
+export function guestSafetyDecision(
+	row: GuestSafetyFacts,
+	options: MonitorGuestOperationalSafetyOptions,
+) {
+	// Only a complete projection may suppress the normal maintenance handler.
+	if (
+		typeof row.heldRiskMicros !== "string" ||
+		!/^\d+$/.test(row.heldRiskMicros) ||
+		typeof row.committedRiskMicros !== "string" ||
+		!/^\d+$/.test(row.committedRiskMicros) ||
+		typeof row.watermarkFailure !== "boolean" ||
+		typeof row.billedSpendMismatch !== "boolean" ||
+		typeof row.overdueCleanup !== "boolean"
+	)
+		throw new Error("GUEST_SAFETY_CHECK_UNAVAILABLE");
+	return evaluateGuestOperationalSafety({
+		heldRiskMicros: BigInt(row.heldRiskMicros),
+		committedRiskMicros: BigInt(row.committedRiskMicros),
+		riskBudgetMicros:
+			options.guestRiskBudgetMicros === undefined ? 0n : options.guestRiskBudgetMicros,
+		watermarkFailures: Number(row.watermarkFailure),
+		billedSpendMismatch: Number(row.billedSpendMismatch),
+		overdueCleanupAssets: Number(row.overdueCleanup),
+		// Warning-only statistics remain in the read-only administrator report.
+		queueDepth: 0,
+		oldestQueueAgeSeconds: 0,
+		uncertainOlderThanTenMinutes: 0,
+		moderationErrorRate: null,
+	});
+}
+
 export async function monitorGuestOperationalSafety(
 	client: MediaTransactionClient,
 	options: MonitorGuestOperationalSafetyOptions,
@@ -1026,63 +1117,11 @@ export async function monitorGuestOperationalSafety(
 	if (!runtimeOverride || !isGuestRuntimeConfigEnabledValue(runtimeOverride.value))
 		return { checked: false as const, reason: "RUNTIME_DISABLED" as const };
 
-	const promotionPeriod = options.guestPromotionPeriod ?? "";
-	const riskBudgetMicros =
-		options.guestRiskBudgetMicros === undefined ? 0n : options.guestRiskBudgetMicros;
-	// Unlimited/invalid budgets need no historical sum: the policy alone decides
-	// their budget action. This is the guest campaign budget, not a site-wide cap.
-	const riskTotals =
-		riskBudgetMicros !== null && riskBudgetMicros > 0n
-			? Prisma.sql`SELECT
-				COALESCE(SUM("frozenQuotedRiskMicros") FILTER (WHERE "riskState" = 'HELD'), 0)::bigint AS "heldRiskMicros",
-				COALESCE(SUM("frozenQuotedRiskMicros") FILTER (WHERE "riskState" = 'COMMITTED'), 0)::bigint AS "committedRiskMicros"
-				FROM "guest_media_trial" WHERE "promotionPeriod" = ${promotionPeriod}
-				AND "riskState" IN ('HELD', 'COMMITTED')`
-			: Prisma.sql`SELECT 0::bigint AS "heldRiskMicros", 0::bigint AS "committedRiskMicros"`;
-	const cleanupOverdueBefore = new Date((options.now ?? new Date()).getTime() - 30 * 60_000);
-	const [row] = await client.$queryRaw<
-		Array<{
-			heldRiskMicros: bigint;
-			committedRiskMicros: bigint;
-			watermarkFailure: boolean;
-			billedSpendMismatch: boolean;
-			overdueCleanup: boolean;
-		}>
-	>`
-		WITH risk AS (${riskTotals}), guest_job AS NOT MATERIALIZED (
-			SELECT job."id", job."failureCode", trial."frozenQuotedRiskMicros"
-			FROM "generation_job" job
-			JOIN "guest_media_trial" trial ON trial."id" = job."guestTrialId"
-			WHERE trial."promotionPeriod" = ${promotionPeriod}
-			AND job."serviceClass" = 'GUEST_SLOW'::"GenerationServiceClass"
-		)
-		SELECT risk.*,
-			EXISTS (SELECT 1 FROM guest_job WHERE "failureCode" LIKE 'GUEST%WATERMARK%') AS "watermarkFailure",
-			EXISTS (SELECT 1 FROM "generation_attempt" attempt
-				JOIN guest_job job ON job."id" = attempt."jobId"
-				WHERE attempt."providerCostMicros" > job."frozenQuotedRiskMicros") AS "billedSpendMismatch",
-			EXISTS (SELECT 1 FROM "media_asset" asset
-				JOIN "generation_job_asset" binding ON binding."assetId" = asset."id"
-				JOIN guest_job job ON job."id" = binding."jobId"
-				WHERE asset."retentionClass" = 'GUEST_TRIAL'::"MediaRetentionClass"
-				AND asset."deleteAfter" <= ${cleanupOverdueBefore} AND asset."deletedAt" IS NULL
-				AND (${isImageAutomaticDeletionEnabled()} OR asset."verificationEngine" <> 'legacy'
-					OR asset."mimeType" NOT LIKE 'image/%')) AS "overdueCleanup"
-		FROM risk`;
+	const [row] = await client.$queryRaw<GuestSafetyFacts[]>(
+		guestSafetyFactsSql(options, isImageAutomaticDeletionEnabled()),
+	);
 	if (!row) throw new Error("GUEST_SAFETY_CHECK_UNAVAILABLE");
-	const safety = evaluateGuestOperationalSafety({
-		heldRiskMicros: row.heldRiskMicros,
-		committedRiskMicros: row.committedRiskMicros,
-		riskBudgetMicros,
-		watermarkFailures: Number(row.watermarkFailure),
-		billedSpendMismatch: Number(row.billedSpendMismatch),
-		overdueCleanupAssets: Number(row.overdueCleanup),
-		// Warning-only statistics remain in the read-only administrator report.
-		queueDepth: 0,
-		oldestQueueAgeSeconds: 0,
-		uncertainOlderThanTenMinutes: 0,
-		moderationErrorRate: null,
-	});
+	const safety = guestSafetyDecision(row, options);
 	if (safety.automaticOverride) await closeGuestAdmissionForSafety(safety.closureReasons, client);
 	return {
 		checked: true as const,

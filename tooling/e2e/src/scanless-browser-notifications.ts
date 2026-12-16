@@ -15,6 +15,7 @@ interface NativeSocket {
 export function connectScanlessJobNotifications(input: {
 	connect: typeof connectMediaJobEvents;
 	jobId: string;
+	hasInitialSnapshot?: boolean;
 	url: string;
 	refresh(): Promise<unknown>;
 	createWebSocket?(url: string): NativeSocket;
@@ -33,6 +34,7 @@ export function connectScanlessJobNotifications(input: {
 }): () => void {
 	return input.connect({
 		jobId: input.jobId,
+		hasInitialSnapshot: input.hasInitialSnapshot,
 		url: input.url,
 		refresh: () => input.refresh(),
 		onHealthChange: (healthy) => input.onHealthChange?.(healthy),

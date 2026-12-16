@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const send = vi.hoisted(() => vi.fn().mockResolvedValue("sent"));
 const revision = vi.hoisted(() => ({ value: 0 }));
-vi.mock("@repo/utils/lib/growth-analytics-browser", () => ({
-	trackBrowserGrowthEvent: send,
+vi.mock("@repo/utils/lib/growth-analytics-browser", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@repo/utils/lib/growth-analytics-browser")>()),
 	growthConsentRevision: () => revision.value,
 }));
+import { generationDiagnosticsSchema } from "@repo/utils/lib/generation-diagnostics";
+import { createGrowthAnalyticsDispatcher } from "@repo/utils/lib/growth-analytics";
+import { registerBrowserGrowthAnalytics } from "@repo/utils/lib/growth-analytics-browser";
+
 import {
 	createJourneyReference,
 	rememberJourneyJob,
@@ -13,6 +17,11 @@ import {
 	trackJourneyResultVisible,
 } from "./generation-journey";
 
+// Exercise the real dispatch boundary, with only the final delivery replaced.
+registerBrowserGrowthAnalytics({
+	trackBrowserGrowthEvent: createGrowthAnalyticsDispatcher({ hasConsent: () => true, send }).track,
+	generationDiagnosticsSchema,
+});
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();

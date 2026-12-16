@@ -34,3 +34,20 @@ export class TestMediaSafetyAdapter implements MediaSafetyAdapter {
 		return { decision: this.result, reasonCode: "TEST_DECISION", ruleVersion };
 	}
 }
+
+export type SafetyAdapterSelection = {
+	kind: "test";
+	nodeEnv: "development" | "test" | "production";
+	allowTestAdapter: true;
+};
+export function createMediaSafetyAdapter(selection: SafetyAdapterSelection): MediaSafetyAdapter {
+	if (selection.kind !== "test") throw new Error("Unsupported media safety adapter");
+	if (selection.nodeEnv === "production")
+		throw new Error("The test safety adapter is forbidden in production");
+	if (
+		(selection.nodeEnv !== "test" && selection.nodeEnv !== "development") ||
+		selection.allowTestAdapter !== true
+	)
+		throw new Error("The test safety adapter requires an explicitly enabled local environment");
+	return new TestMediaSafetyAdapter();
+}

@@ -7,25 +7,15 @@ describe("image edit source formats", () => {
 		"only reuses supported raster outputs (%s)",
 		async (mimeType) => {
 			const client = {
-				generationJob: {
-					findFirst: vi.fn(async () => ({
+				$queryRaw: vi.fn(async () => [
+					{
 						editSessionId: "session_1",
 						productKey: "image-gpt-image-2-6-flare",
 						inputSnapshot: { kind: "image-to-image", prompt: "edit the landscape" },
-						assets: [
-							{
-								asset: {
-									ownerType: "USER",
-									ownerId: "owner_1",
-									status: "READY",
-									deletedAt: null,
-									mimeType,
-									moderationResults: [{ status: "APPROVED" }],
-								},
-							},
-						],
-					})),
-				},
+						mimeType,
+						status: "APPROVED",
+					},
+				]),
 			};
 			const result = await findEligibleImageEditParentForOwner(
 				{

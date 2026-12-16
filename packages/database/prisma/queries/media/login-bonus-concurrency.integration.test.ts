@@ -16,6 +16,7 @@ import {
 	ensureFreeMonthlyCreditGrant,
 	hasMatchingFreeMonthlyCreditGrant,
 } from "./free-plan-credits";
+import { getImageFundingBalance } from "./image-passes";
 import { ensureOneTimeLoginCreditGrant } from "./login-bonus";
 import { isDatabaseSerializationConflict, runReadCommitted, runSerializable } from "./types";
 
@@ -214,6 +215,11 @@ describe("login bonus concurrency with the generated Prisma client", () => {
 
 	it("issues one eight-credit lifetime grant across simultaneous sessions and repeated calls", async () => {
 		const ownerId = await user("same-account");
+		expect(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).toMatchObject({
+			needsLoginBonus: true,
+			spendableCredits: 0n,
+		});
+		expect(await client.creditAccount.count({ where: { ownerId } })).toBe(0);
 		const { observed, observations } = observeTransactions();
 		const results = await Promise.all(
 			Array.from({ length: 24 }, () => ensureOneTimeLoginCreditGrant({ ownerId }, observed)),
@@ -229,6 +235,10 @@ describe("login bonus concurrency with the generated Prisma client", () => {
 		});
 		expect(receipt).toMatchObject({ accountId: account.id, type: "GRANT", amount: 8n });
 		expect(await client.creditLot.count({ where: { accountId: account.id } })).toBe(1);
+		expect(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).toMatchObject({
+			needsLoginBonus: false,
+			spendableCredits: 8n,
+		});
 		const attempts = observations.isolations.length;
 		await expect(ensureOneTimeLoginCreditGrant({ ownerId }, observed)).resolves.toMatchObject({
 			status: "ALREADY_GRANTED",
@@ -270,6 +280,10 @@ describe("login bonus concurrency with the generated Prisma client", () => {
 		expect(observations.isolations).toEqual([]);
 		expect(await accountFor(ownerId)).toEqual(before);
 		expect(before.spendableCredits).toBe(5n);
+		expect(await getImageFundingBalance(ownerId, client, { checkLoginBonus: true })).toMatchObject({
+			needsLoginBonus: false,
+			spendableCredits: 5n,
+		});
 		expect(await client.creditLot.count({ where: { accountId: account.id } })).toBe(1);
 		expect(await client.creditLedgerEntry.findMany({ where: { accountId: account.id } })).toEqual([
 			receipt,

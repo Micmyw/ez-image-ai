@@ -1,18 +1,21 @@
-import { getPublicProductCatalog } from "@repo/ai";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EffectEditorContext } from "../../effects/lib/editor-context";
+import * as guestDraft from "../../effects/lib/editor-guest-draft";
 import type { EffectPageContent, PublicEffectPreset } from "../../effects/lib/types";
 import {
 	resolveEditorAllowedProductKeys,
 	resolveEditorAllowedImageSkuKeys,
 } from "../lib/editor-recovery";
-import type { PublicImageSpecMatrix } from "../lib/image-sku-selection";
 import { ToolPromptProvider } from "../lib/tool-prompt-context";
 
-const mocks = vi.hoisted(() => ({ useGeneration: vi.fn(), modelOptions: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	useGeneration: vi.fn(),
+	modelOptions: vi.fn(),
+	missingModel: null as string | null,
+}));
 const navigation = vi.hoisted(() => ({ pathname: "/create", search: "" }));
 vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ loaded: true, user: { id: "form-owner" } }),
@@ -150,198 +153,24 @@ vi.mock("next-intl", () => ({
 }));
 vi.mock("../hooks/use-generation", () => ({ useGeneration: mocks.useGeneration }));
 
-const nanoMatrix = {
-	defaultSkuKey: "nano-banana-2-lite-1k",
-	dimensions: [
-		{
-			key: "resolution" as const,
-			label: "Catalog resolution",
-			options: [{ key: "1k", label: "1K" }],
-		},
-	],
-	cells: [
-		{
-			skuKey: "nano-banana-2-lite-1k",
-			label: "Catalog Nano 1K",
-			parameterValues: { resolution: "1k" },
-			credits: 5,
-			aspectRatios: ["auto", "1:1", "16:9"],
-			controls: [],
-		},
-	],
-};
-
-const gptMatrix = {
-	defaultSkuKey: "gpt-image-2-1k",
-	dimensions: [
-		{
-			key: "resolution" as const,
-			label: "Catalog resolution",
-			options: [
-				{ key: "1k", label: "Catalog 1K" },
-				{ key: "2k", label: "2K" },
-				{ key: "4k", label: "4K" },
-			],
-		},
-	],
-	cells: [
-		{
-			skuKey: "gpt-image-2-1k",
-			label: "Catalog GPT 1K",
-			parameterValues: { resolution: "1k" },
-			credits: 7,
-			aspectRatios: ["1:1", "16:9"],
-			controls: [
-				{
-					key: "background" as const,
-					label: "Catalog background",
-					defaultValue: "opaque",
-					options: [
-						{ key: "auto", label: "Catalog automatic" },
-						{ key: "opaque", label: "Catalog opaque" },
-						{ key: "transparent", label: "Catalog transparent" },
-					],
-				},
-			],
-		},
-		{
-			skuKey: "gpt-image-2-2k",
-			label: "Catalog GPT 2K",
-			parameterValues: { resolution: "2k" },
-			credits: 11,
-			aspectRatios: ["1:1", "16:9"],
-			controls: [],
-		},
-		{
-			skuKey: "gpt-image-2-4k",
-			label: "Catalog GPT 4K",
-			parameterValues: { resolution: "4k" },
-			credits: 17,
-			aspectRatios: ["4:3", "16:9"],
-			controls: [],
-		},
-	],
-};
-
-const seedreamMatrix = {
-	defaultSkuKey: "seedream-5-pro-basic-1k",
-	dimensions: [
-		{
-			key: "resolution" as const,
-			label: "Catalog resolution",
-			options: [
-				{ key: "1k", label: "1K" },
-				{ key: "2k", label: "2K" },
-			],
-		},
-		{
-			key: "quality" as const,
-			label: "Catalog quality",
-			options: [
-				{ key: "basic", label: "Basic" },
-				{ key: "high", label: "High" },
-			],
-		},
-	],
-	cells: [
-		{
-			skuKey: "seedream-5-pro-basic-1k",
-			label: "Catalog Seedream Basic",
-			parameterValues: { resolution: "1k", quality: "basic" },
-			credits: 8,
-			aspectRatios: ["1:1", "9:16"],
-			controls: [
-				{
-					key: "outputFormat" as const,
-					label: "Catalog output format",
-					defaultValue: "png",
-					options: [
-						{ key: "png", label: "PNG" },
-						{ key: "jpeg", label: "JPEG" },
-					],
-				},
-			],
-		},
-		{
-			skuKey: "seedream-5-pro-high-2k",
-			label: "Catalog Seedream High",
-			parameterValues: { resolution: "2k", quality: "high" },
-			credits: 15,
-			aspectRatios: ["1:1", "9:16"],
-			controls: [
-				{
-					key: "outputFormat" as const,
-					label: "Catalog output format",
-					defaultValue: "png",
-					options: [
-						{ key: "png", label: "PNG" },
-						{ key: "jpeg", label: "JPEG" },
-					],
-				},
-			],
-		},
-	],
-};
-
-function generationState() {
+vi.mock("../lib/image-catalog", async (importOriginal) => {
+	const { imageCatalog } = await importOriginal<typeof import("../lib/image-catalog")>();
 	return {
-		catalog: {
-			data: {
-				products: [
-					...getPublicProductCatalog({
-						enabledProviders: new Set(["kie"]),
-						generationEnabled: true,
-					}).products.filter((product) => product.key === "image-minimax-h3"),
-					{
-						key: "image-nano-banana-2-lite",
-						label: "Catalog Nano Banana 2 Lite",
-						description: "Catalog fast 1K edits",
-						credits: 5,
-						skuMatrix: nanoMatrix,
-						fields: [
-							{ type: "text", key: "prompt", label: "Catalog prompt" },
-							{
-								type: "image-asset",
-								key: "sourceAssetId",
-								label: "Catalog source image",
-							},
-						],
-					},
-					{
-						key: "image-gpt-image-2",
-						label: "Catalog GPT Image 2",
-						description: "Catalog detailed 1K, 2K, and 4K edits",
-						credits: 7,
-						skuMatrix: gptMatrix,
-						fields: [],
-					},
-					{
-						key: "image-gpt-image-2-5-sunburst",
-						label: "Catalog GPT Image 2.5 Sunburst",
-						description: "Catalog detailed images",
-						credits: 7,
-						skuMatrix: {
-							...gptMatrix,
-							defaultSkuKey: "gpt-image-2-5-sunburst-1k",
-							cells: gptMatrix.cells.map((cell) => ({
-								...cell,
-								skuKey: cell.skuKey.replace("gpt-image-2-", "gpt-image-2-5-sunburst-"),
-							})),
-						},
-						fields: [],
-					},
-					{
-						key: "image-seedream-5-pro",
-						label: "Catalog Seedream 5 Pro",
-						description: "Catalog Basic and High edits",
-						credits: 8,
-						skuMatrix: seedreamMatrix,
-						fields: [],
-					},
-				],
+		imageCatalog: {
+			...imageCatalog,
+			get products() {
+				return imageCatalog.products.filter(({ key }) => key !== mocks.missingModel);
 			},
 		},
-		createQuote: { error: null as Error | null, isPending: false, mutate: vi.fn() },
+	};
+});
+
+function generationState(imagePass?: {
+	available: number;
+	availableSkuKeys: string[];
+	subscriptionFreeSkuKeys: string[];
+}) {
+	return {
 		createGeneration: {
 			error: null as Error | null,
 			isPending: false,
@@ -353,10 +182,9 @@ function generationState() {
 				reservedCredits: "0",
 				creditDebt: "0",
 				version: 0,
-				activeJobs: 3,
+				imagePass,
 			},
 		},
-		quote: null,
 		beginNewAction: vi.fn(),
 	};
 }
@@ -412,6 +240,7 @@ function withEffectEditor(child: React.ReactNode) {
 				updateEditor: vi.fn(),
 				getReturnPath: () => "/create",
 				getAnalyticsContext: () => undefined,
+				guestDraft,
 				resultContainer: null,
 				setResultContainer: vi.fn(),
 				hasResult: false,
@@ -425,57 +254,22 @@ function withEffectEditor(child: React.ReactNode) {
 
 describe("GenerationForm product copy", () => {
 	it.each([
-		{ path: "/gpt-image-2-6", outputFormat: "png" as const, size: "4k" as const, credits: 100 },
-		{ path: "/ai-svg-generator", outputFormat: "svg" as const, size: "1k" as const, credits: 25 },
-		{ path: "/ai-gif-generator", outputFormat: "gif" as const, size: "1k" as const, credits: 25 },
+		{ path: "/gpt-image-2-6", outputFormat: "png" as const, size: "4k" as const },
+		{ path: "/ai-svg-generator", outputFormat: "svg" as const, size: "1k" as const },
+		{ path: "/ai-gif-generator", outputFormat: "gif" as const, size: "1k" as const },
 	])(
 		"shows one-pass funding without a subscription gate at $path",
-		({ path, outputFormat, size, credits }) => {
+		({ path, outputFormat, size }) => {
 			navigation.pathname = path;
 			navigation.search = "model=image-gpt-image-2-6-sunburst";
 			const skuKey = `gpt-image-2-6-sunburst-${size}` as const;
-			const state = generationState();
-			const products = [
-				{
-					key: "image-gpt-image-2-6-sunburst",
-					label: "GPT Image 2.6 Sunburst",
-					description: "Detailed images",
-					credits,
-					fields: [],
-					skuMatrix: {
-						...gptMatrix,
-						defaultSkuKey: skuKey,
-						cells: [
-							{
-								...gptMatrix.cells[0],
-								skuKey,
-								credits,
-								parameterValues: { resolution: size },
-								aspectRatios: ["1:1"],
-								controls: [
-									{
-										key: "outputFormat",
-										label: "Output format",
-										defaultValue: "png",
-										options: ["png", "svg", "gif"].map((key) => ({
-											key,
-											label: key.toUpperCase(),
-										})),
-									},
-								],
-							},
-						],
-					} satisfies PublicImageSpecMatrix,
-				},
-			];
-			mocks.useGeneration.mockReturnValue({
-				...state,
-				catalog: { data: { products } },
-				imagePass: {
-					data: { available: 2, availableSkuKeys: [skuKey], subscriptionFreeSkuKeys: [skuKey] },
-					isError: false,
-				},
-			});
+			mocks.useGeneration.mockReturnValue(
+				generationState({
+					available: 2,
+					availableSkuKeys: [skuKey],
+					subscriptionFreeSkuKeys: [skuKey],
+				}),
+			);
 			const markup = renderToStaticMarkup(
 				<GenerationForm
 					onCreated={vi.fn()}
@@ -503,18 +297,14 @@ describe("GenerationForm product copy", () => {
 	it.each(["new-pass", "legacy-pass", "credits"])(
 		"keeps premium controls and the submit action aligned for %s funding",
 		(funding) => {
-			mocks.useGeneration.mockReturnValue({
-				...generationState(),
-				imagePass: {
-					data: {
-						available: 3,
-						availableSkuKeys: ["gpt-image-2-2k", "gpt-image-2-4k"],
-						subscriptionFreeSkuKeys:
-							funding === "legacy-pass" ? [] : ["gpt-image-2-2k", "gpt-image-2-4k"],
-					},
-					isError: false,
-				},
-			});
+			mocks.useGeneration.mockReturnValue(
+				generationState({
+					available: 3,
+					availableSkuKeys: ["gpt-image-2-2k", "gpt-image-2-4k"],
+					subscriptionFreeSkuKeys:
+						funding === "legacy-pass" ? [] : ["gpt-image-2-2k", "gpt-image-2-4k"],
+				}),
+			);
 			const markup = renderToStaticMarkup(
 				<GenerationForm
 					onCreated={vi.fn()}
@@ -548,17 +338,13 @@ describe("GenerationForm product copy", () => {
 		},
 	);
 	it("unlocks a premium model's default SKU from a selected Lite model only with explicit new-pass funding", () => {
-		mocks.useGeneration.mockReturnValue({
-			...generationState(),
-			imagePass: {
-				data: {
-					available: 3,
-					availableSkuKeys: ["nano-banana-2-lite-1k", "gpt-image-2-1k"],
-					subscriptionFreeSkuKeys: ["nano-banana-2-lite-1k", "gpt-image-2-1k"],
-				},
-				isError: false,
-			},
-		});
+		mocks.useGeneration.mockReturnValue(
+			generationState({
+				available: 3,
+				availableSkuKeys: ["nano-banana-2-lite-1k", "gpt-image-2-1k"],
+				subscriptionFreeSkuKeys: ["nano-banana-2-lite-1k", "gpt-image-2-1k"],
+			}),
+		);
 		renderToStaticMarkup(
 			<GenerationForm
 				onCreated={vi.fn()}
@@ -655,6 +441,7 @@ describe("GenerationForm product copy", () => {
 	beforeEach(() => {
 		navigation.pathname = "/create";
 		navigation.search = "";
+		mocks.missingModel = null;
 		mocks.useGeneration.mockReturnValue(generationState());
 	});
 
@@ -731,18 +518,16 @@ describe("GenerationForm product copy", () => {
 	});
 
 	it.each([false, true])(
-		"keeps the recovery markup stable with a cached catalog (effect editor: %s)",
+		"keeps draft recovery stable when the requested model is missing (effect editor: %s)",
 		(effectEditor) => {
 			navigation.pathname = "/models/gpt-image-2";
-			const state = generationState();
-			mocks.useGeneration.mockReturnValue(state);
 			const renderPending = () => {
 				const form = <GenerationForm ready={false} onCreated={vi.fn()} />;
 				return renderToStaticMarkup(effectEditor ? withEffectEditor(form) : form);
 			};
-			const cached = renderPending();
-			mocks.useGeneration.mockReturnValue({ ...state, catalog: { data: undefined } });
-			expect(renderPending()).toBe(cached);
+			const pending = renderPending();
+			mocks.missingModel = effectEditor ? effectPreset.productKey : "image-gpt-image-2";
+			expect(renderPending()).toBe(pending);
 		},
 	);
 
@@ -769,13 +554,28 @@ describe("GenerationForm product copy", () => {
 	});
 
 	it("keeps an unavailable effect model selected and explains why it cannot submit", () => {
-		const state = generationState();
-		state.catalog.data.products = state.catalog.data.products.filter(
-			(product) => product.key !== effectPreset.productKey,
+		mocks.missingModel = effectPreset.productKey;
+		const markup = renderToStaticMarkup(
+			withEffectEditor(
+				<GenerationForm
+					onCreated={vi.fn()}
+					initialSourceReady
+					initialDraft={{
+						productKey: effectPreset.productKey,
+						input: {
+							kind: "image-to-image",
+							prompt: effectPreset.prompt,
+							sourceAssetId: "owned-reference",
+							skuKey: "nano-banana-2-lite-1k",
+							aspectRatio: "auto",
+						},
+					}}
+				/>,
+			),
 		);
-		mocks.useGeneration.mockReturnValue(state);
-		const markup = renderToStaticMarkup(withEffectEditor(<GenerationForm onCreated={vi.fn()} />));
 		expect(markup).toContain("modelUnavailable");
+		expect(markup).toContain(effectPreset.prompt);
+		expect(markup).toMatch(/<button(?=[^>]*data-test="generation-submit")[^>]*disabled/);
 		const trigger = markup.match(
 			/<button[^>]*data-test="editor-model-trigger"[\s\S]*?<\/button>/,
 		)?.[0];
@@ -796,13 +596,9 @@ describe("GenerationForm product copy", () => {
 		expect(trigger).not.toContain("Localized Nano Banana 2 Lite");
 	});
 
-	it("keeps the requested model label while the catalog is still loading", () => {
+	it("keeps the requested model label while the private draft is loading", () => {
 		navigation.pathname = "/models/gpt-image-2";
-		mocks.useGeneration.mockReturnValue({
-			...generationState(),
-			catalog: { data: undefined },
-		});
-		const markup = renderToStaticMarkup(<GenerationForm onCreated={vi.fn()} />);
+		const markup = renderToStaticMarkup(<GenerationForm ready={false} onCreated={vi.fn()} />);
 		const trigger = markup.match(
 			/<button[^>]*data-test="editor-model-trigger"[\s\S]*?<\/button>/,
 		)?.[0];
@@ -1038,33 +834,30 @@ describe("GenerationForm product copy", () => {
 	});
 
 	it.each([false, true])(
-		"keeps recovery markup stable with a cached catalog (reference: %s)",
+		"enables configured models when draft recovery completes (reference: %s)",
 		(requireReference) => {
 			navigation.pathname = "/models/gpt-image-2";
-			const state = generationState();
-			mocks.useGeneration.mockReturnValue(state);
-			const renderPending = () =>
-				renderToStaticMarkup(
-					<GenerationForm ready={false} requireReference={requireReference} onCreated={vi.fn()} />,
-				);
-			const cached = renderPending();
-			expect(cached).toMatch(
+			const pending = renderToStaticMarkup(
+				<GenerationForm ready={false} requireReference={requireReference} onCreated={vi.fn()} />,
+			);
+			expect(pending).toMatch(
 				/<form[^>]*data-editor-ready="false"[^>]*aria-busy="true"[^>]*inert=""/,
 			);
-			mocks.useGeneration.mockReturnValue({ ...state, catalog: { data: undefined } });
-			expect(renderPending()).toBe(cached);
-			mocks.useGeneration.mockReturnValue(state);
+			expect(mocks.modelOptions.mock.lastCall?.[0].products).toEqual([]);
 			const ready = renderToStaticMarkup(
 				<GenerationForm ready requireReference={requireReference} onCreated={vi.fn()} />,
 			);
 			expect(ready).toMatch(/<form[^>]*data-editor-ready="true"[^>]*aria-busy="false"/);
 			expect(ready).not.toMatch(/<form[^>]*inert=/);
+			expect(mocks.modelOptions.mock.lastCall?.[0].products).toContainEqual(
+				expect.objectContaining({ key: "image-gpt-image-2" }),
+			);
 		},
 	);
 
 	it("shows the credit shortfall and a funding action for a subscribed owner", () => {
 		const state = generationState();
-		state.createQuote.error = new Error("INSUFFICIENT_CREDITS");
+		state.createGeneration.error = new Error("INSUFFICIENT_CREDITS");
 		mocks.useGeneration.mockReturnValue(state);
 
 		const markup = renderToStaticMarkup(
@@ -1122,10 +915,21 @@ describe("GenerationForm product copy", () => {
 		expect(markup).not.toContain("3 running edits");
 		expect(markup).not.toContain('href="/history"');
 	});
+	it.each([
+		["MODEL_DISABLED", "errors.modelUnavailable"],
+		["PROVIDER_UNAVAILABLE", "errors.serviceUnavailable"],
+		["PRICE_CHANGED", "errors.priceChanged"],
+	])("keeps the selected model and shows safe feedback for %s", (code, key) => {
+		const state = generationState();
+		state.createGeneration.error = new Error(code);
+		mocks.useGeneration.mockReturnValue(state);
+		const markup = renderToStaticMarkup(<GenerationForm onCreated={vi.fn()} />);
+		expect(markup).toContain(key);
+		expect(markup).not.toContain(code);
+	});
 	it("shows service capacity without blaming an account with zero active jobs", () => {
 		const state = generationState();
 		state.createGeneration.error = new Error("PROVIDER_CONCURRENT_JOB_LIMIT_REACHED");
-		state.creditAccount.data.activeJobs = 0;
 		mocks.useGeneration.mockReturnValue(state);
 
 		const markup = renderToStaticMarkup(<GenerationForm onCreated={vi.fn()} />);
@@ -1139,7 +943,6 @@ describe("GenerationForm product copy", () => {
 	it("preserves a premium draft and shows upgrade access despite 377 valid credits", () => {
 		const state = generationState();
 		state.creditAccount.data.spendableCredits = "377";
-		state.creditAccount.data.activeJobs = 0;
 		mocks.useGeneration.mockReturnValue(state);
 		const markup = renderToStaticMarkup(
 			<GenerationForm

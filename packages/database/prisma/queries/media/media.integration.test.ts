@@ -6,22 +6,18 @@ import {
 	completeOutboxEvent,
 	createCreditGrant,
 	createGenerationJobTransaction,
-	createGenerationOutputAssetBindingTransaction,
 	claimGenerationOutputTransferTransaction,
 	completeGenerationOutputTransferTransaction,
 	failGenerationOutputTransferTransaction,
 	createModeratedGenerationQuoteTransaction,
 	expireCreditLots,
 	fingerprintGenerationQuoteSecurityPayload,
-	createMediaAsset,
 	createMediaUploadSessionTransaction,
 	getCreditInvariantReport,
-	getCommittedDailyGenerationCost,
-	getCommittedGlobalDailyGenerationCost,
 	IdempotencyConflictError,
 	ingestProviderEvent,
 	listCreditReservationAllocations,
-	listMediaAssets,
+	listReadableMediaAssets,
 	markMediaAssetDeletedTransaction,
 	recordGenerationOutputPromotionMultipartTransaction,
 	reserveGenerationOutputStorageTransaction,
@@ -31,10 +27,41 @@ import {
 	reserveCredits,
 	settleCredits,
 	transitionGenerationJob,
-	abortMediaUploadSessionTransaction,
+	expirePendingMediaUploadSessions,
 } from ".";
 import { PrismaClient } from "../../generated/client";
-import type { CreateGenerationQuoteInput } from "./types";
+import { isDatabaseUniqueConflict, type CreateGenerationQuoteInput } from "./types";
+
+// Independent accounting oracle. No global cost aggregation runs in production.
+async function getCommittedDailyGenerationCost(
+	input: { ownerType: "USER" | "ORGANIZATION"; ownerId: string; now?: Date },
+	client: PrismaClient,
+): Promise<bigint> {
+	const startOfDay = new Date(input.now ?? new Date());
+	startOfDay.setUTCHours(0, 0, 0, 0);
+	const [result] = await client.$queryRaw<Array<{ total: bigint | null }>>`
+		SELECT COALESCE(SUM(quote."costMicros"), 0)::bigint AS "total"
+		FROM "generation_job" job
+		JOIN "generation_quote" quote ON quote."id" = job."quoteId"
+		WHERE job."ownerType" = ${input.ownerType}::"OwnerType"
+		  AND job."ownerId" = ${input.ownerId}
+		  AND job."createdAt" >= ${startOfDay}`;
+	return result?.total ?? 0n;
+}
+
+async function getCommittedGlobalDailyGenerationCost(
+	input: { now?: Date },
+	client: PrismaClient,
+): Promise<bigint> {
+	const startOfDay = new Date(input.now ?? new Date());
+	startOfDay.setUTCHours(0, 0, 0, 0);
+	const [result] = await client.$queryRaw<Array<{ total: bigint | null }>>`
+		SELECT COALESCE(SUM(quote."costMicros"), 0)::bigint AS "total"
+		FROM "generation_job" job
+		JOIN "generation_quote" quote ON quote."id" = job."quoteId"
+		WHERE job."createdAt" >= ${startOfDay}`;
+	return result?.total ?? 0n;
+}
 
 const TEST_MODERATION_RULE_VERSION = "TEST_ALLOW_DATABASE_INTEGRATION_V1";
 
@@ -211,8 +238,8 @@ async function createReadyInputAssetFixture(client: PrismaClient) {
 		},
 		client,
 	);
-	const asset = await createMediaAsset(
-		{
+	const asset = await client.mediaAsset.create({
+		data: {
 			ownerType: "USER",
 			ownerId,
 			kind: "INPUT",
@@ -220,8 +247,7 @@ async function createReadyInputAssetFixture(client: PrismaClient) {
 			mimeType: "image/png",
 			byteSize: 10n,
 		},
-		client,
-	);
+	});
 	const checksum = "a".repeat(64);
 	const verificationValidUntil = new Date(Date.now() + 60 * 60_000);
 	await client.mediaAsset.update({
@@ -551,6 +577,65 @@ describe("media PostgreSQL transactions", () => {
 		).rejects.toThrow("STORAGE_QUOTA_EXCEEDED");
 	});
 
+	it("settles and returns credits above the safe integer limit without a rounded allocation or duplicate post", async () => {
+		const amount = 9_007_199_254_740_999n;
+		const f = await createReservedCreditsFixture(client, {
+			grantAmount: amount,
+			reserveAmount: amount,
+		});
+		const input = {
+			reservationId: f.reservation.id,
+			referenceKey: "large:" + crypto.randomUUID(),
+			amount: amount - 2n,
+		};
+		const [first, second] = await Promise.all([
+			settleCredits(input, client),
+			settleCredits(input, client),
+		]);
+		expect(first).toMatchObject({
+			status: "SETTLED",
+			amount,
+			settledAmount: amount - 2n,
+			releasedAmount: 2n,
+		});
+		expect(second).toEqual(first);
+		const ledger = await client.creditLedgerEntry.findMany({
+			where: { reservationId: f.reservation.id, type: { in: ["SETTLE", "RELEASE"] } },
+			select: { type: true, amount: true },
+		});
+		expect(ledger).toHaveLength(2);
+		expect(ledger).toContainEqual({ type: "SETTLE", amount: amount - 2n });
+		expect(ledger).toContainEqual({ type: "RELEASE", amount: 2n });
+		expect(await client.creditAccount.findUnique({ where: { id: f.account.id } })).toMatchObject({
+			spendableCredits: 2n,
+			reservedCredits: 0n,
+		});
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+	});
+
+	it("rolls back allocations, lots, account and primary ledger when another command owns the release key", async () => {
+		const f = await createReservedCreditsFixture(client, { grantAmount: 17n, reserveAmount: 14n });
+		const referenceKey = "rollback:" + crypto.randomUUID();
+		await createCreditGrant(
+			{ accountId: f.account.id, amount: 1n, referenceKey: referenceKey + ":release" },
+			client,
+		);
+		const read = () =>
+			client.creditAccount.findUniqueOrThrow({
+				where: { id: f.account.id },
+				include: {
+					lots: { orderBy: { id: "asc" } },
+					reservations: { include: { allocations: true } },
+					ledgerEntries: { orderBy: { id: "asc" } },
+				},
+			});
+		const before = await read();
+		await expect(
+			settleCredits({ reservationId: f.reservation.id, amount: 8n, referenceKey }, client),
+		).rejects.toSatisfy(isDatabaseUniqueConflict);
+		expect(await read()).toEqual(before);
+		expect(await getCreditInvariantReport(f.account.id, client)).toMatchObject({ valid: true });
+	});
 	it("settles a reservation only once", async () => {
 		const reservation = await client.creditReservation.findFirstOrThrow({
 			where: { status: "ACTIVE" },
@@ -613,7 +698,9 @@ describe("media PostgreSQL transactions", () => {
 			replayed: true,
 		});
 		expect(
-			await client.outboxEvent.count({ where: { dedupeKey: `job:${created.job.id}:created` } }),
+			await client.outboxEvent.count({
+				where: { dedupeKey: `generation-dispatch:${created.job.id}:0` },
+			}),
 		).toBe(1);
 
 		const applied = await transitionGenerationJob(
@@ -758,13 +845,14 @@ describe("media PostgreSQL transactions", () => {
 			},
 		});
 		const first = await claimOutboxBatch(
-			{ workerId: "test-worker-a", limit: 100, leaseSeconds: 1 },
+			{ scope: "recovery", workerId: "test-worker-a", limit: 100, leaseSeconds: 1 },
 			client,
 		);
 		const claimed = first.find((item) => item.dedupeKey === dedupeKey)!;
 		expect(claimed.attempts).toBe(1);
 		const recovered = await claimOutboxBatch(
 			{
+				scope: "recovery",
 				workerId: "test-worker-b",
 				limit: 100,
 				leaseSeconds: 30,
@@ -849,7 +937,7 @@ describe("media PostgreSQL transactions", () => {
 			expiresAt: new Date(Date.now() + 60_000),
 		});
 		const jobsCreatedBefore = await client.outboxEvent.count({
-			where: { eventType: "JOB_CREATED" },
+			where: { eventType: "GENERATION_DISPATCH" },
 		});
 
 		await expect(
@@ -868,7 +956,7 @@ describe("media PostgreSQL transactions", () => {
 		).rejects.toThrow("CREDIT_DEBT_OUTSTANDING");
 		expect(await client.generationJob.count({ where: { ownerId } })).toBe(0);
 		expect(await client.creditReservation.count({ where: { accountId: account.id } })).toBe(0);
-		expect(await client.outboxEvent.count({ where: { eventType: "JOB_CREATED" } })).toBe(
+		expect(await client.outboxEvent.count({ where: { eventType: "GENERATION_DISPATCH" } })).toBe(
 			jobsCreatedBefore,
 		);
 	});
@@ -1437,7 +1525,7 @@ describe("media PostgreSQL transactions", () => {
 		});
 		const first = (
 			await claimOutboxBatch(
-				{ workerId: "test-reused-worker", limit: 100, leaseSeconds: 1 },
+				{ scope: "recovery", workerId: "test-reused-worker", limit: 100, leaseSeconds: 1 },
 				client,
 			)
 		).find((item) => item.dedupeKey === dedupeKey)! as { id: string; leaseToken?: string };
@@ -1445,6 +1533,7 @@ describe("media PostgreSQL transactions", () => {
 		const second = (
 			await claimOutboxBatch(
 				{
+					scope: "recovery",
 					workerId: "test-reused-worker",
 					limit: 100,
 					leaseSeconds: 30,
@@ -1822,8 +1911,8 @@ describe("media PostgreSQL transactions", () => {
 		for (let index = 0; index < 3; index += 1) {
 			const checksum = index.toString(16).padStart(64, "0");
 			const validUntil = new Date(Date.now() + 60_000);
-			const asset = await createMediaAsset(
-				{
+			const asset = await client.mediaAsset.create({
+				data: {
 					ownerType: "USER",
 					ownerId,
 					kind: "INPUT",
@@ -1831,8 +1920,7 @@ describe("media PostgreSQL transactions", () => {
 					mimeType: "image/png",
 					byteSize: 10n,
 				},
-				client,
-			);
+			});
 			await client.mediaAsset.update({
 				where: { id: asset.id },
 				data: {
@@ -1867,20 +1955,33 @@ describe("media PostgreSQL transactions", () => {
 				await client.mediaAsset.update({ where: { id: asset.id }, data: { status: "READY" } }),
 			);
 		}
-		const firstPage = await listMediaAssets({ ownerType: "USER", ownerId, take: 2 }, client);
-		const cursor = firstPage.at(-1)!;
-		const secondPage = await listMediaAssets(
+		const input = {
+			ownerType: "USER" as const,
+			ownerId,
+			take: 2,
+			verification: {
+				provider: "test",
+				ruleVersion: "asset-rule-v1",
+				policyVersion: "policy-v1",
+				now: new Date(),
+			},
+		};
+		const first = await listReadableMediaAssets(input, client);
+		const cursor = first.items.at(-1)!;
+		const second = await listReadableMediaAssets(
 			{
-				ownerType: "USER",
-				ownerId,
-				take: 2,
+				...input,
 				cursor: { createdAt: cursor.createdAt, id: cursor.id },
 			},
 			client,
 		);
-		expect(firstPage).toHaveLength(2);
-		expect(secondPage).toHaveLength(1);
-		expect(new Set([...firstPage, ...secondPage].map((asset) => asset.id)).size).toBe(3);
+		expect(first.items).toHaveLength(2);
+		expect(first.hasMore).toBe(true);
+		expect(second.items).toHaveLength(1);
+		expect(second.hasMore).toBe(false);
+		expect(new Set([...first.items, ...second.items].map((asset) => asset.id))).toEqual(
+			new Set(assets.map((asset) => asset.id)),
+		);
 	});
 
 	it("refuses to delete a READY asset bound to a nonterminal generation job", async () => {
@@ -1939,6 +2040,43 @@ describe("media PostgreSQL transactions", () => {
 		});
 	});
 
+	async function bindTransferredOutput(
+		jobId: string,
+		ownerId: string,
+		assetId: string,
+		checksum: string,
+	) {
+		const claim = await claimGenerationOutputTransferTransaction(
+			{
+				jobId,
+				assetId,
+				ownerId,
+				objectKey: `users/${ownerId}/assets/${assetId}/output.png`,
+				mimeType: "image/png",
+				sourceUrl: `provider-output:${assetId}`,
+				streamingTransfersOnly: true,
+				storageReservation: { bytes: 10n, maximumStorageBytes: 10000n },
+				createStagingObjectKey: (token) => `users/${ownerId}/staging/${token}`,
+			},
+			client,
+		);
+		if (claim.outcome !== "CLAIMED") throw new Error("Expected a claim");
+		const result = await completeGenerationOutputTransferTransaction(
+			{
+				assetId,
+				ownerId,
+				transferToken: claim.transferToken,
+				directWrite: true,
+				bytes: 10n,
+				checksum,
+				storageEtag: null,
+				storageVersionId: null,
+			},
+			client,
+		);
+		expect(result.outcome).toBe("COMPLETED");
+		return result.asset;
+	}
 	it("binds a VERIFYING output to its FINALIZING job before it can become READY", async () => {
 		const fixture = await createReadyInputAssetFixture(client);
 		const created = await fixture.createJob();
@@ -1947,20 +2085,11 @@ describe("media PostgreSQL transactions", () => {
 			data: { status: "FINALIZING" },
 		});
 		const assetId = `bound-output-${crypto.randomUUID()}`;
-		const output = await createGenerationOutputAssetBindingTransaction(
-			{
-				jobId: created.job.id,
-				asset: {
-					id: assetId,
-					ownerId: fixture.ownerId,
-					objectKey: `users/${fixture.ownerId}/assets/${assetId}/output.png`,
-					mimeType: "image/png",
-					byteSize: 10n,
-					checksum: "b".repeat(64),
-					sourceUrl: `provider-output:${assetId}`,
-				},
-			},
-			client,
+		const output = await bindTransferredOutput(
+			created.job.id,
+			fixture.ownerId,
+			assetId,
+			"b".repeat(64),
 		);
 
 		expect(output).toMatchObject({ id: assetId, status: "VERIFYING" });
@@ -2116,6 +2245,7 @@ describe("media PostgreSQL transactions", () => {
 					checksum: "a".repeat(64),
 					storageEtag: '"final-etag"',
 					storageVersionId: "final-version",
+					directWrite: false,
 				},
 				client,
 			),
@@ -2147,6 +2277,7 @@ describe("media PostgreSQL transactions", () => {
 					checksum: "b".repeat(64),
 					storageEtag: '"final-etag"',
 					storageVersionId: "final-version",
+					directWrite: false,
 				},
 				client,
 			),
@@ -2440,6 +2571,7 @@ describe("media PostgreSQL transactions", () => {
 					checksum: "e".repeat(64),
 					storageEtag: '"stale-etag"',
 					storageVersionId: "stale-version",
+					directWrite: false,
 					now: new Date(startedAt.getTime() + 3_000),
 				},
 				client,
@@ -2626,21 +2758,7 @@ describe("media PostgreSQL transactions", () => {
 			data: { status: "FINALIZING" },
 		});
 		const assetId = `terminal-output-${crypto.randomUUID()}`;
-		await createGenerationOutputAssetBindingTransaction(
-			{
-				jobId: created.job.id,
-				asset: {
-					id: assetId,
-					ownerId: fixture.ownerId,
-					objectKey: `users/${fixture.ownerId}/assets/${assetId}/output.png`,
-					mimeType: "image/png",
-					byteSize: 10n,
-					checksum: "c".repeat(64),
-					sourceUrl: `provider-output:${assetId}`,
-				},
-			},
-			client,
-		);
+		await bindTransferredOutput(created.job.id, fixture.ownerId, assetId, "c".repeat(64));
 		await approveReadyAssetForTest(client, {
 			assetId,
 			kind: "OUTPUT",
@@ -2773,18 +2891,15 @@ describe("media PostgreSQL transactions", () => {
 			FOR EACH ROW EXECUTE FUNCTION "${barrierName}"();
 		`);
 		try {
-			const binding = createGenerationOutputAssetBindingTransaction(
+			const binding = claimGenerationOutputTransferTransaction(
 				{
 					jobId: created.job.id,
-					asset: {
-						id: output.id,
-						ownerId: fixture.ownerId,
-						objectKey: output.objectKey,
-						mimeType: output.mimeType,
-						byteSize: output.byteSize,
-						checksum: output.checksum!,
-						sourceUrl: output.sourceUrl!,
-					},
+					assetId: output.id,
+					ownerId: fixture.ownerId,
+					objectKey: output.objectKey,
+					mimeType: output.mimeType,
+					sourceUrl: output.sourceUrl!,
+					createStagingObjectKey: (token) => `users/${fixture.ownerId}/staging/${token}`,
 				},
 				client,
 			);
@@ -2810,13 +2925,14 @@ describe("media PostgreSQL transactions", () => {
 		}
 	});
 
-	it("atomically persists one stable cleanup event when an upload is aborted", async () => {
+	it("atomically persists one cleanup event when a multipart upload expires", async () => {
 		const suffix = crypto.randomUUID();
 		const ownerId = `abort-upload-${suffix}`;
-		const created = await createMediaUploadSessionTransaction(
+		const sessionId = `upload_abort_${suffix}`;
+		await createMediaUploadSessionTransaction(
 			{
 				assetId: `asset_abort_${suffix}`,
-				sessionId: `upload_abort_${suffix}`,
+				sessionId,
 				ownerType: "USER",
 				ownerId,
 				kind: "INPUT",
@@ -2831,12 +2947,18 @@ describe("media PostgreSQL transactions", () => {
 			},
 			client,
 		);
-		await abortMediaUploadSessionTransaction({ sessionId: created.session.id, ownerId }, client);
-		await abortMediaUploadSessionTransaction({ sessionId: created.session.id, ownerId }, client);
+		await expirePendingMediaUploadSessions(
+			{ sessionId, ownerId, now: new Date(Date.now() + 120_000) },
+			client,
+		);
+		await expirePendingMediaUploadSessions(
+			{ sessionId, ownerId, now: new Date(Date.now() + 120_000) },
+			client,
+		);
 
 		await expect(
 			client.outboxEvent.findMany({
-				where: { dedupeKey: `media-upload-abort-cleanup:${created.session.id}` },
+				where: { dedupeKey: `media-upload-staging-expire-cleanup:${sessionId}` },
 			}),
 		).resolves.toEqual([
 			expect.objectContaining({

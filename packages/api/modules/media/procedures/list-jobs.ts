@@ -1,6 +1,12 @@
-import { db } from "@repo/database/client";
+import { isKiePolicyRejectionCode } from "@repo/config/kie-zero-cost-rejection";
+import { getSnapshotReader } from "@repo/database/client";
+import {
+	listOwnedHeldKiePolicyRejectionIds,
+	listOwnedImageJobs,
+} from "@repo/database/media-job-status";
 
 import { protectedProcedure } from "../../../orpc/procedures";
+import { currentMediaAssetVerificationBoundary } from "../lib/asset-authorization";
 import {
 	completeMotionLayers,
 	isMotionLayerJob,
@@ -8,73 +14,91 @@ import {
 } from "../lib/public-generation-input";
 import { decodeCursor, encodeCursor, jsonBigInt, listJobsInputSchema } from "../types";
 
+type HistoryRow = Awaited<ReturnType<typeof listOwnedImageJobs>>[number];
+
+function progress(job: HistoryRow) {
+	return {
+		id: job.id,
+		status: job.status,
+		version: job.version,
+		creditsReserved: jsonBigInt(job.creditsReserved),
+		creditsCharged: jsonBigInt(job.creditsCharged),
+		creditsReleased: jsonBigInt(job.creditsReleased),
+		outputCount:
+			isMotionLayerJob(job.inputSnapshot) && !completeMotionLayers(job.status, job.ready, job.total)
+				? 0
+				: job.ready,
+	};
+}
+
 export const listJobs = protectedProcedure
 	.route({ method: "GET", path: "/media/jobs", tags: ["Media"] })
 	.input(listJobsInputSchema)
-	.handler(async ({ context: { user }, input }) => {
-		const cursor = decodeCursor(input.cursor);
-		const rows = await db.generationJob.findMany({
-			where: {
-				executionEngine: "legacy",
-				ownerType: "USER",
-				ownerId: user.id,
-				...(input.productKey ? { productKey: input.productKey } : {}),
-				...(input.status === "active"
-					? { status: { notIn: ["SUCCEEDED", "FAILED", "CANCELED"] as const } }
-					: {}),
-				...(input.status === "succeeded" ? { status: "SUCCEEDED" as const } : {}),
-				...(input.status === "failed" ? { status: "FAILED" as const } : {}),
-				...(input.status === "canceled" ? { status: "CANCELED" as const } : {}),
-				...(cursor
-					? {
-							OR: [
-								{ createdAt: { lt: cursor.createdAt } },
-								{ createdAt: cursor.createdAt, id: { lt: cursor.id } },
-							],
-						}
-					: {}),
-			},
-			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-			include: {
-				reservation: true,
-				assets: {
-					where: { role: "OUTPUT" },
-					select: { asset: { select: { status: true, deletedAt: true } } },
+	.handler(async ({ context: { user, responseHeaders }, input }) => {
+		const reader = getSnapshotReader();
+		responseHeaders?.set("Cache-Control", "private, no-store");
+		const page = "limit" in input ? input : undefined;
+		const jobIds = "jobIds" in input ? input.jobIds : undefined;
+		const limit = page?.limit ?? jobIds?.length ?? 3;
+		let cursor = decodeCursor(page?.cursor);
+		const verification = currentMediaAssetVerificationBoundary();
+		// The editor and targeted refreshes never load another page. A held job
+		// can change public filters, so fill paginated history using the verified status.
+		const matches: HistoryRow[] = [];
+		while (matches.length <= limit) {
+			const rows = await listOwnedImageJobs(
+				{
+					ownerId: user.id,
+					cursor,
+					status: page?.status,
+					productKey: page?.productKey,
+					jobIds,
+					recent: "recent" in input,
+					take: page ? limit + 1 : limit,
 				},
-			},
-			take: input.limit + 1,
-		});
-		const hasMore = rows.length > input.limit;
-		const items = rows.slice(0, input.limit);
+				verification,
+				reader,
+			);
+			const heldIds = rows
+				.filter(
+					(job) =>
+						job.status === "NEEDS_RECONCILIATION" &&
+						job.failureCode === "RECONCILIATION_TERMINAL_UNVERIFIED",
+				)
+				.map((job) => job.id);
+			const heldRejections = heldIds.length
+				? await listOwnedHeldKiePolicyRejectionIds(heldIds, user.id, reader)
+				: undefined;
+			for (const job of rows) {
+				const rejected =
+					heldRejections?.has(job.id) ||
+					(job.status === "FINALIZING" && isKiePolicyRejectionCode(job.failureCode) && !job.total);
+				const status = rejected ? "FAILED" : job.status;
+				if (
+					(page?.status === "active" && status === "FAILED") ||
+					(page?.status === "failed" && status !== "FAILED")
+				)
+					continue;
+				matches.push(rejected ? { ...job, status } : job);
+			}
+			if (!page || rows.length <= limit) break;
+			cursor = rows[rows.length - 1];
+		}
+		if (jobIds) return { items: matches.map(progress) };
+		const hasMore = matches.length > limit;
+		const items = hasMore ? matches.slice(0, limit) : matches;
 		const last = items[items.length - 1];
 		return {
 			items: items.map((job) => {
-				const publicInput = publicImageGenerationInput(job.productKey, job.inputSnapshot);
-				const ready = job.assets.filter(
-					({ asset }) => asset.status === "READY" && asset.deletedAt === null,
-				).length;
+				const input = publicImageGenerationInput(job.productKey, job.inputSnapshot);
 				return {
-					id: job.id,
-					status: job.status,
-					version: job.version,
+					...progress(job),
 					productKey: job.productKey,
-					skuKey: publicInput?.skuKey ?? null,
-					aspectRatio: publicInput?.aspectRatio ?? null,
-					creditsReserved: jsonBigInt(job.creditsReserved),
+					skuKey: input?.skuKey ?? null,
+					aspectRatio: input?.aspectRatio ?? null,
 					fundingSource:
 						job.fundingSource === "IMAGE_PASS" ? ("IMAGE_PASS" as const) : ("CREDITS" as const),
 					imagePassUnits: job.fundingSource === "IMAGE_PASS" ? 1 : 0,
-					creditsCharged: jsonBigInt(
-						job.reservation?.settledAmount ?? job.archivedCreditsCharged ?? 0n,
-					),
-					creditsReleased: jsonBigInt(
-						job.reservation?.releasedAmount ?? job.archivedCreditsReleased ?? 0n,
-					),
-					outputCount:
-						isMotionLayerJob(job.inputSnapshot) &&
-						!completeMotionLayers(job.status, ready, job.assets.length)
-							? 0
-							: ready,
 					createdAt: job.createdAt.toISOString(),
 				};
 			}),

@@ -108,13 +108,30 @@ describe("API request security", () => {
 		expect(await response.json()).toEqual({ code: "PAYLOAD_TOO_LARGE" });
 	});
 
-	it("applies a separate draft body limit", async () => {
+	it.each([
+		"/api/media/drafts",
+		"/api/rpc/media/createGenerationDraft",
+		"/api/media/generations",
+		"/api/rpc/media/createGeneration",
+		"/api/media/guest-drafts/claim",
+		"/api/rpc/media/claimGuestDraft",
+		"/api/rpc/media/claimGenerationDraft",
+	])("does not serve the retired image API at %s", async (path) => {
+		const response = await app.request(path, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+		});
+		expect(response.status).toBe(404);
+	});
+
+	it("does not exempt retired drafts from the normal body limit", async () => {
 		const response = await app.request("/api/media/drafts", {
 			method: "POST",
 			headers: {
 				origin: "https://app.example.com",
 				"content-type": "application/json",
-				"content-length": "10485761",
+				"content-length": "1048577",
 			},
 			body: "{}",
 		});

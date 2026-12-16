@@ -10,7 +10,14 @@ import {
 	listImageEditSessionsForOwner,
 	renameImageEditSessionForOwner,
 } from "./edit-sessions";
+import { getEditorJobOutput, getEditorJobInput } from "./editor-source";
 
+const verification = {
+	provider: "test",
+	ruleVersion: "pr5-query-rule",
+	policyVersion: "pr5-query-policy",
+	now: new Date(),
+};
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
 describe("image edit session queries", () => {
@@ -50,7 +57,7 @@ describe("image edit session queries", () => {
 		);
 		expect(first.items.map(({ id }) => id)).toEqual([ids[2], ids[1]]);
 		expect(first.hasMore).toBe(true);
-		expect(first.items.every((item) => item._count.jobs === 0)).toBe(true);
+		expect(first.items.every((item) => item.versionCount === 0)).toBe(true);
 
 		const last = first.items.at(-1)!;
 		const second = await listImageEditSessionsForOwner(
@@ -75,7 +82,7 @@ describe("image edit session queries", () => {
 
 		await expect(
 			getImageEditSessionForOwner(
-				{ ownerType: "USER", ownerId: `other-${ownerId}`, sessionId: session.id },
+				{ verification, ownerType: "USER", ownerId: `other-${ownerId}`, sessionId: session.id },
 				client,
 			),
 		).resolves.toBeNull();
@@ -102,7 +109,10 @@ describe("image edit session queries", () => {
 			),
 		).resolves.toMatchObject({ id: session.id, title: "Product hero refinements" });
 		await expect(
-			getImageEditSessionForOwner({ ownerType: "USER", ownerId, sessionId: session.id }, client),
+			getImageEditSessionForOwner(
+				{ verification, ownerType: "USER", ownerId, sessionId: session.id },
+				client,
+			),
 		).resolves.toMatchObject({ id: session.id, title: "Product hero refinements" });
 	});
 
@@ -167,12 +177,67 @@ describe("image edit session queries", () => {
 			client,
 		);
 		const detail = await getImageEditSessionForOwner(
-			{ ownerType: "USER", ownerId, sessionId: session.id },
+			{ verification, ownerType: "USER", ownerId, sessionId: session.id },
 			client,
 		);
 
-		expect.soft(listed.items.find(({ id }) => id === session.id)?._count.jobs).toBe(0);
+		expect.soft(listed.items.find(({ id }) => id === session.id)?.versionCount).toBe(0);
 		expect(detail?.jobs).toEqual([]);
+	});
+
+	it("requires a currently owned text job and bound output even when the asset is available", async () => {
+		const suffix = crypto.randomUUID();
+		const ownerId = "text-owner-" + suffix;
+		const quote = await createQuote(client, ownerId, suffix);
+		const productKey = "image-gpt-image-2";
+		const job = await client.generationJob.create({
+			data: {
+				ownerType: "USER",
+				ownerId,
+				submittedByUserId: ownerId,
+				quoteId: quote.id,
+				idempotencyKey: suffix,
+				productKey,
+				catalogVersion: "test",
+				pricingVersion: "test",
+				creditsReserved: 5n,
+				pricingSnapshot: {},
+				inputSnapshot: {
+					kind: "text-to-image",
+					skuKey: "gpt-image-2-1k",
+					aspectRatio: "1:1",
+					prompt: "private text",
+					debug: "hidden",
+				},
+				status: "SUCCEEDED",
+				terminalAt: new Date(),
+			},
+		});
+		const output = await createReadyOutput(client, ownerId, suffix);
+		const request = { ownerId, jobId: job.id, assetId: output.id, verification, parent: false };
+		expect(await getEditorJobOutput(request, client)).toBeNull();
+		await client.generationJobAsset.create({
+			data: {
+				jobId: job.id,
+				assetId: output.id,
+				role: "OUTPUT",
+				position: 0,
+				assetChecksum: output.checksum!,
+			},
+		});
+		expect(await getEditorJobOutput(request, client)).toMatchObject({
+			productKey,
+			asset: { id: output.id },
+		});
+		const input = await getEditorJobInput(request, client);
+		expect(input).toMatchObject({
+			asset: null,
+			inputSnapshot: { kind: "text-to-image", prompt: "private text" },
+		});
+		expect(input?.inputSnapshot).not.toHaveProperty("debug");
+		expect(await getEditorJobOutput({ ...request, parent: true }, client)).toBeNull();
+		await markMediaAssetDeletedTransaction({ assetId: output.id, ownerId }, client);
+		expect(await getEditorJobOutput(request, client)).toBeNull();
 	});
 
 	it("keeps a deleted output in the timeline without changing its ledger or deleting the job", async () => {
@@ -221,13 +286,37 @@ describe("image edit session queries", () => {
 		});
 		const ledgerCount = await client.creditLedgerEntry.count({ where: { accountId: account.id } });
 
+		const read = (policy = verification) =>
+			getImageEditSessionForOwner(
+				{ ownerType: "USER", ownerId, sessionId: session.id, verification: policy },
+				client,
+			);
+		const ready = await read();
+		expect(ready?.jobs).toMatchObject([
+			{ id: job.id, credits: "4", outputId: output.id, mimeType: "image/png", deleted: false },
+		]);
+		expect(JSON.stringify(ready)).not.toMatch(
+			/rawEnvelope|objectKey|pricingSnapshot|verificationProvider|reservation/i,
+		);
+		expect(
+			(await read({ ...verification, policyVersion: "retired" }))?.jobs[0].outputId,
+		).toBeNull();
+		await client.generationJobAsset.updateMany({
+			where: { jobId: job.id, role: "OUTPUT" },
+			data: { assetChecksum: "0".repeat(64) },
+		});
+		expect((await read())?.jobs[0].outputId).toBeNull();
+		await client.generationJobAsset.updateMany({
+			where: { jobId: job.id, role: "OUTPUT" },
+			data: { assetChecksum: output.checksum! },
+		});
 		await markMediaAssetDeletedTransaction({ assetId: output.id, ownerId }, client);
 
 		expect(await client.creditLedgerEntry.count({ where: { accountId: account.id } })).toBe(
 			ledgerCount,
 		);
 		const timeline = await getImageEditSessionForOwner(
-			{ ownerType: "USER", ownerId, sessionId: session.id },
+			{ verification, ownerType: "USER", ownerId, sessionId: session.id },
 			client,
 		);
 		expect(timeline).toMatchObject({
@@ -235,12 +324,8 @@ describe("image edit session queries", () => {
 			jobs: [
 				{
 					id: job.id,
-					assets: [
-						{
-							role: "OUTPUT",
-							asset: { id: output.id, status: "DELETED", deletedAt: expect.any(Date) },
-						},
-					],
+					outputId: null,
+					deleted: true,
 				},
 			],
 		});

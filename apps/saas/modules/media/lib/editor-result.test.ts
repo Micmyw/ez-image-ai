@@ -1,26 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { getSignedComparisonState, requestPrivateDownload } from "./editor-result";
+import { requestPrivateDownload } from "./editor-result";
 
 describe("editor result private asset access", () => {
-	it("distinguishes signed preview loading, ready, and unavailable states", () => {
-		expect(getSignedComparisonState({}, {})).toBe("loading");
-		expect(getSignedComparisonState({ isError: true }, {})).toBe("loading");
-		expect(getSignedComparisonState({}, { isError: true })).toBe("unavailable");
-		expect(getSignedComparisonState({}, { data: { url: "https://signed.test/output" } })).toBe(
-			"output-only",
-		);
-		expect(
-			getSignedComparisonState({ isError: true }, { data: { url: "https://signed.test/output" } }),
-		).toBe("output-only");
-		expect(
-			getSignedComparisonState(
-				{ data: { url: "https://signed.test/input" } },
-				{ data: { url: "https://signed.test/output" } },
-			),
-		).toBe("ready");
-	});
-
 	it("navigates only to a successfully returned private download URL", async () => {
 		const navigate = vi.fn();
 		await expect(

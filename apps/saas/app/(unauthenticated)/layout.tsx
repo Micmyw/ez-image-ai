@@ -1,13 +1,13 @@
-import { SessionProvider } from "@auth/components/SessionProvider";
+import { AuthProviders } from "@auth/components/AuthProviders";
 import { AuthWrapper } from "@shared/components/AuthWrapper";
-import { getTranslations } from "next-intl/server";
+import { getMessages, getTranslations } from "next-intl/server";
 import type { PropsWithChildren } from "react";
 
 export default async function AuthLayout({ children }: PropsWithChildren) {
-	const t = await getTranslations();
+	const [t, { auth }] = await Promise.all([getTranslations(), getMessages()]);
 
 	return (
-		<SessionProvider>
+		<AuthProviders auth={auth}>
 			<AuthWrapper
 				variant="product"
 				productCopy={{
@@ -20,6 +20,6 @@ export default async function AuthLayout({ children }: PropsWithChildren) {
 			>
 				{children}
 			</AuthWrapper>
-		</SessionProvider>
+		</AuthProviders>
 	);
 }

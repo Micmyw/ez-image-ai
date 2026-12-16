@@ -15,6 +15,11 @@ describe("stable guest browser versus per-upload identity", () => {
 		const subject = ensureGuestBrowserSubject(new Headers(), response);
 		const headers = new Headers({ cookie: response.get("set-cookie")!.split(";")[0]! });
 		expect(readGuestBrowserSubject(headers)).toBe(subject);
+		for (const suffix of [".", "..", ".extra"]) {
+			expect(
+				readGuestBrowserSubject(new Headers({ cookie: headers.get("cookie") + suffix })),
+			).toBeNull();
+		}
 		expect(ensureGuestBrowserSubject(headers, new Headers())).toBe(subject);
 		const first = guestUploadIdentity(subject, "upload-request-a");
 		const second = guestUploadIdentity(subject, "upload-request-b");
