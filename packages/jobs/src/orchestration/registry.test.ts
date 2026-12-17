@@ -11,6 +11,19 @@ import {
 const dispatchTask = "media-dispatch-image-kie-nano-banana-2";
 
 describe("orchestration task admission", () => {
+	it("accepts only complete expiry flags on upload maintenance", () => {
+		const expiry = { drafts: false, uploads: false, analytics: true };
+		const task = { taskId: "media-expire-uploads", payload: { timestamp: 123, expiry } };
+		expect(parseTaskRequest(task)).toEqual(task);
+		for (const invalid of [
+			{ drafts: false },
+			{ ...expiry, uploads: 0 },
+			{ ...expiry, bypass: true },
+		]) {
+			expect(() => parseTaskRequest({ ...task, payload: { expiry: invalid } })).toThrow();
+		}
+		expect(() => parseTaskRequest({ ...task, taskId: "media-expire-guest-media" })).toThrow();
+	});
 	it("permits only same-event query-only review receipts from fused read recovery", () => {
 		const request = {
 			taskId: "media-execute-event",

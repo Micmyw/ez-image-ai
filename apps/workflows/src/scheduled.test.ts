@@ -18,7 +18,9 @@ const idle = {
 	payments: false,
 	reconcile: false,
 	guest: false,
+	drafts: false,
 	uploads: false,
+	analytics: false,
 	cleanup: false,
 	videoRecovery: false,
 	videoCleanup: false,
@@ -143,6 +145,36 @@ describe("scheduled recovery", () => {
 		expect(createBatch.mock.calls.map(([[{ params }]]) => params.tasks)).toEqual([[task]]);
 	});
 
+	it.each(["analytics", "drafts", "uploads"] as const)(
+		"carries only due %s work through the scheduled batch and invocation",
+		async (field) => {
+			const { run, createBatch } = fixture();
+			const expiry = { drafts: false, uploads: false, analytics: false, [field]: true };
+			const timestamp = Date.UTC(2026, 11, 12, 1, 30);
+			check.mockResolvedValueOnce({ ...idle, ...expiry, guest: true });
+			await run(timestamp);
+			const [[{ id, params }]] = createBatch.mock.calls[0];
+			const invoked: unknown[] = [];
+			await runJobsWorkflow(
+				{ payload: params, instanceId: id },
+				{
+					do: (_name, _config, fn) => fn(),
+					waitForEvent: vi.fn(),
+					sleepUntil: vi.fn(),
+					sleep: vi.fn(),
+				},
+				async (task) => {
+					invoked.push(task);
+					return { status: "ok", cleanupIdle: true };
+				},
+			);
+			expect(invoked).toEqual([
+				{ taskId: "media-expire-guest-media", payload: { timestamp } },
+				{ taskId: "media-expire-uploads", payload: { timestamp, expiry } },
+			]);
+		},
+	);
+
 	it.each([true, false, undefined])(
 		"checks all upload expiry sources before skipping the scheduled sweep (%s)",
 		async (uploads) => {
@@ -154,6 +186,8 @@ describe("scheduled recovery", () => {
 			const tasks = createBatch.mock.calls.flatMap(([[{ params }]]) => params.tasks);
 			expect(tasks.includes("media-expire-guest-media")).toBe(uploads === undefined);
 			expect(tasks.includes("media-expire-uploads")).toBe(uploads !== false);
+			if (uploads === undefined)
+				expect(createBatch.mock.calls.every(([[{ params }]]) => !params.expiry)).toBe(true);
 		},
 	);
 

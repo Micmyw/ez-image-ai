@@ -726,36 +726,60 @@ function attachPreparation(
 	return { ...result, input, preparation };
 }
 
+export interface DraftExpiryResult {
+	expiredDrafts: number;
+	cleanupDue: boolean;
+}
+
 export async function expireGenerationDrafts(
 	now: Date,
-	client: MediaTransactionClient,
+	client: SqlExecutor,
 	candidateDraftIds?: string[],
-): Promise<number> {
-	if (candidateDraftIds?.length === 0) return 0;
+): Promise<DraftExpiryResult> {
+	if (candidateDraftIds?.length === 0) return { expiredDrafts: 0, cleanupDue: false };
 	// UPDATE rechecks status and expiry after a competing claim. Only its
 	// winners may lock an input and enqueue a cleanup for that exact owner/key.
-	const [result] = await client.$queryRaw<Array<{ count: number }>>`
+	const [result] = await client.$queryRaw<DraftExpiryResult[]>`
 		WITH expired AS (
 			UPDATE generation_draft SET status='EXPIRED',"updatedAt"=clock_timestamp()
 			WHERE ${dueDraft(now)}
 				AND (${candidateDraftIds === undefined} OR id=ANY(${candidateDraftIds ?? []}::text[]))
 			RETURNING id,"assetId","ownerId","ownerType"
 		), inputs AS MATERIALIZED (
-			SELECT d.id AS draft, a.id, a."objectKey" FROM expired d
+			SELECT d.id AS draft, a.id, a."objectKey",
+				${!isImageAutomaticDeletionEnabled()} AND a."verificationEngine"='legacy'
+					AND a."mimeType" LIKE 'image/%' AS paused,
+				CASE WHEN a."retentionClass"='GUEST_TRIAL' THEN a."deleteAfter" END AS deadline
+			FROM expired d
 			JOIN media_asset a ON a.id=d."assetId" AND a."ownerType"=d."ownerType" AND a."ownerId"=d."ownerId"
 			WHERE a.kind='INPUT' AND a."deletedAt" IS NULL
 				AND NOT EXISTS (SELECT 1 FROM generation_job_asset WHERE "assetId"=a.id)
 			ORDER BY a.id FOR UPDATE OF a
 		), tombstones AS (
 			UPDATE media_asset SET status='DELETED',"deletedAt"=${now},"updatedAt"=clock_timestamp()
-			WHERE id IN (SELECT id FROM inputs)
-				AND (${isImageAutomaticDeletionEnabled()} OR "verificationEngine"<>'legacy' OR "mimeType" NOT LIKE 'image/%')
+			WHERE id IN (SELECT id FROM inputs WHERE NOT paused)
 		), cleanup AS (
-			INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
+			-- The draft can expire hours before its guest image. Reuse only a
+			-- live deadline for the identical object. A missing or invalid event
+			-- still needs a durable intent, due when the consumer can handle it.
+			INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload,"availableAt")
 			SELECT gen_random_uuid()::text,'MEDIA_OBJECT_DELETE','MEDIA_ASSET',id,
-				'media-draft-expire-cleanup:' || draft,jsonb_build_object('assetId',id,'objectKey',"objectKey")
-			FROM inputs
+				'media-draft-expire-cleanup:' || draft,jsonb_build_object('assetId',id,'objectKey',"objectKey"),
+				-- TIMESTAMPTZ(3) would otherwise round some immediate intents into
+				-- the future before the same statement checks cleanupDue.
+				greatest(date_trunc('milliseconds',clock_timestamp()), CASE WHEN paused THEN deadline END)
+			FROM inputs i
+			WHERE NOT (i.paused AND i.deadline IS NOT NULL AND EXISTS (
+				SELECT FROM outbox_event e
+				WHERE e."dedupeKey"='guest-media-deadline-cleanup:' || i.id
+					AND e."eventType"='MEDIA_OBJECT_DELETE' AND e."aggregateType"='MEDIA_ASSET'
+					AND e."aggregateId"=i.id AND e.payload->>'assetId'=i.id AND e.payload->>'objectKey'=i."objectKey"
+					AND e.status IN ('PENDING','LEASED')
+					AND (e."availableAt"=i.deadline OR e."lastError"='MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED')
+			))
+			RETURNING "availableAt"
 		)
-		SELECT count(*)::int AS count FROM expired`;
-	return result!.count;
+		SELECT (SELECT count(*)::int FROM expired) AS "expiredDrafts",
+			EXISTS (SELECT FROM cleanup WHERE "availableAt" <= clock_timestamp()) AS "cleanupDue"`;
+	return result!;
 }

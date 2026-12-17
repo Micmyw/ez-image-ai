@@ -21,7 +21,7 @@ import {
 } from "@repo/database";
 import type { MediaVerificationAdmission } from "@repo/database";
 import { recoverProviderOriginalArchives } from "@repo/database";
-import { db } from "@repo/database/client";
+import { db, getRequestSqlDatabase } from "@repo/database/client";
 import { getAccountInputCopyReviewEventIds } from "@repo/database/media-account-input-copy";
 import { readImageVerificationQueryRecovery } from "@repo/database/media-verification-persistence-recovery";
 import { deliverModerationIncidentNotification } from "@repo/notifications/moderation-incident";
@@ -663,26 +663,18 @@ async function executeParsedTask(
 			};
 		}
 		case "media-expire-uploads": {
-			const { timestamp } = parseTaskPayload(taskId, payload);
+			const { timestamp, expiry } = parseTaskPayload(taskId, payload);
 			const scheduledAt = timestamp === undefined ? now() : new Date(timestamp);
-			let uploadExpiry: Awaited<ReturnType<typeof expireMediaUploads>>;
-			try {
-				// Reuse the cleanup cadence and let a failed analytics sweep be retried.
-				await purgeExpiredAnalytics();
-			} finally {
-				uploadExpiry = await expireMediaUploads(
-					{ limit: 100, now: scheduledAt },
-					{
-						expireDrafts: (at) => expireGenerationDrafts(at, db),
-						expireUploadSessions: (at, limit) =>
-							expirePendingMediaUploadSessions({ now: at, limit }, db),
-					},
-				);
-			}
-			return {
-				...uploadExpiry,
-				cleanupIdle: uploadExpiry.expiredDrafts === 0 && uploadExpiry.expiredUploadSessions === 0,
-			};
+			const sql = getRequestSqlDatabase();
+			return expireMediaUploads(
+				{ now: scheduledAt, expiry },
+				{
+					purgeAnalytics: purgeExpiredAnalytics,
+					expireDrafts: (at) => expireGenerationDrafts(at, sql),
+					expireUploadSessions: (at, limit) =>
+						expirePendingMediaUploadSessions({ now: at, limit }, sql),
+				},
+			);
 		}
 		case "media-grant-billing-periods":
 			return grantBillingPeriods({ limit: 100 });

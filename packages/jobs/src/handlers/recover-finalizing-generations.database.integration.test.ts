@@ -271,7 +271,9 @@ describe("database finalizing-generation recovery", () => {
 					payments: false,
 					reconcile: false,
 					guest: false,
+					drafts: false,
 					uploads: false,
+					analytics: false,
 					cleanup: false,
 					videoRecovery: false,
 					videoCleanup: false,
@@ -335,7 +337,7 @@ describe("database finalizing-generation recovery", () => {
 				('SUBMITTED',now()-interval '2 years'), ('ACTIVE',${quarter.uploadsAt}::timestamptz+interval '1 second')`;
 			await expectWork({}, quarter);
 			await tx.$executeRaw`UPDATE pg_temp.generation_draft SET "expiresAt"=${quarter.uploadsAt}`;
-			await expectWork({ uploads: true }, quarter);
+			await expectWork({ drafts: true }, quarter);
 			await expectWork();
 			await tx.$executeRaw`DELETE FROM pg_temp.generation_draft`;
 			await tx.$executeRaw`INSERT INTO pg_temp.media_asset (id,"ownerType","verificationEngine") VALUES
@@ -351,16 +353,18 @@ describe("database finalizing-generation recovery", () => {
 			await tx.$executeRaw`DELETE FROM pg_temp.media_upload_session`;
 			await tx.$executeRaw`DELETE FROM pg_temp.media_asset`;
 			await tx.$executeRaw`INSERT INTO pg_temp.growth_event ("createdAt") VALUES (now()-interval '91 days')`;
-			await expectWork({ uploads: true }, quarter);
+			await expectWork({ analytics: true }, quarter);
 			await tx.$executeRaw`DELETE FROM pg_temp.growth_event`;
 			await tx.$executeRaw`INSERT INTO pg_temp.traffic_aggregate (hour) VALUES (now()-interval '91 days')`;
-			await expectWork({ uploads: true }, quarter);
+			await expectWork({ analytics: true }, quarter);
 			await tx.$executeRaw`DELETE FROM pg_temp.traffic_aggregate`;
 			await tx.$executeRaw`INSERT INTO pg_temp.rate_limit_bucket (action,"windowEnd") VALUES
 				('other',now()-interval '2 days'),('analytics:aggregate',now()-interval '1 hour')`;
 			await expectWork({}, quarter);
 			await tx.$executeRaw`INSERT INTO pg_temp.rate_limit_bucket (action,"windowEnd") VALUES ('analytics:ingest',now()-interval '2 days')`;
-			await expectWork({ uploads: true }, quarter);
+			await expectWork({ analytics: true }, quarter);
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_draft (status,"expiresAt") VALUES ('ACTIVE',${quarter.uploadsAt})`;
+			await expectWork({ drafts: true, analytics: true }, quarter);
 			await expectWork({}, { reconcile: true });
 			for (const status of ["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"]) {
 				// Even an unbound attempt with a future deadline must not suppress its sweep.

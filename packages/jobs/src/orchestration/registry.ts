@@ -82,6 +82,7 @@ const cleanup = {
 	storageReservationReferenceKey: optional(text),
 };
 const scheduled = strictObject({ timestamp: optional(timestamp) });
+const expiryChecks = { drafts: boolean, uploads: boolean, analytics: boolean };
 const dispatchPayload = strictObject({
 	...job,
 	provider: optional(text),
@@ -135,7 +136,10 @@ const payloadParsers = {
 		promotionAbortOnly: optional((value) => (value === true ? true : invalid())),
 	}),
 	"media-expire-guest-media": scheduled,
-	"media-expire-uploads": scheduled,
+	"media-expire-uploads": strictObject({
+		timestamp: optional(timestamp),
+		expiry: optional(strictObject(expiryChecks)),
+	}),
 	"media-grant-billing-periods": scheduled,
 	"media-reconcile-generations": scheduled,
 	"media-reconcile-subscriptions": scheduled,
@@ -445,7 +449,7 @@ const scheduledChecks = strictObject({
 	payments: boolean,
 	reconcile: boolean,
 	guest: boolean,
-	uploads: boolean,
+	...expiryChecks,
 	cleanup: boolean,
 	videoRecovery: boolean,
 	videoCleanup: boolean,
@@ -474,9 +478,13 @@ export function scheduledTasksAt(value: number, checks?: ScheduledWork) {
 
 	const cleanup: (keyof typeof payloadParsers)[] = [];
 	if (minute % 5 === 0 && work?.guest !== false) cleanup.push("media-expire-guest-media");
-	if (minute % 15 === 0 && work?.uploads !== false) cleanup.push("media-expire-uploads");
+	let expiry: Pick<ScheduledWork, keyof typeof expiryChecks> | undefined;
+	if (minute % 15 === 0 && (!work || work.drafts || work.uploads || work.analytics)) {
+		cleanup.push("media-expire-uploads");
+		if (work) expiry = { drafts: work.drafts, uploads: work.uploads, analytics: work.analytics };
+	}
 	// The Workflow also drains new work reported by the expiry steps.
 	if (work?.cleanup !== false) cleanup.push("media-deliver-cleanup-outbox");
 	const video = { recovery: work?.videoRecovery !== false, cleanup: work?.videoCleanup !== false };
-	return { maintenance, cleanup, video };
+	return { maintenance, cleanup, video, expiry };
 }

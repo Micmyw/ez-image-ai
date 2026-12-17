@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient, type Prisma } from "../../generated/client";
 import { executeAdminContentCleanup, previewAdminContentCleanup } from "./admin-content-cleanup";
-import { finalizeGuestDraftFromReadyUploadTransaction } from "./drafts";
+import { expireGenerationDrafts, finalizeGuestDraftFromReadyUploadTransaction } from "./drafts";
 import type { MediaTransactionClient } from "./types";
 
 let db: PrismaClient;
@@ -215,6 +215,88 @@ function execute(plan: Awaited<ReturnType<typeof preview>>, client: MediaTransac
 		client,
 	);
 }
+
+describe("guest draft expiry", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
+	it.each([
+		["scheduled", true],
+		["parked", true],
+		["missing", false],
+		["wrong object", false],
+		["wrong asset", false],
+		["wrong event", false],
+		["wrong deadline", false],
+		["dead letter", false],
+	] as const)("keeps one valid cleanup for a paused guest image (%s)", async (scenario, reuse) => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const item = await fixture();
+		await item.createCompletedSession(item.input.expiresAt);
+		const draft = await finalizeGuestDraftFromReadyUploadTransaction(item.input, db);
+		const parked = scenario === "parked";
+		const deadline = new Date(Date.now() + (parked ? -60_000 : 86_400_000));
+		const asset = await db.mediaAsset.update({
+			where: { id: item.id },
+			data: { deleteAfter: deadline },
+		});
+		const existing =
+			scenario === "missing"
+				? undefined
+				: await db.outboxEvent.create({
+						data: {
+							eventType: scenario === "wrong event" ? "MEDIA_ASSET_VERIFY" : "MEDIA_OBJECT_DELETE",
+							aggregateType: "MEDIA_ASSET",
+							aggregateId: asset.id,
+							dedupeKey: `guest-media-deadline-cleanup:${asset.id}`,
+							availableAt: parked || scenario === "wrong deadline" ? new Date() : deadline,
+							status: scenario === "dead letter" ? "DEAD_LETTER" : "PENDING",
+							lastError: parked ? "MEDIA_IMAGE_AUTOMATIC_DELETION_PAUSED" : null,
+							payload: {
+								assetId: scenario === "wrong asset" ? randomUUID() : asset.id,
+								objectKey: scenario === "wrong object" ? "different.png" : asset.objectKey,
+								cleanupObjectKeys: ["staging.png"],
+							},
+						},
+					});
+		const expire = () => expireGenerationDrafts(new Date(Date.now() + 120_000), db, [draft.id]);
+		expect(await expire()).toEqual({ expiredDrafts: 1, cleanupDue: false });
+		expect(await expire()).toEqual({ expiredDrafts: 0, cleanupDue: false });
+		expect(await db.generationDraft.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({
+			status: "EXPIRED",
+		});
+		expect(await db.mediaAsset.findUniqueOrThrow({ where: { id: asset.id } })).toEqual(asset);
+		if (existing)
+			expect(await db.outboxEvent.findUniqueOrThrow({ where: { id: existing.id } })).toEqual(
+				existing,
+			);
+		const created = await db.outboxEvent.findUnique({
+			where: { dedupeKey: `media-draft-expire-cleanup:${draft.id}` },
+		});
+		if (reuse) expect(created).toBeNull();
+		else
+			expect(created).toMatchObject({
+				availableAt: deadline,
+				status: "PENDING",
+				eventType: "MEDIA_OBJECT_DELETE",
+				payload: { assetId: asset.id, objectKey: asset.objectKey },
+			});
+	});
+	it("still schedules a due cleanup if the upload deadline is missing and the image has expired", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const item = await fixture();
+		await item.createCompletedSession(item.input.expiresAt);
+		const draft = await finalizeGuestDraftFromReadyUploadTransaction(item.input, db);
+		const retained = await db.mediaAsset.update({
+			where: { id: item.id },
+			data: { deleteAfter: new Date(Date.now() - 60_000) },
+		});
+		expect(await expireGenerationDrafts(new Date(Date.now() + 120_000), db, [draft.id])).toEqual({
+			expiredDrafts: 1,
+			cleanupDue: true,
+		});
+		expect(await db.mediaAsset.findUniqueOrThrow({ where: { id: item.id } })).toEqual(retained);
+	});
+});
 
 describe("guest completion and administrator cleanup locking", () => {
 	it("commits exactly one draft and bootstrap after a slow approved upload transaction", async () => {

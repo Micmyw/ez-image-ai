@@ -41,13 +41,15 @@ describe("draft ownership storage accounting", () => {
 			const other = await createDraft(40n);
 			const ids = [first.id, second.id];
 			const at = new Date(Date.now() + 120_000);
-			expect(await expireGenerationDrafts(at, client, [])).toBe(0);
-			expect(await expireGenerationDrafts(new Date(), client, ids)).toBe(0);
+			const idle = { expiredDrafts: 0, cleanupDue: false };
+			expect(await expireGenerationDrafts(at, client, [])).toEqual(idle);
+			expect(await expireGenerationDrafts(new Date(), client, ids)).toEqual(idle);
 			const counts = await Promise.all([
 				expireGenerationDrafts(at, client, ids),
 				expireGenerationDrafts(at, client, ids),
 			]);
-			expect(counts[0]! + counts[1]!).toBe(2);
+			expect(counts[0]!.expiredDrafts + counts[1]!.expiredDrafts).toBe(2);
+			for (const batch of counts) expect(batch.cleanupDue).toBe(batch.expiredDrafts > 0);
 			expect(
 				await client.generationDraft.count({ where: { id: { in: ids }, status: "EXPIRED" } }),
 			).toBe(2);
@@ -77,13 +79,13 @@ describe("draft ownership storage accounting", () => {
 			data: { ownerId: randomUUID() },
 		});
 		const expiration = new Date(Date.now() + 120_000);
-		let sweeping!: Promise<number>;
+		let sweeping!: ReturnType<typeof expireGenerationDrafts>;
 		await client.$transaction(async (tx) => {
 			await tx.generationDraft.update({ where: { id: claimed.id }, data: { status: "SUBMITTED" } });
 			sweeping = expireGenerationDrafts(expiration, client, [moved.id, claimed.id]);
 			await tx.$queryRaw`SELECT 1`;
 		});
-		expect(await sweeping).toBe(1);
+		expect(await sweeping).toEqual({ expiredDrafts: 1, cleanupDue: false });
 		const ids = [moved.assetId, claimed.assetId];
 		expect(await client.outboxEvent.count({ where: { aggregateId: { in: ids } } })).toBe(0);
 		expect(await client.mediaAsset.count({ where: { id: { in: ids }, deletedAt: null } })).toBe(2);

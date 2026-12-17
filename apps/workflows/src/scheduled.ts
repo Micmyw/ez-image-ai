@@ -69,13 +69,20 @@ export async function runScheduledMaintenance(
 		scheduledTasksAt(timestamp, checks),
 	);
 	async function start(scope: "maintenance" | "cleanup") {
-		const tasks = (await work)[scope];
+		const plan = await work;
+		const tasks = plan[scope];
 		if (tasks.length === 0) return;
 		const id = await workflowInstanceId({ [scope]: timestamp });
 		await env.JOBS.createBatch([
 			{
 				id,
-				params: { kind: "maintenance", timestamp, scope, tasks },
+				params: {
+					kind: "maintenance",
+					timestamp,
+					scope,
+					tasks,
+					...(scope === "cleanup" && plan.expiry ? { expiry: plan.expiry } : {}),
+				},
 				retention: { successRetention: "1 day", errorRetention: "7 days" },
 			},
 		]);
