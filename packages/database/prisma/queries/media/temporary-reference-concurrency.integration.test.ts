@@ -322,6 +322,29 @@ describe("temporary reference transactions with real PostgreSQL contention", () 
 			}
 		},
 	);
+	it("dates verification from the committed upload and preserves the receipt and first timestamp on replay", async () => {
+		const value = reference();
+		const reservedAt = Date.now() - 60_000;
+		value.createdAt = new Date(reservedAt).toISOString();
+		value.expiresAt = new Date(reservedAt + 86_400_000).toISOString();
+		const { id } = await reserve(value);
+		const before = await observer.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+		const initial = await commit(value, id);
+		const read = () =>
+			client.mediaAsset.findUniqueOrThrow({
+				where: { id: value.assetId },
+				select: { createdAt: true, finalizedAt: true, deleteAfter: true },
+			});
+		const asset = await read();
+		expect(asset.finalizedAt!.getTime()).toBeGreaterThanOrEqual(before.rows[0]!.now.getTime());
+		expect(asset.finalizedAt!.getTime()).toBeGreaterThanOrEqual(asset.createdAt.getTime());
+		expect(asset.deleteAfter).toEqual(new Date(value.expiresAt));
+		expect(initial.reference).toEqual(value);
+		expect(initial.continuationEventIds).toHaveLength(1);
+		expect(await commit(value, id)).toEqual({ reference: value, continuationEventIds: [] });
+		expect(await read()).toEqual(asset);
+	});
+
 	it("recovers a completed transfer beyond the retry window but never reopens a closed receipt", async () => {
 		const value = reference();
 		const { id } = await reserve(value);

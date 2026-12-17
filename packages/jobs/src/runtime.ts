@@ -1416,7 +1416,6 @@ export const MEDIA_VERIFICATION_RETRY_POLICY = {
 	deadlineMs: 24 * 60 * 60 * 1_000,
 	imageDeadlineMs: 2 * 60 * 1_000,
 	evidenceTtlMs: 24 * 60 * 60 * 1_000,
-	firstImageInputPollMs: 2_000,
 	imageProcessingPollMs: 5_000,
 	continuousImageProcessingPollMs: 1_000,
 	continuousImageProcessingWindowMs: 15_000,
@@ -2055,7 +2054,7 @@ export function createDatabaseVerifyUploadDependencies(
 									decision.reasonCode,
 									"PENDING",
 									checksum,
-									{ decision, firstInputQuery: submittedPending && claim.kind === "INPUT" },
+									decision,
 								);
 								recordStage("pending_committed");
 								return withPhase(pending);
@@ -2068,9 +2067,7 @@ export function createDatabaseVerifyUploadDependencies(
 								decision.reasonCode,
 								"ERROR",
 								checksum,
-								{
-									decision,
-								},
+								decision,
 							);
 							return withPhase(failure);
 						}
@@ -3239,7 +3236,7 @@ async function recordMediaVerificationWaitOrFailure(
 	reasonCode: string,
 	status: "PENDING" | "ERROR",
 	checksum: string | null,
-	options: { decision?: ModerationDecision; firstInputQuery?: boolean } = {},
+	decision?: ModerationDecision,
 ): Promise<OutboxCommitResult> {
 	let transactionStage = "prompt_review";
 	let failed = false;
@@ -3274,14 +3271,14 @@ async function recordMediaVerificationWaitOrFailure(
 				.terminal
 		)
 			return { outboxCommitted: true };
-		const failure = options.decision?.evidence?.seeapiFailure;
+		const failure = decision?.evidence?.seeapiFailure;
 		const terminal =
 			status === "ERROR" &&
 			claim.provider === "seeapi" &&
-			options.decision?.ruleVersion === claim.ruleVersion &&
+			decision?.ruleVersion === claim.ruleVersion &&
 			failure?.taskId === asset.verificationProviderTaskId &&
 			Boolean(asset.verificationProviderTaskId) &&
-			options.decision?.evidence?.requestId === asset.verificationProviderTaskId &&
+			decision?.evidence?.requestId === asset.verificationProviderTaskId &&
 			["failed", "canceled", "refunded", "expired"].includes(failure?.status ?? "");
 		transactionStage = "evidence";
 		const proof: VerificationEvidence = {
@@ -3298,7 +3295,7 @@ async function recordMediaVerificationWaitOrFailure(
 			reasonCode,
 			rawEnvelope: {
 				decision: status,
-				...(options.decision?.evidence ? { evidence: options.decision.evidence } : {}),
+				...(decision?.evidence ? { evidence: decision.evidence } : {}),
 			},
 			validUntil: null,
 		};
@@ -3318,15 +3315,11 @@ async function recordMediaVerificationWaitOrFailure(
 				!claim.submissionUncertain &&
 				claim.callbackReceivedAt &&
 				claim.nextAllowedQueryAt?.getTime() === claim.callbackReceivedAt.getTime();
-			// Only a signed-callback submission with an explicit queued/processing
-			// response gets the short first wait. A pending GET resumes normal pacing.
 			const pollMs = callbackQuery
 				? MEDIA_VERIFICATION_RETRY_POLICY.continuousImageProcessingPollMs
-				: options.firstInputQuery
-					? MEDIA_VERIFICATION_RETRY_POLICY.firstImageInputPollMs
-					: MEDIA_VERIFICATION_RETRY_POLICY.imageProcessingPollMs;
+				: MEDIA_VERIFICATION_RETRY_POLICY.imageProcessingPollMs;
 			const retryAt = imageModerationRetryAt({
-				retryAt: new Date(now.getTime() + Math.max(pollMs, options.decision?.retryAfterMs ?? 0)),
+				retryAt: new Date(now.getTime() + Math.max(pollMs, decision?.retryAfterMs ?? 0)),
 				now,
 				callbackReceivedAt: asset.verificationCallbackReceivedAt,
 				claimedCallbackReceivedAt: claim.callbackReceivedAt,
@@ -3406,7 +3399,7 @@ async function recordMediaVerificationWaitOrFailure(
 				: Math.min(60_000, 1_000 * 2 ** Math.max(failureCount - 1, 0));
 		const retryAt = exhausted
 			? null
-			: new Date(now.getTime() + Math.max(delay, options.decision?.retryAfterMs ?? 0));
+			: new Date(now.getTime() + Math.max(delay, decision?.retryAfterMs ?? 0));
 		transactionStage = "asset_update";
 		await tx.mediaAsset.update({
 			where: { verificationEngine: "legacy", id: asset.id },

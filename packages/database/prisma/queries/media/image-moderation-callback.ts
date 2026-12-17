@@ -1,3 +1,5 @@
+import { Prisma } from "#prisma-runtime-client";
+
 import type { SqlDatabase, SqlExecutor } from "../../request-sql";
 import {
 	createCallbackDatabaseTiming,
@@ -10,12 +12,28 @@ import {
 } from "./image-phase-ownership";
 
 /** Persist one completion signal per submission identity. It never supplies a verdict. */
-export function wakeImageModeration(
+export async function wakeImageModeration(
 	input: { assetId: string; generation: number; submissionToken: string },
 	client: SqlDatabase,
 	options: CallbackDatabaseTimingOptions = {},
 ): Promise<ImagePhaseWakeResult> {
 	const timing = createCallbackDatabaseTiming(options);
+	const identity = Prisma.sql`id = ${input.assetId} AND "verificationEngine" = 'legacy'
+		AND "verificationProvider" = 'seeapi' AND "mimeType" LIKE 'image/%'
+		AND "verificationGeneration" = ${input.generation}
+		AND "verificationSubmissionToken" = ${input.submissionToken}`;
+	// Polling often finishes first. A final decision for this exact submission
+	// needs no wake. A miss says nothing until we hold the lock.
+	const [finished] = await timing.measure(
+		"read",
+		() => client.$queryRaw<{ done: boolean }[]>`
+		SELECT true AS done FROM media_asset WHERE ${identity}
+			AND status IN ('READY', 'QUARANTINED')
+			AND NULLIF("verificationProviderTaskId", '') IS NOT NULL AND NOT "verificationSubmissionUncertain"
+			AND "verificationLeaseToken" IS NULL AND "verificationLeasedUntil" IS NULL
+			AND "verificationNextAttemptAt" IS NULL`,
+	);
+	if (finished?.done) return { status: "terminal" };
 	return timing.transaction<ImagePhaseWakeResult, SqlExecutor>(
 		(body) => client.$transaction(body),
 		async (tx) => {
@@ -42,10 +60,7 @@ export function wakeImageModeration(
 						"verificationProviderTaskId", "verificationSubmissionUncertain",
 						"verificationLeasedUntil", "verificationNextAttemptAt", "verificationCallbackReceivedAt"
 					FROM media_asset
-					WHERE id = ${input.assetId} AND "verificationEngine" = 'legacy'
-						AND "verificationProvider" = 'seeapi' AND "mimeType" LIKE 'image/%'
-						AND "verificationGeneration" = ${input.generation}
-						AND "verificationSubmissionToken" = ${input.submissionToken}
+					WHERE ${identity}
 					FOR UPDATE
 				), observed AS MATERIALIZED (
 					SELECT *, clock_timestamp()::timestamptz(3) AS now FROM locked
