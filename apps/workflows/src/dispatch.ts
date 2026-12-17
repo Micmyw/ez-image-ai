@@ -13,11 +13,16 @@ export interface ScheduledBatch {
 	scope: "maintenance" | "cleanup";
 	tasks: ReturnType<typeof scheduledTasksAt>["maintenance"];
 }
+
+// PostgreSQL runs in Singapore. Revisit this hint when moving the primary.
+const imageWorkflowRegion = "apac-se";
+
 export interface WorkflowCreator {
 	createBatch(
 		batch: {
 			id: string;
 			params: JobsParams;
+			locationHint?: typeof imageWorkflowRegion;
 			retention?: { successRetention: "1 day"; errorRetention: "7 days" };
 		}[],
 	): Promise<unknown>;
@@ -116,8 +121,21 @@ export async function createJobInstance(
 	id: string,
 	params: JobsParams,
 ) {
+	// Keep the control executor's database round trips local when possible.
+	// Placement is outside the durable identity and payload.
+	const task = params.kind === "task" ? params.request.taskId : undefined;
+	const nearDatabase =
+		task === "media-deliver-events" ||
+		task === "media-verify-upload" ||
+		task === "media-poll-generation" ||
+		task?.startsWith("media-dispatch-image-");
 	const batch = await workflows.createBatch([
-		{ id, params, retention: { successRetention: "1 day", errorRetention: "7 days" } },
+		{
+			id,
+			params,
+			...(nearDatabase ? { locationHint: imageWorkflowRegion } : {}),
+			retention: { successRetention: "1 day", errorRetention: "7 days" },
+		},
 	]);
 	const created = Array.isArray(batch) && batch.length === 1 && batch[0]?.id === id;
 	const instance = created
