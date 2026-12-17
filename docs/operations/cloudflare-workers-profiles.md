@@ -165,11 +165,14 @@ The opaque `__Host-ezpic_guest` browser identifier alone can use the public docu
 It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
 Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
 
-After a website deployment the release script requests anonymous HTML with a plain
-HTTPS GET. Node fetch adds a CORS request mode that bypasses the built documents.
-Both `/` and `/create` must return the static editor with private, no-store headers
-and no cookies. The script also checks dynamic Docs and both liveness endpoints.
-The pre-deployment artifact tests still exercise private and programmatic requests.
+Node fetch sends `Sec-Fetch-Mode: cors` even on a plain server request. The bare
+`/` and `/create` URLs can serve the same built HTML for that mode with an exact
+`Accept` of `*/*` or `text/html`. Any query, cookie, Origin, browser fetch metadata,
+purpose or X-Requested-With header excludes this case. All existing authorization,
+router and asset checks apply. The response grants no cross-origin access.
+After a website deployment the release script checks both static editors with a plain
+HTTPS GET, including private, no-store headers and no cookies. It also checks dynamic
+Docs and both liveness endpoints.
 
 The standalone examples gallery uses document links to the selected editor, so an
 eligible click can use the built example and opening the gallery starts no editor requests.
@@ -218,9 +221,11 @@ Object namespace uses a separate `guest-review:` name per asset. The job Worker 
 listeners after a terminal input review commits. A recent wake can also end the handshake
 early. Neither path carries a decision, a URL or credentials. The website reads PostgreSQL
 again and the draft transaction checks the current approval under lock. The website owns
-the deadline outside a transaction. A guest listener uses two-second recovery reads,
-with at most six reads over ten seconds. Without a listener a guest request retains its
-three-second budget. A signed-in request without a listener returns the initial status.
+the deadline outside a transaction. A guest listener schedules at most six reads over
+ten seconds, including the initial read and two-second recovery checks. A wake during
+the final pending read permits one immediate recheck of the same upload. It cannot
+restart the wait. Without a listener a guest request retains its three-second budget.
+A signed-in request without a listener returns the initial status.
 
 Signed-in temporary references allow one second for a cold listener within the ten-second
 wait. Guest listeners and publishers retain a 500 ms connection budget. Signed-in safety

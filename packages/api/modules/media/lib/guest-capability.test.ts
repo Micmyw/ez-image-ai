@@ -701,6 +701,52 @@ describe("guest draft claims", () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 
+		it.each([
+			["DECIDED", { status: "READY" }],
+			["BLOCKED", { status: "FAILED", code: "GUEST_UPLOAD_CONTENT_REJECTED" }],
+			["VERIFYING", { status: "PENDING", retryAfterMs: 500 }],
+			["disconnected", null],
+		] as const)(
+			"handles a wake racing the final pending read once (%s)",
+			async (state, expected) => {
+				const { socket, fetch } = connection();
+				const owner = new AbortController();
+				for (let i = 0; i < 5; i++) databaseMocks.review.mockResolvedValueOnce(pending);
+				databaseMocks.review.mockImplementationOnce(async () => {
+					if (state === "disconnected") owner.abort();
+					socket.dispatchEvent(new Event("close"));
+					socket.dispatchEvent(new Event("error"));
+					return pending;
+				});
+				if (state === "VERIFYING") databaseMocks.review.mockResolvedValueOnce(pending);
+				if (state === "BLOCKED") {
+					databaseMocks.review.mockResolvedValueOnce({
+						state,
+						switches: { override: capabilityOverride, disabledKeys: [] },
+					});
+					databaseMocks.finalizeDraft.mockRejectedValueOnce(
+						new Error("GUEST_UPLOAD_CONTENT_REJECTED"),
+					);
+				}
+				const result = complete(fetch, owner.signal);
+				await Promise.all([
+					expected
+						? expect(result).resolves.toMatchObject(expected)
+						: expect(result).rejects.toThrow(),
+					vi.advanceTimersByTimeAsync(10_000),
+				]);
+				expect(databaseMocks.review).toHaveBeenCalledTimes(state === "disconnected" ? 6 : 7);
+				expect(databaseMocks.review.mock.calls.at(-1)).toEqual(databaseMocks.review.mock.calls[0]);
+				expect(databaseMocks.finalizeDraft).toHaveBeenCalledTimes(
+					state === "DECIDED" || state === "BLOCKED" ? 1 : 0,
+				);
+				if (state !== "DECIDED") expect(responseHeaders.getSetCookie()).toEqual([]);
+				expect(fetch).toHaveBeenCalledOnce();
+				expect(socket.close).toHaveBeenCalledOnce();
+				expect(vi.getTimerCount()).toBe(0);
+			},
+		);
+
 		it("cancels the timer and listener on disconnect before further reads", async () => {
 			const { socket, fetch } = connection();
 			const owner = new AbortController();
