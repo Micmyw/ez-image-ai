@@ -58,34 +58,40 @@ describe("guest admission real boundary", () => {
 		await client?.$disconnect();
 	});
 
+	async function setupRequest(label: string) {
+		vi.mocked(dispatchJob).mockClear();
+		const fixture = await createGuestFixture(label);
+		const siteverify = strictSingleUseSiteverify("app.ezpic.test", fixture.now);
+		vi.mocked(auth.api.getSession).mockResolvedValue({
+			user: { id: fixture.ownerId, isAnonymous: true },
+			session: { id: fixture.sessionId, userId: fixture.ownerId },
+		} as never);
+		configureAdmissionDependencies(fixture, siteverify.verify);
+
+		const responseHeaders = new Headers();
+		ensureGuestBrowserSubject(new Headers(), responseHeaders);
+		const headers = new Headers({
+			origin: "https://app.ezpic.test",
+			"x-vercel-forwarded-for": "203.0.113.42",
+			cookie: responseHeaders.get("set-cookie")!.split(";")[0]!,
+		});
+		const input = {
+			capabilityVersion: "guest-v7",
+			productKey: "image-nano-banana-2-lite" as const,
+			skuKey: "nano-banana-2-lite-1k" as const,
+			sourceAssetId: fixture.assetId,
+			prompt: "Make the sky violet",
+			aspectRatio: "auto" as const,
+			idempotencyKey: "guest-full-boundary-replay-0001",
+			deviceId: randomUUID(),
+			turnstileToken: "one-time-turnstile-token",
+		};
+		return { fixture, siteverify, headers, input };
+	}
+
 	it("canonicalizes a 32-way Turnstile replay through oRPC and the anonymous auth boundary", () =>
 		withGuestRequest(async () => {
-			const fixture = await createGuestFixture("full-boundary-replay");
-			const siteverify = strictSingleUseSiteverify("app.ezpic.test", fixture.now);
-			vi.mocked(auth.api.getSession).mockResolvedValue({
-				user: { id: fixture.ownerId, isAnonymous: true },
-				session: { id: fixture.sessionId, userId: fixture.ownerId },
-			} as never);
-			configureAdmissionDependencies(fixture, siteverify.verify);
-
-			const responseHeaders = new Headers();
-			ensureGuestBrowserSubject(new Headers(), responseHeaders);
-			const headers = new Headers({
-				origin: "https://app.ezpic.test",
-				"x-vercel-forwarded-for": "203.0.113.42",
-				cookie: responseHeaders.get("set-cookie")!.split(";")[0]!,
-			});
-			const input = {
-				capabilityVersion: "guest-v7",
-				productKey: "image-nano-banana-2-lite" as const,
-				skuKey: "nano-banana-2-lite-1k" as const,
-				sourceAssetId: fixture.assetId,
-				prompt: "Make the sky violet",
-				aspectRatio: "auto" as const,
-				idempotencyKey: "guest-full-boundary-replay-0001",
-				deviceId: "d4fbf8d2-945a-4f2c-8359-f179f6c734de",
-				turnstileToken: "one-time-turnstile-token",
-			};
+			const { fixture, siteverify, headers, input } = await setupRequest("full-boundary-replay");
 			await expect(
 				call(
 					submitGuestGeneration,
@@ -230,6 +236,62 @@ describe("guest admission real boundary", () => {
 					client.generationJob.count({ where: { ownerId: otherFixture.ownerId } }),
 				]),
 			).resolves.toEqual([0, 0]);
+		}));
+
+	it("checks each challenge but scans a refused prompt again only after editing it", () =>
+		withGuestRequest(async () => {
+			const { fixture, siteverify, headers, input } = await setupRequest("refused-guest");
+			const review = vi.spyOn(guestAdmissionDependencies, "createAdapter").mockReturnValueOnce({
+				provider: "test",
+				adapter: {
+					moderateText: async ({ ruleVersion }) => ({
+						decision: "REJECT",
+						ruleVersion,
+						reasonCode: "GRAPHIC_CONTENT",
+					}),
+				},
+			});
+			const attempt = (prompt: string) =>
+				call(
+					submitGuestGeneration,
+					{ ...input, prompt, idempotencyKey: randomUUID(), turnstileToken: randomUUID() },
+					{ context: { headers } },
+				);
+			try {
+				for (let i = 0; i < 2; i++)
+					await expect(attempt(input.prompt)).rejects.toMatchObject({
+						code: "BAD_REQUEST",
+						data: { code: "CONTENT_NOT_ALLOWED", moderationReason: "violence" },
+					});
+				expect(siteverify.providerConsumptions()).toBe(2);
+				expect(review).toHaveBeenCalledOnce();
+				expect(dispatchJob).not.toHaveBeenCalled();
+				const ownerId = fixture.ownerId;
+				expect(
+					await client.auditLog.count({
+						where: { actorUserId: ownerId, action: "MEDIA_TEXT_MODERATION_BLOCKED" },
+					}),
+				).toBe(1);
+				expect(await client.generationJob.count({ where: { ownerId } })).toBe(0);
+				expect(await client.guestMediaTrial.count({ where: { ownerId } })).toBe(0);
+				expect(
+					await client.rateLimitBucket.count({
+						where: {
+							action: "media:image-claim",
+							subjectHash: sha256(`guest-submission:${ownerId}`),
+						},
+					}),
+				).toBe(0);
+
+				await expect(attempt("Make the sky green")).resolves.toMatchObject({
+					jobId: expect.any(String),
+				});
+				expect(siteverify.providerConsumptions()).toBe(3);
+				expect(review).toHaveBeenCalledTimes(2);
+				expect(dispatchJob).toHaveBeenCalledOnce();
+			} finally {
+				review.mockRestore();
+			}
 		}));
 });
 

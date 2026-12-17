@@ -5,13 +5,15 @@ import { EZPIC_PRODUCT_KEYS, type EzPicProductKey } from "@repo/config";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // These cases inject the transaction boundary; never initialize a real database client.
-vi.mock("@repo/database/client", () => ({ db: {} }));
+const releaseClaim = vi.hoisted(() => vi.fn().mockResolvedValue(1));
+vi.mock("@repo/database/client", () => ({ db: {}, getRequestSqlDatabase: () => ({}) }));
 vi.mock("@repo/database/media-editor", async () => {
 	const quotes = await vi.importActual<typeof import("@repo/database/media-quotes")>(
 		"@repo/database/media-quotes",
 	);
 	return {
 		createGuestGenerationTransaction: vi.fn(),
+		releaseGuestSubmission: releaseClaim,
 		fingerprintGenerationQuoteSecurityPayload: quotes.fingerprintGenerationQuoteSecurityPayload,
 		recordGuestAdmissionDenial: vi.fn(),
 		recordBlockedPromptAttempt: vi.fn(),
@@ -423,6 +425,57 @@ describe("guest admission pre-transaction boundary", () => {
 		},
 	);
 
+	it("returns a confirmed guest refusal after Turnstile without another scan or admission", async () => {
+		const recentRejection = {
+			decision: "REJECT",
+			ruleVersion: "test",
+			reasonCode: "GRAPHIC_CONTENT",
+		};
+		const deps = validDependencies({ recentRejection });
+		await expect(
+			submitGuestGenerationForGuest(validBoundary(), validInput(), deps),
+		).rejects.toMatchObject({
+			publicCode: "CONTENT_NOT_ALLOWED",
+			moderationReason: "violence",
+		});
+		expect(deps.verifyTurnstile).toHaveBeenCalledOnce();
+		expect(deps.createAdapter).not.toHaveBeenCalled();
+		expect(deps.recordModerationDenial).not.toHaveBeenCalled();
+		expect(deps.recordDenial).toHaveBeenCalledWith(expect.objectContaining({ reason: "CONTENT" }));
+		expect(deps.createTransaction).not.toHaveBeenCalled();
+		const invalid = validDependencies({ recentRejection, turnstileError: "TURNSTILE_EXPIRED" });
+		await expect(
+			submitGuestGenerationForGuest(validBoundary(), validInput(), invalid),
+		).rejects.toThrow("TURNSTILE_EXPIRED");
+		expect(invalid.recordDenial).toHaveBeenCalledWith(
+			expect.objectContaining({ reason: "TURNSTILE" }),
+		);
+	});
+
+	it.each([
+		{ decision: "REJECT" },
+		{ decision: "ALLOW" },
+		{ decision: "ERROR" },
+		{ decision: "REVIEW" },
+	])("requires a fresh review for unusable guest evidence %#", async (recentRejection) => {
+		const deps = validDependencies({ recentRejection });
+		await submitGuestGenerationForGuest(validBoundary(), validInput(), deps);
+		expect(deps.createAdapter).toHaveBeenCalledOnce();
+		expect(deps.createTransaction).toHaveBeenCalledOnce();
+	});
+
+	it("releases the guest claim separately only when the denial write fails", async () => {
+		releaseClaim.mockClear();
+		const deps = validDependencies({ leaseId: "claim-1", moderationDecision: "REJECT" });
+		const submit = () => submitGuestGenerationForGuest(validBoundary(), validInput(), deps);
+		await expect(submit()).rejects.toThrow("TEXT_MODERATION_REJECT");
+		expect(deps.recordDenial).toHaveBeenCalledWith(expect.objectContaining({ leaseId: "claim-1" }));
+		expect(releaseClaim).not.toHaveBeenCalled();
+		deps.recordDenial.mockRejectedValueOnce(new Error("DENIAL_WRITE_FAILED"));
+		await expect(submit()).rejects.toThrow("TEXT_MODERATION_REJECT");
+		expect(releaseClaim).toHaveBeenCalledExactlyOnceWith("claim-1", expect.anything());
+	});
+
 	it("retains the safe content rejection when optional prompt diagnostics fail", async () => {
 		const dependencies = validDependencies({ moderationDecision: "REJECT" });
 		dependencies.recordModerationDenial.mockRejectedValue(new Error("DIAGNOSTICS_UNAVAILABLE"));
@@ -615,6 +668,8 @@ function validInput() {
 }
 
 function validDependencies(options?: {
+	leaseId?: string;
+	recentRejection?: unknown;
 	assetOverride?: Record<string, unknown>;
 	capabilityEnabled?: boolean;
 	disabledProducts?: readonly EzPicProductKey[];
@@ -628,6 +683,7 @@ function validDependencies(options?: {
 		now: () => now,
 		saasOrigin: "https://app.ezpic.test",
 		loadAdmission: vi.fn(async () => ({
+			recentRejection: options?.recentRejection,
 			source: {
 				assetId: "asset-1",
 				ownerId: "guest-1",
@@ -641,7 +697,7 @@ function validDependencies(options?: {
 				...options?.assetOverride,
 			},
 
-			leaseId: null,
+			leaseId: options?.leaseId ?? null,
 			capability: () => ({
 				snapshot: { version: "guest-v7", disabledProducts: options?.disabledProducts ?? [] },
 				config: {
