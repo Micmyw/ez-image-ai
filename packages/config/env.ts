@@ -113,15 +113,14 @@ const rawServerEnvironmentSchema = z.object({
 // Return only a name from the static schema. Zod messages and arbitrary
 // exception strings can contain credentials and must stay out of telemetry.
 export function serverEnvironmentFailureField(error: unknown): string {
+	const fields = Object.keys(rawServerEnvironmentSchema.shape);
 	if (error instanceof z.ZodError) {
 		const field = error.issues[0]?.path[0];
-		return typeof field === "string" && Object.hasOwn(rawServerEnvironmentSchema.shape, field)
-			? field
-			: "schema";
+		return typeof field === "string" && fields.includes(field) ? field : "schema";
 	}
 	if (!(error instanceof Error)) return "unknown";
 	const issue = error.message.replace(/^Invalid server environment: /, "").split(", ", 1)[0];
-	if (issue && Object.hasOwn(rawServerEnvironmentSchema.shape, issue)) return issue;
+	if (issue && fields.includes(issue)) return issue;
 	if (error.message.startsWith("WORKFLOWS_DISPATCH_")) return "workflows";
 	if (
 		/^(?:Waffo text moderation|SeeAPI image moderation|Enabled moderation provider)/.test(
