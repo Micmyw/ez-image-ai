@@ -107,7 +107,9 @@ export type ScheduledWork = {
 	payments: boolean;
 	reconcile: boolean;
 	guest: boolean;
+	drafts: boolean;
 	uploads: boolean;
+	analytics: boolean;
 	cleanup: boolean;
 	videoRecovery: boolean;
 	videoCleanup: boolean;
@@ -128,11 +130,12 @@ export async function readScheduledWork(
 	const safety = fiveMinute
 		? scheduledGuestSafetySql(fiveMinute, autoDelete)
 		: Prisma.sql`NULL::jsonb`;
-	// Only include the five expiry probes when the maintenance batch is due.
-	const uploads = uploadsAt
-		? Prisma.sql`EXISTS (SELECT 1 FROM generation_draft WHERE ${dueDraft(uploadsAt)})
-		OR EXISTS (${dueUploads(uploadsAt)}) OR ${expiredAnalyticsPending()}`
-		: Prisma.sql`FALSE`;
+	// A quarter-hour snapshot chooses the writes independently. Expired
+	// counters alone should never wake either media sweeper.
+	const expiry = uploadsAt
+		? Prisma.sql`EXISTS (SELECT 1 FROM generation_draft WHERE ${dueDraft(uploadsAt)}) AS drafts,
+			EXISTS (${dueUploads(uploadsAt)}) AS uploads, (${expiredAnalyticsPending()}) AS analytics`
+		: Prisma.sql`FALSE AS drafts, FALSE AS uploads, FALSE AS analytics`;
 	const [row] = await client.$queryRaw<
 		Array<ScheduledWork & { safety: GuestSafetyFacts | null }>
 	>(Prisma.sql`
@@ -144,7 +147,7 @@ export async function readScheduledWork(
 				WHERE ${dueOutbox} ${recoveryScope}) AS "outbox",
 			${pendingFinalization} AS "finalization",
 			${processingPayments} AS "payments",
-			(${uploads}) AS "uploads",
+			${expiry},
 			(${guest}) AS "guest", ${safety} AS safety,
 			-- Include late callback evidence even after the last active video finishes.
 			(EXISTS (SELECT 1 FROM video_execution WHERE stage NOT IN ('READY','FAILED','REJECTED','NEEDS_REVIEW'))

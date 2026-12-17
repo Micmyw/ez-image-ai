@@ -1,6 +1,6 @@
 import { Prisma } from "#prisma-runtime-client";
 
-import { db } from "../client";
+import { getRequestSqlDatabase } from "../client";
 
 const BATCH_SIZE = 1_000;
 
@@ -29,7 +29,7 @@ export function expiredAnalyticsPending() {
 /** The scheduled cleanup can skip locked rows; later runs revisit them. */
 export async function purgeExpiredAnalytics() {
 	const cutoff = retention(Prisma.sql`now()`);
-	const [deleted] = await db.$queryRaw<AnalyticsRetentionCounts[]>`
+	const [deleted] = await getRequestSqlDatabase().$queryRaw<AnalyticsRetentionCounts[]>`
 		WITH growth AS (
 			DELETE FROM growth_event WHERE id IN (
 				SELECT id FROM growth_event WHERE ${cutoff.growth}

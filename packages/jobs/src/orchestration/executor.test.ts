@@ -59,7 +59,7 @@ const mocks = vi.hoisted(() => {
 			removedAnonymousUsers: 0,
 			cleanupEvents: 0,
 		})),
-		expireDrafts: vi.fn(async () => 2),
+		expireDrafts: vi.fn(async () => ({ expiredDrafts: 2, cleanupDue: true })),
 		expireUploadSessions: vi.fn(async () => 3),
 		purgeExpiredAnalytics: vi.fn(),
 		monitorGuest: vi.fn(),
@@ -1455,6 +1455,32 @@ describe("Node task executor", () => {
 			await executeForWorkflow(adapter, { taskId: "media-deliver-outbox", payload: {} }, context),
 		).toEqual({ status: "ok" });
 	});
+	it("skips the cleanup scan after draft expiry covered by a guest deadline", async () => {
+		mocks.expireDrafts.mockResolvedValueOnce({ expiredDrafts: 2, cleanupDue: false });
+		mocks.expireUploadSessions.mockResolvedValueOnce(0);
+		await expect(
+			executeTask({ taskId: "media-expire-uploads", payload: { timestamp: Date.now() } }, context),
+		).resolves.toEqual({ expiredDrafts: 2, expiredUploadSessions: 0, cleanupIdle: true });
+	});
+	it.each([
+		{ drafts: false, uploads: false, analytics: true },
+		{ drafts: true, uploads: false, analytics: false },
+		{ drafts: false, uploads: true, analytics: false },
+		{ drafts: true, uploads: true, analytics: true },
+	])(
+		"only runs the expiry work in the validated snapshot $drafts / $uploads / $analytics",
+		async (expiry) => {
+			const task = { taskId: "media-expire-uploads", payload: { timestamp: Date.now(), expiry } };
+			await expect(executeTask(task, context)).resolves.toEqual({
+				expiredDrafts: expiry.drafts ? 2 : 0,
+				expiredUploadSessions: expiry.uploads ? 3 : 0,
+				cleanupIdle: !expiry.drafts && !expiry.uploads,
+			});
+			expect(mocks.expireDrafts).toHaveBeenCalledTimes(Number(expiry.drafts));
+			expect(mocks.expireUploadSessions).toHaveBeenCalledTimes(Number(expiry.uploads));
+			expect(mocks.purgeExpiredAnalytics).toHaveBeenCalledTimes(Number(expiry.analytics));
+		},
+	);
 	it("runs analytics retention in upload maintenance and still expires uploads if analytics fails", async () => {
 		const timestamp = Date.UTC(2026, 10, 19, 12, 15);
 		const task = { taskId: "media-expire-uploads", payload: { timestamp } };

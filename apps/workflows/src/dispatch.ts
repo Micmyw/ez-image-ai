@@ -12,6 +12,7 @@ export interface ScheduledBatch {
 	timestamp: number;
 	scope: "maintenance" | "cleanup";
 	tasks: ReturnType<typeof scheduledTasksAt>["maintenance"];
+	expiry?: ReturnType<typeof scheduledTasksAt>["expiry"];
 }
 
 // PostgreSQL runs in Singapore. Revisit this hint when moving the primary.

@@ -160,6 +160,13 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 						ON CONFLICT (action, "subjectHash", "windowStart") DO UPDATE SET count=12000`);
 					expect(await recordAggregateTraffic(page)).toEqual({ accepted: false });
 					expect(await recordGrowthEvent(event())).toEqual({ accepted: false });
+					await client.query(`INSERT INTO rate_limit_bucket VALUES
+						('expired', 'analytics:ingest', 'old', to_timestamp(0), now()-interval '2 days',1,now())`);
+					expect(await purgeExpiredAnalytics()).toEqual({
+						growthEvents: 0,
+						trafficCounters: 0,
+						rateLimitBuckets: 1,
+					});
 				},
 				sql,
 			);

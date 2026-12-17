@@ -454,7 +454,7 @@ async function runTargetedEvents(
 }
 
 export async function runMaintenance(
-	{ timestamp, scope, tasks }: ScheduledBatch,
+	{ timestamp, scope, tasks, expiry }: ScheduledBatch,
 	runId: string,
 	step: DurableSteps,
 	invoke: InvokeTask,
@@ -469,8 +469,8 @@ export async function runMaintenance(
 				? { ...context, runId: `${runId}:${request.taskId}` }
 				: context,
 		);
-	// A scan is required after any write, failure or missing receipt, even
-	// when the original probe found nothing. Replay sees the same step results.
+	// Flush after new work, failure or a missing receipt, even if the probe
+	// found nothing. Expiring a draft alone may leave no cleanup due.
 	const cleanup = scope === "cleanup";
 	let flush = !cleanup;
 	for (const taskId of tasks) {
@@ -479,7 +479,9 @@ export async function runMaintenance(
 			continue;
 		}
 		try {
-			const result = await runTask({ taskId, payload: { timestamp } }, runId, step, scheduled);
+			const payload =
+				taskId === "media-expire-uploads" && expiry ? { timestamp, expiry } : { timestamp };
+			const result = await runTask({ taskId, payload }, runId, step, scheduled);
 			if (result.status !== "ok" || result.cleanupIdle !== true) flush = true;
 		} catch {
 			flush = true;
