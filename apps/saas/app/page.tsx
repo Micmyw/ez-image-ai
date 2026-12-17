@@ -80,13 +80,13 @@ export default async function HomePage({
 				}}
 			/>
 			{registered ? (
-				<RegisteredWorkspaceBoundary imageEditor withSidebar={false}>
-					<MainAccountBoundary editor={{ path: "/", params: filters }}>
+				<MainAccountBoundary editor={{ path: "/", params: filters }}>
+					<RegisteredWorkspaceBoundary imageEditor withSidebar={false}>
 						<LandingPage
 							editor={<RegisteredEditor searchParams={searchParams} withSidebar={false} />}
 						/>
-					</MainAccountBoundary>
-				</RegisteredWorkspaceBoundary>
+					</RegisteredWorkspaceBoundary>
+				</MainAccountBoundary>
 			) : (
 				<LandingPage />
 			)}

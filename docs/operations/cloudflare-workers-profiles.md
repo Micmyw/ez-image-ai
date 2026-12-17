@@ -159,6 +159,11 @@ credentials hydrate the empty session at timestamp zero. An incoming session or 
 authorization header or router navigation keeps the live lookup. Successful login still
 fetches the current session before returning to the editor.
 
+Check account setup before loading editor balances or recent jobs. The dynamic onboarding
+page uses the same request-owned reader for the member session and redirects unsigned
+or anonymous users before hydration. Save the name and completion flag together, then
+load the validated return path with a fresh session. Keep draft parameters intact.
+
 Workers pack the three disabled local test switches and the four `MEDIA_ALERT_*` settings
 in `EZPIC_LAUNCH_CONTROLS` for readiness. Set each source value in the deployment environment.
 The launcher rejects enabled test switches. Missing alert settings keep `/api/ready` at 503.

@@ -1,22 +1,23 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
 	refCursor: 0,
 	refs: [] as Array<{ current: unknown }>,
 	formState: {
+		isReady: true,
 		isSubmitting: false,
+		isSubmitSuccessful: false,
 		errors: {} as { root?: { message: string } },
 	},
 	updateUser: vi.fn(),
-	clearCache: vi.fn(),
+	redirectTo: "",
 	replace: vi.fn(),
 }));
 
 vi.mock("react", async (importOriginal) => ({
 	...(await importOriginal<typeof import("react")>()),
 	useEffect: vi.fn(),
-	useMemo: <T,>(factory: () => T) => factory(),
 	useRef: <T,>(initial: T) => {
 		const index = state.refCursor++;
 		state.refs[index] ??= { current: initial };
@@ -39,6 +40,7 @@ vi.mock("react-hook-form", () => ({
 				await submit({ name: "Customer" });
 			} finally {
 				state.formState.isSubmitting = false;
+				state.formState.isSubmitSuccessful = !state.formState.errors.root;
 			}
 		},
 	}),
@@ -47,17 +49,12 @@ vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ user: { id: "customer", name: "Customer" } }),
 }));
 vi.mock("@repo/auth/client", () => ({ authClient: { updateUser: state.updateUser } }));
-vi.mock("@shared/lib/cache", () => ({ clearCache: state.clearCache }));
-vi.mock("@shared/hooks/router", () => ({
-	useRouter: () => ({ replace: state.replace }),
-}));
 vi.mock("next/navigation", () => ({
-	useSearchParams: () => new URLSearchParams({ redirectTo: "/pricing?plan=studio" }),
+	useSearchParams: () => new URLSearchParams({ redirectTo: state.redirectTo, step: "invalid" }),
 }));
 vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("@repo/ui/components/button", () => ({ Button: "button" }));
 vi.mock("@repo/ui/components/input", () => ({ Input: "input" }));
-vi.mock("@repo/ui/components/progress", () => ({ Progress: "progress" }));
 vi.mock("@repo/ui/components/alert", () => ({
 	Alert: "alert",
 	AlertDescription: "alert-description",
@@ -72,7 +69,6 @@ vi.mock("@repo/ui/components/form", () => ({
 }));
 vi.mock("@settings/components/UserAvatarUpload", () => ({ UserAvatarUpload: "avatar-upload" }));
 
-import { OnboardingAccountStep } from "./OnboardingAccountStep";
 import { OnboardingForm } from "./OnboardingForm";
 
 type Element = ReactElement<Record<string, any>>;
@@ -85,11 +81,7 @@ function elements(node: ReactNode): Element[] {
 
 function renderStep() {
 	state.refCursor = 0;
-	const step = elements(OnboardingForm()).find((element) => element.type === OnboardingAccountStep);
-	if (!step) throw new Error("Onboarding step missing");
-	return OnboardingAccountStep({
-		onCompleted: step.props.onCompleted,
-	});
+	return OnboardingForm();
 }
 
 function form() {
@@ -116,77 +108,69 @@ describe("onboarding completion feedback", () => {
 	beforeEach(() => {
 		state.refCursor = 0;
 		state.refs = [];
-		state.formState = { isSubmitting: false, errors: {} };
+		state.formState = { isReady: true, isSubmitting: false, isSubmitSuccessful: false, errors: {} };
 		state.updateUser.mockReset().mockResolvedValue({ data: {}, error: null });
-		state.clearCache.mockReset().mockResolvedValue(undefined);
+		state.redirectTo =
+			"/create?authDraft=10000000-0000-4000-8000-000000000001&model=image-gpt-image-2";
 		state.replace.mockReset();
+		vi.stubGlobal("window", { location: { replace: state.replace } });
 	});
+	afterEach(() => vi.unstubAllGlobals());
 
-	it("keeps busy and blocks duplicate submits through completion and cache refresh", async () => {
+	it("saves both fields once and stays busy through the draft navigation", async () => {
 		const completion = deferred<{ data: object; error: null }>();
-		const refresh = deferred<void>();
-		state.updateUser
-			.mockResolvedValueOnce({ data: {}, error: null })
-			.mockReturnValueOnce(completion.promise);
-		state.clearCache.mockReturnValueOnce(refresh.promise);
+		state.updateUser.mockReturnValueOnce(completion.promise);
 		const element = form();
 		const event = { preventDefault: vi.fn() };
 		const submitting = element.props.onSubmit(event);
-		await vi.waitFor(() => expect(state.updateUser).toHaveBeenCalledTimes(2));
 		await element.props.onSubmit(event);
 		expect(button().props.loading).toBe(true);
 		expect(form().props["aria-busy"]).toBe(true);
-		expect(state.updateUser.mock.calls).toEqual([
-			[{ name: "Customer" }],
-			[{ onboardingComplete: true }],
-		]);
-		expect(state.clearCache).not.toHaveBeenCalled();
+		expect(state.updateUser).toHaveBeenCalledExactlyOnceWith({
+			name: "Customer",
+			onboardingComplete: true,
+		});
 		expect(state.replace).not.toHaveBeenCalled();
-
 		completion.resolve({ data: {}, error: null });
-		await vi.waitFor(() => expect(state.clearCache).toHaveBeenCalledOnce());
-		expect(button().props.loading).toBe(true);
-		await form().props.onSubmit(event);
-		expect(state.updateUser).toHaveBeenCalledTimes(2);
-		expect(state.replace).not.toHaveBeenCalled();
-
-		refresh.resolve();
 		await submitting;
-		expect(button().props.loading).toBe(false);
-		expect(state.replace).toHaveBeenCalledWith("/pricing?plan=studio");
+		expect(button().props.disabled).toBe(true);
+		await form().props.onSubmit(event);
+		expect(state.updateUser).toHaveBeenCalledOnce();
+		expect(state.replace).toHaveBeenCalledExactlyOnceWith(state.redirectTo);
 	});
 
-	it.each(["name-response", "completion-response", "network"] as const)(
-		"shows %s failures, stops dependent work and allows a retry",
+	it("waits for hydration and rejects an external redirect", async () => {
+		state.redirectTo = "//outside.invalid";
+		state.formState.isReady = false;
+		expect(button().props.disabled).toBe(true);
+		await form().props.onSubmit();
+		expect(state.updateUser).not.toHaveBeenCalled();
+		state.formState.isReady = true;
+		await form().props.onSubmit();
+		expect(state.replace).toHaveBeenCalledExactlyOnceWith("/");
+	});
+
+	it.each(["response", "network"] as const)(
+		"shows %s failures, stops navigation and allows a retry",
 		async (failure) => {
-			if (failure === "name-response") {
+			if (failure === "response")
 				state.updateUser.mockResolvedValueOnce({
 					data: null,
 					error: { code: "FAILED_TO_UPDATE_USER" },
 				});
-			} else if (failure === "completion-response") {
-				state.updateUser
-					.mockResolvedValueOnce({ data: {}, error: null })
-					.mockResolvedValueOnce({ data: null, error: { code: "FAILED_TO_UPDATE_USER" } });
-			} else {
-				state.updateUser.mockRejectedValueOnce(new Error("Offline"));
-			}
+			else state.updateUser.mockRejectedValueOnce(new Error("Offline"));
 			await form().props.onSubmit();
-			const failedCalls = failure === "completion-response" ? 2 : 1;
-			expect(state.updateUser).toHaveBeenCalledTimes(failedCalls);
-			expect(state.clearCache).not.toHaveBeenCalled();
+			expect(state.updateUser).toHaveBeenCalledOnce();
 			expect(state.replace).not.toHaveBeenCalled();
 			expect(button().props.loading).toBe(false);
 			expect(
 				elements(renderStep()).find((element) => element.type === "alert-description")?.props
 					.children,
 			).toBe("onboarding.notifications.accountSetupFailed");
-
 			await form().props.onSubmit();
-			expect(state.updateUser).toHaveBeenCalledTimes(failedCalls + 2);
+			expect(state.updateUser).toHaveBeenCalledTimes(2);
 			expect(state.formState.errors.root).toBeUndefined();
-			expect(state.clearCache).toHaveBeenCalledOnce();
-			expect(state.replace).toHaveBeenCalledWith("/pricing?plan=studio");
+			expect(state.replace).toHaveBeenCalledExactlyOnceWith(state.redirectTo);
 		},
 	);
 });

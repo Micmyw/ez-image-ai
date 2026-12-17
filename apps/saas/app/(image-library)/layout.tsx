@@ -10,10 +10,10 @@ export const revalidate = 0;
 // already loads the balance and navigation these pages share with Create.
 export default function ImageLibraryLayout({ children }: PropsWithChildren) {
 	return (
-		<RegisteredWorkspaceBoundary imageEditor>
-			<MainAccountBoundary>
+		<MainAccountBoundary>
+			<RegisteredWorkspaceBoundary imageEditor>
 				<AppWrapper>{children}</AppWrapper>
-			</MainAccountBoundary>
-		</RegisteredWorkspaceBoundary>
+			</RegisteredWorkspaceBoundary>
+		</MainAccountBoundary>
 	);
 }
