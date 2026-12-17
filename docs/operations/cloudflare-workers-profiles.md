@@ -128,6 +128,15 @@ account-only selection stays local without issuing a guest cookie. Paid template
 their separate upload capability request. All uploads still need the challenge, full file
 digest and signed identity. Never use this hint for admission or analytics.
 
+For an eligible new trial, the existing photo capability check reads the current
+minute and hour upload counters in the same statement. A full window adds
+`X-Ezpic-Upload-Retry-After` to the uncached response. It contains only a wait of
+1 to 3,600 seconds. The client keeps the selection local and restores Generate
+when the wait ends. Only a user action starts the deferred upload. An existing
+receipt or an interrupted upload still uses its original identity. The hint
+does not change the policy version or reserve capacity. A concurrent upload
+can still fill the window before the locked limit check and cause a 429.
+
 Exact GET and HEAD requests to `/api/health` run the shared Hono liveness handler with
 correlation and CORS middleware before application bindings. The direct `/api/ready` handler
 checks configuration, database, storage, Workflows and launch controls on every call. Only

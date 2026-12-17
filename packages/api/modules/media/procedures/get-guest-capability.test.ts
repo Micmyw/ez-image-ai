@@ -24,6 +24,7 @@ describe("getGuestCapability", () => {
 		vi.stubEnv("GUEST_MEDIA_ENABLED", "true");
 		vi.stubEnv("BETTER_AUTH_SECRET", "capability-handshake-secret-longer-than-32");
 		capabilityMocks.loadGuestCapability.mockImplementation(async (_environment, lookup) => ({
+			uploadRetryAt: Date.now() + 30_000,
 			trialUsed: lookup ? await capabilityMocks.trialUsed(lookup) : undefined,
 			snapshot: {
 				version: "guest-v1",
@@ -117,7 +118,8 @@ describe("getGuestCapability", () => {
 			"reason",
 			"version",
 		]);
-		expect(JSON.stringify(result)).not.toMatch(/provider|modelId|costMicros/i);
+		expect(JSON.stringify(result)).not.toMatch(/provider|modelId|costMicros|retry|window|limit/i);
+		expect(responseHeaders.has("x-ezpic-upload-retry-after")).toBe(false);
 		expect(responseHeaders.get("Cache-Control")).toBe("no-store");
 		expect(responseHeaders.get("set-cookie")).toContain("HttpOnly");
 	});
@@ -166,6 +168,7 @@ describe("getGuestCapability", () => {
 				call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
 			);
 			expect(responseHeaders.getSetCookie()).toHaveLength(1);
+			expect(responseHeaders.has("x-ezpic-upload-retry-after")).toBe(principal === "browser");
 			const subject = readGuestBrowserSubject(
 				new Headers({ cookie: responseHeaders.get("set-cookie")!.split(";")[0]! }),
 			);

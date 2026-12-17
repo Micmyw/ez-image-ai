@@ -192,6 +192,36 @@ describe("guest capability snapshot", () => {
 		expectNoPrivateCapabilityData(snapshot, [enabledEnvironment.KIE_API_KEY]);
 	});
 
+	it("uses the last full upload window without changing eligibility or publishing counts", async () => {
+		const {
+			snapshot,
+			config: { limits },
+		} = await loadGuestCapability(enabledEnvironment);
+		const minute = {
+			unit: "minute",
+			used: limits.maximumGlobalRequestsPerMinute,
+			until: Date.now() + 20_000,
+		};
+		const hour = {
+			unit: "hour",
+			used: limits.maximumGlobalRequestsPerHour,
+			until: Date.now() + 300_000,
+		};
+		for (const fullHour of [false, true]) {
+			databaseMocks.resolveOverride.mockResolvedValueOnce({
+				override: capabilityOverride,
+				disabledKeys: [],
+				trialUsed: false,
+				uploadWindows: [{ ...hour, used: fullHour ? hour.used : hour.used - 1 }, minute],
+			});
+			const next = await loadGuestCapability(enabledEnvironment, {
+				browserSubjectHash: "a".repeat(64),
+			});
+			expect(next.uploadRetryAt).toBe(fullHour ? hour.until : minute.until);
+			expect(next.snapshot).toEqual(snapshot);
+		}
+	});
+
 	it("rechecks both live sources and never caches eligibility across requests", async () => {
 		const first = await loadGuestCapability(enabledEnvironment);
 

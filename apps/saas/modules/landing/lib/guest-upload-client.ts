@@ -13,7 +13,7 @@ import type {
 	GuestUploadPreparationInput,
 	GuestUploadReceipt,
 } from "./guest-draft-client";
-import { validateLandingImageFile } from "./guest-draft-client";
+import { guestUploadRetryAt, validateLandingImageFile } from "./guest-draft-client";
 
 export async function prepareGuestPhoto(
 	source: File,
@@ -188,15 +188,9 @@ async function uploadReference(
 				)
 					throw new Error(failure.message);
 				if (response.status === 429) {
-					const seconds = Number(response.headers.get("Retry-After"));
-					if (
-						!probe &&
-						failure?.message === "GUEST_UPLOAD_RATE_LIMITED" &&
-						Number.isSafeInteger(seconds) &&
-						seconds > 0 &&
-						seconds <= 3600
-					)
-						input.onCheckpoint?.({ ...checkpoint, retryUploadAt: Date.now() + seconds * 1000 });
+					const retryUploadAt = guestUploadRetryAt(response.headers.get("Retry-After"));
+					if (!probe && failure?.message === "GUEST_UPLOAD_RATE_LIMITED" && retryUploadAt)
+						input.onCheckpoint?.({ ...checkpoint, retryUploadAt });
 					throw new Error("GUEST_UPLOAD_RATE_LIMITED");
 				}
 				throw new Error("GUEST_UPLOAD_PREPARATION_FAILED");

@@ -43,6 +43,30 @@ describe("same-origin landing guest client", () => {
 		);
 	});
 	it.each([
+		[true, "TRIAL_AVAILABLE", "45", true],
+		[true, "TRIAL_AVAILABLE", "3601", false],
+		[true, "TRIAL_AVAILABLE", "1e3", false],
+		[false, "TRIAL_AVAILABLE", "45", false],
+		[true, "TRIAL_USED", "45", false],
+		[true, "REGION_EXCLUDED", "45", false],
+	] as const)(
+		"limits only eligible new trial transfers (%s %s %s)",
+		async (trial, reason, delay, limited) => {
+			const before = Date.now();
+			const result = await getGuestCapability(
+				async () =>
+					Response.json(
+						{ ...capability, reason },
+						{ headers: { "x-ezpic-upload-retry-after": delay } },
+					),
+				trial,
+			);
+			if (limited) expect(result.uploadRetryAt).toBeGreaterThanOrEqual(before + 45_000);
+			else expect(result.uploadRetryAt).toBeUndefined();
+		},
+	);
+
+	it.each([
 		{ products: [{ modelId: "private" }] },
 		{ enabled: 1 },
 		{ version: "" },
