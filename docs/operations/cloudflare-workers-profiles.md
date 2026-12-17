@@ -156,6 +156,12 @@ The opaque `__Host-ezpic_guest` browser identifier alone can use the public docu
 It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
 Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
 
+After a website deployment the release script requests anonymous HTML with a plain
+HTTPS GET. Node fetch adds a CORS request mode that bypasses the built documents.
+Both `/` and `/create` must return the static editor with private, no-store headers
+and no cookies. The script also checks dynamic Docs and both liveness endpoints.
+The pre-deployment artifact tests still exercise private and programmatic requests.
+
 The standalone examples gallery uses document links to the selected editor, so an
 eligible click can use the built example and opening the gallery starts no editor requests.
 Docs fetches links only on click. Links to `/` and `/create` use document navigation

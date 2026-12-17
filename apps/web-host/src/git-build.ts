@@ -13,6 +13,7 @@ import {
 	assertCloudflareGitCommit,
 	migrationDatabaseUrl,
 } from "./release-environment";
+import { verifyWebsiteRoute } from "./verify-website-route";
 import { verifyApprovedVideoEffectPrices } from "./video-effect-retail-preflight";
 import { verifyApprovedVideoRetailPrices } from "./video-retail-preflight";
 import { readFullWorkerDeployment, waitForJobsDeployment } from "./workers-release-order";
@@ -198,19 +199,7 @@ if (command === "build") {
 		? ["/health", "/api/health", "/", "/docs", "/create"]
 		: []) {
 		const url = new URL(route, "https://ezimageai.com");
-		const response = await fetch(url, {
-			redirect: "manual",
-			headers: {
-				"Cache-Control": "no-cache",
-				"User-Agent": "EzImageAI-DeployVerify/1.0",
-			},
-			signal: AbortSignal.timeout(30_000),
-		});
-		if (response.status !== 200) throw new Error(`LIVE_HTTP_FAILED: ${route} ${response.status}`);
-		const body = await response.text();
-		if ((route === "/health" || route === "/api/health") && !body.includes('"alive"')) {
-			throw new Error(`LIVE_HEALTH_BODY_FAILED: ${route}`);
-		}
+		await verifyWebsiteRoute(url);
 		evidence.push(`${url.toString()}: HTTP 200`);
 	}
 	const summary = `Production deployment verified for ${sha}\n\n${evidence.map((line) => `- ${line}`).join("\n")}\n`;
