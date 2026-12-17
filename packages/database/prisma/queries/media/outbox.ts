@@ -20,6 +20,7 @@ import {
 	expiredPhaseOwners,
 	archiveRecoverySql,
 	pendingAccountCopy,
+	scheduledCutoff,
 	type VerificationPolicy,
 } from "./recovery-sql";
 import type { MediaTransactionClient, OutboxClaimInput } from "./types";
@@ -61,7 +62,6 @@ function outboxClock(now?: Date): Prisma.Sql {
 	return now === undefined ? Prisma.sql`clock_timestamp()` : Prisma.sql`${now}::timestamptz`;
 }
 
-const scheduledCutoff = Prisma.sql`(SELECT "now" FROM tick)`;
 const archive = archiveRecoverySql(scheduledCutoff);
 const expiredOwners = expiredPhaseOwners(scheduledCutoff);
 const pendingFinalization = Prisma.sql`EXISTS (${actionableFinalizations()})`;
@@ -142,7 +142,7 @@ export async function readScheduledWork(
 	const [row] = await client.$queryRaw<
 		Array<ScheduledWork & { safety: GuestSafetyFacts | null }>
 	>(Prisma.sql`
-		WITH tick AS MATERIALIZED (SELECT clock_timestamp() + interval '5 seconds' AS "now")
+		WITH tick AS NOT MATERIALIZED (SELECT ${scheduledCutoff} AS "now")
 		SELECT
 			EXISTS (SELECT 1 FROM "outbox_event", tick
 				WHERE ${pendingAccountCopy()} AND "availableAt" <= tick."now") AS "copies",

@@ -90,11 +90,10 @@ export async function deleteExpiredImagePhaseOwners(
 ): Promise<number> {
 	if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 1000)
 		throw new Error("INVALID_IMAGE_PHASE_CLEANUP_LIMIT");
-	const deleted = await tx.$queryRaw<Array<{ phaseKey: string }>>`
+	return tx.$executeRaw`
 		WITH expired AS (
 		 ${expiredPhaseOwners()}
 		 ORDER BY owner."leasedUntil", owner."phaseKey" FOR UPDATE OF owner SKIP LOCKED LIMIT ${input.limit}
 		) DELETE FROM "media_workflow_phase_owner" owner USING expired
-		WHERE owner."phaseKey" = expired."phaseKey" RETURNING owner."phaseKey"`;
-	return deleted.length;
+		WHERE owner."phaseKey" = expired."phaseKey"`;
 }

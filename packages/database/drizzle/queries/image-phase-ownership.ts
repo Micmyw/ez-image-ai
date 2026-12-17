@@ -80,7 +80,7 @@ export async function deleteExpiredImagePhaseOwners(
 	const result = await tx.execute(sql`
 		WITH expired AS (
 		 SELECT owner."phaseKey" FROM "media_workflow_phase_owner" owner
-		 WHERE owner."leasedUntil" < clock_timestamp() - INTERVAL '24 hours'
+		 WHERE owner."leasedUntil" < statement_timestamp() - INTERVAL '24 hours'
 		 AND NOT EXISTS (SELECT 1 FROM "media_asset" asset WHERE owner."phaseKind" = 'verification'
 		  AND asset."id" = owner."subjectId" AND asset."verificationGeneration" = owner."generation"
 		  AND asset."verificationLeasedUntil" > clock_timestamp())
@@ -88,6 +88,6 @@ export async function deleteExpiredImagePhaseOwners(
 		  AND attempt."id" = owner."subjectId" AND attempt."reconcileLeasedUntil" > clock_timestamp())
 		 ORDER BY owner."leasedUntil", owner."phaseKey" FOR UPDATE OF owner SKIP LOCKED LIMIT ${input.limit}
 		) DELETE FROM "media_workflow_phase_owner" owner USING expired
-		WHERE owner."phaseKey" = expired."phaseKey" RETURNING owner."phaseKey"`);
-	return result.rows.length;
+		WHERE owner."phaseKey" = expired."phaseKey"`);
+	return result.rowCount ?? 0;
 }
