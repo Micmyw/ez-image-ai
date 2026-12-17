@@ -145,6 +145,7 @@ describe("website video runtime environment", () => {
 		"/?job=owned",
 		"/create?asset=one&parentJob=two",
 		"/create?mode=video",
+		"/onboarding?redirectTo=%2Fcreate",
 		"/image-to-image",
 		"/gta-6-wallpaper",
 		"/models/gpt-image-2",
@@ -184,6 +185,8 @@ describe("website video runtime environment", () => {
 		["GET", "/edits-other"],
 		["GET", "/blog/unrelated"],
 		["GET", "/settings/general"],
+		["GET", "/onboarding/extra"],
+		["POST", "/onboarding"],
 		["POST", "/create"],
 	])("does not expand image reads to %s %s", async (method, path) => {
 		const pending: Promise<unknown>[] = [];

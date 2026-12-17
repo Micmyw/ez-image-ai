@@ -1,5 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { TestMediaSafetyAdapter } from "@repo/ai";
+import { temporaryReferenceObjectKey } from "@repo/config";
 import { claimOutboxBatch, completeOutboxEvent } from "@repo/database";
 import { PrismaClient } from "@repo/database/generated-client";
 import { runWithRequestDefer } from "@repo/utils/request-lifecycle";
@@ -130,10 +131,17 @@ describe("committed review notifications in PostgreSQL", () => {
 		["GUEST_TRIAL", "ERROR", true],
 		["GUEST_TRIAL", "ALLOW", false],
 		["ACCOUNT", "ALLOW", true],
+		["TEMPORARY", "ALLOW", true],
+		["TEMPORARY", "REJECT", true],
+		["TEMPORARY", "ERROR", true],
+		["TEMPORARY", "ALLOW", false],
 	] as const)(
-		"only wakes a guest input after commit (%s %s, lease held=%s)",
-		async (retentionClass, decision, held) => {
-			const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;
+		"only wakes a reviewed upload after commit (%s %s, lease held=%s)",
+		async (source, decision, held) => {
+			const temporary = source === "TEMPORARY";
+			const assetId = temporary
+				? crypto.randomUUID()
+				: `asset_${crypto.randomUUID().replaceAll("-", "")}`;
 			await client.mediaAsset.create({
 				data: {
 					id: assetId,
@@ -141,8 +149,11 @@ describe("committed review notifications in PostgreSQL", () => {
 					ownerId: assetId,
 					kind: "INPUT",
 					status: "VERIFYING",
-					retentionClass,
-					objectKey: `users/${assetId}/assets/${assetId}/original.png`,
+					retentionClass: temporary ? "ACCOUNT" : source,
+					objectKey: temporary
+						? temporaryReferenceObjectKey({ ownerId: assetId, assetId })
+						: `users/${assetId}/assets/${assetId}/original.png`,
+					deleteAfter: temporary ? new Date(Date.now() + 86_400_000) : null,
 					mimeType: "image/png",
 					byteSize: 16n,
 					checksum: "c".repeat(64),
@@ -185,7 +196,7 @@ describe("committed review notifications in PostgreSQL", () => {
 			expect(result.verificationCommit?.status).toBe(
 				held && decision !== "ERROR" ? status : undefined,
 			);
-			if (held && retentionClass === "GUEST_TRIAL") {
+			if (held && source !== "ACCOUNT") {
 				expect(retained).toHaveLength(1);
 				expect(observations).toEqual([status]);
 				await run();

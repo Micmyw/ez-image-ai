@@ -1014,6 +1014,9 @@ describe("homepage workspace session selection", () => {
 		expect(html).toContain('data-test="registered-generator"');
 		expect(html).toContain("data-account-gates");
 		expect(html).toContain("data-registered-boundary");
+		expect(html.indexOf("data-account-gates")).toBeLessThan(
+			html.indexOf("data-registered-boundary"),
+		);
 		expect(html).toContain("home.create.examples.title");
 	});
 	it("keeps the guest editor for Better Auth anonymous trial sessions", async () => {
@@ -1030,6 +1033,9 @@ describe("homepage workspace session selection", () => {
 		expect(html).toContain('data-test="registered-generator"');
 		expect(html).toContain("data-account-gates");
 		expect(html).toContain("data-registered-boundary");
+		expect(html.indexOf("data-account-gates")).toBeLessThan(
+			html.indexOf("data-registered-boundary"),
+		);
 		expect(html).toContain('id="examples"');
 		expect(html).not.toContain('data-test="landing-generator"');
 	});

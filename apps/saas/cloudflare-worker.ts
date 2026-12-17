@@ -128,6 +128,7 @@ export default {
 					const editorPage =
 						forwardedRequest.method === "GET" &&
 						(isImageEditorPath(path) ||
+							path === "/onboarding" ||
 							path === "/assets" ||
 							/^\/(?:edits|history)(?:\/[\w-]{1,128})?$/.test(path));
 					const direct = Boolean(editor || original || callbackIngress || events);

@@ -4,13 +4,14 @@ import { recordGrowthEvent } from "@repo/database/analytics";
 import { getSnapshotReader } from "@repo/database/client";
 import { readGuestUploadReview } from "@repo/database/media-guest-runtime";
 import { SqlConnectionTimeout } from "@repo/database/transaction-errors";
-import { guestReviewSignal, mediaJobEventsAvailable } from "@repo/jobs/realtime/context";
+import { mediaJobEventsAvailable } from "@repo/jobs/realtime/context";
 import { logger } from "@repo/logs";
 import { persistGenerationJourneyConfirmation } from "@repo/utils/lib/generation-journey-server";
 
 import { resolveGuestPublicOrigin } from "./draft-security";
 import { guestUploadIdentity, readGuestBrowserSubject } from "./guest-browser";
 import { hashGuestAbuseBinding } from "./guest-capability";
+import { listenForReview, pauseReview } from "./input-review-listener";
 
 export function guestUploadBinding(
 	input: { requestId: string; capabilityVersion: string; sha256: string },
@@ -40,42 +41,6 @@ export function guestUploadBinding(
 		),
 		expectedSha256: input.sha256,
 	};
-}
-
-function pause(ms: number, signal?: AbortSignal) {
-	if (signal?.aborted || ms <= 0) return;
-	return new Promise<void>((resolve) => {
-		function done() {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", done);
-			resolve();
-		}
-		const timer = setTimeout(done, ms);
-		signal?.addEventListener("abort", done, { once: true });
-	});
-}
-
-// Only a pending, owner-bound SQL read opens a private listener. A close, a
-// lost connection and an early commit all mean exactly one thing: re-read.
-async function listenForReview(assetId: string, signal?: AbortSignal) {
-	const response = await guestReviewSignal(assetId, "GET", signal);
-	if (response?.status === 204) return { signal: AbortSignal.abort() };
-	const socket = (response as { webSocket?: WebSocket & { accept(): void } } | null)?.webSocket;
-	if (response?.status !== 101 || !socket) return;
-	const wake = new AbortController();
-	const notify = () => wake.abort();
-	socket.addEventListener("close", notify, { once: true });
-	socket.addEventListener("error", notify, { once: true });
-	try {
-		socket.accept();
-		return {
-			signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
-			socket,
-		};
-	} catch {
-		// A failed upgrade must not change the outcome of the upload.
-		return;
-	}
 }
 
 // No open transaction while waiting. Only an accepted listener can wait longer,
@@ -111,7 +76,7 @@ export async function waitForGuestReview(
 					retryAfterMs: Math.max(review.retryAfterMs, Math.min(1000, remaining)),
 				};
 			}
-			await pause(Math.min(delay, remaining), listener?.signal ?? signal);
+			await pauseReview(Math.min(delay, remaining), listener?.signal ?? signal);
 			if (listener?.signal.aborted) {
 				listener.socket?.close(1000);
 				listener = undefined;

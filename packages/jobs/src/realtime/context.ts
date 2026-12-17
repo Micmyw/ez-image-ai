@@ -55,48 +55,60 @@ export function mediaJobEventsStub<Hub>(binding: MediaJobEventsNamespace<Hub>, j
 
 // Private, per-upload rendezvous. No result, moderation decision or owner data
 // crosses this channel. A missing hint only costs time until the next SQL read.
-export function guestReviewName(assetId: string) {
+export function isInputReviewId(assetId: string) {
+	return /^(?:asset_[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.test(
+		assetId,
+	);
+}
+
+export function inputReviewName(assetId: string) {
+	// Keep one private address per immutable reference across Worker releases.
 	return `guest-review:${assetId}`;
 }
 
-export async function guestReviewSignal(
+export async function inputReviewSignal(
 	assetId: string,
 	method: "GET" | "POST",
 	signal?: AbortSignal,
 ) {
 	const binding = getMediaJobEventsBinding();
-	if (
-		!binding ||
-		process.env.MEDIA_JOB_EVENTS_ENABLED !== "true" ||
-		!/^asset_[a-f0-9]{32}$/.test(assetId)
-	)
+	if (!binding || process.env.MEDIA_JOB_EVENTS_ENABLED !== "true" || !isInputReviewId(assetId))
 		return null;
 	// Limit the handshake, not the lifetime of an accepted socket.
 	const controller = new AbortController();
 	const until = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	if (until.aborted) return null;
+	const timer = setTimeout(() => controller.abort(), 500);
+	let cancel: () => void;
+	const interrupted = new Promise<null>((resolve) => {
+		cancel = () => resolve(null);
+		until.addEventListener("abort", cancel, { once: true });
+	});
 	try {
-		if (until.aborted) return null;
-		const response = binding.get(binding.idFromName(guestReviewName(assetId))).fetch(
-			new Request(`https://hub/guest-review?assetId=${assetId}`, {
-				method,
-				headers: method === "GET" ? { Upgrade: "websocket" } : undefined,
-				signal: until,
-			}),
-		);
-		// Do not rely on a remote stub honoring abort before its response arrives.
-		return await Promise.race([
-			response,
-			new Promise<null>((resolve) => {
-				timer = setTimeout(() => {
-					controller.abort();
-					resolve(null);
-				}, 500);
-			}),
-		]);
+		const response = binding
+			.get(binding.idFromName(inputReviewName(assetId)))
+			.fetch(
+				new Request(`https://hub/guest-review?assetId=${assetId}`, {
+					method,
+					headers: method === "GET" ? { Upgrade: "websocket" } : undefined,
+					signal: until,
+				}),
+			)
+			.then((reply) => {
+				if (!until.aborted) return reply;
+				// A remote stub can finish upgrading after a timeout or disconnect.
+				const socket = (reply as { webSocket?: WebSocket & { accept(): void } }).webSocket;
+				if (socket) {
+					socket.accept();
+					socket.close(1000);
+				}
+				return null;
+			});
+		return await Promise.race([response, interrupted]);
 	} catch {
 		return null;
 	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+		clearTimeout(timer);
+		until.removeEventListener("abort", cancel!);
 	}
 }

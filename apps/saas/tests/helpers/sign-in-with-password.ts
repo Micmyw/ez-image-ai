@@ -7,7 +7,8 @@ export async function signInWithPassword(
 	page: Page,
 	email: string,
 	password: string,
-	redirectTo?: "/admin/media",
+	redirectTo?: string,
+	expectedPath = redirectTo ?? "/create",
 ) {
 	let sessionReads = 0;
 	const observe = (request: Request) => {
@@ -25,7 +26,7 @@ export async function signInWithPassword(
 		await page.locator('input[autocomplete="current-password"]').fill(password);
 		expect(sessionReads).toBe(0);
 		await submitPasswordSignIn(page);
-		await expect(page).toHaveURL((url) => url.pathname === (redirectTo ?? "/create"), {
+		await expect(page).toHaveURL((url) => url.pathname === expectedPath, {
 			timeout: 60_000,
 		});
 		expect(sessionReads).toBeGreaterThan(0);

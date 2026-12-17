@@ -5,7 +5,6 @@ import { loadAuthClient } from "@auth/lib/auth-client";
 import { beginAuthJourney, finishAuthJourney } from "@auth/lib/auth-journey";
 import { cancelGoogleOneTap } from "@auth/lib/auth-navigation";
 import { config as authConfig } from "@repo/auth/config";
-import { useRouter } from "@shared/hooks/router";
 import { captureRegistrationFirstTouch } from "@shared/lib/purchase-attribution";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -18,7 +17,6 @@ export function GoogleOneTap({
 	enabled: boolean;
 	redirectPath: string;
 }) {
-	const router = useRouter();
 	const queryClient = useQueryClient();
 	const started = useRef(false);
 	useEffect(() => {
@@ -49,7 +47,6 @@ export function GoogleOneTap({
 							const session = await fetchSession();
 							if (!active || !session?.user || session.user.isAnonymous) return;
 							queryClient.setQueryData(sessionQueryKey, session);
-							router.replace(redirectPath);
 						},
 					},
 					onPromptNotification: (notification) => {
@@ -72,6 +69,6 @@ export function GoogleOneTap({
 			document.removeEventListener("visibilitychange", start);
 			cancelGoogleOneTap();
 		};
-	}, [enabled, queryClient, redirectPath, router]);
+	}, [enabled, queryClient, redirectPath]);
 	return null;
 }

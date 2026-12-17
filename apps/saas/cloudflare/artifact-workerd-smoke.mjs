@@ -372,6 +372,7 @@ async function verifyPublicMetadata() {
 	const fileRequests = {
 		"/favicon.ico": { type: "image/x-icon", dest: "image" },
 		"/apple-touch-icon.png": { type: "image/png", dest: "image" },
+		"/apple-touch-icon-precomposed.png": { type: "image/png", dest: "image" },
 	};
 	for (const [endpoint, { type, dest }] of Object.entries(fileRequests)) {
 		const headers = {

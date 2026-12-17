@@ -96,17 +96,23 @@ export function LoginForm() {
 		return () => document.removeEventListener("visibilitychange", observe);
 	}, [searchParams]);
 
+	// Password, passkey and One Tap all publish the verified session. Only this
+	// observer navigates, including when the session predates the form.
+	const returningTo = useRef<string | null>(null);
+	const signedIn = sessionLoaded && Boolean(user && !user.isAnonymous);
 	useEffect(() => {
-		if (sessionLoaded && user && !user.isAnonymous) {
+		if (!signedIn) {
+			returningTo.current = null;
+		} else if (returningTo.current !== redirectPath) {
+			returningTo.current = redirectPath;
 			router.replace(redirectPath);
 		}
-	}, [user, sessionLoaded, redirectPath, router]);
+	}, [signedIn, redirectPath, router]);
 
 	const finishSignIn = async () => {
 		const session = await fetchSession();
 		if (!session?.user || session.user.isAnonymous) throw new Error("AUTH_SESSION_NOT_READY");
 		queryClient.setQueryData(sessionQueryKey, session);
-		router.replace(redirectPath);
 	};
 
 	const submitForm = form.handleSubmit(async (values) => {
@@ -189,7 +195,7 @@ export function LoginForm() {
 	};
 
 	const signinMode = form.watch("mode");
-	const isSigningIn = form.formState.isSubmitting || isPasskeyPending;
+	const isSigningIn = signedIn || form.formState.isSubmitting || isPasskeyPending;
 
 	return (
 		<div data-auth-form="login">

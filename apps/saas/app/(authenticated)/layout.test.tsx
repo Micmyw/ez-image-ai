@@ -47,9 +47,9 @@ describe("authenticated layout anonymous boundary", () => {
 
 	it("keeps registration and account gates around the image library with editor data", () => {
 		const library = ImageLibraryLayout({ children: null });
-		expect(library.type).toBe(RegisteredWorkspaceBoundary);
-		expect(library.props.imageEditor).toBe(true);
-		expect(library.props.children.type).toBe(MainAccountBoundary);
+		expect(library.type).toBe(MainAccountBoundary);
+		expect(library.props.children.type).toBe(RegisteredWorkspaceBoundary);
+		expect(library.props.children.props.imageEditor).toBe(true);
 	});
 	it("redirects an anonymous Better Auth session to the guest trial surface", async () => {
 		authServer.getSession.mockResolvedValue({

@@ -1,3 +1,4 @@
+import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 import {
 	resolveAnalyticsPolicy,
 	setAnalyticsPolicyPrivacyHeaders,
@@ -26,6 +27,10 @@ export function serveAnalyticsPolicy(
 
 	const headers = new Headers({ "Access-Control-Expose-Headers": "Content-Length" });
 	setAnalyticsPolicyPrivacyHeaders(headers);
+	// Piggyback a scheduling hint on the existing private bootstrap. It cannot
+	// grant an upload and never includes the country or a browser identifier.
+	if (getRequestGuestTrialEligibility().status === "excluded")
+		headers.set("X-Ezpic-Defer-Guest-Upload", "1");
 	setPublicDataSecurityHeaders(headers, request.url.startsWith("https://"));
 	headers.append("Vary", "Origin");
 	if (origin) headers.set("Access-Control-Allow-Origin", origin);

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { GUEST_TRIAL_ALLOWANCE_HEADER } from "@repo/config/guest-trial";
 import { describe, expect, it, vi } from "vitest";
 
@@ -62,6 +64,29 @@ describe("same-origin landing guest client", () => {
 		file: new File(["private"], "input.png", { type: "image/png" }),
 		turnstileToken: "local-token",
 	};
+	it("skips a full read for a local preview but hashes the whole file before any upload", async () => {
+		const { prepareGuestPhoto } = await import("./guest-upload-client");
+		const bytes = new Uint8Array(100_000);
+		bytes.set(Buffer.from("RIFF0000WEBPVP8X"));
+		const file = new File([bytes], "photo.webp", { type: "image/webp" });
+		const read = vi.spyOn(file, "arrayBuffer");
+		const preview = await prepareGuestPhoto(file, undefined, { checksum: false });
+		expect(preview).toBe(file);
+		expect(read).not.toHaveBeenCalled();
+		const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
+			Response.json({
+				status: "SEALED",
+				assetId: "asset-1",
+				expiresAt: "2035-09-01T00:00:00.000Z",
+			}),
+		);
+		const checkpoint = await prepareGuestDraftUpload({ ...upload, file: preview }, { fetcher });
+		expect(read).toHaveBeenCalledOnce();
+		expect(checkpoint.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+		const headers = new Headers(fetcher.mock.calls[0]![1]?.headers);
+		expect(JSON.parse(headers.get("x-ezpic-upload")!).sha256).toBe(checkpoint.sha256);
+	});
+
 	it("streams a private file in one same-origin request without a client-selected destination", async () => {
 		const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
 			Response.json({

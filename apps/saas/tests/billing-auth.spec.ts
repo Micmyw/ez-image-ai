@@ -76,6 +76,49 @@ test.describe("billing page authentication", () => {
 		await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 	});
 
+	test("completes first sign-in once and returns to the selected image editor", async ({
+		page,
+	}) => {
+		await pool!.query('UPDATE "user" SET "onboardingComplete" = false WHERE id = $1', [userId]);
+		const updates: string[] = [];
+		const destination = "/create?model=image-gpt-image-2";
+		try {
+			await signInWithPassword(page, email, password, destination, "/onboarding");
+			await expect(page).toHaveURL(
+				(url) =>
+					url.pathname === "/onboarding" && url.searchParams.get("redirectTo") === destination,
+				{ timeout: 60_000 },
+			);
+			const submit = page.getByRole("button", { name: "Continue", exact: true });
+			await expect(submit).toBeEnabled({ timeout: 60_000 });
+			await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ready for editing");
+			page.on("request", (request) => {
+				const path = new URL(request.url()).pathname;
+				if (
+					request.method() === "POST" &&
+					(path === "/api/auth/update-user" || path === "/onboarding")
+				)
+					updates.push(path);
+			});
+			await submit.click();
+			await expect(page).toHaveURL(destination, { timeout: 60_000 });
+			await expect(
+				page.getByRole("textbox", { name: /edit instruction|image prompt/i }),
+			).toBeVisible({ timeout: 60_000 });
+			expect(updates).toEqual(["/api/auth/update-user"]);
+			const member = await pool!.query(
+				'SELECT name, "onboardingComplete" FROM "user" WHERE id = $1',
+				[userId],
+			);
+			expect(member.rows).toEqual([{ name: "Ready for editing", onboardingComplete: true }]);
+		} finally {
+			await pool!.query('UPDATE "user" SET name = $2, "onboardingComplete" = true WHERE id = $1', [
+				userId,
+				"Billing auth E2E",
+			]);
+		}
+	});
+
 	test("keeps anonymous trial sessions out of account billing", async ({ page }) => {
 		await signInWithPassword(page, email, password);
 		// Keep Better Auth's real signed cookie, but model a persisted trial user.

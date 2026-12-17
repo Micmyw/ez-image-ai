@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
 	cursor: 0,
+	user: null as null | { id: string; isAnonymous: boolean },
 	states: [] as unknown[],
 	refCursor: 0,
 	refs: [] as Array<{ current: unknown }>,
@@ -44,7 +45,7 @@ const state = vi.hoisted(() => ({
 vi.mock("react", async (importOriginal) => ({
 	...(await importOriginal<typeof import("react")>()),
 	useEffect: (effect: () => unknown, dependencies?: unknown[]) => {
-		if (dependencies?.length === 0) effect();
+		if (dependencies?.length === 0 || state.user) effect();
 	},
 	useRef: <T,>(initial: T) => {
 		const index = state.refCursor++;
@@ -105,7 +106,7 @@ vi.mock("@auth/hooks/errors-messages", () => ({
 	}),
 }));
 vi.mock("@auth/hooks/use-session", () => ({
-	useSession: () => ({ user: null, loaded: true }),
+	useSession: () => ({ user: state.user, loaded: true }),
 }));
 vi.mock("@config", () => ({ config: { redirectAfterSignIn: "/create" } }));
 vi.mock("@repo/auth/config", () => ({ config: state.config }));
@@ -215,6 +216,13 @@ function form(component: () => ReactElement) {
 	return required(renderForm(component), "form");
 }
 
+function expectLoginReturn(destination: string) {
+	expect(state.replace).not.toHaveBeenCalled();
+	state.user = state.setQueryData.mock.calls.at(-1)?.[1].user;
+	renderForm(LoginForm);
+	expect(state.replace).toHaveBeenCalledExactlyOnceWith(destination);
+}
+
 function passkeyButton() {
 	return required(
 		renderForm(LoginForm),
@@ -258,6 +266,7 @@ describe("deferred authentication form interactions", () => {
 	beforeEach(() => {
 		state.cursor = 0;
 		state.states = [];
+		state.user = null;
 		state.refCursor = 0;
 		state.refs = [];
 		state.search = new URLSearchParams();
@@ -300,6 +309,7 @@ describe("deferred authentication form interactions", () => {
 			.mockReset()
 			.mockResolvedValue({ user: { id: "customer", isAnonymous: false } });
 		state.setQueryData.mockReset();
+		vi.stubGlobal("document", { visibilityState: "hidden", addEventListener: vi.fn() });
 		vi.stubGlobal("window", { location: { origin: "https://ezimageai.com" } });
 	});
 
@@ -373,6 +383,16 @@ describe("deferred authentication form interactions", () => {
 		expect(state.invalidate).not.toHaveBeenCalled();
 	});
 
+	it("navigates once for a confirmed member and stays on login for a guest", () => {
+		state.user = { id: "guest", isAnonymous: true };
+		renderForm(LoginForm);
+		expect(state.replace).not.toHaveBeenCalled();
+		state.user = { id: "member", isAnonymous: false };
+		renderForm(LoginForm);
+		renderForm(LoginForm);
+		expect(state.replace).toHaveBeenCalledExactlyOnceWith("/create");
+	});
+
 	it("confirms and caches the registered session before safe password-login redirects", async () => {
 		state.search = new URLSearchParams({ redirectTo: "https://attacker.example/path" });
 		await form(LoginForm).props.onSubmit();
@@ -380,7 +400,7 @@ describe("deferred authentication form interactions", () => {
 		expect(state.setQueryData).toHaveBeenCalledWith(["user", "session"], {
 			user: { id: "customer", isAnonymous: false },
 		});
-		expect(state.replace).toHaveBeenCalledWith("/create");
+		expectLoginReturn("/create");
 	});
 
 	it.each([null, { user: { id: "guest", isAnonymous: true } }])(
@@ -392,7 +412,7 @@ describe("deferred authentication form interactions", () => {
 			expect(state.replace).not.toHaveBeenCalled();
 			expect(state.setQueryData).not.toHaveBeenCalled();
 			await form(LoginForm).props.onSubmit();
-			expect(state.replace).toHaveBeenCalledWith("/create");
+			expectLoginReturn("/create");
 		},
 	);
 
@@ -465,7 +485,7 @@ describe("deferred authentication form interactions", () => {
 		await passkeyButton().props.onClick();
 		expect(state.formState.errors.root).toBeUndefined();
 		expect(state.passkey).toHaveBeenCalledTimes(2);
-		expect(state.replace).toHaveBeenCalledWith("/organization-invitation/invite-a");
+		expectLoginReturn("/organization-invitation/invite-a");
 	});
 
 	it("recovers passkey controls after a network error", async () => {
@@ -477,7 +497,7 @@ describe("deferred authentication form interactions", () => {
 		);
 		expect(passkeyButton().props.loading).toBe(false);
 		await passkeyButton().props.onClick();
-		expect(state.replace).toHaveBeenCalledWith("/create");
+		expectLoginReturn("/create");
 	});
 
 	it("submits only a complete OTP and prevents an auto-submit plus click from sending two requests", async () => {
