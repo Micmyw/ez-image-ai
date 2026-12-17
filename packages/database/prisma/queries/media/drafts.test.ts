@@ -169,6 +169,13 @@ describe("normalizeImageDraft", () => {
 });
 
 describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
+	const binding = {
+		sessionId: "session_1",
+		assetId: "asset_1",
+		ownerId: "guest_owner",
+		originHash: "test-origin",
+		expectedSha256: "a".repeat(64),
+	};
 	it("rejects a globally valid but model-matrix-invalid SKU and aspect combination", async () => {
 		const transaction = vi.fn();
 		const now = new Date("2026-08-31T00:00:00.000Z");
@@ -176,7 +183,7 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(
 				{
-					sessionId: "session_1",
+					...binding,
 					completionTokenHash: "b".repeat(64),
 					consumedTokenHash: "c".repeat(64),
 					claimTokenHash: "d".repeat(64),
@@ -255,7 +262,7 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 
 		await finalizeGuestDraftFromReadyUploadTransaction(
 			{
-				sessionId: "session_1",
+				...binding,
 				completionTokenHash: "b".repeat(64),
 				consumedTokenHash: "c".repeat(64),
 				claimTokenHash: "d".repeat(64),
@@ -297,7 +304,7 @@ describe("finalizeGuestDraftFromReadyUploadTransaction", () => {
 		await expect(
 			finalizeGuestDraftFromReadyUploadTransaction(
 				{
-					sessionId: "session_1",
+					...binding,
 					completionTokenHash: "b".repeat(64),
 					consumedTokenHash: "c".repeat(64),
 					claimTokenHash: "d".repeat(64),

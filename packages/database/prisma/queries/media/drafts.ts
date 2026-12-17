@@ -30,6 +30,7 @@ import {
 } from "./assets";
 import { isConfirmedAdultReference } from "./confirmed-adult-reference";
 import { lockGuestBootstrapCapacity } from "./guest-capacity";
+import type { GuestUploadReviewBinding } from "./guest-runtime";
 import { disabledCatalogKeysSql } from "./model-switches";
 import { dueDraft } from "./recovery-sql";
 import {
@@ -123,17 +124,16 @@ export async function canRecoverGuestDraftClaim(
 }
 
 export async function finalizeGuestDraftFromReadyUploadTransaction(
-	input: GuestUploadDraftSettings & {
-		sessionId: string;
-		completionTokenHash: string;
-		consumedTokenHash: string;
-		claimTokenHash: string;
-		capabilityVersion: string;
-		promotionPeriod: string;
-		maximumOutstandingBootstraps: number;
-		expiresAt: Date;
-		verification: MediaAssetVerificationBoundary;
-	},
+	input: GuestUploadDraftSettings &
+		GuestUploadReviewBinding & {
+			blocked?: boolean;
+			consumedTokenHash: string;
+			claimTokenHash: string;
+			promotionPeriod: string;
+			maximumOutstandingBootstraps: number;
+			expiresAt: Date;
+			verification: MediaAssetVerificationBoundary;
+		},
 	client: SqlDatabase,
 ): Promise<{ id: string; expiresAt: Date }> {
 	const normalized = normalizeGuestUploadDraft(input);
@@ -143,6 +143,56 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 	const cap = input.maximumOutstandingBootstraps;
 	if (!Number.isSafeInteger(cap) || cap < 1)
 		throw new Error("GUEST_OUTSTANDING_BOOTSTRAP_CAP_INVALID");
+	async function readVerifiedUpload(reader: SnapshotReader) {
+		const [row] = await reader.$queryRaw<
+			Array<
+				ReviewedAsset & {
+					expiresAt: Date;
+					now: Date;
+					evidence: { rawEnvelope?: unknown } | null;
+				}
+			>
+		>`
+			SELECT s."expiresAt", clock_timestamp() AS now, ${reviewedAssetFields}
+			FROM media_upload_session s JOIN media_asset asset ON asset.id=s."assetId"
+			${latestUploadEvidence}
+			WHERE s.id = ${input.sessionId} AND s."assetId" = ${input.assetId} AND s.status = 'COMPLETED'
+				AND s."tokenHash" = ${input.completionTokenHash} AND s."guestCompletionConsumedAt" IS NULL
+				AND s."guestCapabilityVersion" = ${input.capabilityVersion}
+				AND s."guestOriginHash"=${input.originHash} AND s."guestExpectedSha256"=${input.expectedSha256}
+				AND asset."ownerId"=${input.ownerId} AND asset.checksum=s."guestExpectedSha256"
+				AND asset."retentionClass"='GUEST_TRIAL' AND asset.kind='INPUT' AND asset."ownerType"='USER'`;
+		if (!row) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+		const asset = withLatestDecision(row);
+		const assertAvailable = (now: Date) => {
+			if (
+				row.expiresAt <= now ||
+				input.expiresAt <= now ||
+				asset.status === "DELETED" ||
+				asset.deletedAt ||
+				(asset.deleteAfter && asset.deleteAfter <= now)
+			)
+				throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+			const verification = { ...input.verification, now };
+			if (!hasCurrentApprovedMediaAssetEvidence(asset, verification)) {
+				const code = guestUploadVerificationError(asset, verification);
+				const evidence = asset.moderationResults[0];
+				const adult =
+					code === "GUEST_UPLOAD_CONTENT_REJECTED" &&
+					evidence &&
+					(evidence.reasonCode === "SEXUAL_CONTENT" ||
+						(evidence.reasonCode === "SEEAPI_CONTENT_NOT_ALLOWED" &&
+							evidence.provider === "seeapi" &&
+							isConfirmedAdultReference(row.evidence?.rawEnvelope, evidence.providerTaskId)));
+				throw Object.assign(new Error(code), adult ? { moderationReason: "sexualContent" } : {});
+			}
+		};
+		assertAvailable(row.now);
+		return { asset, assertAvailable };
+	}
+	// The hint can save a transaction on denial. If the decision changed,
+	// discard this read and authorize only after taking the normal locks.
+	if (input.blocked) await readVerifiedUpload(client);
 	const draftId = randomUUID();
 	const bootstrapId = randomUUID();
 	return withGuestDraftCommitRetry(
@@ -168,52 +218,12 @@ export async function finalizeGuestDraftFromReadyUploadTransaction(
 				)
 				SELECT "assetId" FROM media_upload_session
 				WHERE id = ${input.sessionId} AND "assetId" = (SELECT id FROM asset) FOR UPDATE`;
-			if (!identity) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+			if (!identity || identity.assetId !== input.assetId)
+				throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 
 			// A new READ COMMITTED snapshot is required after any lock wait. Fetch
 			// just the current evidence, never the full history or an approved payload.
-			const [row] = await tx.$queryRaw<
-				Array<
-					ReviewedAsset & {
-						expiresAt: Date;
-						now: Date;
-						evidence: { rawEnvelope?: unknown } | null;
-					}
-				>
-			>`
-				SELECT s."expiresAt", clock_timestamp() AS now, ${reviewedAssetFields}
-				FROM media_upload_session s JOIN media_asset asset ON asset.id=s."assetId"
-				${latestUploadEvidence}
-				WHERE s.id = ${input.sessionId} AND s."assetId" = ${identity.assetId} AND s.status = 'COMPLETED'
-					AND s."tokenHash" = ${input.completionTokenHash} AND s."guestCompletionConsumedAt" IS NULL
-					AND s."guestCapabilityVersion" = ${input.capabilityVersion}
-					AND asset."retentionClass"='GUEST_TRIAL' AND asset.kind='INPUT' AND asset."ownerType"='USER'`;
-			if (!row) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
-			const asset = withLatestDecision(row);
-			const assertAvailable = (now: Date) => {
-				if (
-					row.expiresAt <= now ||
-					input.expiresAt <= now ||
-					asset.status === "DELETED" ||
-					asset.deletedAt ||
-					(asset.deleteAfter && asset.deleteAfter <= now)
-				)
-					throw new Error("GUEST_UPLOAD_UNAVAILABLE");
-				const verification = { ...input.verification, now };
-				if (!hasCurrentApprovedMediaAssetEvidence(asset, verification)) {
-					const code = guestUploadVerificationError(asset, verification);
-					const evidence = asset.moderationResults[0];
-					const adult =
-						code === "GUEST_UPLOAD_CONTENT_REJECTED" &&
-						evidence &&
-						(evidence.reasonCode === "SEXUAL_CONTENT" ||
-							(evidence.reasonCode === "SEEAPI_CONTENT_NOT_ALLOWED" &&
-								evidence.provider === "seeapi" &&
-								isConfirmedAdultReference(row.evidence?.rawEnvelope, evidence.providerTaskId)));
-					throw Object.assign(new Error(code), adult ? { moderationReason: "sexualContent" } : {});
-				}
-			};
-			assertAvailable(row.now);
+			const { asset, assertAvailable } = await readVerifiedUpload(tx);
 
 			// Only approved drafts contend for capacity. Take the claim lock first,
 			// then count in a fresh snapshot so a concurrent winner is visible.

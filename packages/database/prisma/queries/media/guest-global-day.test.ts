@@ -112,10 +112,8 @@ CREATE TABLE runtime_config_override ("configKey" text, value jsonb, version int
 						return [{ receiptId: null, active: 0, unfinished: 0 }];
 					if (sql.join("").includes('"guest_session_bootstrap"')) return [fixture.admission];
 					if (sql.join("").includes("guest_risk_budget_bucket")) throw fixture.passedRateChecks;
-					const result = await connection.query(
-						sql.reduce((text, part, index) => text + (index ? `$${index}` : "") + part, ""),
-						values,
-					);
+					const query = Prisma.sql(sql, ...values);
+					const result = await connection.query(query.text, query.values);
 					return result.rows;
 				});
 				if (boundary === "bootstrap")
@@ -160,9 +158,11 @@ describe("guest admission without a global daily request cap", () => {
 		expect(fixture.tx.$executeRaw.mock.calls[0][0].join("")).toContain(
 			"guest-bootstrap-cap:global",
 		);
-		expect(fixture.tx.$queryRaw).toHaveBeenCalledTimes(3);
-		expect(fixture.tx.$queryRaw.mock.calls[0][0].join("")).toContain("runtime_config_override");
-		expect(fixture.tx.$queryRaw.mock.calls[1][2]).toBeNull();
+		expect(fixture.tx.$queryRaw).toHaveBeenCalledTimes(2);
+		const lease = Prisma.sql(...fixture.tx.$queryRaw.mock.calls[0]!);
+		expect(lease.text).toContain("runtime_config_override");
+		expect(lease.text).toContain("UPDATE guest_session_bootstrap");
+		expect(lease.text).toContain("WHEN tick.maximum IS NULL THEN NULL");
 		expect(fixture.scopes).toEqual([
 			"guest-bootstrap:global:minute",
 			"guest-bootstrap:global:hour",
@@ -176,7 +176,7 @@ describe("guest admission without a global daily request cap", () => {
 	it("uses the saved administrator capacity when the deployment default is full", async () => {
 		const fixture = boundaryFixture("bootstrap");
 		fixture.usage.owners = 100;
-		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 200, version: 2 }]);
+		fixture.usage.override = 200;
 		await expect(fixture.run()).resolves.toMatchObject({
 			leaseToken: expect.any(String),
 			leaseVersion: 1,
@@ -185,7 +185,7 @@ describe("guest admission without a global daily request cap", () => {
 	it("stops creating guest identities at a lowered administrator capacity", async () => {
 		const fixture = boundaryFixture("bootstrap", "global:day", null);
 		fixture.usage.owners = 20;
-		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 10, version: 2 }]);
+		fixture.usage.override = 10;
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
 		expect(fixture.scopes).toEqual([]);
 	});
@@ -193,7 +193,7 @@ describe("guest admission without a global daily request cap", () => {
 		const fixture = boundaryFixture("bootstrap");
 		fixture.usage.owners = 19;
 		fixture.usage.leases = 1;
-		fixture.tx.$queryRaw.mockResolvedValueOnce([{ value: 20, version: 2 }]);
+		fixture.usage.override = 20;
 		await expect(fixture.run()).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
 	});
 	it("keeps the lifetime receipt independent from task-count admission", async () => {
@@ -419,14 +419,13 @@ function boundaryFixture(
 		linkInProgress: false,
 		trialUsed: false,
 	};
-	const usage = { owners: 0, leases: 0 };
+	const usage = { owners: 0, leases: 0, override: undefined as number | undefined };
 	const tx = {
 		$executeRaw: vi.fn().mockResolvedValue(1),
 		$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
-			if (_sql.join("").includes("FROM runtime_config_override")) return [];
 			if (_sql.join("").includes("UPDATE guest_session_bootstrap")) {
-				const full =
-					values[1] !== null && BigInt(usage.owners + usage.leases) > (values[2] as bigint);
+				const maximum = usage.override ?? (values[2] as number | null);
+				const full = maximum !== null && usage.owners + usage.leases >= maximum;
 				return [
 					{
 						now,

@@ -212,18 +212,19 @@ function guestRuntimeConfigAbuseMetadata(value: Prisma.JsonValue): {
 		: null;
 }
 
+export interface GuestUploadReviewBinding {
+	sessionId: string;
+	assetId: string;
+	ownerId: string;
+	completionTokenHash: string;
+	capabilityVersion: string;
+	originHash: string;
+	expectedSha256: string;
+}
+
 /** A hint only. A draft still requires the current policy and locked approval. */
 export async function readGuestUploadReview(
-	input: {
-		sessionId: string;
-		assetId: string;
-		ownerId: string;
-		completionTokenHash: string;
-		capabilityVersion: string;
-		originHash: string;
-		expectedSha256: string;
-		now?: Date;
-	},
+	input: GuestUploadReviewBinding & { now?: Date },
 	client: SnapshotReader,
 	catalogKeys: readonly string[],
 ) {
@@ -232,14 +233,16 @@ export async function readGuestUploadReview(
 	const [row] = await client.$queryRaw<
 		Array<
 			GuestPolicyRow & {
-				state: "VERIFYING" | "DECIDED" | "CONSUMED";
+				state: "VERIFYING" | "DECIDED" | "BLOCKED" | "CONSUMED";
 				retryAfterMs: number;
 			}
 		>
 	>`
 		SELECT review.*, policy.* FROM (
 		SELECT CASE WHEN s."guestCompletionConsumedAt" IS NOT NULL THEN 'CONSUMED'
-			WHEN a.status = 'VERIFYING' THEN 'VERIFYING' ELSE 'DECIDED' END AS state,
+			WHEN a.status = 'VERIFYING' THEN 'VERIFYING'
+			WHEN a.status IN ('QUARANTINED', 'VERIFICATION_FAILED') THEN 'BLOCKED'
+			ELSE 'DECIDED' END AS state,
 			-- A completion read can race the initial verdict or a callback wake.
 			-- The short window expires before another read can use the same signal.
 			CASE WHEN a."verificationNextAttemptAt" > statement_timestamp() THEN
