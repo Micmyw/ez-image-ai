@@ -3091,7 +3091,7 @@ async function completeMediaVerification(
 					: new Date(now.getTime() + MEDIA_VERIFICATION_RETRY_POLICY.evidenceTtlMs)
 				: null;
 		transactionStage = "evidence_write";
-		await commitVerificationAttempt(
+		const verdictWrite = await commitVerificationAttempt(
 			tx,
 			{
 				assetId: asset.id,
@@ -3135,25 +3135,29 @@ async function completeMediaVerification(
 			(await reconcileAccountInputCopyTargetInTransaction({ assetId: asset.id }, mediaModels(tx)))
 				.terminal;
 		const continuationEvents: Array<{ id: string; availableAt: Date }> = [];
-		const jobsCommitted = await resolveJobsWaitingForMediaVerification(tx, {
-			assetId: asset.id,
-			verificationGeneration: claim.generation,
-			continuationEvents,
-			approved: verdict.decision === "ALLOW",
-			// READY must not wait for output-cardinality reconciliation and settlement
-			// preparation. The same transaction records their exact durable continuation.
-			deferOutputFinalization: asset.kind === "OUTPUT" && isProviderOriginalKey(claim.objectKey),
-			...(process.env.MEDIA_JOB_EVENTS_ENABLED === "true" &&
-			asset.kind === "OUTPUT" &&
-			asset.mimeType.startsWith("image/") &&
-			verdict.decision === "ALLOW"
-				? { outputReady: { ownerType: asset.ownerType, ownerId: asset.ownerId, notifications } }
-				: {}),
-			failureCode:
-				verdict.decision === "REJECT"
-					? "INPUT_REVERIFICATION_REJECTED"
-					: "INPUT_REVERIFICATION_REVIEW_REQUIRED",
-		});
+		// A new guest draft requires committed approval. Only the verdict write's
+		// absence check is safe here. Signed-in drafts may bind while still pending.
+		const jobsCommitted =
+			(needsCopyReconciliation || verdictWrite.unboundGuestInput !== true) &&
+			(await resolveJobsWaitingForMediaVerification(tx, {
+				assetId: asset.id,
+				verificationGeneration: claim.generation,
+				continuationEvents,
+				approved: verdict.decision === "ALLOW",
+				// READY must not wait for output-cardinality reconciliation and settlement
+				// preparation. The same transaction records their exact durable continuation.
+				deferOutputFinalization: asset.kind === "OUTPUT" && isProviderOriginalKey(claim.objectKey),
+				...(process.env.MEDIA_JOB_EVENTS_ENABLED === "true" &&
+				asset.kind === "OUTPUT" &&
+				asset.mimeType.startsWith("image/") &&
+				verdict.decision === "ALLOW"
+					? { outputReady: { ownerType: asset.ownerType, ownerId: asset.ownerId, notifications } }
+					: {}),
+				failureCode:
+					verdict.decision === "REJECT"
+						? "INPUT_REVERIFICATION_REJECTED"
+						: "INPUT_REVERIFICATION_REVIEW_REQUIRED",
+			}));
 		committedStatus = verdict.decision === "ALLOW" ? "READY" : "QUARANTINED";
 		const eventIds = [
 			...new Set(

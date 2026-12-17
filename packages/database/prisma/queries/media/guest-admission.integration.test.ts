@@ -383,6 +383,7 @@ describe("guest generation admission", () => {
 				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("CREATED");
 				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("EXISTS");
 				const lease = {
+					guestAssetId: input.assetId,
 					sessionId: input.sessionId,
 					ownerId: input.ownerId,
 					finalizationToken: input.finalizationToken,

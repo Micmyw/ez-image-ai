@@ -805,6 +805,8 @@ export async function completeMediaUploadSessionTransaction(
 	input: {
 		sessionId: string;
 		ownerId: string;
+		/** Server-derived identity of a direct guest upload. */
+		guestAssetId?: string;
 		checksum: string;
 		storageEtag?: string | null;
 		storageVersionId?: string | null;
@@ -814,20 +816,22 @@ export async function completeMediaUploadSessionTransaction(
 	},
 	client: SqlDatabase,
 ) {
-	return runUploadTransaction(client, async (tx) => {
+	const seal = async (tx: SqlExecutor) => {
 		// Only the owner of the current unexpired lease may seal this exact object.
-		// Lock before reading the clock. All side effects depend on the guarded UPDATE,
-		// including metering, the verification intent, delayed staging cleanup and audit.
+		// Lock the session, asset and guest reservation before sampling the clock.
+		// All writes depend on the same guarded transition.
 		const [sealed] = await tx.$queryRaw<
 			(SealedUpload & { reservationId: string | null; guest: boolean })[]
 		>`
 			WITH locked AS MATERIALIZED (
-				SELECT s.id,s."expiresAt",a."deleteAfter" FROM media_upload_session s JOIN media_asset a ON a.id = s."assetId"
+				SELECT s.id,s."expiresAt",a."deleteAfter",s."expectedBytes",s."guestExpectedSha256" IS NOT NULL AS guest
+				FROM media_upload_session s JOIN media_asset a ON a.id = s."assetId"
 				WHERE s.id = ${input.sessionId} AND s.status = 'FINALIZING'
 					AND s."finalizationToken" = ${input.finalizationToken}
 					AND s."promotionMultipartUploadId" IS NOT DISTINCT FROM ${input.promotion?.multipartUploadId ?? null}::text
 					AND s."promotionToken" IS NOT DISTINCT FROM ${input.promotion?.promotionToken ?? null}::text
 					AND a."ownerType" = 'USER' AND a."ownerId" = ${input.ownerId}
+					${input.guestAssetId === undefined ? Prisma.empty : Prisma.sql`AND a.id=${input.guestAssetId} AND s."guestExpectedSha256" IS NOT NULL`}
 					AND a.status = 'UPLOADING' AND a."deletedAt" IS NULL
 					AND (s."guestExpectedSha256" IS NULL OR s."guestExpectedSha256" = ${input.checksum})
 					AND ((a."retentionClass" = 'ACCOUNT' AND s."guestExpectedSha256" IS NULL) OR (
@@ -837,14 +841,23 @@ export async function completeMediaUploadSessionTransaction(
 						AND a."verificationEngine" = 'legacy' AND s."expectedBytes" = a."byteSize"))
 					AND (s."promotionMultipartUploadId" IS NULL) = (s."promotionToken" IS NULL)
 				FOR UPDATE OF s, a
+			), quota AS MATERIALIZED (
+				SELECT r."expiresAt" FROM locked l JOIN storage_usage_reservation r
+					ON l.guest AND r."referenceKey"='media-upload:' || l.id
+				WHERE r.status='ACTIVE' AND r."ownerType"='USER' AND r."ownerId"=${input.ownerId}
+					AND r.bytes>=l."expectedBytes" AND r."releasedAt" IS NULL
+				FOR UPDATE OF r
 			), tick AS MATERIALIZED (
-				SELECT id,"expiresAt","deleteAfter", COALESCE(${input.now ?? null}::timestamptz, clock_timestamp()) AS at FROM locked
+				SELECT l.id,l."expiresAt",l."deleteAfter",q."expiresAt" AS "quotaExpiresAt",
+					COALESCE(${input.now ?? null}::timestamptz, clock_timestamp()) AS at
+				FROM locked l LEFT JOIN quota q ON true
 			), completed AS (
 				UPDATE media_upload_session s SET status = 'COMPLETED', "completedAt" = tick.at,
 					"finalizationToken" = NULL, "finalizationLeaseExpiresAt" = NULL,
 					"stagedTerminalizationToken" = NULL, "promotionMultipartUploadId" = NULL, "promotionToken" = NULL
 				FROM tick WHERE s.id = tick.id AND s."finalizationLeaseExpiresAt" > tick.at
-					AND (s."guestExpectedSha256" IS NULL OR (tick."expiresAt" > tick.at AND tick."deleteAfter" > tick.at))
+					AND (s."guestExpectedSha256" IS NULL OR (tick."expiresAt" > tick.at
+						AND tick."deleteAfter" > tick.at AND tick."quotaExpiresAt" > tick.at))
 				RETURNING s.id, s."assetId", s."stagingObjectKey", s."completedAt", s."guestExpectedSha256" IS NOT NULL AS guest
 			), sealed AS (
 				UPDATE media_asset a SET status = 'VERIFYING', checksum = ${input.checksum},
@@ -869,12 +882,16 @@ export async function completeMediaUploadSessionTransaction(
 					jsonb_build_object('assetId',"assetId",'objectKey',"stagingObjectKey")
 				FROM completed WHERE "stagingObjectKey" IS NOT NULL AND NOT guest
 			), audited AS (
+				-- A completion requires a non-null audit target. Any missing dependent
+				-- write invalidates the statement, even when running without a wrapper.
 				INSERT INTO audit_log (id,"actorUserId",action,"targetType","targetId","before","after",metadata)
-				SELECT gen_random_uuid()::text,"ownerId",'MEDIA_UPLOAD_COMPLETED','MEDIA_ASSET',id,
+				SELECT gen_random_uuid()::text,asset."ownerId",'MEDIA_UPLOAD_COMPLETED','MEDIA_ASSET',asset.id,
 					'{"status":"UPLOADING"}'::jsonb, '{"status":"VERIFYING"}'::jsonb,
 					jsonb_build_object('sessionId',${input.sessionId}::text)
 					|| CASE WHEN ${canSealImage} THEN jsonb_build_object('sealedImage',${sealedImageDigest})
-						ELSE '{}'::jsonb END FROM sealed asset
+						ELSE '{}'::jsonb END
+				FROM completed c LEFT JOIN sealed asset ON asset.id=c."assetId"
+					AND (NOT c.guest OR (EXISTS (SELECT 1 FROM metered) AND EXISTS (SELECT 1 FROM review)))
 			)
 			SELECT a.id, a.status, a."mimeType", a."byteSize", a."verificationEngine",
 				a.checksum, a."storageEtag", a."storageVersionId", a."finalizedAt",
@@ -891,6 +908,11 @@ export async function completeMediaUploadSessionTransaction(
 		// sealed bytes. Other states keep the existing actionable errors.
 		const session = await getOwnedMediaUploadSession(input.sessionId, input.ownerId, tx);
 		if (!session) throw new Error("Upload session not found for owner");
+		if (
+			input.guestAssetId !== undefined &&
+			(session.asset.id !== input.guestAssetId || !session.guestExpectedSha256)
+		)
+			throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 		if (session.status === "COMPLETED") return session.asset;
 		if (session.asset.deletedAt || session.asset.status !== "UPLOADING") {
 			throw new Error("Upload session asset is not active");
@@ -915,8 +937,12 @@ export async function completeMediaUploadSessionTransaction(
 		}
 		if (session.guestExpectedSha256 && session.guestExpectedSha256 !== input.checksum)
 			throw new Error("GUEST_UPLOAD_METADATA_MISMATCH");
+		if (session.guestExpectedSha256) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 		throw new Error("Upload session changed concurrently before completion");
-	});
+	};
+	// Direct uploads consume an existing reservation, without admitting any bytes.
+	// One PostgreSQL statement commits the seal. A miss only reads the prior state.
+	return input.guestAssetId === undefined ? runUploadTransaction(client, seal) : seal(client);
 }
 
 export class MediaUploadSessionExpiredError extends Error {

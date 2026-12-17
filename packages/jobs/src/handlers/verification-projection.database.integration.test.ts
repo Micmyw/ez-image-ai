@@ -19,6 +19,7 @@ import { createDatabaseVerifyUploadDependencies } from "../runtime";
 
 describe("verification projections with real PostgreSQL", () => {
 	let client: PrismaClient;
+	let jobReads = 0;
 	const assetIds: string[] = [];
 	const reviewIds: string[] = [];
 	const pointerIds: string[] = [];
@@ -40,7 +41,14 @@ describe("verification projections with real PostgreSQL", () => {
 				!/^\/ezpic_[a-z0-9_]+_test$/.test(url.pathname))
 		)
 			throw new Error("UNSAFE_TEST_DATABASE");
-		client = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: 4 }) });
+		const database = new PrismaClient({
+			adapter: new PrismaPg({ connectionString, max: 4 }),
+			log: [{ emit: "event", level: "query" }],
+		});
+		database.$on("query", ({ query }) => {
+			if (query.includes('AS "unusedEventId"')) jobReads++;
+		});
+		client = database;
 		await client.$queryRaw`SELECT 1`;
 	});
 	afterAll(async () => {
@@ -68,6 +76,7 @@ describe("verification projections with real PostgreSQL", () => {
 		kind: "INPUT" | "OUTPUT" = "OUTPUT",
 		verificationEngine = "legacy",
 		moderationProvider = "seeapi",
+		retentionClass: "ACCOUNT" | "GUEST_TRIAL" = "ACCOUNT",
 	) {
 		const id = crypto.randomUUID();
 		assetIds.push(id);
@@ -77,6 +86,7 @@ describe("verification projections with real PostgreSQL", () => {
 				ownerType: "USER",
 				ownerId: `projection-${id}`,
 				kind,
+				retentionClass,
 				status: "VERIFYING",
 				objectKey: `users/projection/assets/${id}/original.png`,
 				mimeType: "image/png",
@@ -331,8 +341,21 @@ describe("verification projections with real PostgreSQL", () => {
 		expect(await read()).toMatchObject({ asset: null, phaseOwnerCurrent: false });
 	});
 
-	async function boundOutput() {
-		const f = await fixture();
+	it.each(["ACCOUNT", "GUEST_TRIAL"] as const)(
+		"checks for waiting jobs only when the unbound %s input can already be in use",
+		async (retention) => {
+			const f = await fixture("INPUT", "legacy", "seeapi", retention);
+			const before = jobReads;
+			expect(await f.run()).toMatchObject({
+				verificationCommit: { status: "READY", eventIds: [] },
+			});
+			expect(jobReads - before).toBe(retention === "ACCOUNT" ? 1 : 0);
+		},
+	);
+
+	async function boundAsset(kind: "INPUT" | "OUTPUT" = "OUTPUT") {
+		const f =
+			kind === "INPUT" ? await fixture(kind, "legacy", "seeapi", "GUEST_TRIAL") : await fixture();
 		await client.user.create({
 			data: {
 				id: f.asset.ownerId,
@@ -374,7 +397,7 @@ describe("verification projections with real PostgreSQL", () => {
 				inputSnapshot: {},
 				pricingSnapshot: {},
 				executionEngine: "legacy",
-				status: "FINALIZING",
+				status: kind === "INPUT" ? "DISPATCH_QUEUED" : "FINALIZING",
 			},
 		});
 		jobIds.push(job.id);
@@ -382,7 +405,7 @@ describe("verification projections with real PostgreSQL", () => {
 			data: {
 				jobId: job.id,
 				assetId: f.id,
-				role: "OUTPUT",
+				role: kind,
 				position: 0,
 				assetChecksum: f.asset.checksum!,
 			},
@@ -390,8 +413,20 @@ describe("verification projections with real PostgreSQL", () => {
 		return { f, job, quote };
 	}
 
+	it("still wakes a job bound to a guest input before the verdict", async () => {
+		const { f, job } = await boundAsset("INPUT");
+		const before = jobReads;
+		const result = await f.run();
+		expect(jobReads - before).toBe(1);
+		const event = await client.outboxEvent.findFirstOrThrow({
+			where: { aggregateId: job.id, eventType: "GENERATION_DISPATCH" },
+		});
+		pointerIds.push(event.id);
+		expect(result.verificationCommit).toMatchObject({ status: "READY", eventIds: [event.id] });
+	});
+
 	it("locks the quote before the asset and observes a rejection committed during the wait", async () => {
-		const { f, quote } = await boundOutput();
+		const { f, quote } = await boundAsset();
 		let review!: Promise<boolean>;
 		await client.$transaction(async (holder) => {
 			const [blocker] = await holder.$queryRaw<Array<{ pid: number }>>`
@@ -429,7 +464,7 @@ describe("verification projections with real PostgreSQL", () => {
 	});
 
 	it("reads owner-scoped bindings and the settlement pointer without loading job snapshots", async () => {
-		const { f, job } = await boundOutput();
+		const { f, job } = await boundAsset();
 		const event = await client.outboxEvent.create({
 			data: {
 				eventType: "GENERATION_SETTLE",
@@ -480,7 +515,7 @@ describe("verification projections with real PostgreSQL", () => {
 	});
 
 	it("checks owner expiry after waiting for the output job row lock", async () => {
-		const { f, job } = await boundOutput();
+		const { f, job } = await boundAsset();
 		let release!: () => void;
 		let locked!: () => void;
 		const held = new Promise<void>((resolve) => {
