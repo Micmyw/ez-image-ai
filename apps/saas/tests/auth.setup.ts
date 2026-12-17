@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 
 import { expect, test as setup } from "@playwright/test";
 
-import { submitPasswordSignIn } from "./helpers/password-sign-in";
+import { signInWithPassword } from "./helpers/sign-in-with-password";
 
 const authFile = "playwright/.auth/user.json";
 
@@ -35,18 +35,7 @@ async function authenticate(
 ) {
 	const context = await browser.newContext();
 	const page = await context.newPage();
-	const sessionResponse = page.waitForResponse(
-		(response) =>
-			response.url().includes("/api/auth/get-session") && response.request().method() === "GET",
-	);
-	await page.goto("/login");
-	await sessionResponse;
-	await expect(page.locator('button[type="submit"]')).toBeEnabled({ timeout: 120_000 });
-	await page.getByRole("tab", { name: "Password", exact: true }).click();
-	await page.getByLabel(/email/i).fill(email);
-	await page.locator('input[type="password"]').fill(password);
-	await submitPasswordSignIn(page);
-	await expect(page).toHaveURL(/\/create/, { timeout: 60_000 });
+	await signInWithPassword(page, email, password);
 	await expect(page.getByRole("textbox", { name: /edit instruction|image prompt/i })).toBeVisible({
 		timeout: 120_000,
 	});
