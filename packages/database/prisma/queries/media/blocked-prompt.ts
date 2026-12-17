@@ -26,7 +26,15 @@ export function recentImagePromptRejectionSql(
 		provider: string;
 		ruleVersion: string;
 	},
+	guest?: { browserSubjectHash?: string; sourceAssetId: string },
 ) {
+	if (guest && !/^[a-f0-9]{64}$/.test(guest.browserSubjectHash ?? ""))
+		return Prisma.sql`NULL::jsonb`;
+	const audience = guest
+		? Prisma.sql`metadata->>'audience'='GUEST' AND metadata->'guestBrowserIdentityVersion'='1'::jsonb
+			AND metadata->>'browserSubjectHash'=${guest.browserSubjectHash}
+			AND metadata->>'sourceAssetId'=${guest.sourceAssetId}`
+		: Prisma.sql`(metadata->>'audience' IS NULL OR metadata->>'audience'='ACCOUNT')`;
 	// JSONB equality keeps the exact submitted text (no whitespace or Unicode folding).
 	return Prisma.sql`(
 		SELECT "after" FROM audit_log
@@ -35,7 +43,7 @@ export function recentImagePromptRejectionSql(
 			AND "createdAt" > statement_timestamp() - interval '10 minutes'
 			AND "createdAt" <= statement_timestamp()
 			AND metadata->'prompt'=to_jsonb(${input.prompt}::text)
-			AND (metadata->>'audience' IS NULL OR metadata->>'audience'='ACCOUNT')
+			AND ${audience}
 			AND "after"->>'decision'='REJECT' AND "after"->>'provider'=${input.provider}
 			AND "after"->>'ruleVersion'=${input.ruleVersion}
 		ORDER BY "createdAt" DESC, id DESC LIMIT 1

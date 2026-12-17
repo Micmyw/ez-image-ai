@@ -15,6 +15,7 @@ import {
 import { PrismaClient } from "../../generated/client";
 import { getAdminMediaDiagnostics } from "./admin-diagnostics";
 import { completeMediaUploadSessionTransaction } from "./assets";
+import { recordBlockedPromptAttempt } from "./blocked-prompt";
 import { createCreditGrant, hasMatchingCreditGrant, reserveCredits } from "./credits";
 import {
 	claimGuestSubmission,
@@ -70,20 +71,79 @@ describe("guest generation admission", () => {
 	});
 	afterEach(() => vi.unstubAllEnvs());
 
-	it("claims external guest checks once per owner and fences a stale release", async () => {
-		const fixture = await createGuestFixture("guest-checks");
-		const accepted = guestAdmissionInput(fixture, { idempotencyKey: "concurrent-claim" });
-		const request = {
+	function claimInput(accepted: ReturnType<typeof guestAdmissionInput>) {
+		return {
 			...accepted.quote.inputSnapshot,
-			ownerId: fixture.ownerId,
+			ownerId: accepted.ownerId,
 			idempotencyKey: accepted.idempotencyKey,
 			productKey: accepted.quote.productKey,
 			browserSubjectHash: accepted.browserSubjectHash,
 			turnstileTokenHash: accepted.turnstile.tokenHash,
-			subjectHash: hashFixture(`guest-submission:${fixture.ownerId}`),
+			subjectHash: hashFixture(`guest-submission:${accepted.ownerId}`),
 			verification: accepted.assetModeration,
-			now: fixture.now,
+			now: accepted.now,
+			promptPolicy: {
+				provider: accepted.quote.moderation.provider,
+				ruleVersion: accepted.quote.moderation.ruleVersion,
+			},
 		};
+	}
+
+	it("uses an exact guest refusal only for the current owner, browser, reference and policy", async () => {
+		const fixture = await createGuestFixture("guest-refusal");
+		const accepted = guestAdmissionInput(fixture, { idempotencyKey: "guest-refusal" });
+		const request = claimInput(accepted);
+		const verdict = {
+			...accepted.quote.moderation,
+			decision: "REJECT" as const,
+			reasonCode: "BLOCKED",
+		};
+		const subject = {
+			userId: request.ownerId,
+			audience: "GUEST" as const,
+			browserSubjectHash: request.browserSubjectHash,
+			prompt: request.prompt,
+			productKey: request.productKey,
+			sourceAssetId: request.sourceAssetId,
+		};
+		const check = async (patch = {}) => {
+			const result = await claimGuestSubmission({ ...request, ...patch }, [], client);
+			if (!("leaseId" in result) || !result.leaseId) throw new Error("Expected a guest claim");
+			await releaseGuestSubmission(result.leaseId, client);
+			return result.recentRejection;
+		};
+		for (const change of [
+			{ audience: "ACCOUNT" as const },
+			{ userId: randomUUID() },
+			{ sourceAssetId: "other-photo" },
+			{ browserSubjectHash: undefined },
+		])
+			await recordBlockedPromptAttempt(verdict, { ...subject, ...change }, client);
+		expect(await check()).toBeNull();
+
+		await recordBlockedPromptAttempt(verdict, subject, client);
+		expect(await check({ idempotencyKey: "another-attempt" })).toEqual(verdict);
+		for (const patch of [
+			{ prompt: request.prompt.replace(" ", "  ") },
+			{ browserSubjectHash: hashFixture("other-browser") },
+			{ browserSubjectHash: undefined },
+			{ promptPolicy: { ...request.promptPolicy, provider: "other" } },
+			{ promptPolicy: { ...request.promptPolicy, ruleVersion: "new" } },
+		])
+			expect(await check(patch)).toBeNull();
+		await client.auditLog.updateMany({
+			where: { actorUserId: request.ownerId, action: "MEDIA_TEXT_MODERATION_BLOCKED" },
+			data: { createdAt: new Date(Date.now() - 11 * 60_000) },
+		});
+		expect(await check()).toBeNull();
+		expect(await client.generationJob.count()).toBe(0);
+		expect(await client.creditReservation.count()).toBe(0);
+	});
+
+	it("claims external guest checks once per owner and fences a stale release", async () => {
+		const fixture = await createGuestFixture("guest-checks");
+		const accepted = guestAdmissionInput(fixture, { idempotencyKey: "concurrent-claim" });
+		const request = claimInput(accepted);
 		const claim = (patch = {}) => claimGuestSubmission({ ...request, ...patch }, [], client);
 		const scope = { action: "media:image-claim", subjectHash: request.subjectHash };
 		expect(
@@ -111,7 +171,16 @@ describe("guest generation admission", () => {
 		expect(next.leaseId).not.toBe(first.id);
 		expect(await releaseGuestSubmission(first.id, client)).toBe(0);
 		expect(await claim()).toEqual({ busy: true });
-		expect(await releaseGuestSubmission(next.leaseId, client)).toBe(1);
+		const denial = {
+			reason: "CONTENT" as const,
+			subjectHash: accepted.denialSubjectHash,
+			promotionPeriod: accepted.promotionPeriod,
+			evidenceTtlMs: accepted.abuseEvidenceTtlMs,
+			now: accepted.now,
+		};
+		await recordGuestAdmissionDenial({ ...denial, leaseId: first.id }, client);
+		expect(await claim()).toEqual({ busy: true });
+		await recordGuestAdmissionDenial({ ...denial, leaseId: next.leaseId }, client);
 		expect(await claim()).toMatchObject({ leaseId: expect.any(String) });
 		const job = await createGuestAdmission(accepted);
 		expect(await claim()).toMatchObject({ jobId: job.jobId, created: false });

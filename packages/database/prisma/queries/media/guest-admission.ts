@@ -6,6 +6,7 @@ import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 import { Prisma } from "#prisma-runtime-client";
 
 import { getRequestSqlDatabase, type SnapshotReader, type SqlExecutor } from "../../client";
+import { recentImagePromptRejectionSql } from "./blocked-prompt";
 import { reserveSponsoredGuestCredits } from "./credits";
 import { insertGuestTurnstileReceipt, enforceGuestBoundaryRateLimits } from "./guest-bootstrap";
 import { guestEntitlementSubjects, guestTrialUsedSql } from "./guest-entitlement";
@@ -150,13 +151,22 @@ export async function findGuestSubmission(input: GuestSubmission, client: Snapsh
 // One short-lived claim per anonymous owner, independent of request keys and challenge tokens.
 // It only suppresses duplicate external calls. The admission transaction owns every permission.
 export async function claimGuestSubmission(
-	input: GuestSubmission & { subjectHash: string },
+	input: GuestSubmission & {
+		subjectHash: string;
+		promptPolicy: { provider: string; ruleVersion: string };
+	},
 	catalogKeys: readonly string[],
 	client: SqlExecutor,
 ) {
+	const rejection = recentImagePromptRejectionSql(
+		input.ownerId,
+		{ prompt: input.prompt.trim(), ...input.promptPolicy },
+		input,
+	);
 	const [job] = await client.$queryRaw<
 		Array<
 			GuestPolicyRow & {
+				recentRejection: unknown;
 				accepted: SubmittedGuestJob | null;
 				leaseId: string | null;
 				denial: "TURNSTILE_REPLAY" | "TRIAL_UNAVAILABLE" | null;
@@ -199,13 +209,16 @@ export async function claimGuestSubmission(
 		Prisma.sql`${input.subjectHash}`,
 		Prisma.sql`accepted IS NULL AND denial IS NULL AND source IS NOT NULL`,
 	)})
-	SELECT candidate.*, (SELECT id FROM claimed) AS "leaseId" FROM candidate`;
+	SELECT candidate.*, claimed.id AS "leaseId",
+		CASE WHEN claimed.id IS NOT NULL THEN ${rejection} END AS "recentRejection"
+	FROM candidate LEFT JOIN claimed ON TRUE`;
 	if (!job) throw new Error("GUEST_RUNTIME_UNAVAILABLE");
 	if (job.accepted) return replayGuestSubmission(job.accepted, input, client);
 	if (job.source && !job.denial && !job.leaseId) return { busy: true } as const;
 	return {
 		switches: { override: guestOverride(job), disabledKeys: job.disabledKeys },
 		denial: job.denial ?? undefined,
+		recentRejection: job.recentRejection,
 		source: job.source ?? undefined,
 		leaseId: job.leaseId,
 	};
@@ -232,6 +245,7 @@ export type GuestAdmissionDenialReason =
 	| "TURNSTILE_REPLAY";
 
 export interface RecordGuestAdmissionDenialInput {
+	leaseId?: string | null;
 	promotionPeriod: string;
 	reason: GuestAdmissionDenialReason;
 	subjectHash: string;
@@ -257,8 +271,12 @@ export async function recordGuestAdmissionDenial(
 	const windowStart = new Date(Math.floor(input.now.getTime() / windowMs) * windowMs);
 	const windowEnd = new Date(windowStart.getTime() + windowMs);
 	const expiresAt = new Date(input.now.getTime() + input.evidenceTtlMs);
-	// Aggregate repeated denials without extending the original retention deadline.
+	// Release only the preflight holder in the same statement as the non-sliding counter.
+	const release = input.leaseId
+		? Prisma.sql`WITH released AS (${releaseImageSubmissionSql(input.leaseId)})`
+		: Prisma.empty;
 	await getRequestSqlDatabase(client).$executeRaw`
+        ${release}
         INSERT INTO guest_abuse_bucket (id,scope,"subjectHash","windowStart","windowEnd","rejectionCount","expiresAt","updatedAt")
         VALUES (gen_random_uuid()::text,${"guest-denial:" + input.promotionPeriod + ":" + input.reason},
             ${input.subjectHash},${windowStart},${windowEnd},1,${expiresAt},clock_timestamp())

@@ -219,6 +219,19 @@ confirmed billing outcome even after output-media cleanup. Images remain quarant
 public access. The quote screen discloses the rule, and the result/history views show the actual
 charged/released amounts and appeal guidance. This credit waiver is distinct from a payment refund.
 
+## Repeated image prompts
+
+A confirmed text rejection can stop the same prompt for ten minutes. Guest admission
+looks up the evidence in its existing submission claim. It requires the same anonymous
+owner, verified browser identity, reviewed source asset, exact submitted text, provider
+and rule version. Accepted replays take precedence. Check current eligibility, the
+reference, Turnstile and the quote before returning the refusal. Count the denied
+attempt without recording a second provider decision or renewing the deadline.
+A preflight denial releases only its own submission claim in the same statement
+as the counter update. If that write fails, the release is retried separately.
+Registered accounts and guests use separate evidence. Missing or unusable evidence
+requires normal moderation. A previous rejection can never authorize generation.
+
 ## Customer feedback
 
 Prompt denials use separate public outcomes: `CONTENT_REVIEW_REQUIRED` asks the customer to revise

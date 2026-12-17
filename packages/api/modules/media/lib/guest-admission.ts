@@ -49,6 +49,7 @@ import { publicToolPrompt } from "./public-tool-prompt";
 import { buildMediaQuote } from "./quote";
 import {
 	createTextModerationAdapter,
+	imagePromptProvider,
 	moderateTextWithRetry,
 	TEXT_MODERATION_RULE_VERSION,
 	type TextModerationEvidence,
@@ -115,6 +116,7 @@ interface GuestAdmissionConfig {
 }
 
 interface GuestAdmissionCheck {
+	recentRejection?: unknown;
 	source?: ReviewedGuestClaimSource;
 	denial?: "TURNSTILE_REPLAY" | "TRIAL_UNAVAILABLE";
 	leaseId: string | null;
@@ -157,13 +159,7 @@ interface GuestAdmissionDependencies {
 		moderation: TextModerationEvidence,
 		context: BlockedPromptContext,
 	): Promise<void>;
-	recordDenial(input: {
-		promotionPeriod: string;
-		reason: GuestAdmissionDenialReason;
-		subjectHash: string;
-		now: Date;
-		evidenceTtlMs: number;
-	}): Promise<void>;
+	recordDenial(input: Parameters<typeof recordGuestAdmissionDenial>[0]): Promise<void>;
 	createTransaction(
 		input: CreateGuestGenerationTransactionInput,
 	): Promise<CreateGuestGenerationTransactionResult>;
@@ -186,7 +182,14 @@ export const guestAdmissionDependencies: GuestAdmissionDependencies = {
 		const client = getRequestSqlDatabase();
 		if (!mayStart) return findGuestSubmission(submission, client);
 		const result = await claimGuestSubmission(
-			{ ...submission, subjectHash: hashGuestSecret(`guest-submission:${boundary.ownerId}`) },
+			{
+				...submission,
+				subjectHash: hashGuestSecret(`guest-submission:${boundary.ownerId}`),
+				promptPolicy: {
+					provider: imagePromptProvider(process.env),
+					ruleVersion: TEXT_MODERATION_RULE_VERSION,
+				},
+			},
 			IMAGE_CATALOG_SWITCH_KEYS,
 			client,
 		);
@@ -198,11 +201,9 @@ export const guestAdmissionDependencies: GuestAdmissionDependencies = {
 			if (replay) return replay;
 			throw new ORPCError("TOO_MANY_REQUESTS", { message: "GUEST_SUBMISSION_IN_PROGRESS" });
 		}
-		const { source, denial, leaseId, switches } = result;
+		const { switches, ...check } = result;
 		return {
-			source,
-			denial,
-			leaseId,
+			...check,
 			capability: () => resolveGuestCapability(process.env, switches),
 		};
 	},
@@ -309,15 +310,19 @@ async function admitGuestGeneration(
 		now: Date,
 	): Promise<never> => {
 		if (promotionPeriod) {
-			await dependencies
-				.recordDenial({
+			try {
+				await dependencies.recordDenial({
 					promotionPeriod,
 					reason,
 					subjectHash: denialSubjectHash,
 					now,
 					evidenceTtlMs: abuseEvidenceTtlMs,
-				})
-				.catch(() => undefined);
+					leaseId: loaded.leaseId,
+				});
+				loaded.leaseId = null;
+			} catch {
+				// If the combined write failed, the outer catch still releases this exact claim.
+			}
 		}
 		throw error instanceof Error ? error : new Error("GUEST_ADMISSION_REJECTED");
 	};
@@ -400,6 +405,11 @@ async function admitGuestGeneration(
 		quote.costMicros <= 0n
 	) {
 		return reject("QUOTE", new Error("GUEST_PRICE_CHANGED"), now);
+	}
+	// A prior refusal can only deny. Keep the challenge and current input checks above it.
+	if (loaded.recentRejection) {
+		const refusal = TextModerationError.fromRecordedRejection(loaded.recentRejection);
+		if (refusal) return reject("CONTENT", refusal, now);
 	}
 	const quoteBase = {
 		ownerType: "USER" as const,
