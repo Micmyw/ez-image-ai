@@ -152,6 +152,63 @@ describe("temporary reference review status", () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 
+		it.each([1_000, 21_000])(
+			"keeps the final notification window when SQL takes time (age %i)",
+			async (age) => {
+				vi.setSystemTime(Date.parse(reference.createdAt) + age);
+				const { fetch, socket } = listener();
+				mocks.status.mockResolvedValueOnce(pending).mockImplementationOnce(async () => {
+					await new Promise((resolve) => setTimeout(resolve, 250));
+					return pending;
+				});
+				const result = watch(fetch);
+				await vi.advanceTimersByTimeAsync(9_500);
+				expect(socket.close).not.toHaveBeenCalled();
+				mocks.status.mockResolvedValueOnce(approved);
+				socket.dispatchEvent(new Event("close"));
+				await expect(result).resolves.toMatchObject({ status: "APPROVED" });
+				expect(mocks.status).toHaveBeenCalledTimes(age >= 20_000 ? 3 : 6);
+				expect(mocks.session).toHaveBeenCalledTimes(2);
+				expect(socket.close).toHaveBeenCalledOnce();
+				expect(vi.getTimerCount()).toBe(0);
+			},
+		);
+
+		it("skips missed recovery slots instead of issuing back-to-back reads after slow SQL", async () => {
+			const { fetch } = listener();
+			mocks.status.mockResolvedValueOnce(pending).mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 2_750));
+				return pending;
+			});
+			const result = watch(fetch);
+			await vi.advanceTimersByTimeAsync(5_999);
+			expect(mocks.status).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(mocks.status).toHaveBeenCalledTimes(3);
+			await vi.advanceTimersByTimeAsync(4_000);
+			await expect(result).resolves.toMatchObject({ status: "PENDING" });
+			expect(mocks.status).toHaveBeenCalledTimes(5);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("accepts a cold signed-in listener without postponing the first safety read", async () => {
+			const { fetch, socket } = listener();
+			mocks.status.mockResolvedValueOnce(pending).mockResolvedValueOnce(approved);
+			const result = watch(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 850));
+				return fetch();
+			});
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(socket.accept).toHaveBeenCalledOnce();
+			expect(socket.close).not.toHaveBeenCalled();
+			expect(mocks.status).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(result).resolves.toMatchObject({ status: "APPROVED" });
+			expect(mocks.status).toHaveBeenCalledTimes(2);
+			expect(socket.close).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
 		it("rechecks a wake that races the final pending snapshot", async () => {
 			const { fetch, socket } = listener();
 			vi.setSystemTime(Date.parse(reference.createdAt) + 21_000);
@@ -187,7 +244,7 @@ describe("temporary reference review status", () => {
 				controller.abort();
 				await expect(result).rejects.toThrow();
 			} else {
-				await vi.advanceTimersByTimeAsync(499);
+				await vi.advanceTimersByTimeAsync(999);
 				await expect(result).resolves.toMatchObject({ status: "PENDING" });
 			}
 			expect(vi.getTimerCount()).toBe(0);

@@ -333,7 +333,8 @@ describe("verification submission fast path with real PostgreSQL", () => {
 			expect(await run(owner)).toMatchObject({ done: true });
 			expect(f.submit).toHaveBeenCalledOnce();
 			expect(f.retrieve).toHaveBeenCalledOnce();
-			expect(await f.read()).toMatchObject({
+			const completed = await f.read();
+			expect(completed).toMatchObject({
 				status: flagged ? "QUARANTINED" : "READY",
 				verificationProviderTaskId: f.taskId,
 				verificationLeaseToken: null,
@@ -348,6 +349,18 @@ describe("verification submission fast path with real PostgreSQL", () => {
 				{ status: "PENDING", attemptNumber: 1, providerTaskId: f.taskId },
 				{ status: flagged ? "REJECTED" : "APPROVED", attemptNumber: 2, providerTaskId: f.taskId },
 			]);
+			const identity = verifyImageModerationCallbackUrl(
+				f.submit.mock.calls[0]![0].callbackUrl!,
+				callbackEnvironment,
+			)!;
+			const stages: string[] = [];
+			expect(
+				await wakeImageModeration(identity, client, {
+					onTiming: (stage) => stages.push(stage),
+				}),
+			).toEqual({ status: "terminal" });
+			expect(stages).toEqual(["read"]);
+			expect(await f.read()).toEqual(completed);
 			expect(created).not.toHaveBeenCalled();
 			if (job) {
 				expect(
@@ -730,11 +743,12 @@ describe("verification submission fast path with real PostgreSQL", () => {
 	}
 
 	it.each([
-		[undefined, 2_000],
-		[500, 2_000],
+		[undefined, 5_000],
+		[500, 5_000],
+		[2_000, 5_000],
 		[7_000, 7_000],
 	] as const)(
-		"bounds only the first input wait and respects Retry-After %s on the bound task",
+		"skips an early input GET and honors a longer Retry-After %s on the same task",
 		async (retryAfterMs, firstWait) => {
 			const f = await inputContinuationFixture("processing");
 			const submit = f.submit.getMockImplementation()!;

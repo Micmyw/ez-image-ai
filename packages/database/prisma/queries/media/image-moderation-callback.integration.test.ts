@@ -102,7 +102,34 @@ describe("image moderation callback isolated PostgreSQL", () => {
 		await expect(wakeImageModeration(f.identity, sql)).resolves.toEqual({ status: "recorded" });
 		expect(await f.read()).toEqual(after);
 	});
-	it("uses two statements and lets a lost wake repeat without another write", async () => {
+	it("requires an exact submission to acknowledge a late callback without a transaction", async () => {
+		const f = await fixture({
+			kind: "INPUT",
+			status: "QUARANTINED",
+			verificationNextAttemptAt: null,
+		});
+		const sql = requestSql(reader.getPool());
+		await expect(
+			wakeImageModeration(f.identity, {
+				...sql,
+				$transaction: async () => {
+					throw new Error("unexpected transaction");
+				},
+			}),
+		).resolves.toEqual({ status: "terminal" });
+		for (const mismatch of [
+			{ submissionToken: crypto.randomUUID() },
+			{ generation: 3 },
+			{ assetId: crypto.randomUUID() },
+		]) {
+			await expect(wakeImageModeration({ ...f.identity, ...mismatch }, sql)).resolves.toEqual({
+				status: "invalid",
+			});
+		}
+		expect(await f.read()).toEqual(f.asset);
+	});
+
+	it("keeps both locked statements for a live callback and lets a lost wake repeat without another write", async () => {
 		const f = await fixture();
 		const sql = requestSql(reader.getPool());
 		const timings: string[] = [];
@@ -113,7 +140,7 @@ describe("image moderation callback isolated PostgreSQL", () => {
 				},
 			}),
 		).resolves.toEqual({ status: "ready" });
-		expect(timings).toEqual(["transaction-start", "lock", "persist", "transaction-finish"]);
+		expect(timings).toEqual(["read", "transaction-start", "lock", "persist", "transaction-finish"]);
 		const after = await f.read();
 		expect(after.verificationCallbackReceivedAt).toBeInstanceOf(Date);
 		expect(after.verificationCallbackReceivedAt).toEqual(after.verificationNextAttemptAt);

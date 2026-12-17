@@ -70,6 +70,7 @@ export async function inputReviewSignal(
 	assetId: string,
 	method: "GET" | "POST",
 	signal?: AbortSignal,
+	handshakeMs: 500 | 1_000 = 500,
 ) {
 	const binding = getMediaJobEventsBinding();
 	if (!binding || process.env.MEDIA_JOB_EVENTS_ENABLED !== "true" || !isInputReviewId(assetId))
@@ -78,7 +79,7 @@ export async function inputReviewSignal(
 	const controller = new AbortController();
 	const until = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 	if (until.aborted) return null;
-	const timer = setTimeout(() => controller.abort(), 500);
+	const timer = setTimeout(() => controller.abort(), handshakeMs);
 	let cancel: () => void;
 	const interrupted = new Promise<null>((resolve) => {
 		cancel = () => resolve(null);

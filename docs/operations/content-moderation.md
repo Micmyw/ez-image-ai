@@ -87,10 +87,20 @@ or unavailable checks never approve an image.
 
 For image inputs with a signed callback and an authenticated queued or processing response,
 the worker binds the task and records a pending decision before releasing the lease.
-The first scheduled retrieval waits at least two seconds. If the task is still processing,
-the normal interval returns to five seconds. Longer provider retry instructions apply to
-both waits. A verified callback can still make a bound query due. Only the authenticated
-result for that task can approve the input.
+Scheduled queries use the same five-second interval from the first pending response,
+or longer when the provider requests it. A verified callback can make a bound query due.
+If the callback races the provider's status update, a pending query gets one short recheck.
+Only the authenticated result for that task can approve the input.
+
+A signed callback arriving after polling can finish with one read when the exact image,
+generation and submission already have a final decision and no active lease or next query.
+All other cases take the verification lock and read the current state again before acting.
+The callback provides no approval or new task identity.
+
+For signed temporary references, the receipt lifetime still starts at reservation.
+The database records `finalizedAt` when it first registers the completed object, after
+the write. A replay keeps the original timestamp. Use the Outbox due time to measure
+the delay before the worker starts, especially for receipts created before this change.
 
 The shared adapter serves ordinary image inputs, generated image outputs, and video reference-image
 checks. Existing `nsfw-filter` tasks remain queryable by their saved IDs. Evidence records the returned

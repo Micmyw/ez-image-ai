@@ -15,8 +15,12 @@ export function pauseReview(ms: number, signal?: AbortSignal) {
 
 // Only a pending, owner-bound SQL read opens a private listener. A close, a
 // lost connection and an early commit all mean exactly one thing: re-read.
-export async function listenForReview(assetId: string, signal?: AbortSignal) {
-	const response = await inputReviewSignal(assetId, "GET", signal);
+export async function listenForReview(
+	assetId: string,
+	signal?: AbortSignal,
+	handshakeMs?: 500 | 1_000,
+) {
+	const response = await inputReviewSignal(assetId, "GET", signal, handshakeMs);
 	if (response?.status === 204) return { signal: AbortSignal.abort() };
 	const socket = (response as { webSocket?: WebSocket & { accept(): void } } | null)?.webSocket;
 	if (response?.status !== 101 || !socket) return;
@@ -45,7 +49,8 @@ export async function waitForReferenceChange<T extends { status: string } | null
 	signal?: AbortSignal,
 ): Promise<T> {
 	const started = Date.now();
-	const listener = await listenForReview(reference.assetId, signal);
+	// A cold listener has up to one second inside the first two-second wait.
+	const listener = await listenForReview(reference.assetId, signal, 1_000);
 	if (!listener) {
 		signal?.throwIfAborted();
 		return initial;
@@ -53,17 +58,18 @@ export async function waitForReferenceChange<T extends { status: string } | null
 	try {
 		const interval = started - Date.parse(reference.createdAt) >= 20_000 ? 5_000 : 2_000;
 		const deadline = started + 10_000;
-		let next = started + interval;
 		let result = initial;
-		for (let polls = 0; polls < 10_000 / interval; polls++) {
-			await pauseReview(Math.min(next, deadline) - Date.now(), listener.signal);
+		// Anchor reads to the request. SQL time must not cut off the last
+		// notification window or force catch-up reads after a missed interval.
+		for (let next = started + interval; next <= deadline; next += interval) {
+			const delay = next - Date.now();
+			if (delay < 0) continue;
+			await pauseReview(delay, listener.signal);
 			signal?.throwIfAborted();
 			const signalled = listener.signal.aborted;
 			result = await read();
 			signal?.throwIfAborted();
 			if (result?.status !== "PENDING" || signalled) return result;
-			next = Date.now() + interval;
-			if (next > deadline) break;
 		}
 		// A commit can race the final in-flight SQL snapshot.
 		return listener.signal.aborted ? read() : result;

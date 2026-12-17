@@ -207,8 +207,11 @@ the deadline outside a transaction. A guest listener uses two-second recovery re
 with at most six reads over ten seconds. Without a listener a guest request retains its
 three-second budget. A signed-in request without a listener returns the initial status.
 
-Signed-in temporary references wait up to ten seconds with a listener. Safety reads run
-every two seconds, or every five seconds for receipts at least twenty seconds old. A wake
+Signed-in temporary references allow one second for a cold listener within the ten-second
+wait. Guest listeners and publishers retain a 500 ms connection budget. Signed-in safety
+reads run every two seconds, or every five seconds for receipts at least twenty seconds old.
+The schedule starts with the wait, skips missed slots and keeps the last slot even when
+earlier reads take time. A wake
 during the last pending read can trigger one final read. Recheck the same session and
 registered owner before disclosing a new decision. The editor still accepts Generate
 while pending. The job's own progress remains independent. Disconnect cancels the wait

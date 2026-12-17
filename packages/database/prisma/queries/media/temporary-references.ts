@@ -337,13 +337,15 @@ async function prepareTemporaryReferenceAsset(
 			return { reference, asset: existing };
 		}
 	}
+	// The signed receipt starts at reservation. Only the database can date the
+	// first finalized asset after storage has confirmed the immutable upload.
 	const [event] = await tx.$queryRaw<Array<{ id: string }>>`
         WITH asset AS (
             INSERT INTO media_asset (id,"ownerType","ownerId",kind,status,"objectKey","mimeType","byteSize",checksum,
                 "finalizedAt","deleteAfter","verificationGeneration","verificationProvider","verificationRuleVersion",
                 "verificationPolicyVersion","verificationDeadlineAt","updatedAt")
             VALUES (${reference.assetId},'USER',${reference.ownerId},'INPUT','VERIFYING',${objectKey},
-                ${reference.contentType},${BigInt(reference.bytes)},${reference.checksum},${new Date(reference.createdAt)},
+                ${reference.contentType},${BigInt(reference.bytes)},${reference.checksum},clock_timestamp(),
                 ${new Date(reference.expiresAt)},1,${verification.provider},${verification.ruleVersion},
                 ${verification.policyVersion},${new Date(input.now.getTime() + 2 * 60_000)},clock_timestamp())
             RETURNING id
