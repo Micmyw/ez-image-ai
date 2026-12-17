@@ -196,6 +196,7 @@ describe("media upload finalization PostgreSQL transactions", () => {
 			if (claim.outcome !== "CLAIMED") throw new Error("Expected a fresh upload lease");
 			expect(countStatements()).toBeLessThanOrEqual(guest ? 0 : 2);
 			const input = {
+				...(guest && { guestAssetId: asset.id }),
 				sessionId: session.id,
 				ownerId,
 				checksum: "a".repeat(64),
@@ -206,6 +207,7 @@ describe("media upload finalization PostgreSQL transactions", () => {
 			statements.length = 0;
 			const completed = await completeMediaUploadSessionTransaction(input, client);
 			expect(countStatements()).toBeLessThanOrEqual(1);
+			if (guest) expect(statements).toHaveLength(1);
 			expect(completed).toMatchObject({
 				id: asset.id,
 				status: "VERIFYING",
@@ -335,10 +337,14 @@ describe("media upload finalization PostgreSQL transactions", () => {
 		});
 		const input = {
 			sessionId: session.id,
+			guestAssetId: asset.id,
 			ownerId,
 			finalizationToken: token,
 			checksum: "a".repeat(64),
 		};
+		await expect(
+			completeMediaUploadSessionTransaction({ ...input, guestAssetId: "other" }, client),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
 		await expect(
 			completeMediaUploadSessionTransaction({ ...input, checksum: "b".repeat(64) }, client),
 		).rejects.toThrow("GUEST_UPLOAD_METADATA_MISMATCH");
@@ -380,6 +386,7 @@ describe("media upload finalization PostgreSQL transactions", () => {
 			completeMediaUploadSessionTransaction(
 				{
 					sessionId: session.id,
+					guestAssetId: asset.id,
 					ownerId,
 					finalizationToken: token,
 					checksum: "a".repeat(64),
@@ -404,6 +411,75 @@ describe("media upload finalization PostgreSQL transactions", () => {
 				where: { targetId: asset.id, action: "MEDIA_UPLOAD_COMPLETED" },
 			}),
 		).toBe(0);
+	});
+
+	it.each([
+		{ bytes: 15n },
+		{ status: "RELEASED" as const },
+		{ ownerId: "wrong" },
+		{ expiresAt: new Date(1) },
+	])("keeps a guest upload unsealed on invalid reservation %o", async (data) => {
+		const { ownerId, session, asset } = await createUploadFixture(client, { guest: true });
+		await client.storageUsageReservation.update({
+			where: { referenceKey: `media-upload:${session.id}` },
+			data,
+		});
+		await expect(
+			completeMediaUploadSessionTransaction(
+				{
+					sessionId: session.id,
+					guestAssetId: asset.id,
+					ownerId,
+					finalizationToken: session.finalizationToken!,
+					checksum: "a".repeat(64),
+				},
+				client,
+			),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(
+			await client.mediaUploadSession.findUniqueOrThrow({ where: { id: session.id } }),
+		).toMatchObject({ status: "FINALIZING", completedAt: null });
+		expect(await client.mediaAsset.findUniqueOrThrow({ where: { id: asset.id } })).toMatchObject({
+			status: "UPLOADING",
+			checksum: null,
+		});
+		expect(
+			await client.auditLog.count({
+				where: { targetId: asset.id, action: "MEDIA_UPLOAD_COMPLETED" },
+			}),
+		).toBe(0);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: asset.id, eventType: "MEDIA_ASSET_VERIFY" },
+			}),
+		).toBe(0);
+	});
+
+	it("dispatches one review when identical guest seals race", async () => {
+		const { ownerId, session, asset } = await createUploadFixture(client, { guest: true });
+		const complete = () =>
+			completeMediaUploadSessionTransaction(
+				{
+					ownerId,
+					sessionId: session.id,
+					guestAssetId: asset.id,
+					finalizationToken: session.finalizationToken!,
+					checksum: "a".repeat(64),
+				},
+				client,
+			);
+		const completions = await Promise.all(Array.from({ length: 8 }, complete));
+		expect(
+			completions.every((result) => result.id === asset.id && result.checksum === "a".repeat(64)),
+		).toBe(true);
+		expect(
+			completions.filter((result) => "reviewEventId" in result && result.reviewEventId),
+		).toHaveLength(1);
+		expect(
+			await client.auditLog.count({
+				where: { targetId: asset.id, action: "MEDIA_UPLOAD_COMPLETED" },
+			}),
+		).toBe(1);
 	});
 
 	it("commits one identity under concurrent completions with different checksums", async () => {
@@ -440,7 +516,7 @@ describe("media upload finalization PostgreSQL transactions", () => {
 		).toBe(1);
 	});
 
-	it.each(["complete", "fail"])(
+	it.each(["complete", "reserve", "fail"])(
 		"checks lease expiry after a row-lock wait on %s",
 		async (operation) => {
 			const token = randomUUID();
@@ -451,20 +527,24 @@ describe("media upload finalization PostgreSQL transactions", () => {
 			await client.$executeRaw`UPDATE media_upload_session SET "finalizationLeaseExpiresAt"=clock_timestamp()+interval '450 milliseconds' WHERE id=${session.id}`;
 			let attempt!: Promise<unknown>;
 			await client.$transaction(async (tx) => {
-				await tx.$queryRaw`SELECT id FROM media_upload_session WHERE id=${session.id} FOR UPDATE`;
+				if (operation === "reserve")
+					await tx.$queryRaw`SELECT id FROM storage_usage_reservation WHERE "referenceKey"=${`media-upload:${session.id}`} FOR UPDATE`;
+				else
+					await tx.$queryRaw`SELECT id FROM media_upload_session WHERE id=${session.id} FOR UPDATE`;
 				const input = { sessionId: session.id, ownerId, finalizationToken: token };
 				attempt =
-					operation === "complete"
-						? completeMediaUploadSessionTransaction({ ...input, checksum: "a".repeat(64) }, client)
+					operation !== "fail"
+						? completeMediaUploadSessionTransaction(
+								{ ...input, guestAssetId: asset.id, checksum: "a".repeat(64) },
+								client,
+							)
 						: failMediaUploadSessionFinalizationTransaction(
 								{ ...input, reason: "invalid" },
 								client,
 							);
 				await tx.$executeRaw`SELECT pg_sleep(0.65)`;
 			});
-			await expect(attempt).rejects.toThrow(
-				operation === "complete" ? "lease expired" : "not owned",
-			);
+			await expect(attempt).rejects.toThrow(operation !== "fail" ? "lease expired" : "not owned");
 			expect(
 				await client.outboxEvent.count({
 					where: { aggregateId: asset.id, eventType: "MEDIA_UPLOAD_CLEANUP" },

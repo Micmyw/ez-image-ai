@@ -252,8 +252,14 @@ export async function commitVerificationAttempt(
 		SELECT id FROM outbox_event WHERE "dedupeKey"=${key} AND "aggregateId"=changed.id
 			AND "aggregateType"='MEDIA_ASSET' AND "eventType"='MEDIA_ASSET_VERIFY'
 	)) AS "eventId" FROM changed LEFT JOIN inserted ON true`
-			: Prisma.sql`SELECT false AS inserted,NULL::text AS "eventId" FROM changed`;
-	const [row] = await tx.$queryRaw<Array<{ inserted: boolean; eventId: string | null }>>`
+			: Prisma.sql`SELECT false AS inserted,NULL::text AS "eventId",
+				CASE WHEN kind='INPUT' AND "retentionClass"='GUEST_TRIAL' AND "verificationGeneration"=1
+					THEN NOT EXISTS (SELECT 1 FROM generation_job_asset b WHERE b."assetId"=changed.id)
+					ELSE false END AS "unboundGuestInput"
+				FROM changed`;
+	const [row] = await tx.$queryRaw<
+		Array<{ inserted: boolean; eventId: string | null; unboundGuestInput?: boolean }>
+	>`
 		-- The lease must still be live after waiting on the asset row.
 		WITH locked AS MATERIALIZED (
 			SELECT id,"verificationLeasedUntil" FROM media_asset
@@ -269,7 +275,7 @@ export async function commitVerificationAttempt(
 				"verificationExhaustedAt"=NULL,"verificationLastErrorCode"=${approved ? null : proof.reasonCode},"updatedAt"=clock_timestamp()
 			FROM evidence e JOIN locked l ON l.id=e."assetId"
 			WHERE a.id=l.id AND l."verificationLeasedUntil">clock_timestamp()
-			RETURNING a.id
+			RETURNING a.id,a.kind,a."retentionClass",a."verificationGeneration"
 		) ${poll}`;
 	if (!row || (pending && !row.eventId)) throw new Error("VERIFICATION_COMMIT_CHANGED");
 	return row;

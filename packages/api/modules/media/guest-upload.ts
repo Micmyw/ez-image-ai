@@ -241,6 +241,7 @@ export async function uploadGuestReference(request: Request) {
 			sealed = await completeMediaUploadSessionTransaction(
 				{
 					...lease,
+					guestAssetId: assetId,
 					checksum: stored.sha256,
 					storageEtag: stored.etag,
 					storageVersionId: stored.versionId,

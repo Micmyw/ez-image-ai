@@ -196,6 +196,7 @@ describe("private single-request guest upload", () => {
 		expect(mocks.write).toHaveBeenCalledBefore(mocks.complete);
 		expect(mocks.complete).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
+				guestAssetId: input.assetId,
 				finalizationToken: input.finalizationToken,
 				sessionId: input.sessionId,
 				checksum: sha256,
