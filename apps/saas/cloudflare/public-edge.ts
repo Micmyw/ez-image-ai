@@ -4,6 +4,7 @@ import { ANALYTICS_CONSENT_VERSION } from "@repo/utils/lib/analytics-policy";
 import { parseCookie } from "next/dist/compiled/@edge-runtime/cookies";
 import { getBotType } from "next/dist/shared/lib/router/utils/is-bot";
 
+import { SHOWCASE_ITEMS } from "../modules/landing/lib/showcase-items";
 import type { PublicMetadataAssets } from "./public-metadata";
 import { documentHeaders, editorDocumentPath } from "./public-metadata-paths.mjs";
 import type { WorkerExecutionContext } from "./request-scope";
@@ -19,7 +20,6 @@ const navigationHeaders = [
 ];
 const documentBypassHeaders = [
 	"if-match",
-	"if-modified-since",
 	"if-none-match",
 	"if-range",
 	"if-unmodified-since",
@@ -37,7 +37,9 @@ const privateDocumentCookie =
 const versionId = /^[\w-]{1,128}$/;
 // Attribution reads the browser URL. These fields do not change editor HTML
 // and must never be forwarded to the static asset or interpolated into it.
-const campaignKey = /^utm_(?:source|medium|campaign|term|content)$/;
+const campaignKey =
+	/^(?:utm_(?:source|medium|campaign|term|content)|ref|gclid|fbclid|msclkid|gbraid|wbraid|gad_source|gad_campaignid|srsltid)$/;
+const showcaseKeys = new Set<string>(SHOWCASE_ITEMS.map(({ key }) => key));
 const localeAlternates = Object.keys(i18nConfig.locales)
 	.map((locale) => locale.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
 	.join("|");
@@ -164,17 +166,24 @@ function anonymousDocumentVariant(request: Request, url: URL) {
 		return null;
 	const cookie = request.headers.get("cookie") ?? "";
 	if (bypassBuiltDocument(request, cookie, accept)) return null;
-	for (const key of url.searchParams.keys())
-		if (key !== "lang" && !campaignKey.test(key)) return null;
-	const langValues = url.searchParams.getAll("lang");
-	if (langValues.length > 1) return null;
-	const requested = langValues[0] ?? "en";
+	let lang: string | undefined;
+	let example: string | undefined;
+	for (const [key, value] of url.searchParams) {
+		if (key === "lang" && lang === undefined) lang = value;
+		else if (key === "example" && path === "/create" && !example && showcaseKeys.has(value))
+			example = value;
+		else if (!campaignKey.test(key)) return null;
+	}
+	const requested = lang ?? "en";
 	if (!isLocale(requested)) return null;
+	const consent = consentVariant(cookie);
+	if (example && (requested !== "en" || consent !== "undecided")) return null;
 	return {
 		path,
 		origin: url.origin,
 		lang: requested,
-		consent: consentVariant(cookie),
+		consent,
+		example,
 		// Next.js serves blocking metadata to HTML-limited crawlers.
 		bot: getBotType(request.headers.get("user-agent") ?? "") ?? "browser",
 	} as const;
@@ -233,11 +242,14 @@ function bypassBuiltDocument(request: Request, cookie: string, accept: string | 
 	for (const name of headers.keys()) if (documentInternalHeader.test(name)) return true;
 	const mode = headers.get("sec-fetch-mode");
 	const destination = headers.get("sec-fetch-dest");
+	// A browser can prefetch the very same navigation. No validator is sent on
+	// private, no-store HTML, so If-Modified-Since alone still gets a fresh 200.
 	const purpose = `${headers.get("purpose") ?? ""},${headers.get("sec-purpose") ?? ""}`;
 	return (
 		Boolean(mode && mode !== "navigate") ||
 		Boolean(destination && destination !== "document") ||
-		/\b(?:prefetch|prerender)\b/i.test(purpose)
+		(/\b(?:prefetch|prerender)\b/i.test(purpose) &&
+			(mode !== "navigate" || destination !== "document" || !accept?.includes("text/html")))
 	);
 }
 

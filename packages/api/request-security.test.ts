@@ -24,8 +24,9 @@ vi.mock("@repo/payments", () => ({
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn(), wakeJob: vi.fn() }));
 
 import { auth } from "@repo/auth";
-import { validateEzPicLaunchEnvironment } from "@repo/config/server";
+import { validateEzPicLaunchEnvironment, validateServerEnvironment } from "@repo/config/server";
 import { db } from "@repo/database/client";
+import { logger } from "@repo/logs";
 import { checkStorageMetadataAccess } from "@repo/storage";
 
 import { app } from "./index";
@@ -198,6 +199,26 @@ describe("API request security", () => {
 		expect(validateEzPicLaunchEnvironment).toHaveBeenCalledWith(process.env, {
 			requireProviderCredentials: false,
 		});
+	});
+
+	it("keeps invalid configuration values out of logs and public readiness", async () => {
+		const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+		try {
+			vi.mocked(validateServerEnvironment).mockImplementationOnce(() => {
+				throw new Error("Invalid server environment: S3_REGION, PRIVATE_TOKEN");
+			});
+			const response = await app.request("/api/ready");
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({ status: "not_ready" });
+			expect(warn).toHaveBeenCalledWith(
+				"readiness.configuration.failed",
+				{ field: "S3_REGION" },
+				expect.objectContaining({ context: expect.any(Object) }),
+			);
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("PRIVATE_TOKEN");
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it("never returns a dependency error value from admin readiness", async () => {

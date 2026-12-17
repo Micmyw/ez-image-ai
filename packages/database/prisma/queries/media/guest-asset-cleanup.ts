@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 
-import type { MediaAsset, MediaUploadSession, Prisma } from "../../generated/client";
+import { Prisma } from "#prisma-runtime-client";
+
+import type { MediaAsset, MediaUploadSession } from "../../generated/client";
+
+// Keep the paused branch literal so a generic plan can use media_asset_guest_cleanup_idx.
+export function guestAssetCleanupAllowed(autoDelete: boolean) {
+	return autoDelete
+		? Prisma.sql`TRUE`
+		: Prisma.sql`(asset."verificationEngine" <> 'legacy' OR asset."mimeType" NOT LIKE 'image/%')`;
+}
 
 export type GuestCleanupAsset = Pick<
 	MediaAsset,

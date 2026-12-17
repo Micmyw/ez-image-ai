@@ -6,6 +6,7 @@ import {
 	EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS,
 	isEzPicProductEnvironmentEnabled,
 	packEzPicImageModelFlags,
+	packWorkerLaunchControls,
 	parseEzPicImageModelFlags,
 	validateEzPicEnvironmentMatrix,
 	validateEzPicLaunchEnvironment,
@@ -89,6 +90,59 @@ const productionEnvironment = {
 	MEDIA_ALERT_MODERATION_REJECTION_RATE_BPS: "1500",
 	MEDIA_ALERT_CHANNEL_ID: "ops:ezpic-production",
 } as const;
+
+describe("Worker launch controls", () => {
+	const environment = { ...productionEnvironment, EZPIC_RUNTIME: "workers" };
+	const packed = packWorkerLaunchControls(environment);
+	const controls = JSON.parse(packed.EZPIC_LAUNCH_CONTROLS!);
+
+	it("preserves the launch report without binding local test routes", () => {
+		expect(validateEzPicLaunchEnvironment(packed)).toEqual(
+			validateEzPicLaunchEnvironment(environment),
+		);
+		expect(packed.E2E_TEST_MEDIA_ADAPTERS).toBeUndefined();
+		expect(packed.MEDIA_ALERT_CHANNEL_ID).toBeUndefined();
+		expect(controls).toMatchObject({
+			E2E_TEST_MEDIA_ADAPTERS: "false",
+			LOAD_TESTING_ENABLED: "false",
+		});
+		expect(Object.keys(controls)).toHaveLength(7);
+		expect(() => packWorkerLaunchControls(packed)).toThrow("DUPLICATE_WORKER_LAUNCH_CONTROLS");
+	});
+
+	it.each(["E2E_DRAFT_HANDOFF", "MEDIA_ALERT_CHANNEL_ID"])("does not invent missing %s", (key) => {
+		const incomplete: Record<string, string> = { ...environment };
+		delete incomplete[key];
+		expect(() => validateEzPicLaunchEnvironment(packWorkerLaunchControls(incomplete))).toThrow(key);
+	});
+
+	it.each(["E2E_TEST_MEDIA_ADAPTERS", "E2E_DRAFT_HANDOFF", "LOAD_TESTING_ENABLED"])(
+		"rejects enabled %s during both deployment and readiness",
+		(key) => {
+			expect(() => packWorkerLaunchControls({ ...environment, [key]: "true" })).toThrow(key);
+			expect(() =>
+				validateEzPicLaunchEnvironment({
+					...packed,
+					EZPIC_LAUNCH_CONTROLS: JSON.stringify({ ...controls, [key]: "true" }),
+				}),
+			).toThrow(key);
+		},
+	);
+
+	it.each([
+		{ EZPIC_RUNTIME: "node" },
+		{ MEDIA_ALERT_CHANNEL_ID: "other" },
+		{ EZPIC_LAUNCH_CONTROLS: "{" },
+		{ EZPIC_LAUNCH_CONTROLS: "null" },
+		{ EZPIC_LAUNCH_CONTROLS: "[]" },
+		{ EZPIC_LAUNCH_CONTROLS: JSON.stringify({ ...controls, BILLING_ENABLED: "false" }) },
+		{ EZPIC_LAUNCH_CONTROLS: JSON.stringify({ ...controls, LOAD_TESTING_ENABLED: false }) },
+	])("rejects malformed, mixed, or misplaced controls %#", (override) => {
+		expect(() => validateEzPicLaunchEnvironment({ ...packed, ...override })).toThrow(
+			"INVALID_WORKER_LAUNCH_CONTROLS",
+		);
+	});
+});
 
 describe("packed image model environment flags", () => {
 	const modelEntries = Object.entries(EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS);

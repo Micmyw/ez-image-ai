@@ -121,7 +121,14 @@ describe("website metadata requests after origin validation", () => {
 	});
 
 	it("returns real, lightweight 404s only for the currently absent exact paths", async () => {
-		for (const path of [...webManifestPaths, "/manager/html", "/wp-admin/install.php"]) {
+		for (const path of [
+			...webManifestPaths,
+			"/manager/html",
+			"/wp-admin/install.php",
+			"/.git/HEAD",
+			"/.git/config",
+			"/.well-known/traffic-advice",
+		]) {
 			for (const method of ["GET", "HEAD"]) {
 				const read = request(path + "?probe=1", { method });
 				const response = await servePublicMetadata(read, {
@@ -140,6 +147,8 @@ describe("website metadata requests after origin validation", () => {
 			"/docs/missing-article",
 			"/manager/another-path",
 			"/wp-admin/install.php/another-path",
+			"/.well-known/security.txt",
+			"/.well-known/traffic-advice/other",
 		]) {
 			expect(servePublicMetadata(request(path))).toBeNull();
 		}

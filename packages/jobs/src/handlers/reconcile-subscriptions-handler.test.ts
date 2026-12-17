@@ -45,7 +45,19 @@ import {
 	reconcileProviderPaymentEvents,
 } from "@repo/payments";
 
+import { executeForWorkflow } from "../orchestration/execution-envelope";
 import { reconcileSubscriptions } from "./reconcile-subscriptions";
+
+async function runScheduledReconciliation(input: Parameters<typeof reconcileSubscriptions>[0]) {
+	const result = await reconcileSubscriptions(input);
+	const response = await executeForWorkflow(
+		{ execute: async () => result, poll: vi.fn() },
+		{ taskId: "media-reconcile-subscriptions", payload: {} },
+		{ runId: "hourly", attempt: 1, maxAttempts: 5 },
+	);
+	expect(response).toEqual({ status: "ok" });
+	return result;
+}
 
 describe("Stripe subscription reconciliation handler", () => {
 	it("dispatches provider sweeps independently so pagination does not block the scheduled Stripe job", async () => {
@@ -95,13 +107,12 @@ describe("Stripe subscription reconciliation handler", () => {
 		getStripeLegacyLifecycleStatus.mockReturnValue("DISABLED");
 		const now = new Date("2026-09-19T00:00:00Z");
 
-		await expect(reconcileSubscriptions({ limit: 25, now })).resolves.toMatchObject({
+		await expect(runScheduledReconciliation({ limit: 25, now })).resolves.toMatchObject({
 			reconciliation: {
 				skipped: true,
 				reason: "STRIPE_LEGACY_LIFECYCLE_DISABLED",
 			},
 			deadlines: { expired: 2 },
-			continuation: null,
 		});
 		expect(getStripeClient).not.toHaveBeenCalled();
 		expect(createStripeBillingSource).not.toHaveBeenCalled();
@@ -147,7 +158,7 @@ describe("Stripe subscription reconciliation handler", () => {
 			sweepId: "sweep-1",
 		});
 
-		await expect(reconcileSubscriptions({ limit: 25 })).resolves.toMatchObject({
+		await expect(runScheduledReconciliation({ limit: 25 })).resolves.toMatchObject({
 			reconciliation: { completed: true },
 			deadlines: { expired: 2 },
 		});
@@ -193,7 +204,7 @@ describe("Stripe subscription reconciliation handler", () => {
 		});
 		const scheduleContinuation = vi.fn().mockResolvedValue(undefined);
 		await expect(
-			reconcileSubscriptions({
+			runScheduledReconciliation({
 				limit: 25,
 				expectedSweepId: "sweep-2",
 				continuationSequence: 3,
@@ -202,18 +213,13 @@ describe("Stripe subscription reconciliation handler", () => {
 		).resolves.toMatchObject({
 			reconciliation: { completed: false },
 			deadlines: null,
-			continuation: {
-				sweepId: "sweep-2",
-				continuationKey: "stripe-reconciliation:sweep-2:continuation:4",
-				sequence: 4,
-			},
 		});
 		expect(
 			reconcileSubscriptionsWithClient.mock.calls.every(
 				([input]) => input.providerNames?.join(",") === "paypal,waffo",
 			),
 		).toBe(true);
-		expect(scheduleContinuation).toHaveBeenCalledWith({
+		expect(scheduleContinuation).toHaveBeenCalledExactlyOnceWith({
 			sweepId: "sweep-2",
 			continuationKey: "stripe-reconciliation:sweep-2:continuation:4",
 			sequence: 4,
@@ -260,8 +266,7 @@ describe("Stripe subscription reconciliation handler", () => {
 			issues: 0,
 		});
 		const scheduleContinuation = vi.fn();
-		await expect(reconcileSubscriptions({ scheduleContinuation })).resolves.toMatchObject({
-			continuation: null,
+		await expect(runScheduledReconciliation({ scheduleContinuation })).resolves.toMatchObject({
 			deadlines: null,
 		});
 		expect(scheduleContinuation).not.toHaveBeenCalled();

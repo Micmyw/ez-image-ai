@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { getBotType } from "next/dist/shared/lib/router/utils/is-bot.js";
 
+import { SHOWCASE_ITEMS } from "../modules/landing/lib/showcase-items.ts";
 import {
 	documentHeaders,
 	editorDocumentGroup,
@@ -18,6 +19,7 @@ const choices = {
 	accepted: "consent=true; consent_version=2",
 	declined: "consent=false",
 };
+export const editorDocumentCount = 72 + SHOWCASE_ITEMS.length * agents.length;
 
 // No request-derived content is ever used to build a shared document. Render only
 // explicit navigation URLs with empty credentials, disabled billing and no network.
@@ -28,8 +30,9 @@ export function* documentVariants() {
 			for (const [consent, cookie] of Object.entries(choices)) {
 				for (const agent of agents) {
 					const bot = getBotType(agent) ?? "browser";
-					yield {
+					const variant = {
 						endpoint,
+						canonical: endpoint,
 						lang,
 						consent,
 						bot,
@@ -38,6 +41,19 @@ export function* documentVariants() {
 						group: editorDocumentGroup(pathname),
 						filename: editorDocumentPath({ path: pathname, lang, consent, bot }),
 					};
+					yield variant;
+					// These URLs render different prompts even before hydration. Only
+					// bake the public keys from the same catalog as the prompt selector.
+					if (pathname === "/create" && lang === "en" && consent === "undecided") {
+						for (const { key } of SHOWCASE_ITEMS) {
+							assert.match(key, /^[a-zA-Z0-9_-]+$/);
+							yield {
+								...variant,
+								endpoint: `/create?example=${key}`,
+								filename: editorDocumentPath({ path: pathname, lang, consent, bot, example: key }),
+							};
+						}
+					}
 				}
 			}
 		}
@@ -78,7 +94,7 @@ export function verifyEditorDocument({ response, body }, entry, origin) {
 	);
 	assert.match(body, /<meta\b(?=[^>]*\bname="robots")(?=[^>]*\bcontent="index,\s*follow")[^>]*>/);
 	const canonical = body.match(/<link\b(?=[^>]*\brel="canonical")[^>]*\bhref="([^"]+)"/)?.[1];
-	assert.equal(new URL(canonical).href, new URL(entry.endpoint, origin).href);
+	assert.equal(new URL(canonical).href, new URL(entry.canonical, origin).href);
 	return Object.fromEntries(
 		documentHeaders.flatMap((name) => {
 			const value = headers.get(name);
@@ -124,7 +140,7 @@ export async function stageEditorDocuments(canonicalOrigin) {
 	} finally {
 		await runtime.dispose();
 	}
-	assert.equal(documents.size, 72);
+	assert.equal(documents.size, editorDocumentCount);
 	// A fresh OpenNext asset directory is mandatory. Never inherit old HTML.
 	await mkdir(path.join(assets, editorDocumentPrefix));
 	for (const [filename, body] of documents)

@@ -4,6 +4,7 @@ import { Prisma } from "#prisma-runtime-client";
 
 import { releaseCreditsInTransaction, reserveCreditsInTransaction } from "./credits";
 import {
+	guestAssetCleanupAllowed,
 	guestAssetCleanupEvents,
 	type GuestCleanupAsset,
 	type GuestCleanupSession,
@@ -88,7 +89,7 @@ export async function expireGuestMediaTransaction(
 // An expired anonymous marker alone is not actionable while its owner is retained.
 function dueGuestAssets(now: Date, autoDelete: boolean) {
 	return Prisma.sql`"retentionClass"='GUEST_TRIAL'
-			  AND (${autoDelete} OR "verificationEngine" <> 'legacy' OR "mimeType" NOT LIKE 'image/%')
+			  AND ${guestAssetCleanupAllowed(autoDelete)}
 			  AND "deleteAfter" <= ${now}
 			  AND (status <> 'DELETED' OR "deletedAt" IS NULL)`;
 }
@@ -108,6 +109,12 @@ function dueGuestJobs(now: Date) {
 		  AND NOT EXISTS (
 			SELECT 1 FROM "generation_attempt" attempt WHERE attempt."jobId" = job."id"
 		  )`;
+}
+
+// Better Auth stores session timestamps in UTC without a time zone. Bind an
+// instant before comparing so a non-UTC pg client cannot advance the cutoff.
+function sessionCutoff(now: Date) {
+	return Prisma.sql`(${now}::timestamptz AT TIME ZONE 'UTC')`;
 }
 
 function dueGuestOwners(now: Date) {
@@ -131,7 +138,7 @@ function dueGuestOwners(now: Date) {
 			LEFT JOIN media_asset asset ON asset.id=t."sourceAssetId" AND ${deleted}
 			WHERE t."ownerId" IS NOT NULL AND t."sourceAssetId" IS NOT NULL AND (${retained})
 		)
-		AND NOT EXISTS (SELECT FROM "session" WHERE "userId"=candidate.id AND "expiresAt">${now})
+		AND NOT EXISTS (SELECT FROM "session" WHERE "userId"=candidate.id AND "expiresAt">${sessionCutoff(now)})
 		AND NOT EXISTS (SELECT FROM guest_session_bootstrap WHERE "ownerId"=candidate.id AND "expiresAt">${now})
 		AND NOT EXISTS (SELECT FROM guest_link_intent WHERE "anonymousOwnerId"=candidate.id AND "expiresAt">${now})
 		AND NOT EXISTS (SELECT FROM guest_media_trial WHERE "ownerId"=candidate.id AND "expiresAt">${now})
@@ -154,7 +161,7 @@ function dueGuestRecords(now: Date, ids: string[]) {
 			  AND (b."ownerId"=ANY(${ids}::text[]) OR EXISTS (
 				SELECT 1 FROM "user" u WHERE u.id=b."ownerId" AND u."isAnonymous"=false)
 				OR (b."ownerId" IS NULL AND (b."principalLeaseExpiresAt" IS NULL OR b."principalLeaseExpiresAt" <= ${now})))`,
-		session: Prisma.sql`s."userId"=u.id AND u."isAnonymous" AND s."expiresAt" <= ${now}`,
+		session: Prisma.sql`s."userId"=u.id AND u."isAnonymous" AND s."expiresAt" <= ${sessionCutoff(now)}`,
 		evidence: Prisma.sql`"abuseEvidenceDeletedAt" IS NULL AND "abuseEvidenceExpiresAt" <= ${now}`,
 	};
 }
@@ -162,7 +169,7 @@ function dueGuestRecords(now: Date, ids: string[]) {
 export function guestExpiryPending(now: Date, autoDelete: boolean) {
 	const due = dueGuestRecords(now, []);
 	return Prisma.sql`
-		EXISTS (SELECT 1 FROM media_asset WHERE ${dueGuestAssets(now, autoDelete)})
+		EXISTS (SELECT 1 FROM media_asset asset WHERE ${dueGuestAssets(now, autoDelete)})
 		OR EXISTS (${dueGuestJobs(now)})
 		OR EXISTS (SELECT 1 FROM guest_media_trial WHERE ${due.evidence})
 		OR EXISTS (SELECT 1 FROM guest_result_access_grant WHERE ${due.expired})
@@ -183,7 +190,7 @@ async function expireDueGuestAssets(
 	const due = await tx.$queryRaw<GuestCleanupAsset[]>`
 		WITH due AS MATERIALIZED (
 			SELECT id,kind,"objectKey","outputStagingObjectKey","outputPromotionMultipartUploadId"
-			FROM media_asset
+			FROM media_asset asset
 			WHERE ${dueGuestAssets(input.now, isImageAutomaticDeletionEnabled())}
 			ORDER BY "deleteAfter","createdAt",id
 			FOR UPDATE SKIP LOCKED LIMIT ${input.limit}

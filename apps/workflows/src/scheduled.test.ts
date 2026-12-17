@@ -203,6 +203,22 @@ describe("scheduled recovery", () => {
 		expect(createBatch).toHaveBeenCalledTimes(16);
 		expect(video.mock.calls).toEqual(Array(8).fill([{ recovery: true, cleanup: true }]));
 	});
+	it("uses a slow but complete expiry check without triggering every recovery lane", async () => {
+		vi.useFakeTimers();
+		const { run, ctx, createBatch, video } = fixture();
+		check.mockImplementationOnce(
+			() => new Promise((resolve) => setTimeout(() => resolve(idle), 2_200)),
+		);
+		const recovery = run(Date.UTC(2026, 11, 12, 1, 30));
+		await vi.advanceTimersByTimeAsync(2_200);
+		await recovery;
+		expect(check).toHaveBeenCalledOnce();
+		expect(disconnect).toHaveBeenCalledOnce();
+		expect(ctx.waitUntil).not.toHaveBeenCalled();
+		expect(createBatch).not.toHaveBeenCalled();
+		expect(video).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+	});
 	it("owns a timed out read through disposal and ignores its late answer", async () => {
 		vi.useFakeTimers();
 		const { run, ctx, createBatch, video } = fixture();
@@ -213,7 +229,7 @@ describe("scheduled recovery", () => {
 			}),
 		);
 		const recovery = run();
-		await vi.advanceTimersByTimeAsync(1000);
+		await vi.advanceTimersByTimeAsync(3_000);
 		await recovery;
 		expect(ctx.waitUntil).toHaveBeenCalledOnce();
 		expect(video).toHaveBeenCalledExactlyOnceWith({ recovery: true, cleanup: true });

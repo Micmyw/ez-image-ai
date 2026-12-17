@@ -117,23 +117,35 @@ Never copy the production origin password into a build environment or persisted 
 ## Runtime and security boundaries
 
 The website checks the canonical hostname and HTTPS policy before serving its public metadata shortcuts.
-The build copies the two sitemaps, robots.txt and icon.png from the matching Next prerender output into Static Assets.
+The build copies the two sitemaps, robots.txt, icon.png and the PNG at `/opengraph-image`
+from the matching Next prerender output into Static Assets.
 Keep those paths Worker-first in both deployment profiles. The exact analytics policy GET uses the current
 request's privacy signals and retains private, no-store caching.
 
 The build renders anonymous `/` and `/create` documents in workerd with outbound network access
-blocked. Each path has four languages, three consent states and three crawler variants. The Worker
+blocked. Each path has four languages, three consent states and three crawler variants.
+The build also renders each public Showcase example for English with undecided consent,
+once per crawler variant. Only an exact `/create?example=` key from `SHOWCASE_ITEMS`
+can use its own prefilled document. Other languages and consent choices for examples use SSR.
+The Worker
 reads this deployment's ASSETS directly after checking the canonical origin, `WEBSITE_VERSION`,
 request and response headers. Each page has its own preload headers. Internal document paths
 return 404 to the public. A normal reload uses the same version. Missing or invalid assets
-fall back to bounded SSR. Never cache a visitor's rendered response. Only a single optional
-`lang` and the campaign fields `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and
-`utm_content` are allowed. Campaign values stay in the browser URL for attribution and are
-excluded from the asset request and HTML. All Better Auth cookies, including a guest session,
-private or mode parameters, conditionals and Next.js router requests bypass built documents.
+fall back to bounded SSR. Never cache a visitor's rendered response. The only additional
+parameters are a single optional `lang` and the campaign fields in `campaignKey` in
+`apps/saas/cloudflare/public-edge.ts`. Campaign values stay in the browser URL for
+attribution and are excluded from the asset request and HTML. Browser prefetch requires
+a document navigation accepting HTML. An isolated `If-Modified-Since` receives a fresh
+200 because editor HTML has no last-modified validator. All Better Auth cookies, including
+a guest session, private or mode parameters, ETags and Next.js router requests bypass built documents.
 The opaque `__Host-ezpic_guest` browser identifier alone can use the public document.
 It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
 Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
+
+Workers pack the three disabled local test switches and the four `MEDIA_ALERT_*` settings
+in `EZPIC_LAUNCH_CONTROLS` for readiness. Set each source value in the deployment environment.
+The launcher rejects enabled test switches. Missing alert settings keep `/api/ready` at 503.
+The `readiness.configuration.failed` log identifies only a fixed category or a schema field.
 
 The editor ships its public model choices locally. The server checks current switches, price,
 identity and authorization on upload or admission as applicable. The exact editor route map
@@ -288,11 +300,21 @@ serving any replacement. Large or unshared renders keep their existing byte limi
 
 A minute probe checks for due recovery and cleanup. Every fifth minute it also checks
 guest safety and expiry. Every fifteenth minute it includes uploads. Missing, invalid,
-failed or slow probes run the full schedule for that minute. Maintenance finishes with
+failed or timed-out probes run the full schedule for that minute. The three-second deadline
+stays inside the five-second lookahead. Check `scheduled.probe.failed` and
+`scheduled.probe.timeout` before attributing a full scan to actual pending work.
+Apply `20261217032500_guest_cleanup_due` outside a transaction. Its concurrent partial
+index skips paused ordinary images. The existing full retention index still covers resumed
+cleanup. Anonymous session expiry uses the UTC timestamp stored by the auth adapter.
+Maintenance finishes with
 an Outbox pass. Cleanup drains its own events when due or after any write, failure,
 retry or missing idle receipt. The isolated idle-day test counted 1,440 probes,
 48 maintenance Workflows and 96 executor calls including the hourly financial tasks
 and their closing scans. Video recovery runs independently.
+
+Subscription reconciliation dispatches the next Stripe page directly when present.
+Its result must omit the Workflow's reserved `continuation` field, including a null value.
+Payment failures retain their normal retry behavior.
 
 `media.task.started` records an admitted start, including nested work. It omits payloads.
 Only the first poll tick and execution attempt carry the initial due-to-start measurement.

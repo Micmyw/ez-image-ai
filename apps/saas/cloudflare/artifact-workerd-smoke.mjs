@@ -6,7 +6,12 @@ import { runInNewContext } from "node:vm";
 import { gzipSync } from "node:zlib";
 
 import { assertCompactWorker } from "./compact-worker.mjs";
-import { documentVariants, editorBuildOrigin, verifyEditorDocument } from "./editor-documents.mjs";
+import {
+	documentVariants,
+	editorBuildOrigin,
+	editorDocumentCount,
+	verifyEditorDocument,
+} from "./editor-documents.mjs";
 import { prerenderedMetadata, publicIcons, webManifestPaths } from "./public-metadata-paths.mjs";
 import {
 	app,
@@ -66,11 +71,12 @@ async function verifyStaticDocuments() {
 			verifyEditorDocument(page, entry, canonical);
 			count++;
 		}
-		assert.equal(count, 72);
+		assert.equal(count, editorDocumentCount);
 		for (const path of ["/", "/create"]) {
 			const clean = await site.requestDocument(path + "?lang=fr");
 			const campaign = await site.requestDocument(
-				path + "?utm_source=search&utm_campaign=editor-launch&lang=fr",
+				path + "?utm_source=search&utm_campaign=editor-launch&ref=search&gclid=ad&lang=fr",
+				{ headers: { "sec-purpose": "prefetch" } },
 			);
 			assert.equal(campaign.response.headers.get("x-edge-cache"), "STATIC");
 			assert.equal(campaign.body, clean.body);
@@ -91,9 +97,21 @@ async function verifyStaticDocuments() {
 		const head = await site.requestDocument("/create", { method: "HEAD" });
 		assert.equal(head.body, "");
 		assert.equal(head.response.headers.get("x-edge-cache"), "STATIC");
+		const example = await site.requestDocument("/create?example=origamiKoi", {
+			headers: { "if-modified-since": "Wed, 21 Oct 2015 07:28:00 GMT" },
+		});
+		assert.equal(example.response.headers.get("x-edge-cache"), "STATIC");
+		assert.ok(example.body.includes("example=origamiKoi"));
+		assert.match(example.body, /<textarea\b[^>]*>[^<]+<\/textarea>/);
+		assert.notEqual(example.body, reload.body);
 		for (const [url, headers] of [
 			["/?job=private", {}],
 			["/create?utm_source=search&job=private", {}],
+			["/create?example=origamiKoi&job=private", {}],
+			[
+				"/create?ref=search",
+				{ cookie: "__Secure-better-auth.session_token=invalid", "sec-purpose": "prefetch" },
+			],
 			["/create", { cookie: "__Secure-better-auth.session_token=invalid" }],
 			["/", { cookie: "__Host-ezpic_guest=browser; __Secure-better-auth.session_token=invalid" }],
 			["/create?guestAsset=private", { cookie: "__Host-ezpic_guest=browser" }],
@@ -387,7 +405,12 @@ async function verifyPublicMetadata() {
 		assertDirectDataSecurity(conditional.response, endpoint);
 	}
 
-	for (const endpoint of [...webManifestPaths, "/manager/html", "/wp-admin/install.php"]) {
+	for (const endpoint of [
+		...webManifestPaths,
+		"/manager/html",
+		"/wp-admin/install.php",
+		"/.well-known/traffic-advice",
+	]) {
 		for (const method of ["GET", "HEAD"]) {
 			const missing = await request(endpoint + "?v=artifact", { method, status: 404 });
 			assert.equal(missing.response.headers.get("location"), null, endpoint);

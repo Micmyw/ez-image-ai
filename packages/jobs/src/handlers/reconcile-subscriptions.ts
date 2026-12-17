@@ -78,15 +78,13 @@ export async function reconcileSubscriptions(
 	if (stripeLegacyLifecycleStatus === "DISABLED") {
 		if (providerErrors.length)
 			throw new AggregateError(providerErrors, "PAYMENT_RECONCILIATION_FAILED");
-		const deadlines = providerDeadlines;
 		return {
 			reconciliation: {
 				skipped: true,
 				reason: `STRIPE_LEGACY_LIFECYCLE_${stripeLegacyLifecycleStatus}`,
 			},
-			deadlines,
+			deadlines: providerDeadlines,
 			providerReconciliation,
-			continuation: null,
 		};
 	}
 
@@ -111,19 +109,18 @@ export async function reconcileSubscriptions(
 				db,
 			)
 		: null;
-	let continuation: StripeReconciliationContinuation | null = null;
 	if (!reconciliation.skipped && !reconciliation.completed) {
-		continuation = {
-			sweepId: reconciliation.sweepId,
-			continuationKey: reconciliation.continuationKey,
-			sequence: reconciliation.continuationSequence,
-		};
 		if (!input.scheduleContinuation) {
 			throw new Error("STRIPE_RECONCILIATION_CONTINUATION_UNAVAILABLE");
 		}
-		await input.scheduleContinuation(continuation);
+		// Schedule once here. The executor reserves "continuation" for media events.
+		await input.scheduleContinuation({
+			sweepId: reconciliation.sweepId,
+			continuationKey: reconciliation.continuationKey,
+			sequence: reconciliation.continuationSequence,
+		});
 	}
 	if (providerErrors.length)
 		throw new AggregateError(providerErrors, "PAYMENT_RECONCILIATION_FAILED");
-	return { reconciliation, deadlines, continuation, providerReconciliation, providerDeadlines };
+	return { reconciliation, deadlines, providerReconciliation, providerDeadlines };
 }

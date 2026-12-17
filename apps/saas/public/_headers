@@ -27,6 +27,11 @@
   X-Content-Type-Options: nosniff
   Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
 
+/opengraph-image
+  Content-Type: image/png
+  X-Content-Type-Options: nosniff
+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+
 /images/branding/favicon.ico
   Content-Type: image/x-icon
   X-Content-Type-Options: nosniff

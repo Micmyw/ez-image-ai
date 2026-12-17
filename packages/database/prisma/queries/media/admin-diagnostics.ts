@@ -14,6 +14,7 @@ import {
 	safeAdminImageSelection,
 	validateAdminSafeImageProductDefinitions,
 } from "./admin-safe-image-catalog";
+import { guestAssetCleanupAllowed } from "./guest-asset-cleanup";
 import { GUEST_RUNTIME_CONFIG_KEY, isGuestRuntimeConfigEnabledValue } from "./guest-runtime";
 import type { MediaTransactionClient } from "./types";
 
@@ -814,8 +815,7 @@ export async function getAdminGuestDiagnostics(
 			), guest_asset AS (
 				SELECT DISTINCT asset."id", asset."kind", asset."status", asset."watermarkVersion",
 				       asset."watermarkedAt", asset."cleanStagingDeletedAt", asset."deleteAfter", asset."deletedAt",
-				       (${isImageAutomaticDeletionEnabled()} OR asset."verificationEngine" <> 'legacy'
-				         OR asset."mimeType" NOT LIKE 'image/%') AS "automaticCleanupAllowed"
+				       ${guestAssetCleanupAllowed(isImageAutomaticDeletionEnabled())} AS "automaticCleanupAllowed"
 				FROM "media_asset" asset
 				JOIN "generation_job_asset" binding ON binding."assetId" = asset."id"
 				JOIN guest_job job ON job."id" = binding."jobId"
@@ -1037,7 +1037,7 @@ function guestSafetyFactsSql(options: MonitorGuestOperationalSafetyOptions, auto
 			: Prisma.sql`SELECT 0::bigint AS "heldRiskMicros", 0::bigint AS "committedRiskMicros"`;
 	const cleanupOverdueBefore = new Date((options.now ?? new Date()).getTime() - 30 * 60_000);
 	return Prisma.sql`
-		WITH risk AS (${riskTotals}), guest_job AS NOT MATERIALIZED (
+		WITH risk AS (${riskTotals}), guest_job AS MATERIALIZED (
 			SELECT job."id", job."failureCode", trial."frozenQuotedRiskMicros"
 			FROM "generation_job" job
 			JOIN "guest_media_trial" trial ON trial."id" = job."guestTrialId"
@@ -1051,8 +1051,7 @@ function guestSafetyFactsSql(options: MonitorGuestOperationalSafetyOptions, auto
 				JOIN guest_job job ON job."id" = binding."jobId"
 				WHERE asset."retentionClass" = 'GUEST_TRIAL'::"MediaRetentionClass"
 				AND asset."deleteAfter" <= ${cleanupOverdueBefore} AND asset."deletedAt" IS NULL
-				AND (${autoDelete} OR asset."verificationEngine" <> 'legacy'
-					OR asset."mimeType" NOT LIKE 'image/%')) AS "overdueCleanup"
+				AND ${guestAssetCleanupAllowed(autoDelete)}) AS "overdueCleanup"
 		FROM risk CROSS JOIN (
 			SELECT COALESCE(bool_or(job."failureCode" LIKE 'GUEST%WATERMARK%'), false) AS "watermarkFailure",
 				COALESCE(bool_or(attempt."providerCostMicros" > job."frozenQuotedRiskMicros"), false) AS "billedSpendMismatch"

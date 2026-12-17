@@ -1,4 +1,5 @@
 export * from "./env";
+export { serverEnvironmentFailureField } from "./env";
 export * from "./credit-packs.server";
 export * from "./image-pass.server";
 export * from "./fingerprint";
@@ -20,6 +21,7 @@ export * from "./production-launch";
 export {
 	EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS,
 	packEzPicImageModelFlags,
+	packWorkerLaunchControls,
 	parseEzPicImageModelFlags,
 } from "./production-launch";
 export * from "./production-load";

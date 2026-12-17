@@ -41,6 +41,7 @@ export async function stageStaticMetadata(appDirectory, canonicalOrigin) {
 				headers["set-cookie"] !== undefined ||
 				headers.vary !== undefined ||
 				/\b(?:private|no-store)\b/i.test(headers["cache-control"] ?? "") ||
+				(contentType === "image/png" && !body.subarray(0, 8).equals(pngSignature)) ||
 				body.length === 0
 			)
 				throw new Error(`STATIC_METADATA_RESPONSE_INVALID: ${pathname}`);
@@ -63,8 +64,6 @@ export async function stageStaticMetadata(appDirectory, canonicalOrigin) {
 
 	for (const { pathname, body } of files) {
 		if (sitemapPaths.includes(pathname)) verifySitemap(pathname, body.toString("utf8"), origin);
-		if (pathname === "/icon.png" && !body.subarray(0, 8).equals(pngSignature))
-			throw new Error("STATIC_METADATA_RESPONSE_INVALID: /icon.png");
 	}
 
 	// Validate all sources and collisions before touching the asset directory.
