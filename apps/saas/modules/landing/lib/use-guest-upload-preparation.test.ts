@@ -81,6 +81,20 @@ describe("early guest preparation ownership", () => {
 		await controller.ensure({ ...input(a), capabilityVersion: "changed" });
 		expect(prepare).toHaveBeenCalledTimes(2);
 	});
+	it("rejects a stale seal before preparing the file or consuming a challenge", async () => {
+		const prepare = vi.fn();
+		const consumeTurnstileToken = vi.fn();
+		const controller = createGuestPreparationController(prepare);
+		controller.select(a);
+		const stale = checkpoint(a);
+		stale.receipt = { assetId: a.name, expiresAt: new Date(0).toISOString() };
+		controller.setCheckpoint(stale, a);
+		await expect(controller.ensure({ ...input(a), consumeTurnstileToken })).rejects.toThrow(
+			"GUEST_UPLOAD_SESSION_EXPIRED",
+		);
+		expect(consumeTurnstileToken).not.toHaveBeenCalled();
+		expect(prepare).not.toHaveBeenCalled();
+	});
 	it("shares the active preparation with Generate without a second request", async () => {
 		const pending = deferred<GuestDraftUploadCheckpoint>();
 		const prepare = vi.fn(() => pending.promise);

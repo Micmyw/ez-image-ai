@@ -455,6 +455,54 @@ describe("media upload finalization PostgreSQL transactions", () => {
 		).toBe(0);
 	});
 
+	it("distinguishes an expired guest upload from a lost write lease before and after cleanup", async () => {
+		const { ownerId, session, asset } = await createUploadFixture(client, { guest: true });
+		const input = {
+			ownerId,
+			sessionId: session.id,
+			guestAssetId: asset.id,
+			finalizationToken: session.finalizationToken!,
+			checksum: "a".repeat(64),
+			now: session.expiresAt,
+		};
+		await expect(completeMediaUploadSessionTransaction(input, client)).rejects.toBeInstanceOf(
+			MediaUploadSessionExpiredError,
+		);
+		await releaseInterruptedGuestUpload(input, client);
+		const expired = { sessionId: session.id, ownerId, now: input.now };
+		expect(await expirePendingMediaUploadSessions(expired, client)).toBe(1);
+		await expect(completeMediaUploadSessionTransaction(input, client)).rejects.toBeInstanceOf(
+			MediaUploadSessionExpiredError,
+		);
+		await expect(
+			claimMediaUploadSessionFinalizationTransaction(
+				{
+					...expired,
+					guestUpload: {
+						assetId: asset.id,
+						ownerId,
+						stagingObjectKey: session.stagingObjectKey!,
+						expectedBytes: 16,
+						contentType: asset.mimeType,
+						expectedSha256: input.checksum,
+						capabilityVersion: "version",
+					},
+				},
+				client,
+			),
+		).rejects.toBeInstanceOf(MediaUploadSessionExpiredError);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: asset.id, eventType: "MEDIA_ASSET_VERIFY" },
+			}),
+		).toBe(0);
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: asset.id, eventType: "MEDIA_UPLOAD_CLEANUP" },
+			}),
+		).toBe(1);
+	});
+
 	it("dispatches one review when identical guest seals race", async () => {
 		const { ownerId, session, asset } = await createUploadFixture(client, { guest: true });
 		const complete = () =>

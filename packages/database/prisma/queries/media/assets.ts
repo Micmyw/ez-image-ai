@@ -332,6 +332,7 @@ export async function createMediaUploadSessionTransaction(
 			WITH ${uploadReservationSql({
 				ownerId: input.ownerId,
 				sessionId: input.sessionId,
+				guest: Boolean(guest),
 				bytes: reservedBytes,
 				expiresAt: input.expiresAt,
 				maximumActiveSessions: input.limits.maximumActiveSessions,
@@ -532,6 +533,7 @@ export async function claimMediaUploadSessionFinalizationTransaction(
 					session.asset.byteSize !== session.expectedBytes)
 			)
 				throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+			if (guest && session.status === "EXPIRED") throw new MediaUploadSessionExpiredError();
 			if (session.status === "COMPLETED") return { outcome: "COMPLETED", asset: session.asset };
 			if (session.asset.deletedAt || session.asset.status !== "UPLOADING") {
 				throw new Error("Upload session asset is not active");
@@ -914,13 +916,16 @@ export async function completeMediaUploadSessionTransaction(
 		)
 			throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 		if (session.status === "COMPLETED") return session.asset;
+		const now = input.now ?? session.now;
+		// A lost lease may recover. The original guest upload deadline cannot.
+		if (input.guestAssetId !== undefined && session.expiresAt <= now)
+			throw new MediaUploadSessionExpiredError();
 		if (session.asset.deletedAt || session.asset.status !== "UPLOADING") {
 			throw new Error("Upload session asset is not active");
 		}
 		if (session.status !== "FINALIZING" || session.finalizationToken !== input.finalizationToken) {
 			throw new Error("Upload session is not finalizing with this token");
 		}
-		const now = input.now ?? session.now;
 		if (!session.finalizationLeaseExpiresAt || session.finalizationLeaseExpiresAt <= now) {
 			throw new Error("Upload session finalization lease expired");
 		}

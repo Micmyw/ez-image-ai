@@ -1,5 +1,6 @@
 import { GUEST_UPLOAD_PATH } from "@repo/config/guest-trial";
 import { guestAbuseHmacKeyIdentity } from "@repo/config/server";
+import { MediaUploadSessionExpiredError } from "@repo/database/media-assets";
 import { createFinalAssetObjectKey, MediaValidationError } from "@repo/storage";
 import { runWithRequestDefer } from "@repo/utils/request-lifecycle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ vi.mock("@repo/database/client", () => ({
 	getRequestSqlDatabase: () => ({}),
 }));
 vi.mock("@repo/database/media-assets", () => ({
+	MediaUploadSessionExpiredError: class extends Error {},
 	claimMediaUploadSessionFinalizationTransaction: mocks.claim,
 	completeMediaUploadSessionTransaction: mocks.complete,
 	failMediaUploadSessionFinalizationTransaction: mocks.fail,
@@ -55,6 +57,16 @@ const requestId = crypto.randomUUID();
 const sha256 = "a".repeat(64);
 const actionRef = crypto.randomUUID();
 const file = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const guestSwitches = () => ({
+	override: {
+		enabled: true,
+		version: 17,
+		createdAt: new Date(),
+		abuseHmacKeyVersion: "v1",
+		abuseHmacKeyIdentity: guestAbuseHmacKeyIdentity(secret),
+	},
+	disabledKeys: [],
+});
 let headers: Headers;
 let metadata: Record<string, unknown>;
 let identity: ReturnType<typeof guestUploadIdentity>;
@@ -102,15 +114,8 @@ beforeEach(async () => {
 	}))
 		vi.stubEnv(key, value);
 	mocks.switches.mockImplementation(async (_db, _keys, probe) => ({
+		...guestSwitches(),
 		replay: probe ? await mocks.replay(probe) : undefined,
-		override: {
-			enabled: true,
-			version: 17,
-			createdAt: new Date(),
-			abuseHmacKeyVersion: "v1",
-			abuseHmacKeyIdentity: guestAbuseHmacKeyIdentity(secret),
-		},
-		disabledKeys: [],
 	}));
 	const cookies = new Headers();
 	identity = guestUploadIdentity(ensureGuestBrowserSubject(new Headers(), cookies), requestId);
@@ -135,7 +140,7 @@ beforeEach(async () => {
 	});
 	mocks.switches.mockClear();
 	mocks.replay.mockResolvedValue(null);
-	mocks.create.mockResolvedValue("CREATED");
+	mocks.create.mockImplementation(async ({ expiresAt }) => ({ status: "CREATED", expiresAt }));
 	mocks.write.mockResolvedValue({ sha256, etag: "store", versionId: null });
 	mocks.complete.mockResolvedValue({ id: identity.assetId, reviewEventId: "event" });
 	mocks.release.mockResolvedValue(1);
@@ -283,7 +288,7 @@ describe("private single-request guest upload", () => {
 			expect(mock).not.toHaveBeenCalled();
 	});
 	it("only probes after losing the creation race, even with another valid challenge", async () => {
-		mocks.create.mockResolvedValueOnce("EXISTS");
+		mocks.create.mockResolvedValueOnce({ status: "EXISTS" });
 		const response = await send();
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual({ status: "PENDING", retryAfterMs: 500 });
@@ -298,6 +303,42 @@ describe("private single-request guest upload", () => {
 			expect(mock).not.toHaveBeenCalled();
 	});
 
+	it("stops an expired interrupted upload on its signed browser probe", async () => {
+		mocks.switches.mockResolvedValueOnce({ ...guestSwitches(), expiredSlot: true });
+		const response = await send(true);
+		expect(response.status).toBe(410);
+		expect(await response.json()).toEqual({ message: "GUEST_UPLOAD_SESSION_EXPIRED" });
+		expect(mocks.switches.mock.calls[0]![2].probeBrowserSubjectHash).toMatch(/^[a-f0-9]{64}$/);
+		for (const mock of [mocks.create, mocks.verify, mocks.claim, mocks.write, mocks.dispatch])
+			expect(mock).not.toHaveBeenCalled();
+	});
+
+	it("returns the deadline of the original upload slot and stops on expiry before a write", async () => {
+		const expiresAt = new Date(Date.now() + 60_000);
+		mocks.create.mockRejectedValueOnce(new Error("GUEST_UPLOAD_SESSION_EXPIRED"));
+		const expired = await send();
+		expect(expired.status).toBe(410);
+		expect(mocks.write).not.toHaveBeenCalled();
+		expect(mocks.dispatch).not.toHaveBeenCalled();
+		mocks.create.mockResolvedValueOnce({ status: "CREATED", expiresAt });
+		expect(await (await send()).json()).toEqual({
+			status: "SEALED",
+			assetId: identity.assetId,
+			expiresAt: expiresAt.toISOString(),
+		});
+	});
+	it.each(["claim", "seal"])("returns 410 if the upload expires during %s", async (step) => {
+		if (step === "claim") {
+			mocks.replay.mockResolvedValueOnce({ ...stored(), status: "PENDING", active: false });
+			mocks.claim.mockRejectedValueOnce(new MediaUploadSessionExpiredError());
+		} else mocks.complete.mockRejectedValueOnce(new MediaUploadSessionExpiredError());
+		const response = await send();
+		expect(response.status).toBe(410);
+		expect(await response.json()).toEqual({ message: "GUEST_UPLOAD_SESSION_EXPIRED" });
+		expect(mocks.write).toHaveBeenCalledTimes(step === "claim" ? 0 : 1);
+		expect(mocks.dispatch).not.toHaveBeenCalled();
+		expect(mocks.journey).not.toHaveBeenCalled();
+	});
 	it("uses the renewed lease for a permitted retry without creating another reservation", async () => {
 		const prior = { ...stored(), status: "FINALIZING", active: false };
 		mocks.replay.mockResolvedValue(prior);

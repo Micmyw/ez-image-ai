@@ -1005,11 +1005,11 @@ describe("LandingGenerator verification feedback", () => {
 	});
 
 	it.each([
-		["GUEST_UPLOAD_REVIEW_REQUIRED", "reviewRequired"],
-		["GUEST_UPLOAD_SAFETY_UNAVAILABLE", "safetyUnavailable"],
-		["GUEST_UPLOAD_COMPLETION_TIMEOUT", "reviewPending"],
-		["GUEST_UPLOAD_SESSION_EXPIRED", "referenceExpired"],
-	])("shows %s without calling it an upload or content failure", async (failure, key) => {
+		["GUEST_UPLOAD_REVIEW_REQUIRED", "reviewRequired", "actions.retry"],
+		["GUEST_UPLOAD_SAFETY_UNAVAILABLE", "safetyUnavailable", "actions.retry"],
+		["GUEST_UPLOAD_COMPLETION_TIMEOUT", "reviewPending", "actions.retrySubmission"],
+		["GUEST_UPLOAD_SESSION_EXPIRED", "referenceExpired", "replaceImage"],
+	])("shows %s without calling it an upload or content failure", async (failure, key, label) => {
 		let tree = await readyWorkspace();
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-one");
 		tree = renderWorkspace();
@@ -1021,9 +1021,12 @@ describe("LandingGenerator verification feedback", () => {
 		)({ preventDefault: vi.fn() });
 		await vi.waitFor(() => expect(visibleText(renderWorkspace())).toContain(`errors.${key}`));
 		expect(visibleText(renderWorkspace())).not.toContain("errors.upload");
-		expect(visibleText(renderWorkspace())).toContain(
-			key === "reviewPending" ? "actions.retrySubmission" : "actions.retry",
+		const action = findElement(
+			renderWorkspace(),
+			Button,
+			(props) => props["data-test"] === "landing-generate",
 		);
+		expect(visibleText(action)).toBe(label);
 	});
 	it("requires a different reference after a confirmed rejection, including form submits after editing the prompt", async () => {
 		let tree = await readyWorkspace();
@@ -1194,9 +1197,16 @@ describe("LandingGenerator verification feedback", () => {
 		expect(harness.upload).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])(
-		"asks to pick a new image without resubmitting the invalid upload (background: %s)",
-		async (background) => {
+	it.each([
+		[false, "GUEST_UPLOAD_INVALID_IMAGE"],
+		[true, "GUEST_UPLOAD_INVALID_IMAGE"],
+		[false, "GUEST_UPLOAD_SESSION_EXPIRED"],
+		[true, "GUEST_UPLOAD_SESSION_EXPIRED"],
+		[false, "GUEST_UPLOAD_REQUEST_CONFLICT"],
+		[true, "GUEST_UPLOAD_REQUEST_CONFLICT"],
+	] as const)(
+		"offers a new selection without resubmitting (background: %s, error: %s)",
+		async (background, code) => {
 			const ready = await readyWorkspace();
 			callback<(token: string) => void>(ready, Turnstile, "onToken")("token-one");
 			callback<(event: { target: { value: string } }) => void>(
@@ -1211,7 +1221,7 @@ describe("LandingGenerator verification feedback", () => {
 					"form",
 					"onSubmit",
 				)({ preventDefault: vi.fn() });
-			harness.prepare.mockRejectedValueOnce(new Error("GUEST_UPLOAD_INVALID_IMAGE"));
+			harness.prepare.mockRejectedValueOnce(new Error(code));
 			if (background) harness.preparationEffect?.();
 			else press();
 			await vi.waitFor(() =>

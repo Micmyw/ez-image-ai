@@ -624,43 +624,61 @@ for (const explicit of [false, true]) {
 	});
 }
 
-test("a malformed source asks for a new photo without a safety allegation or another upload", async ({
-	page,
-	baseURL,
-}) => {
-	await page.setViewportSize({ width: 320, height: 650 });
-	const fixture = await installGuestBoundaries(page, baseURL, []);
-	let posts = 0;
-	await page.route("**/api/media/guest-drafts/upload", async (route) => {
-		if (++posts > 1) return route.fallback();
-		return route.fulfill({ status: 400, json: { message: "GUEST_UPLOAD_INVALID_IMAGE" } });
+for (const scenario of ["malformed source", "lost reply with an expired slot"] as const) {
+	test(`a ${scenario} asks for a new photo without a safety allegation or another upload`, async ({
+		page,
+		baseURL,
+	}) => {
+		await page.setViewportSize({ width: 320, height: 650 });
+		const fixture = await installGuestBoundaries(page, baseURL, []);
+		let posts = 0;
+		let probes = 0;
+		let metadata: string | null = null;
+		await page.route("**/api/media/guest-drafts/upload", async (route) => {
+			const request = route.request();
+			if (request.headers()["x-ezpic-upload-status"] === "1") {
+				probes++;
+				expect(await request.headerValue("x-ezpic-upload")).toBe(metadata);
+				expect(request.postDataBuffer()).toBeNull();
+				expect(await request.headerValue("x-turnstile-token")).toBeNull();
+				return route.fulfill({ status: 410, json: { message: "GUEST_UPLOAD_SESSION_EXPIRED" } });
+			}
+			if (++posts > 1) return route.fallback();
+			if (scenario === "lost reply with an expired slot") {
+				metadata = await request.headerValue("x-ezpic-upload");
+				expect(metadata).toBeTruthy();
+				return route.fulfill({ status: 502 });
+			}
+			return route.fulfill({ status: 400, json: { message: "GUEST_UPLOAD_INVALID_IMAGE" } });
+		});
+		await openComposer(page, "/");
+		const prompt = page.locator("#landing-edit-prompt");
+		await prompt.fill("Keep the warm daylight.");
+		await page.locator("#landing-source-image").setInputFiles(pngFile("bad-source.png"));
+		const alert = page.locator("#landing-submit-error");
+		await expect(alert).toContainText(/upload can no longer be reused/i);
+		await expect(alert).not.toContainText(/NSFW|safety check/i);
+		const generate = page.locator('[data-test="landing-generate"]');
+		await expect(generate).toHaveAccessibleName(/replace/i);
+		const choosing = page.waitForEvent("filechooser");
+		await generate.click();
+		await (await choosing).setFiles([]);
+		await expect(generate).toHaveAccessibleName(/replace/i);
+		expect(posts).toBe(1);
+		expect(fixture.completions).toHaveLength(0);
+		expect(fixture.submissions).toHaveLength(0);
+		const replace = page.waitForEvent("filechooser");
+		await generate.click();
+		await (await replace).setFiles(await coloredPng(page, "next-source.png"));
+		await expect(page.getByRole("img", { name: "Preview of next-source.png" })).toBeVisible();
+		await expect(prompt).toHaveValue("Keep the warm daylight.");
+		await generate.click();
+		await expectInlineResult(page, fixture, "/");
+		expect(probes).toBe(scenario === "malformed source" ? 0 : 1);
+		expect(posts).toBe(2);
+		expect(fixture.unexpectedMutations).toEqual([]);
 	});
-	await openComposer(page, "/");
-	const prompt = page.locator("#landing-edit-prompt");
-	await prompt.fill("Keep the warm daylight.");
-	await page.locator("#landing-source-image").setInputFiles(pngFile("bad-source.png"));
-	const alert = page.locator("#landing-submit-error");
-	await expect(alert).toContainText(/upload can no longer be reused/i);
-	await expect(alert).not.toContainText(/NSFW|safety check/i);
-	const generate = page.locator('[data-test="landing-generate"]');
-	await expect(generate).toHaveAccessibleName(/replace/i);
-	const choosing = page.waitForEvent("filechooser");
-	await generate.click();
-	await (await choosing).setFiles([]);
-	await expect(generate).toHaveAccessibleName(/replace/i);
-	expect(posts).toBe(1);
-	expect(fixture.completions).toHaveLength(0);
-	expect(fixture.submissions).toHaveLength(0);
-	const replace = page.waitForEvent("filechooser");
-	await generate.click();
-	await (await replace).setFiles(await coloredPng(page, "next-source.png"));
-	await expect(page.getByRole("img", { name: "Preview of next-source.png" })).toBeVisible();
-	await expect(prompt).toHaveValue("Keep the warm daylight.");
-	await generate.click();
-	await expectInlineResult(page, fixture, "/");
-	expect(posts).toBe(2);
-	expect(fixture.unexpectedMutations).toEqual([]);
-});
+}
 
 test("a confirmed reference rejection keeps the draft ready for a different photo", async ({
 	page,

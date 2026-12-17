@@ -214,6 +214,13 @@ through status checks, and the submission key through retries. Older clients mus
 For the nine migrations, coordinated release and measurements, see
 [image generation and Worker CPU](evidence/image-generation-worker-cpu-2026-12-12.md).
 
+The browser lock serializes guest upload admission. One statement checks outstanding
+uploads and charges the rate limits only for a new request. A separate transaction
+reserves storage. If that step is interrupted, a retry uses the original upload and
+retention deadlines. A status probe for an expired slot with no session returns 410
+so the browser asks for a new selection without sending the file again. Storage
+admission rechecks the database clock after waiting for its lock.
+
 With `MEDIA_JOB_EVENTS_ENABLED=true` and the binding present, a pending guest upload or
 signed-in temporary image can open one short internal WebSocket per status request
 after its authorized database read. The existing Durable

@@ -6,6 +6,7 @@ import { getRequestSqlDatabase } from "@repo/database/client";
 import {
 	claimMediaUploadSessionFinalizationTransaction,
 	completeMediaUploadSessionTransaction,
+	MediaUploadSessionExpiredError,
 	releaseInterruptedGuestUpload,
 } from "@repo/database/media-assets";
 import {
@@ -90,6 +91,7 @@ export async function uploadGuestReference(request: Request) {
 		const { assetId, sessionId, ownerId, completionTokenHash } = upload;
 		const loaded = await loadGuestCapability(process.env, {
 			sessionId,
+			probeBrowserSubjectHash: probe ? browserSubjectHash : undefined,
 			assetId,
 			completionTokenHash,
 			sha256: input.sha256,
@@ -117,22 +119,23 @@ export async function uploadGuestReference(request: Request) {
 			publicOrigin,
 		);
 		const { replay } = loaded;
+		if (loaded.expiredSlot) throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
 		if (
 			replay &&
 			(!replay.matches || replay.originHash !== originHash || replay.ownerId !== ownerId)
 		)
 			throw new Error("GUEST_UPLOAD_REQUEST_CONFLICT");
-		const expiresAt = replay?.expiresAt ?? new Date(now.getTime() + loaded.config.bootstrapTtlMs);
+		let expiresAt = replay?.expiresAt ?? new Date(now.getTime() + loaded.config.bootstrapTtlMs);
 		const objectKey = createFinalAssetObjectKey(
 			ownerId,
 			assetId,
 			upload.objectNonce,
 			input.contentType,
 		);
-		const receipt = { assetId, expiresAt: expiresAt.toISOString() };
+		const receipt = () => reply({ status: "SEALED", assetId, expiresAt: expiresAt.toISOString() });
 		const pending = () => reply({ status: "PENDING", retryAfterMs: 500 });
 		if (replay && replay.objectKey !== objectKey) throw new Error("GUEST_UPLOAD_REQUEST_CONFLICT");
-		if (replay?.status === "COMPLETED") return reply({ status: "SEALED", ...receipt });
+		if (replay?.status === "COMPLETED") return receipt();
 		if (probe) return replay?.active ? pending() : reply({ status: "RETRY" });
 		const database = getRequestSqlDatabase();
 		let finalizationToken: string;
@@ -154,7 +157,7 @@ export async function uploadGuestReference(request: Request) {
 				},
 				database,
 			);
-			if (claim.outcome === "COMPLETED") return reply({ status: "SEALED", ...receipt });
+			if (claim.outcome === "COMPLETED") return receipt();
 			if (claim.outcome === "IN_PROGRESS") return pending();
 			if (claim.asset.objectKey !== objectKey || claim.promotionMultipartUploadId)
 				throw new Error("GUEST_UPLOAD_REQUEST_CONFLICT");
@@ -224,7 +227,8 @@ export async function uploadGuestReference(request: Request) {
 				},
 				database,
 			);
-			if (intent === "EXISTS") return pending();
+			if (intent.status === "EXISTS") return pending();
+			expiresAt = intent.expiresAt;
 		}
 
 		const lease = { sessionId, ownerId, finalizationToken };
@@ -269,9 +273,11 @@ export async function uploadGuestReference(request: Request) {
 				]),
 			);
 		}
-		return reply({ status: "SEALED", ...receipt });
+		return receipt();
 	} catch (error) {
 		const code = error instanceof Error ? error.message : "";
+		if (error instanceof MediaUploadSessionExpiredError || code === "GUEST_UPLOAD_SESSION_EXPIRED")
+			return reply({ message: "GUEST_UPLOAD_SESSION_EXPIRED" }, 410);
 		if (code === "GUEST_UPLOAD_PREVIOUS_PENDING" || code === "GUEST_UPLOAD_REQUEST_CONFLICT")
 			return reply({ message: code }, 409);
 		if (code === "GUEST_UPLOAD_RATE_LIMITED") {

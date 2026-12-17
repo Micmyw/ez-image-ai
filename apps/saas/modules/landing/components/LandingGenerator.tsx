@@ -868,7 +868,12 @@ function LandingGeneratorWorkspace({
 	});
 	function showUploadFailure(error: unknown) {
 		if (!(error instanceof Error)) return false;
-		if (error.message === "GUEST_UPLOAD_INVALID_IMAGE" && file)
+		if (
+			file &&
+			(error.message === "GUEST_UPLOAD_INVALID_IMAGE" ||
+				error.message === "GUEST_UPLOAD_SESSION_EXPIRED" ||
+				error.message === "GUEST_UPLOAD_REQUEST_CONFLICT")
+		)
 			setRejectedReference({ file, reason: "invalidUpload" });
 		else if (error.message.startsWith("SOURCE_IMAGE_"))
 			setFileError(fileErrorMessage(error, t, maximumMegabytes));
@@ -879,10 +884,7 @@ function LandingGeneratorWorkspace({
 			setSubmitError("previousUploadPending");
 		else if (error.message === "GUEST_BROWSER_COOKIE_REQUIRED") setSubmitError("browserCookie");
 		else if (error.message === "GUEST_TURNSTILE_REQUIRED") setSubmitError("turnstile");
-		else if (
-			error.message === "GUEST_UPLOAD_SESSION_EXPIRED" ||
-			error.message === "GUEST_UPLOAD_RETRY_INPUT_CHANGED"
-		)
+		else if (error.message === "GUEST_UPLOAD_RETRY_INPUT_CHANGED")
 			setSubmitError("referenceExpired");
 		else return false;
 		return true;

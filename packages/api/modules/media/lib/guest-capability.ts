@@ -33,6 +33,7 @@ export interface GuestCapabilitySnapshot {
 
 export interface LoadedGuestCapability {
 	replay?: GuestUploadMatch;
+	expiredSlot?: boolean;
 	trialUsed?: boolean;
 	uploadRetryAt?: number;
 	snapshot: GuestCapabilitySnapshot;
@@ -92,6 +93,7 @@ export function resolveGuestCapability(
 		trialUsed: switches?.trialUsed,
 		uploadRetryAt,
 		replay: switches?.replay,
+		expiredSlot: switches?.expiredSlot,
 		snapshot: Object.freeze({
 			version: createGuestCapabilityVersion(runtimeVersion, config, disabledProducts),
 			enabled: config.enabled && available.length > 0,

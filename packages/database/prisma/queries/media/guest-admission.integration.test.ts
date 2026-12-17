@@ -380,8 +380,13 @@ describe("guest generation admission", () => {
 				const sql = getRequestSqlDatabase();
 				await expect(consumeGuestTurnstileTokenHash(token, sql)).resolves.toBe(true);
 				await expect(consumeGuestTurnstileTokenHash(token, sql)).resolves.toBe(false);
-				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("CREATED");
-				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toBe("EXISTS");
+				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toEqual({
+					status: "CREATED",
+					expiresAt: input.expiresAt,
+				});
+				await expect(createGuestMediaUploadIntentTransaction(input, sql)).resolves.toEqual({
+					status: "EXISTS",
+				});
 				const lease = {
 					guestAssetId: input.assetId,
 					sessionId: input.sessionId,
@@ -421,6 +426,92 @@ describe("guest generation admission", () => {
 		).toBe(1);
 	});
 
+	it("keeps the original browser slot and retention deadlines after an interrupted session creation", async () => {
+		const upload = guestUpload(hashFixture(randomUUID()));
+		await expect(
+			createGuestMediaUploadIntentTransaction(
+				{ ...upload, limits: { ...upload.limits, maximumActiveSessions: 0 } },
+				client,
+			),
+		).rejects.toThrow("ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED");
+		const retry = {
+			...upload,
+			expiresAt: new Date(+upload.expiresAt + 60_000),
+			deleteAfter: new Date(+upload.deleteAfter + 60_000),
+		};
+		await expect(createGuestMediaUploadIntentTransaction(retry, client)).resolves.toEqual({
+			status: "CREATED",
+			expiresAt: upload.expiresAt,
+		});
+		const session = await client.mediaUploadSession.findUniqueOrThrow({
+			where: { id: upload.sessionId },
+			select: { expiresAt: true, asset: { select: { deleteAfter: true } } },
+		});
+		expect(session).toEqual({
+			expiresAt: upload.expiresAt,
+			asset: { deleteAfter: upload.deleteAfter },
+		});
+		const reservation = await client.storageUsageReservation.findUniqueOrThrow({
+			where: { referenceKey: `media-upload:${upload.sessionId}` },
+		});
+		expect(reservation.expiresAt).toEqual(upload.expiresAt);
+		const cleanup = await client.outboxEvent.findFirstOrThrow({
+			where: { aggregateId: upload.assetId, eventType: "MEDIA_OBJECT_DELETE" },
+		});
+		expect(cleanup.availableAt).toEqual(upload.deleteAfter);
+	});
+
+	it("does not reopen an expired browser slot while its abuse evidence is retained", async () => {
+		const upload = guestUpload(hashFixture(randomUUID()));
+		await expect(
+			createGuestMediaUploadIntentTransaction(
+				{ ...upload, limits: { ...upload.limits, maximumActiveSessions: 0 } },
+				client,
+			),
+		).rejects.toThrow("ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED");
+		const slot = {
+			scope: `guest-upload-active:${upload.browserSubjectHash}`,
+			subjectHash: upload.sessionId,
+		};
+		expect(
+			await client.guestAbuseBucket.updateMany({
+				where: slot,
+				data: { windowEnd: new Date(Date.now() - 60_000) },
+			}),
+		).toEqual({ count: 1 });
+		const probe = {
+			sessionId: upload.sessionId,
+			assetId: upload.assetId,
+			completionTokenHash: upload.completionTokenHash,
+			sha256: upload.expectedSha256,
+			capabilityVersion: upload.capabilityVersion,
+			bytes: upload.expectedBytes,
+			mimeType: upload.mimeType,
+			now: new Date(),
+		};
+		await expect(
+			readGuestRuntimeSwitches(client, [], {
+				...probe,
+				probeBrowserSubjectHash: upload.browserSubjectHash,
+			}),
+		).resolves.toMatchObject({ expiredSlot: true });
+		for (const probeBrowserSubjectHash of [undefined, hashFixture("unrelated-browser")])
+			expect(
+				await readGuestRuntimeSwitches(client, [], { ...probe, probeBrowserSubjectHash }),
+			).not.toHaveProperty("expiredSlot");
+		await expect(createGuestMediaUploadIntentTransaction(upload, client)).rejects.toThrow(
+			"GUEST_UPLOAD_SESSION_EXPIRED",
+		);
+		expect(await client.guestAbuseBucket.findFirst({ where: slot })).toMatchObject({
+			requestCount: 1n,
+		});
+		expect(await client.mediaUploadSession.count({ where: { id: upload.sessionId } })).toBe(0);
+		expect(await client.storageUsageReservation.count({ where: { ownerId: upload.ownerId } })).toBe(
+			0,
+		);
+		expect(await client.outboxEvent.count({ where: { aggregateId: upload.assetId } })).toBe(0);
+	});
+
 	it("grants one upload lease across racing callers, including after a committed counter without a session", async () => {
 		const browser = hashFixture(randomUUID());
 		const upload = guestUpload(browser);
@@ -448,9 +539,9 @@ describe("guest generation admission", () => {
 		const results = await Promise.all(
 			attempts.map((input) => createGuestMediaUploadIntentTransaction(input, client)),
 		);
-		expect(results.filter((value) => value === "CREATED")).toHaveLength(1);
-		expect(results.filter((value) => value === "EXISTS")).toHaveLength(7);
-		const winner = attempts[results.indexOf("CREATED")]!;
+		expect(results.filter(({ status }) => status === "CREATED")).toHaveLength(1);
+		expect(results.filter(({ status }) => status === "EXISTS")).toHaveLength(7);
+		const winner = attempts[results.findIndex(({ status }) => status === "CREATED")]!;
 		const session = await client.mediaUploadSession.findUniqueOrThrow({
 			where: { id: upload.sessionId },
 		});
@@ -476,7 +567,9 @@ describe("guest generation admission", () => {
 				where: { subjectHash: browser, scope: "guest-upload:browser:hour" },
 			}),
 		).toMatchObject({ requestCount: 1n });
-		await expect(createGuestMediaUploadIntentTransaction(upload, client)).resolves.toBe("EXISTS");
+		await expect(createGuestMediaUploadIntentTransaction(upload, client)).resolves.toEqual({
+			status: "EXISTS",
+		});
 	});
 
 	it("keeps guest replacement uploads bounded without pooling sealed image bytes", async () => {
