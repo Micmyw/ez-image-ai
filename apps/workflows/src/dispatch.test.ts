@@ -39,10 +39,18 @@ describe("Workflow ingress", () => {
 		expect((await handleDispatch(await signed(taskId, payload), secret, workflows)).status).toBe(
 			202,
 		);
-		expect(workflows.createBatch.mock.calls[0]?.[0][0].params).toEqual({
+		const instance = workflows.createBatch.mock.calls[0]?.[0][0];
+		expect(instance.locationHint).toBe("apac-se");
+		expect(instance.params).toEqual({
 			kind: "task",
 			request: { taskId, payload },
 		});
+	});
+	it("does not change placement for payment work", async () => {
+		const workflows = binding();
+		const request = await signed("media-process-payment-event", { paymentEventId: "evt" });
+		expect((await handleDispatch(request, secret, workflows)).status).toBe(202);
+		expect(workflows.createBatch.mock.calls[0]?.[0][0]).not.toHaveProperty("locationHint");
 	});
 	it("persists the due time without a fresh status read and checks the original instance on replay", async () => {
 		const workflows = binding("complete");

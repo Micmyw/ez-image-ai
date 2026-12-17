@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { assertModerationConfiguration } from "./moderation";
-import { WAFFO_PRODUCT_ID_PATTERN } from "./payment-identifiers";
+import { parseWaffoPriceReference, WAFFO_PRODUCT_ID_PATTERN } from "./payment-identifiers";
 import { assertWorkflowsConfiguration } from "./workflows";
 
 export { WAFFO_PRODUCT_ID_PATTERN } from "./payment-identifiers";
@@ -25,6 +25,10 @@ const optionalPayPalProductIdSchema = z
 	.regex(/^PROD-[A-Z0-9-]+$/)
 	.optional();
 const optionalWaffoProductIdSchema = z.string().regex(WAFFO_PRODUCT_ID_PATTERN).optional();
+const optionalWaffoAnnualPriceSchema = z
+	.string()
+	.refine((value) => parseWaffoPriceReference(value) !== null)
+	.optional();
 
 export const mediaProviderKeySchema = z.enum(["replicate", "fal", "kie", "gemini", "openrouter"]);
 export type MediaProviderKey = z.infer<typeof mediaProviderKeySchema>;
@@ -76,11 +80,11 @@ const rawServerEnvironmentSchema = z.object({
 	WAFFO_PRIVATE_KEY: optionalSecretSchema,
 	WAFFO_WEBHOOK_PUBLIC_KEY: optionalSecretSchema,
 	WAFFO_PRODUCT_ID_CREATOR_MONTHLY: optionalWaffoProductIdSchema,
-	WAFFO_PRODUCT_ID_CREATOR_YEARLY: optionalWaffoProductIdSchema,
+	WAFFO_PRODUCT_ID_CREATOR_YEARLY: optionalWaffoAnnualPriceSchema,
 	WAFFO_PRODUCT_ID_ULTIMATE_MONTHLY: optionalWaffoProductIdSchema,
-	WAFFO_PRODUCT_ID_ULTIMATE_YEARLY: optionalWaffoProductIdSchema,
+	WAFFO_PRODUCT_ID_ULTIMATE_YEARLY: optionalWaffoAnnualPriceSchema,
 	WAFFO_PRODUCT_ID_STUDIO_MONTHLY: optionalWaffoProductIdSchema,
-	WAFFO_PRODUCT_ID_STUDIO_YEARLY: optionalWaffoProductIdSchema,
+	WAFFO_PRODUCT_ID_STUDIO_YEARLY: optionalWaffoAnnualPriceSchema,
 	WAFFO_PRODUCT_ID_CREDITS_1500: optionalWaffoProductIdSchema,
 	WAFFO_PRODUCT_ID_CREDITS_3000: optionalWaffoProductIdSchema,
 	WAFFO_PRODUCT_ID_CREDITS_5000: optionalWaffoProductIdSchema,

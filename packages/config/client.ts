@@ -36,7 +36,7 @@ export {
 export { getPublicConfig, type PublicConfig } from "./public";
 export { getImageProductSelectionContract, parseImageSelection } from "./image-product-contract";
 export { getImageGenerationCredits, isGptImage26Sku } from "./image-generation-pricing";
-export { WAFFO_PRODUCT_ID_PATTERN } from "./payment-identifiers";
+export { parseWaffoPriceReference, WAFFO_PRODUCT_ID_PATTERN } from "./payment-identifiers";
 export {
 	IMAGE_PASS_ALLOWED_SKU_KEYS,
 	IMAGE_PASS_PUBLIC_OFFER,

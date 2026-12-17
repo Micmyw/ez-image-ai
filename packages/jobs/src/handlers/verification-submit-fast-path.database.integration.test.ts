@@ -729,6 +729,39 @@ describe("verification submission fast path with real PostgreSQL", () => {
 		return { ...f, job, deps };
 	}
 
+	it.each([
+		[undefined, 2_000],
+		[500, 2_000],
+		[7_000, 7_000],
+	] as const)(
+		"bounds only the first input wait and respects Retry-After %s on the bound task",
+		async (retryAfterMs, firstWait) => {
+			const f = await inputContinuationFixture("processing");
+			const submit = f.submit.getMockImplementation()!;
+			f.submit.mockImplementationOnce(async (input) => ({
+				...(await submit(input)),
+				retryAfterMs,
+			}));
+			const workflowId = `input-pacing-${f.assetId}`;
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const start = Date.now();
+			const first = await f.deps.verify(f.assetId, { workflowId });
+			expect(first.queryOnly).toBe(true);
+			expect((await f.read()).verificationNextAttemptAt?.getTime()).toBe(start + firstWait);
+			const query = () =>
+				f.deps.verify(f.assetId, { workflowId, queryOnly: true, phaseOwner: first.phaseOwner });
+			vi.setSystemTime(start + firstWait - 1);
+			await query();
+			expect(f.retrieve).not.toHaveBeenCalled();
+			vi.setSystemTime(start + firstWait);
+			expect((await query()).queryOnly).toBe(true);
+			expect((await f.read()).verificationNextAttemptAt?.getTime()).toBe(start + firstWait + 5_000);
+			expect(f.submit).toHaveBeenCalledOnce();
+			expect(f.retrieve).toHaveBeenCalledOnce();
+			expect(f.retrieve.mock.calls[0]![0].moderationTaskId).toBe(f.taskId);
+		},
+	);
+
 	it.each(["queued", "processing"] as const)(
 		"persists authenticated %s as pending without an initial GET when callback delivery is configured",
 		async (status) => {

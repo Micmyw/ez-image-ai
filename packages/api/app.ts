@@ -3,6 +3,7 @@ import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import {
 	assertWorkflowsConfiguration,
 	getGuestMediaConfig,
+	launchControlFailureField,
 	serverEnvironmentFailureField,
 	validateEzPicLaunchEnvironment,
 	validateServerEnvironment,
@@ -162,6 +163,10 @@ export function createApiApp(dependencies: Partial<ApiAppDependencies> = {}) {
 				if (checks[0].status === "rejected") {
 					logger.warn("readiness.configuration.failed", {
 						field: serverEnvironmentFailureField(checks[0].reason),
+					});
+				} else if (checks[4].status === "rejected") {
+					logger.warn("readiness.launch.failed", {
+						field: launchControlFailureField(checks[4].reason),
 					});
 				}
 				const session = await auth.api.getSession({ headers: c.req.raw.headers });

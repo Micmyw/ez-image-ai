@@ -482,6 +482,13 @@ const launchControls = new Set([
 	"MEDIA_ALERT_CHANNEL_ID",
 ]);
 
+// Never log a validation error or a user-provided field name.
+export function launchControlFailureField(error: unknown): string {
+	if (!(error instanceof Error)) return "launch";
+	const [key] = error.message.split(" ", 1);
+	return key && launchControls.has(key) ? key : "launch";
+}
+
 // These checks are only read by readiness. Preserve explicit false and missing
 // values in one Worker binding without making local test endpoints configurable.
 export function packWorkerLaunchControls(input: Record<string, string>) {

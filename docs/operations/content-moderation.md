@@ -85,6 +85,13 @@ requires a complete successful result with `flagged=false` and empty category li
 flag rejects; unexpected labels without a flag require review. Invalid, incomplete, timed-out,
 or unavailable checks never approve an image.
 
+For image inputs with a signed callback and an authenticated queued or processing response,
+the worker binds the task and records a pending decision before releasing the lease.
+The first scheduled retrieval waits at least two seconds. If the task is still processing,
+the normal interval returns to five seconds. Longer provider retry instructions apply to
+both waits. A verified callback can still make a bound query due. Only the authenticated
+result for that task can approve the input.
+
 The shared adapter serves ordinary image inputs, generated image outputs, and video reference-image
 checks. Existing `nsfw-filter` tasks remain queryable by their saved IDs. Evidence records the returned
 model, so a historical 1.0 result retains its original identity. This upgrade retains
