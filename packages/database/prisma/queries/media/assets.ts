@@ -332,6 +332,7 @@ export async function createMediaUploadSessionTransaction(
 			WITH ${uploadReservationSql({
 				ownerId: input.ownerId,
 				sessionId: input.sessionId,
+				guest: Boolean(guest),
 				bytes: reservedBytes,
 				expiresAt: input.expiresAt,
 				maximumActiveSessions: input.limits.maximumActiveSessions,

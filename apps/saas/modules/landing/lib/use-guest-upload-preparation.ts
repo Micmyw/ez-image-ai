@@ -60,10 +60,11 @@ export function createGuestPreparationController(
 			if (
 				checkpoint?.receipt &&
 				checkpoint.capabilityVersion === input.capabilityVersion &&
-				checkpoint.preparedFile.size <= (input.maximumBytes ?? GUEST_UPLOAD_MAX_BYTES) &&
-				Date.parse(checkpoint.receipt.expiresAt) > Date.now()
+				checkpoint.preparedFile.size <= (input.maximumBytes ?? GUEST_UPLOAD_MAX_BYTES)
 			)
-				return Promise.resolve(checkpoint);
+				return Date.parse(checkpoint.receipt.expiresAt) > Date.now()
+					? Promise.resolve(checkpoint)
+					: Promise.reject(new Error("GUEST_UPLOAD_SESSION_EXPIRED"));
 			session.started = true;
 			const active = () => current === session;
 			const previousPreparation = preparationTail;

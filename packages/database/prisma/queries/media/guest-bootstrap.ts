@@ -66,7 +66,6 @@ export async function createGuestMediaUploadIntentTransaction(
 	if (!input.finalizationToken || !/^[a-f0-9]{64}$/.test(input.browserSubjectHash)) {
 		throw new Error("GUEST_UPLOAD_UNAVAILABLE");
 	}
-	const now = new Date();
 	// One browser-scoped row is both the slot and the immutable request receipt.
 	// The exact unique key is indexed. Its id binds this session to these bytes.
 	const scope = `guest-upload-active:${input.browserSubjectHash}`;
@@ -84,40 +83,13 @@ export async function createGuestMediaUploadIntentTransaction(
 			]),
 		)
 		.digest("hex");
-	const exists = await client.$transaction(async (tx) => {
+	const expiresAt = await client.$transaction(async (tx) => {
 		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`guest-upload:${input.browserSubjectHash}`}, 0))`;
-		// Read after the browser lock. Missing sessions are uncertain uploads
-		// and still occupy one of the two network slots.
-		const [state] = await tx.$queryRaw<
-			Array<{
-				receiptId: string | null;
-				started: boolean | null;
-				active: number;
-				unfinished: number;
-			}>
-		>`
-			WITH active AS (
-				SELECT "subjectHash" FROM guest_abuse_bucket
-				WHERE scope = ${scope} AND "windowEnd" > statement_timestamp() LIMIT 17
-			)
-			SELECT (SELECT id FROM guest_abuse_bucket
-				WHERE scope = ${scope} AND "subjectHash" = ${input.sessionId}
-					AND "windowStart" = ${new Date(0)}) AS "receiptId",
-				bool_or(s.id = ${input.sessionId}) AS started, count(*)::integer AS active,
-				(count(*) FILTER (WHERE s.id IS NULL OR s.status IN ('PENDING','FINALIZING')))::integer AS unfinished
-			FROM active LEFT JOIN media_upload_session s ON s.id = active."subjectHash"`;
-		if (!state) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
-		if (state.receiptId) {
-			if (state.receiptId !== id) throw new Error("GUEST_UPLOAD_REQUEST_CONFLICT");
-			// A counter alone may survive an interrupted first attempt.
-			return state.started;
-		}
-		if (state.active >= 17 || state.unfinished >= 2)
-			throw new Error("GUEST_UPLOAD_PREVIOUS_PENDING");
-		await enforceGuestBoundaryRateLimits(
-			tx,
+		// Read after the browser lock. An interrupted first attempt still occupies
+		// a slot, even if the separate storage transaction did not start.
+		const limits = guestRateLimits(
 			"guest-upload",
-			now,
+			new Date(),
 			input.abuseLimits,
 			input.abuseEvidenceTtlMs ?? 30 * 86_400_000,
 			{
@@ -128,10 +100,54 @@ export async function createGuestMediaUploadIntentTransaction(
 				expiresAt: input.expiresAt,
 			},
 		);
-		return false;
+		const rows = await tx.$queryRaw<
+			Array<
+				RateCount & {
+					receiptId: string | null;
+					deadline: Date;
+					started: boolean;
+					available: boolean;
+					expired: boolean;
+				}
+			>
+		>`
+			WITH active AS (
+				SELECT "subjectHash" FROM guest_abuse_bucket
+				WHERE scope = ${scope} AND "windowEnd" > statement_timestamp() LIMIT 17
+			), slot AS MATERIALIZED (
+				SELECT r.id AS "receiptId", slots.*,
+					least(r."windowEnd", ${input.expiresAt}::timestamptz) AS deadline
+				FROM (
+					SELECT count(*) < 17 AND count(*) FILTER (
+						WHERE s.id IS NULL OR s.status IN ('PENDING','FINALIZING')
+					) < 2 AS available, coalesce(bool_or(s.id = ${input.sessionId}), false) AS started
+					FROM active LEFT JOIN media_upload_session s ON s.id = active."subjectHash"
+				) slots
+				LEFT JOIN guest_abuse_bucket r ON r.scope = ${scope} AND r."subjectHash" = ${input.sessionId}
+					AND r."windowStart" = to_timestamp(0)
+			), counted AS (
+				${limits.increment(Prisma.sql`WHERE EXISTS (
+					SELECT FROM slot WHERE "receiptId" IS NULL AND available AND deadline > statement_timestamp()
+				)`)}
+			)
+			SELECT slot.*, deadline <= statement_timestamp() AS expired, counted.*
+			FROM slot LEFT JOIN counted ON TRUE`;
+		const state = rows[0];
+		if (!state) throw new Error("GUEST_UPLOAD_UNAVAILABLE");
+		if (state.receiptId !== null && state.receiptId !== id)
+			throw new Error("GUEST_UPLOAD_REQUEST_CONFLICT");
+		if (state.expired) throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
+		if (state.receiptId !== null) return state.started ? null : state.deadline;
+		if (!state.available) throw new Error("GUEST_UPLOAD_PREVIOUS_PENDING");
+		limits.check(rows);
+		return input.expiresAt;
 	});
-	if (exists) return "EXISTS";
-	return createMediaUploadSessionTransaction(
+	if (!expiresAt) return { status: "EXISTS" } as const;
+	// An orphaned receipt carries the initial TTL. Its capability version
+	// binds both durations, so retrying cannot extend either deadline.
+	const elapsed = input.expiresAt.getTime() - expiresAt.getTime();
+	const deleteAfter = elapsed ? new Date(input.deleteAfter.getTime() - elapsed) : input.deleteAfter;
+	const status = await createMediaUploadSessionTransaction(
 		{
 			assetId: input.assetId,
 			sessionId: input.sessionId,
@@ -143,7 +159,7 @@ export async function createGuestMediaUploadIntentTransaction(
 			mimeType: input.mimeType,
 			expectedBytes: input.expectedBytes,
 			tokenHash: input.completionTokenHash,
-			expiresAt: input.expiresAt,
+			expiresAt,
 			multipartUploadId: input.multipartUploadId,
 			limits: input.limits,
 			guest: {
@@ -152,11 +168,12 @@ export async function createGuestMediaUploadIntentTransaction(
 				capabilityVersion: input.capabilityVersion,
 				originHash: input.originHash,
 				expectedSha256: input.expectedSha256,
-				deleteAfter: input.deleteAfter,
+				deleteAfter,
 			},
 		},
 		client,
 	);
+	return status === "CREATED" ? { status, expiresAt } : { status };
 }
 
 export interface ConsumeGuestBootstrapInput {
@@ -354,16 +371,28 @@ async function lockGuestBootstrapClaim(
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${claimHash}, 0))`;
 }
 
-// One ordered write. All three callers roll back the owning transaction on
-// refusal, so a later window can never consume a rejected request.
+type RateCount = { scope: string | null; requestCount: bigint | null };
+
 export async function enforceGuestBoundaryRateLimits(
 	tx: Pick<SqlExecutor, "$queryRaw">,
+	prefix: "guest-bootstrap" | "guest-generate",
+	now: Date,
+	limits: GuestBoundaryAbuseLimits,
+	evidenceTtlMs?: number,
+): Promise<void> {
+	const rate = guestRateLimits(prefix, now, limits, evidenceTtlMs);
+	rate.check(await tx.$queryRaw<RateCount[]>(rate.increment()));
+}
+
+// One ordered write. All three callers roll back the owning transaction on
+// refusal, so a later window can never consume a rejected request.
+function guestRateLimits(
 	prefix: "guest-upload" | "guest-bootstrap" | "guest-generate",
 	now: Date,
 	limits: GuestBoundaryAbuseLimits,
 	evidenceTtlMs = 86_400_000,
 	upload?: { id: string; scope: string; browser: string; sessionId: string; expiresAt: Date },
-): Promise<void> {
+) {
 	function window(scope: string, ms: number, maximum: number, subject = "global") {
 		const start = Math.floor(now.getTime() / ms) * ms;
 		return {
@@ -393,29 +422,34 @@ export async function enforceGuestBoundaryRateLimits(
 		window("global:minute", 60_000, limits.maximumGlobalRequestsPerMinute),
 		window("global:hour", 3_600_000, limits.maximumGlobalRequestsPerHour),
 	];
-	const results = await tx.$queryRaw<Array<{ scope: string; requestCount: bigint }>>`
+	const increment = (condition = Prisma.empty) => Prisma.sql`
 		INSERT INTO guest_abuse_bucket
 			(id,scope,"subjectHash","windowStart","windowEnd","requestCount","rejectionCount","expiresAt",version,"updatedAt")
 		SELECT COALESCE(w->>'id', gen_random_uuid()::text), w->>'scope', w->>'subject', (w->>'start')::timestamptz,
 			(w->>'end')::timestamptz, 1, 0, (w->>'expires')::timestamptz, 0, now()
 		FROM jsonb_array_elements(${JSON.stringify(windows)}::jsonb) WITH ORDINALITY AS items(w,position)
+		${condition}
 		ORDER BY position
 		ON CONFLICT (scope,"subjectHash","windowStart") DO UPDATE
 		SET "requestCount" = guest_abuse_bucket."requestCount" + 1,
 			version = guest_abuse_bucket.version + 1, "updatedAt" = now()
 		RETURNING scope, "requestCount"`;
-	let retryAt: number | undefined;
-	for (const { scope, maximum, end } of windows) {
-		const count = results.find((row) => row.scope === scope)?.requestCount;
-		if (count === undefined || count > BigInt(maximum))
-			retryAt = Math.max(retryAt ?? 0, end.getTime());
+	function check(results: RateCount[]) {
+		let retryAt: number | undefined;
+		for (const { scope, maximum, end } of windows) {
+			const count = results.find((row) => row.scope === scope)?.requestCount;
+			if (count == null || count > BigInt(maximum)) retryAt = Math.max(retryAt ?? 0, end.getTime());
+		}
+		if (retryAt === undefined) return;
+		if (prefix === "guest-upload")
+			throw Object.assign(new Error("GUEST_UPLOAD_RATE_LIMITED"), { retryAt });
+		throw new Error(
+			prefix === "guest-bootstrap"
+				? "GUEST_TEMPORARY_USER_CAP_EXCEEDED"
+				: "GUEST_GLOBAL_RATE_LIMIT",
+		);
 	}
-	if (retryAt === undefined) return;
-	if (prefix === "guest-upload")
-		throw Object.assign(new Error("GUEST_UPLOAD_RATE_LIMITED"), { retryAt });
-	throw new Error(
-		prefix === "guest-bootstrap" ? "GUEST_TEMPORARY_USER_CAP_EXCEEDED" : "GUEST_GLOBAL_RATE_LIMIT",
-	);
+	return { increment, check };
 }
 
 function assertExactOrigin(actualValue: string | null, expectedValue: string): void {

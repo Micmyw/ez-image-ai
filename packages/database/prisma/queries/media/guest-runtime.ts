@@ -50,6 +50,7 @@ export type GuestRuntimeLookup =
 
 interface GuestUploadProbe {
 	sessionId: string;
+	probeBrowserSubjectHash?: string;
 	assetId: string;
 	completionTokenHash: string;
 	sha256: string;
@@ -170,20 +171,41 @@ export async function readGuestRuntimeSwitches(
 				AND "subjectHash" = 'global' AND "windowStart" = date_trunc(unit, statement_timestamp(), 'UTC')
 		)) END AS allowance`
 		: Prisma.empty;
+	// Only an interrupted transfer can ask whether the file should be sent again.
+	// A missing session can still have an expired, browser-bound admission receipt.
+	const expiredSlot = upload?.probeBrowserSubjectHash
+		? Prisma.sql`, CASE WHEN upload."sessionId" IS NULL THEN EXISTS (
+			SELECT FROM guest_abuse_bucket
+			WHERE scope=${`guest-upload-active:${upload.probeBrowserSubjectHash}`}
+				AND "subjectHash"=${upload.sessionId} AND "windowStart"=to_timestamp(0)
+				AND "windowEnd"<=statement_timestamp()
+		) ELSE false END AS "expiredSlot"`
+		: Prisma.empty;
 	const [row] = await client.$queryRaw<
-		Array<GuestPolicyRow & { allowance?: TrialAllowance } & GuestUploadMatch>
+		Array<GuestPolicyRow & { allowance?: TrialAllowance; expiredSlot?: boolean } & GuestUploadMatch>
 	>(Prisma.sql`
 		SELECT policy.*
 			${upload ? Prisma.sql`, upload.*` : Prisma.empty}
+			${expiredSlot}
 			${availability}
 		FROM (${guestPolicyQuery(catalogKeys)}) policy
 		${upload ? uploadMatch(upload) : Prisma.empty}`);
 	if (!row) throw new Error("GUEST_RUNTIME_UNAVAILABLE");
-	const { value, version, createdAt, initial, disabledKeys, allowance, ...replay } = row;
+	const {
+		value,
+		version,
+		createdAt,
+		initial,
+		disabledKeys,
+		allowance,
+		expiredSlot: expired,
+		...replay
+	} = row;
 	return {
 		override: guestOverride({ value, version, createdAt, initial }),
 		disabledKeys,
 		...allowance,
+		...(expired ? { expiredSlot: true } : {}),
 		...(replay.sessionId ? { replay } : {}),
 	};
 }

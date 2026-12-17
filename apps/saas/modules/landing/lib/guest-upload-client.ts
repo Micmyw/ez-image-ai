@@ -180,9 +180,11 @@ async function uploadReference(
 				signal: AbortSignal.timeout(120_000),
 			});
 			if (!response.ok) {
+				if (response.status === 410) throw new Error("GUEST_UPLOAD_SESSION_EXPIRED");
 				const failure = (await response.json().catch(() => null)) as { message?: unknown } | null;
 				if (
 					(response.status === 400 && failure?.message === "GUEST_UPLOAD_INVALID_IMAGE") ||
+					(response.status === 409 && failure?.message === "GUEST_UPLOAD_REQUEST_CONFLICT") ||
 					failure?.message === "GUEST_UPLOAD_PREVIOUS_PENDING" ||
 					failure?.message === "GUEST_BROWSER_COOKIE_REQUIRED"
 				)

@@ -42,13 +42,18 @@ export function uploadReservationSql(
 		expiresAt: Date;
 	} & (
 		| { assetId: string; sessionId?: never }
-		| { sessionId: string; maximumActiveSessions: number }
+		| { sessionId: string; maximumActiveSessions: number; guest?: boolean }
 	),
 ) {
 	const { ownerId, bytes, maximumBytes, expiresAt } = input;
 	if (maximumBytes <= 0n) throw new Error("MEDIA_STORAGE_QUOTA_INVALID");
 	if (bytes <= 0n) throw new Error("STORAGE_QUOTA_EXCEEDED");
 	const reference = input.sessionId === undefined;
+	const expiryCheck = reference
+		? Prisma.sql`WHEN tick."now">=${expiresAt} THEN 'TEMPORARY_REFERENCE_EXPIRED'`
+		: input.guest
+			? Prisma.sql`WHEN tick."now">=${expiresAt} THEN 'GUEST_UPLOAD_SESSION_EXPIRED'`
+			: Prisma.empty;
 	const referenceKey = reference
 		? TEMPORARY_REFERENCE_RESERVATION_PREFIX + input.assetId
 		: "media-upload:" + input.sessionId;
@@ -63,7 +68,7 @@ export function uploadReservationSql(
 	return Prisma.sql`tick AS MATERIALIZED (SELECT clock_timestamp() AS "now"),
 		admission AS MATERIALIZED (
 			SELECT CASE
-				${reference ? Prisma.sql`WHEN tick."now">=${expiresAt} THEN 'TEMPORARY_REFERENCE_EXPIRED'` : Prisma.empty}
+				${expiryCheck}
 				WHEN usage.capped THEN 'ACTIVE_UPLOAD_SESSION_LIMIT_EXCEEDED'
 				WHEN usage.used + ${bytes}::numeric <= ${maximumBytes}::bigint THEN NULL
 				WHEN EXISTS (${effectiveSubscriptionSql({ ownerId, ownerType: "USER", now })}) THEN NULL

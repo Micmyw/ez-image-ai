@@ -29,6 +29,10 @@ const limits = {
 };
 const boundaries = ["upload", "bootstrap", "generate"] as const;
 
+function statement(sql: Prisma.Sql | TemplateStringsArray, ...values: unknown[]) {
+	return "text" in sql ? sql : Prisma.sql(sql, ...values);
+}
+
 const pgTestUrl = process.env.GUEST_BOUNDARY_PG_TEST_DATABASE_URL;
 describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () => {
 	let connection: import("pg").Client;
@@ -49,6 +53,7 @@ describe.skipIf(!pgTestUrl)("PostgreSQL guest network boundary regression", () =
 		await connection.query(`CREATE TABLE "user" ("isAnonymous" boolean NOT NULL);
 CREATE TABLE runtime_config_override ("configKey" text, value jsonb, version int, active boolean, "revertedAt" timestamptz);
 			CREATE TABLE generation_draft (id text PRIMARY KEY, status text, "expiresAt" timestamptz);
+			CREATE TABLE media_upload_session (id text PRIMARY KEY, status text);
 			CREATE TABLE guest_session_bootstrap (id text PRIMARY KEY, "ownerId" text, "claimHash" text, "promotionPeriod" text,
 				"claimedDraftId" text, "expiresAt" timestamptz, "completedAt" timestamptz, version int DEFAULT 0,
 				"principalLeaseToken" text, "principalLeaseExpiresAt" timestamptz)`);
@@ -94,6 +99,7 @@ CREATE TABLE runtime_config_override ("configKey" text, value jsonb, version int
 					"global:day",
 					limits.maximumTemporaryPrincipals,
 					`upload-${index}`,
+					String(index).repeat(64),
 				);
 				if (boundary === "bootstrap") {
 					const id = `upload-${index}`;
@@ -108,11 +114,9 @@ CREATE TABLE runtime_config_override ("configKey" text, value jsonb, version int
 					);
 				}
 				fixture.tx.$queryRaw.mockImplementation(async (sql, ...values) => {
-					if (sql.join("").includes('"receiptId"'))
-						return [{ receiptId: null, active: 0, unfinished: 0 }];
-					if (sql.join("").includes('"guest_session_bootstrap"')) return [fixture.admission];
-					if (sql.join("").includes("guest_risk_budget_bucket")) throw fixture.passedRateChecks;
-					const query = Prisma.sql(sql, ...values);
+					const query = statement(sql, ...values);
+					if (query.text.includes('"guest_session_bootstrap"')) return [fixture.admission];
+					if (query.text.includes("guest_risk_budget_bucket")) throw fixture.passedRateChecks;
 					const result = await connection.query(query.text, query.values);
 					return result.rows;
 				});
@@ -159,7 +163,7 @@ describe("guest admission without a global daily request cap", () => {
 			"guest-bootstrap-cap:global",
 		);
 		expect(fixture.tx.$queryRaw).toHaveBeenCalledTimes(2);
-		const lease = Prisma.sql(...fixture.tx.$queryRaw.mock.calls[0]!);
+		const lease = statement(...fixture.tx.$queryRaw.mock.calls[0]!);
 		expect(lease.text).toContain("runtime_config_override");
 		expect(lease.text).toContain("UPDATE guest_session_bootstrap");
 		expect(lease.text).toContain("WHEN tick.maximum IS NULL THEN NULL");
@@ -214,7 +218,7 @@ describe("guest admission without a global daily request cap", () => {
 		Object.assign(fixture.admission, change);
 		await expect(fixture.run()).rejects.toThrow(error);
 		expect(fixture.tx.$queryRaw).toHaveBeenCalledOnce();
-		const sql = Prisma.sql(...fixture.tx.$queryRaw.mock.calls[0]!).text;
+		const sql = statement(...fixture.tx.$queryRaw.mock.calls[0]!).text;
 		expect(sql).toContain("FROM generation_job job");
 		expect(sql).toContain('"guest_session_bootstrap"');
 		expect(sql).toContain("NOT EXISTS (SELECT FROM replay)");
@@ -315,7 +319,7 @@ describe("guest admission without a global daily request cap", () => {
 	it("computes the display estimate by campaign without an IP predicate", async () => {
 		const fixture = boundaryFixture("generate");
 		await expect(fixture.run()).rejects.toBe(fixture.passedRateChecks);
-		const hold = fixture.tx.$queryRaw.mock.calls.at(-1)?.[0].join("");
+		const hold = statement(...fixture.tx.$queryRaw.mock.calls.at(-1)!).text;
 		expect(hold).toContain('t."promotionPeriod"');
 		expect(hold).not.toMatch(/ipHash|subnetHash/);
 	});
@@ -343,10 +347,17 @@ describe("guest admission without a global daily request cap", () => {
 			);
 			expect(fixture.scopes).toHaveLength(boundary === "upload" ? 4 : 2);
 			expect(
-				fixture.tx.$queryRaw.mock.calls.filter(([sql]) =>
-					sql.join("").includes("INSERT INTO guest_abuse_bucket"),
+				fixture.tx.$queryRaw.mock.calls.filter((args) =>
+					statement(...args).text.includes(
+						'ON CONFLICT (scope,"subjectHash","windowStart") DO UPDATE',
+					),
 				),
 			).toHaveLength(1);
+			if (boundary === "upload") {
+				expect(fixture.tx.$executeRaw).toHaveBeenCalledOnce();
+				expect(fixture.tx.$queryRaw).toHaveBeenCalledOnce();
+				expect(fixture.tx.$executeRaw).toHaveBeenCalledBefore(fixture.tx.$queryRaw);
+			}
 			if (boundary === "generate") {
 				const [sql, keys] = fixture.tx.$executeRaw.mock.calls[0] ?? [];
 				expect(sql.join("?")).toContain("ORDER BY position");
@@ -399,6 +410,7 @@ function boundaryFixture(
 	blockedScope = "global:day",
 	maximumTemporaryPrincipals: number | null = limits.maximumTemporaryPrincipals,
 	uploadSessionId = "upload-1",
+	uploadBrowser = hash,
 ) {
 	const prefix = `guest-${boundary}`;
 	const scopes: string[] = [];
@@ -422,8 +434,9 @@ function boundaryFixture(
 	const usage = { owners: 0, leases: 0, override: undefined as number | undefined };
 	const tx = {
 		$executeRaw: vi.fn().mockResolvedValue(1),
-		$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
-			if (_sql.join("").includes("UPDATE guest_session_bootstrap")) {
+		$queryRaw: vi.fn(async (sql: Prisma.Sql | TemplateStringsArray, ...values: unknown[]) => {
+			const query = statement(sql, ...values);
+			if (query.text.includes("UPDATE guest_session_bootstrap")) {
 				const maximum = usage.override ?? (values[2] as number | null);
 				const full = maximum !== null && usage.owners + usage.leases >= maximum;
 				return [
@@ -435,18 +448,15 @@ function boundaryFixture(
 					},
 				];
 			}
-			if (_sql.join("").includes('"guest_session_bootstrap"')) return [admission];
-			if (_sql.join("").includes('"receiptId"'))
-				return [{ receiptId: null, active: 0, unfinished: 0 }];
-			if (_sql[0]?.includes("guest_risk_budget_bucket")) return holdRisk(...values);
-			if (_sql.join("").includes("INSERT INTO guest_media_trial"))
-				return issue(Prisma.sql(_sql, ...values));
-			const windows = JSON.parse(values[0] as string) as { scope: string }[];
+			if (query.text.includes('"guest_session_bootstrap"')) return [admission];
+			if (query.text.includes("guest_risk_budget_bucket")) return holdRisk(...values);
+			if (query.text.includes("INSERT INTO guest_media_trial")) return issue(query);
+			const windows = JSON.parse(query.values.at(-1) as string) as { scope: string }[];
 			return windows.map(({ scope }) => {
 				scopes.push(scope);
 				const count = (counts.get(scope) ?? 0n) + 1n;
 				counts.set(scope, count);
-				return { scope, requestCount: count };
+				return { scope, requestCount: count, receiptId: null, available: true, expired: false };
 			});
 		}),
 	};
@@ -484,15 +494,15 @@ function boundaryFixture(
 					mimeType: "image/png",
 					expectedBytes: 8n,
 					completionTokenHash: hash,
-					expiresAt,
+					expiresAt: new Date(Date.now() + 60_000),
 					multipartUploadId: null,
 					limits: { maximumActiveSessions: 1, maximumReservedBytes: 10_000n },
 					capabilityVersion: "capability-v1",
 					promotionPeriod: "launch",
 					originHash: hash,
 					expectedSha256: hash,
-					deleteAfter: new Date(now.getTime() + 86_400_000),
-					browserSubjectHash: hash,
+					deleteAfter: new Date(Date.now() + 86_400_000),
+					browserSubjectHash: uploadBrowser,
 					finalizationToken: "leased",
 					abuseLimits: limits,
 				},

@@ -76,6 +76,25 @@ function fixture(
 	};
 }
 describe("guest upload retry keeps the immutable upload identity", () => {
+	it.each([
+		[410, "GUEST_UPLOAD_SESSION_EXPIRED"],
+		[409, "GUEST_UPLOAD_REQUEST_CONFLICT"],
+	] as const)(
+		"does not resend the photo when the recovery probe returns %s",
+		async (status, message) => {
+			const f = fixture();
+			f.fetcher
+				.mockRejectedValueOnce(new TypeError("lost response"))
+				.mockResolvedValueOnce(Response.json({ message }, { status }));
+			await expect(
+				prepareGuestDraftUpload({ ...input, onCheckpoint: f.onCheckpoint }, f.options),
+			).rejects.toThrow(message);
+			expect(f.fetcher.mock.calls.map(([, init]) => init?.body)).toEqual([file, undefined]);
+			expect(new Headers(f.fetcher.mock.calls[1]![1]?.headers).has("x-turnstile-token")).toBe(
+				false,
+			);
+		},
+	);
 	it.each(["1", "3600", "0", "-1", "1.5", "3601", "later"])(
 		"accepts only a bounded server upload delay (%s) and never resends on refusal",
 		async (seconds) => {
