@@ -1,9 +1,9 @@
+import { DocsLink } from "@docs/components/DocsLink";
 import { LLMCopyButton } from "@docs/components/LLMCopyButton";
 import { getPageImage, getPageMarkdownUrl, source } from "@docs/lib/source";
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { getMDXComponents } from "../../../mdx-components";
@@ -36,9 +36,9 @@ export default async function DocumentationPage(props: PageProps<"/docs/[[...slu
 				<footer className="docs-article-footer">
 					<div>
 						<p>Still need a hand?</p>
-						<Link href="/contact">
+						<DocsLink href="/contact">
 							Contact support <span aria-hidden>↗</span>
-						</Link>
+						</DocsLink>
 					</div>
 					<LLMCopyButton markdownUrl={getPageMarkdownUrl(page)} />
 				</footer>

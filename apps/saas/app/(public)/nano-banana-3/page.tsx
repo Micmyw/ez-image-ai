@@ -87,7 +87,10 @@ export default async function NanoBanana3Page({ searchParams }: PublicMetadataPr
 			</dl>
 			<p className={styles.resolutionNote}>{t("resolutionNote")}</p>
 			<p>
-				{t("funding")} <Link href="/image-pass">{t("pass")}</Link>
+				{t("funding")}{" "}
+				<Link prefetch={false} href="/image-pass">
+					{t("pass")}
+				</Link>
 			</p>
 		</section>
 	);
@@ -237,7 +240,9 @@ export default async function NanoBanana3Page({ searchParams }: PublicMetadataPr
 									<p>
 										{t(`${key}.a`, { minCredits: IMAGE_SKU_CREDIT_COSTS["nano-banana-3-1k"] })}{" "}
 										{locale === "en" && key === "faq3" && (
-											<Link href="/models/nano-banana-2">Nano Banana 2</Link>
+											<Link prefetch={false} href="/models/nano-banana-2">
+												Nano Banana 2
+											</Link>
 										)}
 									</p>
 								</details>

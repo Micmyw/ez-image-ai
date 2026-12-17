@@ -24,9 +24,18 @@ vi.mock("next-intl", () => ({
 		values?.page ? `Page ${values.page}` : key,
 }));
 vi.mock("next/link", () => ({
-	default: ({ children, ...props }: { children: ReactNode; href: string }) => (
-		<a {...props}>{children}</a>
-	),
+	default: ({
+		children,
+		prefetch,
+		...props
+	}: {
+		children: ReactNode;
+		href: string;
+		prefetch?: boolean;
+	}) => {
+		expect(prefetch).toBe(false);
+		return <a {...props}>{children}</a>;
+	},
 }));
 
 import type { BlogCardContent } from "../lib/blog-types";

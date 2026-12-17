@@ -1,8 +1,8 @@
 import { DocsHeader } from "@docs/components/DocsHeader";
+import { DocsLink } from "@docs/components/DocsLink";
 import { source } from "@docs/lib/source";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { RootProvider } from "fumadocs-ui/provider/next";
-import Link from "next/link";
 
 import "./docs.css";
 
@@ -12,7 +12,11 @@ export default function DocumentationLayout({ children }: LayoutProps<"/docs">) 
 			<a className="docs-skip-link" href="#docs-content">
 				Skip to content
 			</a>
-			<RootProvider theme={{ enabled: false }} search={{ options: { api: "/docs/api/search" } }}>
+			<RootProvider
+				components={{ Link: DocsLink }}
+				theme={{ enabled: false }}
+				search={{ options: { api: "/docs/api/search" } }}
+			>
 				<DocsLayout
 					tree={source.getPageTree()}
 					tabs={false}
@@ -33,14 +37,14 @@ export default function DocumentationLayout({ children }: LayoutProps<"/docs">) 
 						footer: (
 							<div className="docs-sidebar-footer">
 								<p>Ready to try it?</p>
-								<Link href="/create">
+								<DocsLink href="/create">
 									Open the image editor <span aria-hidden>↗</span>
-								</Link>
+								</DocsLink>
 								<nav aria-label="More from EzImageAI">
-									<Link href="/blog">Blog</Link>
-									<Link href="/examples">Editing Examples</Link>
-									<Link href="/pricing">Pricing</Link>
-									<Link href="/contact">Support</Link>
+									<DocsLink href="/blog">Blog</DocsLink>
+									<DocsLink href="/examples">Editing Examples</DocsLink>
+									<DocsLink href="/pricing">Pricing</DocsLink>
+									<DocsLink href="/contact">Support</DocsLink>
 								</nav>
 							</div>
 						),

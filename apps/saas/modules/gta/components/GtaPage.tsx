@@ -166,7 +166,9 @@ export function GtaPage({
 					) : (
 						<>
 							<nav className="gta-breadcrumb" aria-label="Breadcrumb">
-								<Link href="/">EzImageAI</Link>
+								<Link prefetch={false} href="/">
+									EzImageAI
+								</Link>
 								<span aria-hidden="true">/</span>
 								<span>GTA loading-screen art</span>
 							</nav>
@@ -356,11 +358,21 @@ export function GtaPage({
 						</div>
 					</section>
 					<nav className="gta-related" aria-label="Related tools">
-						<Link href={related.path}>{related.h1} ↗</Link>
-						<Link href="/image-to-image">More photo editing ↗</Link>
-						<Link href="/christmas-wallpaper">Christmas Wallpaper Maker ↗</Link>
-						<Link href="/pricing">Plans and credits ↗</Link>
-						<Link href="/privacy">Photo privacy ↗</Link>
+						<Link prefetch={false} href={related.path}>
+							{related.h1} ↗
+						</Link>
+						<Link prefetch={false} href="/image-to-image">
+							More photo editing ↗
+						</Link>
+						<Link prefetch={false} href="/christmas-wallpaper">
+							Christmas Wallpaper Maker ↗
+						</Link>
+						<Link prefetch={false} href="/pricing">
+							Plans and credits ↗
+						</Link>
+						<Link prefetch={false} href="/privacy">
+							Photo privacy ↗
+						</Link>
 					</nav>
 					<p className="gta-trademark">
 						Original AI artwork inspired by coastal action-game illustration. GTA and Grand Theft

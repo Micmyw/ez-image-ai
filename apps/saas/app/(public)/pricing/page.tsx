@@ -36,7 +36,11 @@ export default async function PricingPage({ searchParams }: PublicMetadataProps)
 		<PublicPageShell title={t("pricing.title")} description={t("pricing.description")}>
 			{returnTo && (
 				<div className="mb-6 text-center">
-					<Link className="text-sm text-violet-200 underline underline-offset-4" href={returnTo}>
+					<Link
+						prefetch={false}
+						className="text-sm text-violet-200 underline underline-offset-4"
+						href={returnTo}
+					>
 						{t("media.upgradeDialog.cancel")}
 					</Link>
 				</div>

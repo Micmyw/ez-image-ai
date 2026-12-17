@@ -93,7 +93,7 @@ export default function ModelsPage() {
 						)}
 						<div className="model-directory-grid">
 							{family === "Nano Banana" && (
-								<Link href="/nano-banana-3" className="model-directory-card">
+								<Link prefetch={false} href="/nano-banana-3" className="model-directory-card">
 									<div className="model-directory-image">
 										<img
 											{...NANO_BANANA_3_CUP.image}
@@ -112,7 +112,7 @@ export default function ModelsPage() {
 								</Link>
 							)}
 							{family === "Seedream" && (
-								<Link href="/seedream-5-5" className="model-directory-card">
+								<Link prefetch={false} href="/seedream-5-5" className="model-directory-card">
 									<div className="model-directory-image">
 										<img
 											src={SEEDREAM_5_5_EXAMPLES[0].image.src}
@@ -133,7 +133,7 @@ export default function ModelsPage() {
 								</Link>
 							)}
 							{family === "MiniMax" && (
-								<Link href="/minimax-h3-image" className="model-directory-card">
+								<Link prefetch={false} href="/minimax-h3-image" className="model-directory-card">
 									<div className="model-directory-image">
 										<img
 											src="/images/models/minimax-h3/ferry-poster.webp"
@@ -154,7 +154,12 @@ export default function ModelsPage() {
 								</Link>
 							)}
 							{MODEL_PAGES.filter((model) => model.family === family).map((model) => (
-								<Link href={modelPath(model.key)} className="model-directory-card" key={model.key}>
+								<Link
+									prefetch={false}
+									href={modelPath(model.key)}
+									className="model-directory-card"
+									key={model.key}
+								>
 									<div className="model-directory-image">
 										<ModelArtwork
 											artwork={model.artwork}
@@ -179,7 +184,9 @@ export default function ModelsPage() {
 					a prompt.
 				</p>
 				<footer className="model-footer">
-					<Link href="/">EzImageAI</Link>
+					<Link prefetch={false} href="/">
+						EzImageAI
+					</Link>
 					<PublicFooterLinks className="model-footer-links" />
 				</footer>
 			</main>
