@@ -102,6 +102,13 @@ export interface TemporaryReferenceVerificationProfile {
 	policyVersion: string;
 }
 
+function assertVerificationProfile(
+	verification: Partial<TemporaryReferenceVerificationProfile>,
+): asserts verification is TemporaryReferenceVerificationProfile {
+	if (!verification.provider || !verification.ruleVersion || !verification.policyVersion)
+		throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
+}
+
 /** The immutable write has completed; commit its quota and optional review intent together. */
 export async function commitTemporaryReferenceVerificationTransaction(
 	input: {
@@ -113,21 +120,24 @@ export async function commitTemporaryReferenceVerificationTransaction(
 	client: SqlDatabase,
 ): Promise<{ reference: TemporaryReference; continuationEventIds: string[] }> {
 	const reference = temporaryReferenceSchema.parse(input.reference);
+	if (reference.ownerId !== input.ownerId) throw new Error("TEMPORARY_REFERENCE_INVALID");
 	const freshRead = isStorageFreshReadEnabled();
 	return runUploadTransaction(
 		client,
 		async (tx) => {
-			await lockUserStorageAndBinding(reference.assetId, [input.ownerId], tx);
-			// Wait out a concurrent finalization before sampling expiry and the live switch.
-			if (freshRead)
-				await tx.$queryRaw`SELECT id FROM storage_usage_reservation
-				WHERE id = ${input.reservationId} FOR UPDATE`;
-			// Only the winner can start a review. A replay must match the same immutable tuple.
+			await lockUserStorageAndBinding(
+				reference.assetId,
+				[input.ownerId],
+				tx,
+				freshRead ? input.reservationId : undefined,
+			);
+			// Only the ACTIVE winner may create a new review here. Replays below still
+			// check the full asset tuple and can recover a previously disabled review.
 			const [reservation] = await tx.$queryRaw<
-				Array<{ fresh: boolean; now: Date; disabled: boolean }>
+				Array<{ fresh: boolean; now: Date; disabled: boolean; eventId: string | null }>
 			>`
             WITH matched AS MATERIALIZED (
-                SELECT id,status FROM storage_usage_reservation
+                SELECT id,status,"expiresAt" FROM storage_usage_reservation
                 WHERE id=${input.reservationId} AND "ownerType"='USER' AND "ownerId"=${input.ownerId}
                     AND "referenceKey"=${TEMPORARY_REFERENCE_RESERVATION_PREFIX + reference.assetId}
                     AND bytes=${BigInt(reference.bytes)} AND "expiresAt"=${new Date(reference.expiresAt)}
@@ -135,21 +145,28 @@ export async function commitTemporaryReferenceVerificationTransaction(
                 UPDATE storage_usage_reservation r SET status='COMMITTED'
                 FROM matched m WHERE r.id=m.id AND m.status='ACTIVE' AND r.status='ACTIVE'
                 RETURNING r.id
-            )
-            SELECT status='ACTIVE' AS fresh, clock_timestamp() AS now, ${input.verification !== null} AND EXISTS (
-                SELECT 1 FROM runtime_config_override
-                WHERE active AND "configKey"='media.generation.enabled' AND value='false'::jsonb
-            ) AS disabled
-            FROM matched WHERE status='COMMITTED' OR EXISTS (SELECT FROM committed)`;
+            ), receipt AS MATERIALIZED (
+                SELECT status='ACTIVE' AS fresh, clock_timestamp() AS now, "expiresAt", ${input.verification !== null} AND EXISTS (
+                    SELECT 1 FROM runtime_config_override
+                    WHERE active AND "configKey"='media.generation.enabled' AND value='false'::jsonb
+                ) AS disabled
+                FROM matched WHERE status='COMMITTED' OR EXISTS (SELECT FROM committed)
+            ), reviewable AS (
+                SELECT now FROM receipt WHERE fresh AND NOT disabled AND now < "expiresAt"
+            ), ${temporaryReviewSql(reference, input.verification)}
+            SELECT fresh, now, disabled, queued.id AS "eventId" FROM receipt LEFT JOIN queued ON true`;
 			if (!reservation) throw new Error("TEMPORARY_REFERENCE_INVALID");
 			assertTemporaryReferenceUsable(reference, input.ownerId, reference.assetId, reservation.now);
 			if (!input.verification || reservation.disabled)
 				return { reference, continuationEventIds: [] };
+			if (reservation.fresh) {
+				if (!reservation.eventId) throw new Error("TEMPORARY_REFERENCE_INVALID");
+				return { reference, continuationEventIds: [reservation.eventId] };
+			}
 			const prepared = await prepareTemporaryReferenceAsset(
 				{
 					reference,
 					now: reservation.now,
-					freshUpload: reservation.fresh,
 					verification: input.verification,
 				},
 				tx,
@@ -217,8 +234,7 @@ async function fenceInitialTemporaryInput(
 	// Owner storage and binding locks precede verification ownership. The write
 	// also makes an older SSI deletion snapshot retry before it can miss the new
 	// job binding; SELECT FOR UPDATE alone would not provide that MVCC fence.
-	if (!verification.provider || !verification.ruleVersion || !verification.policyVersion)
-		throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
+	assertVerificationProfile(verification);
 	const [fenced] = await tx.$queryRaw<AdmissionAsset[]>`
 		UPDATE "media_asset" SET "updatedAt" = "updatedAt"
 		WHERE "id" = ${reference.assetId} AND "ownerType" = 'USER' AND "ownerId" = ${reference.ownerId}
@@ -283,7 +299,6 @@ async function prepareTemporaryReferenceAsset(
 	input: {
 		reference: TemporaryReference;
 		now: Date;
-		freshUpload?: boolean;
 		verification: Partial<TemporaryReferenceVerificationProfile>;
 	},
 	tx: SqlExecutor,
@@ -293,16 +308,12 @@ async function prepareTemporaryReferenceAsset(
 	asset?: AdmissionAsset;
 }> {
 	const { reference, verification } = input;
-	if (!verification.provider || !verification.ruleVersion || !verification.policyVersion)
-		throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
-	const objectKey = temporaryReferenceObjectKey(reference);
-	// A first commit owns a newly allocated id. The unique insert rejects any collision.
-	if (!input.freshUpload) {
-		// The reservation may exist without an asset when generation was
-		// paused during upload. Read both once under the owner/binding locks.
-		type Existing = AdmissionAsset &
-			Pick<MediaAsset, "ownerId" | "ownerType" | "objectKey" | "verificationEngine">;
-		const [existing] = await tx.$queryRaw<Existing[]>`
+	assertVerificationProfile(verification);
+	// The reservation may exist without an asset when generation was
+	// paused during upload. Read both once under the owner/binding locks.
+	type Existing = AdmissionAsset &
+		Pick<MediaAsset, "ownerId" | "ownerType" | "objectKey" | "verificationEngine">;
+	const [existing] = await tx.$queryRaw<Existing[]>`
             SELECT a.* FROM storage_usage_reservation r
             LEFT JOIN (
                 SELECT ${admissionFields}, "ownerId","ownerType"::text,"objectKey","verificationEngine"
@@ -311,49 +322,60 @@ async function prepareTemporaryReferenceAsset(
             WHERE r."referenceKey"=${TEMPORARY_REFERENCE_RESERVATION_PREFIX + reference.assetId}
                 AND r."ownerType"='USER' AND r."ownerId"=${reference.ownerId} AND r.status='COMMITTED'
                 AND r.bytes=${BigInt(reference.bytes)} AND r."expiresAt"=${new Date(reference.expiresAt)}`;
-		if (!existing) throw new Error("TEMPORARY_REFERENCE_INVALID");
-		if (existing.id !== null) {
-			if (
-				existing.ownerId !== reference.ownerId ||
-				existing.ownerType !== "USER" ||
-				existing.kind !== "INPUT" ||
-				existing.objectKey !== objectKey ||
-				existing.checksum !== reference.checksum ||
-				existing.byteSize !== BigInt(reference.bytes) ||
-				existing.mimeType !== reference.contentType ||
-				existing.verificationEngine !== "legacy" ||
-				existing.verificationGeneration < 1 ||
-				existing.deleteAfter?.getTime() !== Date.parse(reference.expiresAt) ||
-				existing.deletedAt ||
-				!["READY", "VERIFYING"].includes(existing.status)
-			)
-				throw new Error("ASSET_NOT_READY");
-			if (
-				existing.verificationRuleVersion !== verification.ruleVersion ||
-				existing.verificationPolicyVersion !== verification.policyVersion ||
-				existing.verificationProvider !== verification.provider
-			)
-				throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
-			return { reference, asset: existing };
-		}
+	if (!existing) throw new Error("TEMPORARY_REFERENCE_INVALID");
+	if (existing.id !== null) {
+		if (
+			existing.ownerId !== reference.ownerId ||
+			existing.ownerType !== "USER" ||
+			existing.kind !== "INPUT" ||
+			existing.objectKey !== temporaryReferenceObjectKey(reference) ||
+			existing.checksum !== reference.checksum ||
+			existing.byteSize !== BigInt(reference.bytes) ||
+			existing.mimeType !== reference.contentType ||
+			existing.verificationEngine !== "legacy" ||
+			existing.verificationGeneration < 1 ||
+			existing.deleteAfter?.getTime() !== Date.parse(reference.expiresAt) ||
+			existing.deletedAt ||
+			!["READY", "VERIFYING"].includes(existing.status)
+		)
+			throw new Error("ASSET_NOT_READY");
+		if (
+			existing.verificationRuleVersion !== verification.ruleVersion ||
+			existing.verificationPolicyVersion !== verification.policyVersion ||
+			existing.verificationProvider !== verification.provider
+		)
+			throw new Error("ASSET_MODERATION_EVIDENCE_STALE");
+		return { reference, asset: existing };
 	}
-	// The signed receipt starts at reservation. Only the database can date the
-	// first finalized asset after storage has confirmed the immutable upload.
 	const [event] = await tx.$queryRaw<Array<{ id: string }>>`
-        WITH asset AS (
+        WITH reviewable AS (SELECT ${input.now}::timestamptz AS now),
+        ${temporaryReviewSql(reference, verification)}
+        SELECT id FROM queued`;
+	if (!event) throw new Error("TEMPORARY_REFERENCE_INVALID");
+	return { reference, createdVerificationEventId: event.id };
+}
+
+// Both first upload and later adoption use the same immutable insert and durable intent.
+// The caller supplies at most one eligible row after checking the reservation.
+function temporaryReviewSql(
+	reference: TemporaryReference,
+	verification: Partial<TemporaryReferenceVerificationProfile> | null,
+) {
+	if (!verification) return Prisma.sql`queued AS (SELECT NULL::text AS id WHERE false)`;
+	assertVerificationProfile(verification);
+	return Prisma.sql`asset AS (
             INSERT INTO media_asset (id,"ownerType","ownerId",kind,status,"objectKey","mimeType","byteSize",checksum,
                 "finalizedAt","deleteAfter","verificationGeneration","verificationProvider","verificationRuleVersion",
                 "verificationPolicyVersion","verificationDeadlineAt","updatedAt")
-            VALUES (${reference.assetId},'USER',${reference.ownerId},'INPUT','VERIFYING',${objectKey},
+            SELECT ${reference.assetId},'USER',${reference.ownerId},'INPUT','VERIFYING',${temporaryReferenceObjectKey(reference)},
                 ${reference.contentType},${BigInt(reference.bytes)},${reference.checksum},clock_timestamp(),
                 ${new Date(reference.expiresAt)},1,${verification.provider},${verification.ruleVersion},
-                ${verification.policyVersion},${new Date(input.now.getTime() + 2 * 60_000)},clock_timestamp())
-            RETURNING id
-        )
-        INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
-        SELECT gen_random_uuid()::text,'MEDIA_ASSET_VERIFY','MEDIA_ASSET',id,
-            'media-asset-verify:'||id||':g1:poll',jsonb_build_object('assetId',id)
-        FROM asset RETURNING id`;
-	if (!event) throw new Error("TEMPORARY_REFERENCE_INVALID");
-	return { reference, createdVerificationEventId: event.id };
+                ${verification.policyVersion},now + interval '2 minutes',clock_timestamp()
+            FROM reviewable RETURNING id
+        ), queued AS (
+            INSERT INTO outbox_event (id,"eventType","aggregateType","aggregateId","dedupeKey",payload)
+            SELECT gen_random_uuid()::text,'MEDIA_ASSET_VERIFY','MEDIA_ASSET',id,
+                'media-asset-verify:'||id||':g1:poll',jsonb_build_object('assetId',id)
+            FROM asset RETURNING id
+        )`;
 }

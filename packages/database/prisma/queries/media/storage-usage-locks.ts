@@ -54,14 +54,18 @@ export async function lockOwnerStorageUsage(
 }
 
 /** Acquire user storage fences in JS sort order, then the asset binding.
- * Read assets and quota in fresh statements after any wait. */
+ * A temporary upload can lock its reservation row last. Read the full tuple,
+ * clock and live policy only in a new statement after all lock waits. */
 export async function lockUserStorageAndBinding(
 	assetId: string,
 	ownerIds: readonly [string, ...string[]],
 	tx: Pick<SqlExecutor, "$executeRaw">,
+	reservationId?: string,
 ) {
 	const owners = [...new Set(ownerIds)].sort();
-	await tx.$executeRaw`
+	const binding = SQL.sql`SELECT pg_advisory_xact_lock(hashtextextended(${MEDIA_ASSET_BINDING_LOCK_NAMESPACE + ":" + assetId},0))
+		FROM (SELECT COUNT(*) FROM fences) completed`;
+	const count = await tx.$executeRaw`
 		WITH locked AS MATERIALIZED (
 			SELECT id,pg_advisory_xact_lock(hashtextextended(${STORAGE_USAGE_LOCK_NAMESPACE + ":USER:"} || id,0))
 			FROM unnest(${owners}::text[]) WITH ORDINALITY AS owners(id,position) ORDER BY position
@@ -72,6 +76,12 @@ export async function lockUserStorageAndBinding(
 			DO UPDATE SET revision = media_owner_storage_fence.revision + 1
 			RETURNING 1
 		)
-		SELECT pg_advisory_xact_lock(hashtextextended(${MEDIA_ASSET_BINDING_LOCK_NAMESPACE + ":" + assetId},0))
-		FROM (SELECT COUNT(*) FROM fences) completed`;
+		${
+			reservationId === undefined
+				? binding
+				: SQL.sql`, bound AS MATERIALIZED (${binding})
+			SELECT r.id FROM bound CROSS JOIN storage_usage_reservation r
+			WHERE r.id=${reservationId} FOR UPDATE OF r`
+		}`;
+	if (reservationId !== undefined && count !== 1) throw new Error("TEMPORARY_REFERENCE_INVALID");
 }
