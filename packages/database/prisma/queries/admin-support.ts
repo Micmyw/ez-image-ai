@@ -50,13 +50,15 @@ async function supportMutation<T>(
 	client: PrismaClient,
 	operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ) {
+	// Let the winning write finish before other requests race to read its receipt.
+	const transact = () => runSerializable(client, operation, { serializationJitterMs: 128 });
 	try {
-		return await runSerializable(client, operation);
+		return await transact();
 	} catch (error) {
 		// Concurrent identical request keys can surface as a unique conflict rather
 		// than serialization failure. Re-read once to replay or reject changed input.
 		if (!isDatabaseUniqueConflict(error)) throw error;
-		return runSerializable(client, operation);
+		return transact();
 	}
 }
 

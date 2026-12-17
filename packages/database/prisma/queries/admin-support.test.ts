@@ -3,11 +3,44 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../client", () => ({ db: {} }));
 
 import {
+	createCustomerSupportTicket,
 	getAdminSupportTicketRow,
 	getCustomerSupportTicketRow,
 	replyAdminSupportTicketRow,
 	supportScopeWhere,
 } from "./admin-support";
+
+describe("support write contention", () => {
+	const input = { subject: "Help", body: "Question", requestKey: "one-request" };
+
+	it("spreads retries after a confirmed serialization rollback", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		try {
+			const $transaction = vi.fn().mockRejectedValueOnce({ code: "P2034" }).mockResolvedValue({
+				created: false,
+			});
+			const result = createCustomerSupportTicket("owner", input, { $transaction } as never);
+			await vi.advanceTimersByTimeAsync(0);
+			expect($transaction).toHaveBeenCalledTimes(1);
+			await vi.runAllTimersAsync();
+			await expect(result).resolves.toEqual({ created: false });
+			expect($transaction).toHaveBeenCalledTimes(2);
+		} finally {
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not replay a write after a lost response", async () => {
+		const failure = { code: "ECONNRESET" };
+		const $transaction = vi.fn().mockRejectedValue(failure);
+		await expect(
+			createCustomerSupportTicket("owner", input, { $transaction } as never),
+		).rejects.toBe(failure);
+		expect($transaction).toHaveBeenCalledTimes(1);
+	});
+});
 
 describe("support ownership boundaries", () => {
 	it("keeps organization and personal service scopes distinct", () => {
