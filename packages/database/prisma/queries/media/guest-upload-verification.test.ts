@@ -14,6 +14,10 @@ const now = new Date("2026-10-19T12:00:00Z");
 const validUntil = new Date("2026-10-20T12:00:00Z");
 const request = {
 	sessionId: "session-1",
+	assetId: "asset-1",
+	ownerId: "guest-owner",
+	originHash: "origin-hash",
+	expectedSha256: "a".repeat(64),
 	completionTokenHash: "b".repeat(64),
 	consumedTokenHash: "c".repeat(64),
 	claimTokenHash: "d".repeat(64),
@@ -97,10 +101,50 @@ function fixture(value: ReturnType<typeof asset> | null) {
 	return {
 		tx,
 		state,
-		client: { $transaction: async (operation: (tx: unknown) => unknown) => operation(tx) },
+		client: {
+			$queryRaw: vi.fn(tx.$queryRaw.getMockImplementation()!),
+			$transaction: vi.fn(async (operation: (tx: unknown) => unknown) => operation(tx)),
+		},
 	};
 }
 describe("guest upload terminal projection", () => {
+	const blocked = { ...request, blocked: true };
+	it.each([
+		["QUARANTINED", "REJECTED", "SEEAPI_CONTENT_NOT_ALLOWED", "GUEST_UPLOAD_CONTENT_REJECTED"],
+		["QUARANTINED", "REVIEW", "IMAGE_MANUAL_REVIEW", "GUEST_UPLOAD_REVIEW_REQUIRED"],
+		["VERIFICATION_FAILED", "ERROR", "SERVICE_UNAVAILABLE", "GUEST_UPLOAD_SAFETY_UNAVAILABLE"],
+	] as const)(
+		"checks a blocked %s/%s without a lock or draft transaction",
+		async (status, decision, reason, error) => {
+			const { client } = fixture(asset(status, decision, reason));
+			await expect(
+				finalizeGuestDraftFromReadyUploadTransaction(blocked, client as never),
+			).rejects.toThrow(error);
+			expect(client.$transaction).not.toHaveBeenCalled();
+			expect(client.$queryRaw).toHaveBeenCalledOnce();
+			const [parts] = client.$queryRaw.mock.calls[0]!;
+			expect(parts.join("?")).not.toMatch(/FOR UPDATE|advisory|INSERT|UPDATE /);
+		},
+	);
+	it("never trusts a read-only approval if the asset changed after the blocked hint", async () => {
+		const { client, tx } = fixture(asset("QUARANTINED"));
+		client.$queryRaw = fixture(asset("READY", "APPROVED", "ALLOW")).client.$queryRaw;
+		await expect(
+			finalizeGuestDraftFromReadyUploadTransaction(blocked, client as never),
+		).rejects.toThrow("GUEST_UPLOAD_CONTENT_REJECTED");
+		expect(client.$queryRaw).toHaveBeenCalledOnce();
+		expect(client.$transaction).toHaveBeenCalledOnce();
+		expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+		expect(tx.write).not.toHaveBeenCalled();
+	});
+	it("leaves a blocked upload unavailable after expiry or cleanup", async () => {
+		const { client, state } = fixture(asset("QUARANTINED"));
+		state.deletedAt = now;
+		await expect(
+			finalizeGuestDraftFromReadyUploadTransaction(blocked, client as never),
+		).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		expect(client.$transaction).not.toHaveBeenCalled();
+	});
 	it("rereads a tombstoned asset after the cleanup binding lock and never consumes the claim", async () => {
 		const value = asset("READY", "APPROVED", "ALLOW");
 		const { tx, client, state } = fixture(value);
@@ -143,6 +187,7 @@ describe("guest upload terminal projection", () => {
 			finalizeGuestDraftFromReadyUploadTransaction(request, client as never),
 		).resolves.toEqual({ id: "draft-1", expiresAt: validUntil });
 		expect(tx.write).toHaveBeenCalledOnce();
+		expect(client.$queryRaw).not.toHaveBeenCalled();
 	});
 	it("can commit a valid upload when the locked work takes just over six seconds", async () => {
 		const { tx, client } = fixture(asset("READY", "APPROVED", "ALLOW"));

@@ -189,11 +189,10 @@ export const completeGuestDraftUpload = publicProcedure
 			const claimStarted = performance.now();
 			await finalizeGuestDraftFromReadyUploadTransaction(
 				{
-					sessionId: identity.sessionId,
-					completionTokenHash: identity.completionTokenHash,
+					...identity,
+					blocked: review.state === "BLOCKED",
 					consumedTokenHash: randomBytes(32).toString("hex"),
 					claimTokenHash,
-					capabilityVersion: input.capabilityVersion,
 					promotionPeriod,
 					maximumOutstandingBootstraps: loaded.config.limits.maximumOutstandingBootstraps,
 					productKey,

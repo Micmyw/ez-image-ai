@@ -879,6 +879,38 @@ describe("guest draft claims", () => {
 		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
 	});
 
+	it("only checks a blocked upload against the server's browser binding after current policy and SKU validation", async () => {
+		databaseMocks.review.mockResolvedValue({
+			state: "BLOCKED",
+			switches: { override: capabilityOverride, disabledKeys: [] },
+		});
+		await expect(invoke({ capabilityVersion: "stale" })).rejects.toThrow(
+			"GUEST_CAPABILITY_CHANGED",
+		);
+		await expect(invoke({ skuKey: "gpt-image-2-2k" })).rejects.toThrow("GUEST_PRODUCT_UNAVAILABLE");
+		await expect(invoke({ blocked: false })).rejects.toThrow();
+		expect(databaseMocks.finalizeDraft).not.toHaveBeenCalled();
+		databaseMocks.finalizeDraft.mockRejectedValueOnce(
+			Object.assign(new Error("GUEST_UPLOAD_CONTENT_REJECTED"), {
+				moderationReason: "sexualContent",
+			}),
+		);
+		await expect(invoke()).resolves.toEqual({
+			status: "FAILED",
+			code: "GUEST_UPLOAD_CONTENT_REJECTED",
+			moderationReason: "sexualContent",
+		});
+		expect(databaseMocks.finalizeDraft).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ ...databaseMocks.review.mock.calls.at(-1)![0], blocked: true }),
+			expect.anything(),
+		);
+		expect(databaseMocks.getSession).not.toHaveBeenCalled();
+		expect(databaseMocks.authHandler).not.toHaveBeenCalled();
+		expect(databaseMocks.consume).not.toHaveBeenCalled();
+		expect(databaseMocks.claim).not.toHaveBeenCalled();
+		expect(responseHeaders.getSetCookie()).toEqual([]);
+	});
+
 	it("only recovers the same unclaimed receipt after an interrupted response or a concurrent claim", async () => {
 		const result = await invoke();
 		const hash = databaseMocks.finalizeDraft.mock.calls[0]![0].claimTokenHash;

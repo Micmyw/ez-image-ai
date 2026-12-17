@@ -84,6 +84,10 @@ async function fixture() {
 	await db.mediaAsset.update({ where: { id }, data: { status: "READY" } });
 	const input: Parameters<typeof finalizeGuestDraftFromReadyUploadTransaction>[0] = {
 		sessionId: `${id}-session`,
+		assetId: id,
+		ownerId,
+		originHash: hash(`${id}-origin`),
+		expectedSha256: checksum,
 		completionTokenHash: hash(`${id}-completion`),
 		consumedTokenHash: hash(`${id}-consumed`),
 		claimTokenHash: hash(`${id}-claim`),
@@ -115,6 +119,8 @@ async function fixture() {
 					completedAt: now,
 					expiresAt: sessionExpiresAt,
 					guestCapabilityVersion: input.capabilityVersion,
+					guestOriginHash: input.originHash,
+					guestExpectedSha256: checksum,
 				},
 			}),
 	};

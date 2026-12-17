@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createSnapshotReader } from "../../client";
 import { PrismaClient } from "../../generated/client";
+import { requestSql } from "../../request-sql";
 import {
 	canRecoverGuestDraftClaim,
 	claimGuestGenerationDraftTransaction,
@@ -18,6 +19,7 @@ import {
 	consumeGuestBootstrap,
 	createGuestMediaUploadIntentTransaction,
 } from "./guest-bootstrap";
+import { GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY } from "./guest-capacity";
 import {
 	readGuestUploadReview,
 	readGuestRuntimeSwitches,
@@ -190,6 +192,89 @@ describe("guest bootstrap consumption", () => {
 			data: { status: "VERIFYING" },
 		});
 		await expect(read()).resolves.toEqual({ state: "VERIFYING", retryAfterMs: 500 });
+	});
+	it("reads the latest refusal without a transaction, token consumption or bootstrap", async ({
+		onTestFinished,
+	}) => {
+		const fixture = await createReadyGuestUploadFixture(`blocked-${randomUUID()}`);
+		const providerTaskId = randomUUID();
+		const where = { id: fixture.assetId };
+		await client.mediaAsset.update({
+			where,
+			data: {
+				status: "VERIFYING",
+				verificationGeneration: 2,
+				verificationValidUntil: null,
+				verificationProviderTaskId: providerTaskId,
+			},
+		});
+		await client.assetModerationResult.create({
+			data: {
+				assetId: fixture.assetId,
+				assetChecksum: fixture.expectedSha256,
+				verificationGeneration: 2,
+				attemptNumber: 1,
+				evidenceKind: "INPUT",
+				provider: fixture.verification.provider,
+				providerTaskId,
+				ruleVersion: fixture.verification.ruleVersion,
+				policyVersion: fixture.verification.policyVersion,
+				status: "REJECTED",
+				reasonCode: "GRAPHIC_CONTENT",
+				categories: {},
+				rawEnvelope: {},
+			},
+		});
+		await client.mediaAsset.update({ where, data: { status: "QUARANTINED" } });
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		onTestFinished(() => reader.$disconnect());
+		const hint = await readGuestUploadReview(fixture, reader, []);
+		expect(hint).toMatchObject({ state: "BLOCKED", switches: { disabledKeys: [] } });
+		const request = {
+			...fixture,
+			blocked: hint.state === "BLOCKED",
+			claimTokenHash: randomUUID(),
+			consumedTokenHash: randomUUID(),
+			maximumOutstandingBootstraps: 10,
+			expiresAt: new Date(Date.now() + 60_000),
+			productKey: "image-minimax-h3",
+			skuKey: "minimax-h3-1k",
+			prompt: "Preserve this photo",
+		} as const;
+		const database = requestSql(reader.getPool());
+		const transaction = vi.spyOn(database, "$transaction");
+		const read = vi.spyOn(database, "$queryRaw");
+		const run = (patch = {}) =>
+			finalizeGuestDraftFromReadyUploadTransaction({ ...request, ...patch }, database);
+		await expect(run()).rejects.toThrow("GUEST_UPLOAD_CONTENT_REJECTED");
+		expect(read).toHaveBeenCalledOnce();
+		for (const field of [
+			"originHash",
+			"assetId",
+			"ownerId",
+			"expectedSha256",
+			"completionTokenHash",
+			"capabilityVersion",
+		]) {
+			await expect(run({ [field]: "different" })).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+			await expect(
+				finalizeGuestDraftFromReadyUploadTransaction(
+					{ ...request, blocked: false, [field]: "different" },
+					client,
+				),
+			).rejects.toThrow("GUEST_UPLOAD_UNAVAILABLE");
+		}
+		expect(transaction).not.toHaveBeenCalled();
+		expect(await client.generationDraft.count({ where: { assetId: fixture.assetId } })).toBe(0);
+		expect(
+			await client.guestSessionBootstrap.count({ where: { sourceAssetId: fixture.assetId } }),
+		).toBe(0);
+		expect(
+			await client.mediaUploadSession.findUniqueOrThrow({ where: { id: fixture.sessionId } }),
+		).toMatchObject({
+			tokenHash: fixture.completionTokenHash,
+			guestCompletionConsumedAt: null,
+		});
 	});
 	it("claims a reviewed new upload for an existing guest and replays without transferring twice", async () => {
 		const ownerId = await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
@@ -631,6 +716,48 @@ describe("guest bootstrap consumption", () => {
 		).toMatchObject({ ownerId });
 	});
 
+	it("checks the newest active capacity after locking and fails closed on invalid settings", async ({
+		onTestFinished,
+	}) => {
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		onTestFinished(() => reader.$disconnect());
+		const database = requestSql(reader.getPool());
+		const fixture = await createBootstrapFixture();
+		await createPrincipalFixture(`${randomUUID()}@anonymous.invalid`);
+		const input = guestConsumeInput(fixture);
+		const lease = (maximumTemporaryPrincipals: number | null) =>
+			acquireGuestBootstrapPrincipalLease(
+				{ ...input, limits: { ...input.limits, maximumTemporaryPrincipals } },
+				database,
+			);
+		await database.$executeRaw`CREATE TEMP TABLE runtime_config_override (
+			"configKey" text, version int GENERATED ALWAYS AS IDENTITY, value jsonb,
+			active boolean DEFAULT true, "revertedAt" timestamptz
+		)`;
+		const set = (value: unknown) => database.$executeRaw`
+			INSERT INTO runtime_config_override ("configKey",value)
+			VALUES (${GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY},${JSON.stringify(value)}::jsonb)`;
+		await set(1);
+		await database.$executeRaw`INSERT INTO runtime_config_override ("configKey",value,active,"revertedAt")
+			VALUES (${GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY},'999',false,NULL),
+				(${GUEST_PRINCIPAL_CAPACITY_CONFIG_KEY},'999',true,now())`;
+		await expect(lease(null)).rejects.toThrow("GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED");
+		for (const invalid of [null, 0, -1, 0.5, 1.5, "200", true, {}, Number.MAX_SAFE_INTEGER + 1]) {
+			await set(invalid);
+			await expect(lease(null)).rejects.toThrow("GUEST_PRINCIPAL_CAPACITY_INVALID");
+		}
+		expect(
+			await client.guestSessionBootstrap.findUniqueOrThrow({ where: { id: fixture.bootstrapId } }),
+		).toMatchObject({
+			version: 0,
+			principalLeaseToken: null,
+			principalLeaseExpiresAt: null,
+		});
+		await set(Number.MAX_SAFE_INTEGER);
+		const issued = await lease(1);
+		onTestFinished(() => cleanupGuestBootstrapPrincipalLease({ ...input, ...issued }, client));
+		expect(issued.leaseVersion).toBe(1);
+	});
 	it("creates one anonymous principal when the same bootstrap is claimed concurrently", async () => {
 		const fixture = await createBootstrapFixture();
 		const createPrincipal = vi.fn(async ({ email }: { email: string }) => {
@@ -1235,19 +1362,15 @@ describe("guest bootstrap consumption", () => {
 				run: () =>
 					finalizeGuestDraftFromReadyUploadTransaction(
 						{
-							sessionId: fixture.sessionId,
-							completionTokenHash: fixture.completionTokenHash,
+							...fixture,
 							consumedTokenHash,
 							claimTokenHash,
-							capabilityVersion: fixture.capabilityVersion,
-							promotionPeriod: fixture.promotionPeriod,
 							maximumOutstandingBootstraps,
 							productKey: "image-nano-banana-2-lite",
 							skuKey: "nano-banana-2-lite-1k",
 							prompt: `Concurrent cap contender ${index}`,
 							aspectRatio: "auto",
 							expiresAt: new Date(fixture.now.getTime() + 30 * 60_000),
-							verification: fixture.verification,
 						},
 						client,
 					),

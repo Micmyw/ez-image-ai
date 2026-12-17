@@ -13,8 +13,8 @@ function fixture() {
 	const now = new Date("2026-11-15T07:40:00Z");
 	const tx = {
 		$executeRaw: vi.fn().mockResolvedValue(1),
-		$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
-			const stmt = sql.join("");
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray | { text: string }) => {
+			const stmt = "text" in sql ? sql.text : sql.join("");
 			if (stmt.includes("SELECT value,version FROM runtime_config_override"))
 				return override ? [override] : [];
 			return stmt.includes("clock_timestamp") ? [{ now }] : [{ version: 4 }];

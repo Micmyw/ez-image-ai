@@ -7,7 +7,11 @@ import {
 	createMediaUploadSessionTransaction,
 	type CreateMediaUploadSessionTransactionInput,
 } from "./assets";
-import { lockGuestBootstrapCapacity, resolveGuestPrincipalCapacity } from "./guest-capacity";
+import {
+	assertGuestPrincipalCapacity,
+	guestPrincipalOverride,
+	lockGuestBootstrapCapacity,
+} from "./guest-capacity";
 
 type GuestTurnstileEvidence = { tokenHash: string; challengeTimestamp: Date; expiresAt: Date };
 
@@ -180,17 +184,15 @@ export async function acquireGuestBootstrapPrincipalLease(
 	options: GuestBootstrapPrincipalLeaseOptions = {},
 ): Promise<{ leaseToken: string; leaseVersion: number }> {
 	assertExactOrigin(input.origin, input.expectedOrigin);
+	const maximum = input.limits.maximumTemporaryPrincipals;
+	if (maximum !== null) assertGuestPrincipalCapacity(maximum);
 	return client.$transaction(
 		async (tx) => {
 			await lockGuestBootstrapCapacity(input.claimHash, tx);
-			const { maximumTemporaryPrincipals: maximum } = await resolveGuestPrincipalCapacity(
-				input.limits.maximumTemporaryPrincipals,
-				tx,
-			);
 			const leaseToken = randomUUID();
 			const leaseMs = options.leaseDurationMs ?? DEFAULT_GUEST_PRINCIPAL_LEASE_DURATION_MS;
-			// Read owners and pending leases in the same snapshot. Stop at the cap,
-			// and skip the usage scan entirely for an unlimited deployment.
+			// Read the active override and usage together after the capacity lock.
+			// Only an absent override may use the default. JSON null is invalid.
 			const [lease] = await tx.$queryRaw<
 				Array<{
 					now: Date;
@@ -199,19 +201,25 @@ export async function acquireGuestBootstrapPrincipalLease(
 					version: number | null;
 				}>
 			>`
-				WITH tick AS MATERIALIZED (SELECT COALESCE(${input.now ?? null}::timestamptz,clock_timestamp()) AS now),
+				WITH tick AS MATERIALIZED (
+					SELECT COALESCE(${input.now ?? null}::timestamptz,clock_timestamp()) AS now,
+						COALESCE((SELECT CASE WHEN jsonb_typeof(value)='number' THEN value::numeric ELSE 0 END
+							FROM (${guestPrincipalOverride}) setting), ${maximum}::numeric) AS maximum
+				),
 				candidate AS MATERIALIZED (
 					SELECT b.id, b.version, tick.now, b."principalLeaseToken" IS NOT NULL AS takeover,
 						CASE WHEN (b."principalLeaseToken" IS NULL) <> (b."principalLeaseExpiresAt" IS NULL)
 							THEN 'GUEST_BOOTSTRAP_INVALID_STATE'
 						WHEN b."principalLeaseExpiresAt" > tick.now THEN 'GUEST_BOOTSTRAP_IN_PROGRESS'
-						WHEN ${maximum}::bigint IS NULL THEN NULL
+						WHEN tick.maximum IS NULL THEN NULL
+						WHEN tick.maximum NOT BETWEEN 1 AND ${BigInt(Number.MAX_SAFE_INTEGER)}
+							OR tick.maximum<>trunc(tick.maximum) THEN 'GUEST_PRINCIPAL_CAPACITY_INVALID'
 						WHEN EXISTS (
 							SELECT 1 FROM "user" WHERE "isAnonymous" IS TRUE
 							UNION ALL
 							SELECT 1 FROM guest_session_bootstrap WHERE "ownerId" IS NULL
 								AND "principalLeaseToken" IS NOT NULL AND "principalLeaseExpiresAt" > tick.now
-							OFFSET ${maximum === null ? 0n : BigInt(maximum - 1)} LIMIT 1
+							OFFSET (tick.maximum::bigint - 1) LIMIT 1
 						) THEN 'GUEST_TEMPORARY_PRINCIPAL_CAP_EXCEEDED' END AS failure
 					FROM guest_session_bootstrap b JOIN generation_draft d ON d.id=b."claimedDraftId" CROSS JOIN tick
 					WHERE b."claimHash"=${input.claimHash} AND b."promotionPeriod"=${input.promotionPeriod}
