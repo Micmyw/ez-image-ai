@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+	createWorkerDatabaseScope,
+	db,
+	runWithDatabaseClientConstructionObserver,
+} from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { getAdminGuestDiagnostics, monitorGuestOperationalSafety } from "./admin-diagnostics";
 import { markMediaAssetDeletedTransaction } from "./assets";
@@ -33,6 +38,71 @@ describe("guest absolute media retention", () => {
 
 	afterAll(async () => client?.$disconnect());
 	afterEach(() => vi.unstubAllEnvs());
+
+	it("expires due counters and checks safety without building a model client", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const now = new Date();
+		const { assets } = await createGuestCleanupDiagnosticsFixture(now);
+		await client.guestAbuseBucket.createMany({
+			data: [-1, 1].map((offset) => ({
+				scope: "guest-bootstrap-ip-minute",
+				subjectHash: (offset < 0 ? "a" : "b").repeat(64),
+				windowStart: new Date(now.getTime() - 120_000),
+				windowEnd: new Date(now.getTime() - 60_000),
+				expiresAt: new Date(now.getTime() + offset),
+			})),
+		});
+
+		const built = vi.fn();
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			await runWithDatabaseClientConstructionObserver(built, () =>
+				scope.run(async () => {
+					const expired = await expireGuestMediaTransaction({ now, limit: 25 }, db);
+					expect(expired).toEqual({
+						expiredAssets: 0,
+						expiredJobs: 0,
+						cleanupEvents: 0,
+						removedAnonymousUsers: 0,
+					});
+					const safety = await monitorGuestOperationalSafety(db, {
+						guestEnvironmentEnabled: true,
+						guestPromotionPeriod: "consumed-terminal-period",
+						guestRiskBudgetMicros: null,
+						now,
+					});
+					expect(safety).toEqual({ checked: true, admissionOpen: true, closureReasons: [] });
+				}),
+			);
+		} finally {
+			await scope.dispose();
+		}
+		expect(built).not.toHaveBeenCalled();
+		expect(await client.guestAbuseBucket.findMany()).toMatchObject([
+			{ subjectHash: "b".repeat(64) },
+		]);
+		expect(
+			await client.mediaAsset.count({
+				where: { id: { in: assets.map((asset) => asset.id) }, deletedAt: null },
+			}),
+		).toBe(2);
+	});
+
+	it("uses the full cleanup transaction once for due assets in a Worker", async () => {
+		const now = new Date();
+		const { assets } = await createGuestCleanupDiagnosticsFixture(now);
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect(await sweep()).toMatchObject({ expiredAssets: 2, cleanupEvents: 2 });
+			expect(await sweep()).toMatchObject({ expiredAssets: 0, cleanupEvents: 0 });
+		} finally {
+			await scope.dispose();
+		}
+		for (const asset of assets) {
+			expect(await client.outboxEvent.count({ where: { aggregateId: asset.id } })).toBe(1);
+		}
+	});
 
 	it("retains expired temporary quota for both known and uncertain uploads", async () => {
 		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", undefined);

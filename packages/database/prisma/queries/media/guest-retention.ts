@@ -10,7 +10,12 @@ import {
 	type GuestCleanupSession,
 } from "./guest-asset-cleanup";
 import { ACTIVE_GENERATION_JOB_STATUSES } from "./state-machine";
-import type { MediaTransactionClient } from "./types";
+import {
+	type MediaMutation,
+	type MediaTransactionClient,
+	ModelTransactionRequired,
+	runMediaMutation,
+} from "./types";
 
 export interface GuestQueueEstimateInput {
 	now: Date;
@@ -69,20 +74,20 @@ export async function expireGuestMediaTransaction(
 	client: MediaTransactionClient,
 ): Promise<ExpireGuestMediaResult> {
 	assertExpiryInput(input);
-	return client.$transaction(
-		async (tx) => {
-			const assetResult = await expireDueGuestAssets(input, tx);
-			const expiredJobs = await expireUndispatchedGuestJobs(input, tx);
-			const removedAnonymousUsers = await removeExpiredGuestPrincipals(input, tx);
-			return {
-				expiredAssets: assetResult.expiredAssets,
-				expiredJobs,
-				cleanupEvents: assetResult.cleanupEvents,
-				removedAnonymousUsers,
-			};
-		},
-		{ isolationLevel: "ReadCommitted", maxWait: 5_000, timeout: 20_000 },
-	);
+	// Most runs only expire rate counters or session evidence. Reuse the
+	// request connection until a row needs model operations. runMediaMutation
+	// can switch to those operations only after a confirmed rollback.
+	return runMediaMutation(client, async (tx) => {
+		const assetResult = await expireDueGuestAssets(input, tx);
+		const expiredJobs = await expireUndispatchedGuestJobs(input, tx);
+		const removedAnonymousUsers = await removeExpiredGuestPrincipals(input, tx);
+		return {
+			expiredAssets: assetResult.expiredAssets,
+			expiredJobs,
+			cleanupEvents: assetResult.cleanupEvents,
+			removedAnonymousUsers,
+		};
+	});
 }
 
 // Scheduled probes use the very same cutoffs and exclusions as the locked writes.
@@ -183,7 +188,7 @@ export function guestExpiryPending(now: Date, autoDelete: boolean) {
 
 async function expireDueGuestAssets(
 	input: ExpireGuestMediaInput,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ): Promise<{ expiredAssets: number; cleanupEvents: number }> {
 	// Keep the old staging keys in the locked projection. Cleanups and the
 	// tombstones commit together even when multiple sweepers share the batch.
@@ -201,6 +206,7 @@ async function expireDueGuestAssets(
 			"outputStagingObjectKey"=NULL,"outputPromotionMultipartUploadId"=NULL,"updatedAt"=clock_timestamp()
 		FROM due WHERE asset.id=due.id RETURNING due.*`;
 	if (!due.length) return { expiredAssets: 0, cleanupEvents: 0 };
+	if (!("outboxEvent" in tx)) throw new ModelTransactionRequired();
 
 	// Read sessions after taking the asset locks, using a fresh snapshot.
 	const sessions = await tx.$queryRaw<GuestCleanupSession[]>`
@@ -217,7 +223,7 @@ async function expireDueGuestAssets(
 
 async function expireUndispatchedGuestJobs(
 	input: ExpireGuestMediaInput,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ): Promise<number> {
 	const due = await tx.$queryRaw<Array<{ id: string }>>`
 		${dueGuestJobs(input.now)}
@@ -225,6 +231,8 @@ async function expireUndispatchedGuestJobs(
 		FOR UPDATE OF job, trial SKIP LOCKED
 		LIMIT ${input.limit}
 	`;
+	if (!due.length) return 0;
+	if (!("generationJob" in tx)) throw new ModelTransactionRequired();
 	let expired = 0;
 	for (const { id } of due) {
 		const result = await expireGuestJobBeforeProvider(
@@ -382,7 +390,7 @@ async function createGuestReplacement(
 
 async function removeExpiredGuestPrincipals(
 	input: ExpireGuestMediaInput,
-	tx: Prisma.TransactionClient,
+	tx: MediaMutation,
 ): Promise<number> {
 	const ownerCandidates = await tx.$queryRaw<Array<{ id: string }>>`
 		${dueGuestOwners(input.now)}
@@ -424,6 +432,7 @@ async function removeExpiredGuestPrincipals(
 		FROM due WHERE t.id=due.id`;
 
 	if (!ids.length) return 0;
+	if (!("user" in tx)) throw new ModelTransactionRequired();
 	const removed = await tx.user.deleteMany({
 		where: {
 			id: { in: ids },
