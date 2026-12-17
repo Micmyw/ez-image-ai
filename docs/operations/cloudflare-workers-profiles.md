@@ -156,6 +156,10 @@ The opaque `__Host-ezpic_guest` browser identifier alone can use the public docu
 It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
 Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
 
+The standalone examples gallery uses document links to the selected editor, so an
+eligible click can use the built example and opening the gallery starts no editor requests.
+Docs fetches links only on click. Links to `/` and `/create` use document navigation
+so eligible visitors can open the built pages without a router request.
 Login and signup links fetch the next form on click. Initial auth form documents without
 credentials hydrate the empty session at timestamp zero. An incoming session or OAuth cookie,
 authorization header or router navigation keeps the live lookup. Successful login still

@@ -64,6 +64,7 @@ export function PublicPageFrame({
 			<header className="top-0 border-white/10 backdrop-blur-xl sticky z-50 border-b bg-[#100d1b]/90">
 				<div className="studio-public-topbar container">
 					<Link
+						prefetch={false}
 						href="/"
 						className="focus-visible:outline-violet-300 shrink-0 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4"
 						aria-label={publicConfig.brand.siteName}

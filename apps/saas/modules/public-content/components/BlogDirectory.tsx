@@ -127,7 +127,7 @@ export function BlogDirectory({
 								{t("guides.previous")}
 							</button>
 						) : (
-							<Link rel="prev" href={contentPagePath("/blog", currentPage - 1)}>
+							<Link prefetch={false} rel="prev" href={contentPagePath("/blog", currentPage - 1)}>
 								{t("guides.previous")}
 							</Link>
 						))}
@@ -146,7 +146,7 @@ export function BlogDirectory({
 								{t("guides.pageNumber", { page: number })}
 							</span>
 						) : (
-							<Link key={number} href={contentPagePath("/blog", number)}>
+							<Link prefetch={false} key={number} href={contentPagePath("/blog", number)}>
 								{t("guides.pageNumber", { page: number })}
 							</Link>
 						),
@@ -157,7 +157,7 @@ export function BlogDirectory({
 								{t("guides.next")}
 							</button>
 						) : (
-							<Link rel="next" href={contentPagePath("/blog", currentPage + 1)}>
+							<Link prefetch={false} rel="next" href={contentPagePath("/blog", currentPage + 1)}>
 								{t("guides.next")}
 							</Link>
 						))}

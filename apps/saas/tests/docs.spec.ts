@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { SHOWCASE_ITEMS } from "../modules/landing/lib/showcase-items";
+
 const baseUrl = process.env.NEXT_PUBLIC_SAAS_URL ?? "http://localhost:3000";
 const legacyUnnamespacedEndpoints = [
 	"/api/search?query=EzImageAI",
@@ -83,6 +85,12 @@ test.describe("same-origin documentation", () => {
 	});
 
 	test("Docs navigation and search results stay below /docs", async ({ page, request }) => {
+		const prefetched: string[] = [];
+		page.on("request", (request) => {
+			const headers = request.headers();
+			if (headers["next-router-prefetch"] || headers["next-router-segment-prefetch"])
+				prefetched.push(new URL(request.url()).pathname);
+		});
 		await page.goto("/docs");
 		await expect(page.locator('a[href="/docs/quick-start"]').first()).toBeVisible();
 
@@ -93,6 +101,10 @@ test.describe("same-origin documentation", () => {
 		const body = await response.text();
 		expect(body).toContain("/docs");
 		expect(body).not.toMatch(/acme|lorem ipsum|my app/i);
+		expect(prefetched).toEqual([]);
+		await page.locator('.docs-topic-card[href="/docs/quick-start"]').click();
+		await expect(page).toHaveURL(/\/docs\/quick-start$/);
+		await expect(page.locator("#docs-content")).toBeVisible();
 	});
 
 	test("Docs navigation preserves homepage gallery geometry", async ({ page }, testInfo) => {
@@ -100,14 +112,22 @@ test.describe("same-origin documentation", () => {
 		await page.setViewportSize({ width: 1350, height: 940 });
 		await page.goto("/docs/quick-start");
 		await expect(page.locator("#nd-page")).toBeVisible();
+		const homepage = page.waitForResponse(
+			(response) => response.url() === `${baseUrl}/` && response.request().isNavigationRequest(),
+		);
 		await page.getByRole("link", { name: "EzImageAI", exact: true }).click();
+		expect((await homepage).status()).toBe(200);
 		await expect(page).toHaveURL(`${baseUrl}/`);
 		await expect(page.locator("#docs-root")).toHaveCount(0);
+		await page.getByRole("button", { name: "Close previews", exact: true }).click();
 		await expect(page.locator("#examples-title")).toHaveCSS("font-size", "48px");
 		await expect(page.locator("#examples-title")).toHaveCSS("text-align", "left");
 
 		const cards = page.locator("#examples article");
-		await expect(cards).toHaveCount(12);
+		await expect(cards).toHaveCount(SHOWCASE_ITEMS.length);
+		expect(
+			await cards.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-example"))),
+		).toEqual(SHOWCASE_ITEMS.map((item) => item.key));
 		for (const card of await cards.all()) {
 			await card.scrollIntoViewIfNeeded();
 			await assertShowcaseCardGeometry(card);

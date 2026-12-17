@@ -1231,6 +1231,16 @@ test("Christmas wallpaper account status and history stay readable in the season
 
 test("editing examples open the create page with an editable prompt", async ({ page }) => {
 	await mockPublicImageAvailability(page);
+	const editorRequests: { example: string | null; document: boolean }[] = [];
+	page.on("request", (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === "/create") {
+			editorRequests.push({
+				example: url.searchParams.get("example"),
+				document: request.isNavigationRequest(),
+			});
+		}
+	});
 	await expectPublicPage(page, "/examples", "index");
 	await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
 	const links = page.locator('#examples a[href^="/create?example="]');
@@ -1238,9 +1248,11 @@ test("editing examples open the create page with an editable prompt", async ({ p
 	expect(
 		await links.evaluateAll((items) => items.map((item) => item.getAttribute("href"))),
 	).toEqual(SHOWCASE_ITEMS.map(({ key }) => `/create?example=${key}`));
+	expect(editorRequests).toEqual([]);
 	await page.locator('#examples a[href="/create?example=mediterranean"]').click();
 	await expect(page).toHaveURL(/\/create\?example=mediterranean$/, { timeout: 30_000 });
 	await expect(page.locator("#landing-edit-prompt")).toHaveValue(/sunlit mediterranean retreat/i);
+	expect(editorRequests).toEqual([{ example: "mediterranean", document: true }]);
 });
 
 test.describe("image-to-image landing page", () => {

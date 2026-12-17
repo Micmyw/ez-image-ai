@@ -2,7 +2,6 @@
 
 import { ArrowUpRightIcon, CheckIcon, MousePointerClickIcon, SparklesIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
-import Link from "next/link";
 import { type ReactNode, useState } from "react";
 
 import { SHOWCASE_ITEMS } from "../lib/showcase-items";
@@ -165,10 +164,11 @@ function ShowcasePromptAction({
 }) {
 	const className =
 		"showcase-trigger @container relative block w-full overflow-hidden text-left focus-visible:outline-none";
+	// A document navigation can use the built editor for the selected example.
 	return standalone ? (
-		<Link className={className} href={`/create?example=${exampleKey}`}>
+		<a className={className} href={`/create?example=${exampleKey}`}>
 			{children}
-		</Link>
+		</a>
 	) : (
 		<button
 			type="button"

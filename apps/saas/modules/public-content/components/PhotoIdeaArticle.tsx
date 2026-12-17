@@ -108,15 +108,21 @@ export async function PhotoIdeaArticle({
 					<nav className="blog-breadcrumb" aria-label={t("guides.breadcrumbLabel")}>
 						<ol>
 							<li>
-								<Link href="/">{t("guides.home")}</Link>
+								<Link prefetch={false} href="/">
+									{t("guides.home")}
+								</Link>
 							</li>
 							<li aria-hidden="true">/</li>
 							<li>
-								<Link href="/blog">{t("guides.breadcrumb")}</Link>
+								<Link prefetch={false} href="/blog">
+									{t("guides.breadcrumb")}
+								</Link>
 							</li>
 							<li aria-hidden="true">/</li>
 							<li>
-								<Link href="/blog?category=photo-ideas">{t("guides.categories.photo-ideas")}</Link>
+								<Link prefetch={false} href="/blog?category=photo-ideas">
+									{t("guides.categories.photo-ideas")}
+								</Link>
 							</li>
 						</ol>
 					</nav>

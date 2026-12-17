@@ -199,11 +199,15 @@ export default async function BlogArticlePage({
 		<nav className="blog-breadcrumb" aria-label={t("guides.breadcrumbLabel")}>
 			<ol>
 				<li>
-					<Link href="/">{t("guides.home")}</Link>
+					<Link prefetch={false} href="/">
+						{t("guides.home")}
+					</Link>
 				</li>
 				<li aria-hidden="true">/</li>
 				<li>
-					<Link href="/blog">{t("guides.breadcrumb")}</Link>
+					<Link prefetch={false} href="/blog">
+						{t("guides.breadcrumb")}
+					</Link>
 				</li>
 				<li aria-hidden="true">/</li>
 				<li aria-current="page">{post.title}</li>
@@ -271,7 +275,10 @@ export default async function BlogArticlePage({
 									<span>
 										{t("effects.example")} · {visual.preset.name}
 									</span>
-									<Link href={effectPath(visual.effect, visual.preset.id, post.id)}>
+									<Link
+										prefetch={false}
+										href={effectPath(visual.effect, visual.preset.id, post.id)}
+									>
 										{t("guides.usePreset")}
 										<span aria-hidden="true"> →</span>
 									</Link>
