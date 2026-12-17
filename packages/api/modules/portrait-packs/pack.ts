@@ -14,7 +14,7 @@ import {
 	getPortraitPackTrials,
 	hasPortraitPackPurchase,
 	issuePortraitPackTrial,
-} from "@repo/database";
+} from "@repo/database/portrait-packs";
 import { getBaseUrl } from "@repo/utils";
 import { z } from "zod";
 

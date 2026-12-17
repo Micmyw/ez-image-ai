@@ -24,6 +24,26 @@ export async function resolveGuestRuntimeConfigOverride(
 	return (await readGuestRuntimeSwitches(client, [])).override;
 }
 
+/** One current, owner-bound check of an existing handoff. Do not issue or consume it here. */
+export async function hasActiveGuestLinkIntent(
+	input: {
+		tokenHash: string;
+		anonymousOwnerId: string;
+		promotionPeriod: string;
+		sourceSessionHash: string;
+	},
+	reader: SnapshotReader,
+) {
+	const [row] = await reader.$queryRaw<Array<{ allowed: boolean }>>`
+ SELECT EXISTS(
+ SELECT 1 FROM guest_link_intent
+ WHERE "tokenHash"=${input.tokenHash} AND "anonymousOwnerId"=${input.anonymousOwnerId}
+ AND "promotionPeriod"=${input.promotionPeriod} AND "sourceSessionHash"=${input.sourceSessionHash}
+ AND state='LINKING' AND "expiresAt">greatest(${new Date()},clock_timestamp())
+ ) AS allowed`;
+	return row?.allowed === true;
+}
+
 export type GuestRuntimeLookup =
 	| { browserSubjectHash: string; ownerId?: string }
 	| GuestUploadProbe;

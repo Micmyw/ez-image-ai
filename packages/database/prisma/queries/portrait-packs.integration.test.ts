@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertSafeDatabaseUrl } from "../../../../tests/load/assert-safe-target";
-import { createRuntimeDatabaseClient, runWithDatabaseClient } from "../client";
+import {
+	createRuntimeDatabaseClient,
+	createWorkerDatabaseScope,
+	runWithDatabaseClient,
+	runWithDatabaseClientConstructionObserver,
+} from "../client";
 import {
 	getPortraitPackTrials,
 	hasPortraitPackPurchase,
@@ -43,6 +48,40 @@ describe("portrait pack persistence", () => {
 		expect(
 			await runWithDatabaseClient(client, () => getPortraitPackTrials(subjectKey)),
 		).toHaveLength(2);
+	});
+
+	it("keeps parallel openings, replays and the purchase check on the request pool", async () => {
+		const url = assertSafeDatabaseUrl(process.env.TEST_DATABASE_URL).toString();
+		const subjectKey = `browser:worker-${randomUUID()}`;
+		const first = { subjectKey, requestId: randomUUID(), cardKeys: ["a", "b", "c", "d", "e"] };
+		const second = { ...first, requestId: randomUUID(), cardKeys: ["f", "g", "h", "i", "j"] };
+		let constructions = 0;
+		const run = async <T>(operation: () => Promise<T>) => {
+			const scope = createWorkerDatabaseScope(url, { direct: true });
+			try {
+				return await runWithDatabaseClientConstructionObserver(
+					() => {
+						constructions++;
+					},
+					() => scope.run(operation),
+				);
+			} finally {
+				await scope.dispose();
+			}
+		};
+		const results = await Promise.all(
+			[first, second, first].map((input) => run(() => issuePortraitPackTrial(input))),
+		);
+		expect(results[0].receipt).toEqual(results[2].receipt);
+		const issued = await run(() => getPortraitPackTrials(subjectKey));
+		expect(issued).toHaveLength(2);
+		expect(await run(() => issuePortraitPackTrial({ ...first, requestId: randomUUID() }))).toEqual({
+			receipt: issued[1],
+			used: 2,
+		});
+		expect(await run(() => getPortraitPackTrials(subjectKey + "'"))).toEqual([]);
+		expect(await run(() => hasPortraitPackPurchase(randomUUID()))).toBe(false);
+		expect(constructions).toBe(0);
 	});
 
 	it("unlocks an expired bought credit pack only after a verified live receipt", async () => {

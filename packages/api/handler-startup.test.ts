@@ -135,6 +135,32 @@ describe("website API protocol initialization", () => {
 		vi.unstubAllEnvs();
 	});
 
+	it("keeps editor sign-in, profile saves and portrait packs independent of the full router", async () => {
+		const { editor } = await import("./editor");
+		const post = (path: string, body: unknown = {}) =>
+			editor.request("/api/" + path, {
+				method: "POST",
+				headers: { origin: "https://app.example.com", "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		for (const path of ["sign-in/email", "sign-in/social", "one-tap/callback", "update-user"]) {
+			expect((await post("auth/" + path)).status).toBe(200);
+		}
+		expect(probes.authRequest).toHaveBeenCalledTimes(4);
+		expect(probes.getSession).toHaveBeenCalledTimes(4);
+		expect(probes.createRpc).not.toHaveBeenCalled();
+		probes.getSession.mockResolvedValue({ user: { id: "admin", role: "admin" } });
+		const status = await post("rpc/portraitPacks/status");
+		expect(await status.json()).toEqual({
+			json: { state: "unlocked", remaining: null, cards: null },
+		});
+		const invalid = await post("rpc/portraitPacks/open", { json: { requestId: "invalid" } });
+		expect(invalid.status).toBe(400);
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+		expect(probes.loadActions).not.toHaveBeenCalled();
+		expect(probes.createOpenApi).not.toHaveBeenCalled();
+	}, 15000);
+
 	it("keeps page counters, consented observations and consent updates on their own handlers", async () => {
 		const { editor } = await import("./editor");
 		const { runWithDatabaseClient } = await import("@repo/database/client");

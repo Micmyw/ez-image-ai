@@ -9,9 +9,8 @@ import { db } from "../client";
 import { portraitPackTrial } from "../schema/postgres";
 
 export async function hasPortraitPackPurchase(userId: string): Promise<boolean> {
-	const [before, after] = PORTRAIT_PACK_PURCHASE_SQL.split("$1", 2);
 	const { rows } = await db.execute<{ unlocked: boolean }>(
-		sql`${sql.raw(before!)}${userId}${sql.raw(after!)}`,
+		sql`WITH viewer AS (SELECT ${userId}::text AS id) ${sql.raw(PORTRAIT_PACK_PURCHASE_SQL)}`,
 	);
 	return rows[0]?.unlocked === true;
 }

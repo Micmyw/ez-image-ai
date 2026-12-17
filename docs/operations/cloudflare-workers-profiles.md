@@ -129,8 +129,10 @@ their separate upload capability request. All uploads still need the challenge, 
 digest and signed identity. Never use this hint for admission or analytics.
 
 Exact GET and HEAD requests to `/api/health` run the shared Hono liveness handler with
-correlation and CORS middleware before application bindings. `/api/ready` still checks
-the deployment and its dependencies. Anonymous requests for root environment files,
+correlation and CORS middleware before application bindings. The direct `/api/ready` handler
+checks configuration, database, storage, Workflows and launch controls on every call. Only
+a verified administrator with a fresh session can see individual results. All responses
+are private and uncached. Anonymous requests for root environment files,
 `service_account.json` and the unused XML-RPC endpoint receive an uncached 404.
 Keep credentialed requests, router navigations and Next actions on their existing routes.
 
@@ -158,6 +160,13 @@ Login and signup links fetch the next form on click. Initial auth form documents
 credentials hydrate the empty session at timestamp zero. An incoming session or OAuth cookie,
 authorization header or router navigation keeps the live lookup. Successful login still
 fetches the current session before returning to the editor.
+
+The exact email and social sign-in, One Tap and profile update POSTs share the same Hono
+authentication boundary as website routes. Keep OAuth redirects and verification links on
+the website. A guest handoff checks the existing token, owner, source session, campaign,
+state and expiry in one query. Issuing a new trial still requires live eligibility.
+Portrait pack status and open RPCs reuse the request database pool and keep purchase
+verification, per-subject locking and idempotent trial receipts.
 
 Check account setup before loading editor balances or recent jobs. The dynamic onboarding
 page uses the same request-owned reader for the member session and redirects unsigned

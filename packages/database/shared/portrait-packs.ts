@@ -18,8 +18,8 @@ export function existingPortraitPackTrial<T extends { requestId: string }>(
 
 // A prior real payment qualifies after the subscription ends or the credits expire.
 // The linked payment event distinguishes a live purchase from a sandbox fulfillment.
-export const PORTRAIT_PACK_PURCHASE_SQL = `WITH viewer AS (SELECT $1::text AS id)
-SELECT (
+// Each adapter binds the viewer ID in its own parameterized CTE.
+export const PORTRAIT_PACK_PURCHASE_SQL = `SELECT (
 	EXISTS (
 		SELECT 1 FROM credit_pack_fulfillment f
 		JOIN payment_checkout_intent c ON c.id = f."checkoutIntentId"
