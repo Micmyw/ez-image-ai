@@ -24,6 +24,7 @@ export const ConsentContext = createContext<{
 	analyticsAllowed: boolean;
 	aggregateAllowed: boolean;
 	policyReady: boolean;
+	deferGuestUpload: boolean;
 	showBanner: boolean;
 	preferencesOpen: boolean;
 	preferencesTrigger: HTMLElement | null;
@@ -38,6 +39,7 @@ export const ConsentContext = createContext<{
 	analyticsAllowed: false,
 	aggregateAllowed: false,
 	policyReady: false,
+	deferGuestUpload: false,
 	showBanner: false,
 	preferencesOpen: false,
 	preferencesTrigger: null,
@@ -56,9 +58,11 @@ export function ConsentProvider({
 	initialConsentStatus?: ConsentStatus;
 }) {
 	const [consentStatus, setConsentStatus] = useState<ConsentStatus>(initialConsentStatus);
-	const [policy, setPolicy] = useState<{ requiresOptIn: boolean; privacySignal: boolean } | null>(
-		null,
-	);
+	const [policy, setPolicy] = useState<{
+		requiresOptIn: boolean;
+		privacySignal: boolean;
+		deferGuestUpload?: boolean;
+	} | null>(null);
 	const [preferencesTrigger, setPreferencesTrigger] = useState<HTMLElement | null>(null);
 	const preferencesOpen = preferencesTrigger !== null;
 	const [dismissed, setDismissed] = useState(false);
@@ -92,6 +96,7 @@ export function ConsentProvider({
 					throw new Error("ANALYTICS_POLICY_INVALID");
 				return {
 					requiresOptIn: value.requiresOptIn,
+					deferGuestUpload: response.headers.get("X-Ezpic-Defer-Guest-Upload") === "1",
 					privacySignal: value.privacySignal || browserAnalyticsPrivacySignal(),
 				};
 			})
@@ -179,6 +184,7 @@ export function ConsentProvider({
 					(consentStatus === "accepted" || !policy.requiresOptIn),
 				aggregateAllowed: !!policy && !policy.privacySignal && consentStatus !== "declined",
 				policyReady: !!policy,
+				deferGuestUpload: policy?.deferGuestUpload ?? false,
 				preferencesOpen,
 				preferencesTrigger,
 				showBanner:

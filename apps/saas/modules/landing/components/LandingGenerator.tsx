@@ -64,6 +64,7 @@ import {
 	STUDIO_WORKSPACE_RESET_EVENT,
 	type StudioWorkspaceResetDetail,
 } from "@shared/components/studio/studio-context";
+import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import { createJourneyReference, trackGenerationJourney } from "@shared/lib/generation-journey";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -230,6 +231,10 @@ function LandingGeneratorWorkspace({
 	const presetOnly = toolPrompt?.presetOnly === true;
 	const paidTemplate =
 		effect?.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
+	// Only delay speculative work. A fresh capability still controls every
+	// ordinary selection, and paid handoffs always prepare the upload.
+	const { deferGuestUpload } = useCookieConsent();
+	const deferPreparation = deferGuestUpload && !paidTemplate;
 	const purchaseEffectId = effect?.id ?? toolPrompt?.returnPath;
 	const purchasePresetId = effectPreset?.id ?? "paid-tool-v1";
 	const [paidDialogOpen, setPaidDialogOpen] = useState(false);
@@ -1057,7 +1062,9 @@ function LandingGeneratorWorkspace({
 			void checkGuestCapability(revision);
 			// Fetch the upload code with the image decoder, while eligibility is in flight.
 			const { prepareGuestPhoto } = await import("../lib/guest-upload-client");
-			const preparedFile = await prepareGuestPhoto(nextFile, maximumBytes);
+			const preparedFile = await prepareGuestPhoto(nextFile, maximumBytes, {
+				checksum: !deferPreparation,
+			});
 			if (revision !== fileSelectionRevision.current) return false;
 
 			uploadAttemptKey.current = createAttemptKey();
@@ -1700,11 +1707,15 @@ function LandingGeneratorWorkspace({
 		if (!generateProof) setGenerationProof(undefined);
 	}, [generateProof]);
 	const proof = generationProof?.file === file ? generationProof : undefined;
+	const prepareUploadProof =
+		guestAvailability === "checking"
+			? !deferPreparation
+			: capability?.enabled && uploadProducts.length > 0 && (!accountRequired || paidTemplate);
 	const challenge = hasSelection &&
 		!mustReplaceReference &&
 		!uploadLimited &&
 		GUEST_TURNSTILE_SITE_KEY &&
-		(generateProof || (!uploading && (!accountRequired || paidTemplate))) && (
+		(generateProof || (!uploading && prepareUploadProof)) && (
 			<Turnstile
 				key={generateProof ? "generation" : "upload"}
 				siteKey={GUEST_TURNSTILE_SITE_KEY}

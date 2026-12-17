@@ -120,7 +120,13 @@ The website checks the canonical hostname and HTTPS policy before serving its pu
 The build copies the two sitemaps, robots.txt, icon.png and the PNG at `/opengraph-image`
 from the matching Next prerender output into Static Assets.
 Keep those paths Worker-first in both deployment profiles. The exact analytics policy GET uses the current
-request's privacy signals and retains private, no-store caching.
+request's privacy signals and retains private, no-store caching. That response can also carry
+`X-Ezpic-Defer-Guest-Upload: 1` when the platform country excludes new guest trials. Keep this
+hint in page memory only. It delays speculative file hashing and the upload challenge while
+the normal photo capability request checks current switches and trial eligibility. An
+account-only selection stays local without issuing a guest cookie. Paid templates keep
+their separate upload capability request. All uploads still need the challenge, full file
+digest and signed identity. Never use this hint for admission or analytics.
 
 Exact GET and HEAD requests to `/api/health` run the shared Hono liveness handler with
 correlation and CORS middleware before application bindings. `/api/ready` still checks
@@ -172,16 +178,24 @@ through status checks, and the submission key through retries. Older clients mus
 For the nine migrations, coordinated release and measurements, see
 [image generation and Worker CPU](evidence/image-generation-worker-cpu-2026-12-12.md).
 
-With `MEDIA_JOB_EVENTS_ENABLED=true` and the binding present, an authorized pending guest
-upload can open one short internal WebSocket per completion request. The existing Durable
+With `MEDIA_JOB_EVENTS_ENABLED=true` and the binding present, a pending guest upload or
+signed-in temporary image can open one short internal WebSocket per status request
+after its authorized database read. The existing Durable
 Object namespace uses a separate `guest-review:` name per asset. The job Worker closes
 listeners after a terminal input review commits. A recent wake can also end the handshake
 early. Neither path carries a decision, a URL or credentials. The website reads PostgreSQL
 again and the draft transaction checks the current approval under lock. The website owns
-the deadline outside a transaction. A connected listener checks at least every two seconds
-while waiting, with at most six reads over ten seconds. Without a listener the original
-three-second budget applies. Disconnect releases the socket and stops further reads.
-This wake needs no new binding, alarm, durable write or public route.
+the deadline outside a transaction. A guest listener uses two-second recovery reads,
+with at most six reads over ten seconds. Without a listener a guest request retains its
+three-second budget. A signed-in request without a listener returns the initial status.
+
+Signed-in temporary references wait up to ten seconds with a listener. Safety reads run
+every two seconds, or every five seconds for receipts at least twenty seconds old. A wake
+during the last pending read can trigger one final read. Recheck the same session and
+registered owner before disclosing a new decision. The editor still accepts Generate
+while pending. The job's own progress remains independent. Disconnect cancels the wait
+and late socket upgrades close immediately. This wake needs no new binding, alarm,
+durable write or public route.
 
 The signed-in editor checks the unread count and whether the owner has purchases or jobs with
 its opening balance. Only a proven absence of personal jobs seeds an empty recent queue.

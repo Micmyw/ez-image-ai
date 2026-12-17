@@ -1,5 +1,5 @@
 import { signRequest } from "@repo/jobs/orchestration/auth";
-import { guestReviewName, runWithMediaJobEvents } from "@repo/jobs/realtime/context";
+import { inputReviewName, runWithMediaJobEvents } from "@repo/jobs/realtime/context";
 import { guestPreviewKey } from "@repo/jobs/realtime/guest-preview";
 import {
 	imageResultAssetId,
@@ -75,9 +75,9 @@ afterEach(() => {
 	for (const socket of sockets.splice(0)) socket.close(1000, "Test finished");
 });
 
-describe("private guest review wake in workerd", () => {
+describe("private input review wake in workerd", () => {
 	const id = () => `asset_${crypto.randomUUID().replaceAll("-", "")}`;
-	const hub = (assetId: string) => namespace.get(namespace.idFromName(guestReviewName(assetId)));
+	const hub = (assetId: string) => namespace.get(namespace.idFromName(inputReviewName(assetId)));
 	const listen = async (assetId: string, stub = hub(assetId)) => {
 		const response = await stub.fetch(`https://hub/guest-review?assetId=${assetId}`, {
 			headers: { upgrade: "websocket" },
@@ -91,34 +91,38 @@ describe("private guest review wake in workerd", () => {
 	const wake = (assetId: string, stub = hub(assetId)) =>
 		stub.fetch(`https://hub/guest-review?assetId=${assetId}`, { method: "POST" });
 
-	it("wakes only matching listeners without sending data, writing storage or scheduling an alarm", async () => {
-		const asset = id(),
-			other = id();
-		const a = (await listen(asset)).webSocket!;
-		const b = (await listen(asset)).webSocket!;
-		const unrelated = (await listen(other)).webSocket!;
-		const received: unknown[] = [];
-		const closed = [a, b].map(
-			(socket) =>
-				new Promise<number>((resolve) => {
-					socket.addEventListener("message", (e) => received.push(e.data));
-					socket.addEventListener("close", (e) => resolve(e.code), { once: true });
-				}),
-		);
-		expect((await wake(other, hub(asset))).status).toBe(409);
-		expect((await wake(asset)).status).toBe(204);
-		expect(await Promise.all(closed)).toEqual([1000, 1000]);
-		expect(unrelated.readyState).toBe(WebSocket.OPEN);
-		expect(received).toEqual([]);
-		expect((await wake(asset)).status).toBe(204);
-		expect((await listen(asset)).status).toBe(204);
-		await runInDurableObject(hub(asset), async (_, state) => {
-			expect((await state.storage.list()).size).toBe(0);
-			expect(await state.storage.getAlarm()).toBeNull();
-		});
-		await evictDurableObject(hub(asset));
-		expect((await listen(asset)).status).toBe(101);
-	});
+	it.each(["guest", "account"])(
+		"wakes only matching %s listeners without sending data, writing storage or scheduling an alarm",
+		async (kind) => {
+			const uuid = crypto.randomUUID();
+			const asset = kind === "guest" ? id() : uuid,
+				other = kind === "guest" ? uuid : id();
+			const a = (await listen(asset)).webSocket!;
+			const b = (await listen(asset)).webSocket!;
+			const unrelated = (await listen(other)).webSocket!;
+			const received: unknown[] = [];
+			const closed = [a, b].map(
+				(socket) =>
+					new Promise<number>((resolve) => {
+						socket.addEventListener("message", (e) => received.push(e.data));
+						socket.addEventListener("close", (e) => resolve(e.code), { once: true });
+					}),
+			);
+			expect((await wake(other, hub(asset))).status).toBe(409);
+			expect((await wake(asset)).status).toBe(204);
+			expect(await Promise.all(closed)).toEqual([1000, 1000]);
+			expect(unrelated.readyState).toBe(WebSocket.OPEN);
+			expect(received).toEqual([]);
+			expect((await wake(asset)).status).toBe(204);
+			expect((await listen(asset)).status).toBe(204);
+			await runInDurableObject(hub(asset), async (_, state) => {
+				expect((await state.storage.list()).size).toBe(0);
+				expect(await state.storage.getAlarm()).toBeNull();
+			});
+			await evictDurableObject(hub(asset));
+			expect((await listen(asset)).status).toBe(101);
+		},
+	);
 
 	it("isolates jobs, rejects bad requests and limits concurrent listeners", async () => {
 		const asset = id();

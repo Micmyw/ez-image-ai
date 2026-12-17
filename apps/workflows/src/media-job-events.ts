@@ -5,7 +5,8 @@ import {
 	type ImageResultReceipt,
 } from "@repo/config/image-result";
 import {
-	guestReviewName,
+	inputReviewName,
+	isInputReviewId,
 	mediaJobEventsName,
 	type GuestRender,
 	type MediaJobHub,
@@ -66,7 +67,7 @@ export class MediaJobEvents
 	// A routing hint, never an authorization. After a first GET or eviction,
 	// the website looks for the private archive before opening a provider URL.
 	private firstPreviewAsset?: string;
-	private guestReviewAt = 0;
+	private inputReviewAt = 0;
 
 	async offerGuestPreview(key: string, render: GuestRender) {
 		if (this.guestRender) return;
@@ -186,12 +187,12 @@ export class MediaJobEvents
 		if (url.pathname === "/guest-review") {
 			const assetId = url.searchParams.get("assetId") ?? "";
 			if (
-				!/^asset_[a-f0-9]{32}$/.test(assetId) ||
-				!this.ctx.id.equals(this.env.MEDIA_JOB_EVENTS.idFromName(guestReviewName(assetId)))
+				!isInputReviewId(assetId) ||
+				!this.ctx.id.equals(this.env.MEDIA_JOB_EVENTS.idFromName(inputReviewName(assetId)))
 			)
 				return new Response(null, { status: 409 });
 			if (request.method === "POST") {
-				this.guestReviewAt = Date.now();
+				this.inputReviewAt = Date.now();
 				for (const socket of this.ctx.getWebSockets()) socket.close(1000);
 				return new Response(null, { status: 204 });
 			}
@@ -199,7 +200,7 @@ export class MediaJobEvents
 				return new Response(null, { status: 400 });
 			// Cover a commit between the pending SQL read and this handshake.
 			// Eviction is harmless. The caller still owns its deadline and rechecks.
-			if (Date.now() - this.guestReviewAt < 3_000) return new Response(null, { status: 204 });
+			if (Date.now() - this.inputReviewAt < 3_000) return new Response(null, { status: 204 });
 			if (this.ctx.getWebSockets().length >= MAX_SUBSCRIBERS)
 				return new Response(null, { status: 429 });
 			const { 0: client, 1: server } = new WebSocketPair();

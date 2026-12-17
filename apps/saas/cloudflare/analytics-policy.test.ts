@@ -1,3 +1,4 @@
+import { runWithCloudflareFreeEligibility } from "@repo/utils/free-eligibility";
 import { describe, expect, it } from "vitest";
 
 import { serveAnalyticsPolicy } from "./analytics-policy";
@@ -58,6 +59,25 @@ describe("the Worker analytics policy GET", () => {
 		const [requiresOptIn, privacySignal, analyticsAllowed] = expected;
 		expect(await response?.json()).toEqual({ requiresOptIn, privacySignal, analyticsAllowed });
 	});
+
+	it.each([
+		["BR", "US", "1"],
+		["US", "BR", null],
+		[undefined, "BR", null],
+	] as const)(
+		"only hints at deferring from trusted platform country %s",
+		(country, forged, expected) => {
+			const request = new Request(endpoint, {
+				headers: { "cf-ipcountry": forged, "X-Ezpic-Defer-Guest-Upload": "1" },
+			});
+			const response = runWithCloudflareFreeEligibility(country, () =>
+				serveAnalyticsPolicy(request, environment, origin),
+			);
+			expect(response?.headers.get("X-Ezpic-Defer-Guest-Upload")).toBe(expected);
+			expect(response?.headers.get("Cache-Control")).toBe("private, no-store");
+			expect(response?.headers.has("set-cookie")).toBe(false);
+		},
+	);
 
 	it("retains the explicit worldwide opt-in setting", async () => {
 		const response = serveAnalyticsPolicy(

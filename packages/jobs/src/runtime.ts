@@ -286,7 +286,7 @@ import {
 } from "./provider-diagnostics";
 import { providerCdnAllowlist } from "./provider-output-policy";
 import { dispatchRouteFor, providerQueueKey } from "./queues";
-import { guestReviewSignal, mediaJobEventsAvailable } from "./realtime/context";
+import { inputReviewSignal, mediaJobEventsAvailable } from "./realtime/context";
 import { readImageResult } from "./realtime/image-result";
 import { imageResultIdentity, wakeImageArchive } from "./realtime/import-image-result";
 import { publishCommittedMediaJobNotifications } from "./realtime/publish";
@@ -3205,16 +3205,21 @@ async function completeMediaVerification(
 	});
 	if (committedStatus)
 		recordStage("verdict_committed", { generation: claim.generation, status: committedStatus });
-	if (completed.verificationCommit) await wakeGuestReview(claim);
+	if (completed.verificationCommit) await wakeInputReview(claim);
 	await publishCommittedMediaJobNotifications(notifications, database);
 	return completed;
 }
 
 // Ephemeral wake only after a terminal verdict has committed. No work to ACK
 // and no new Outbox event if a listener has already gone away.
-function wakeGuestReview(claim: MediaVerificationClaim) {
-	if (claim.kind === "INPUT" && claim.retentionClass === "GUEST_TRIAL" && mediaJobEventsAvailable())
-		return deferOrWait(guestReviewSignal(claim.assetId, "POST"));
+function wakeInputReview(claim: MediaVerificationClaim) {
+	if (
+		claim.kind === "INPUT" &&
+		(claim.retentionClass === "GUEST_TRIAL" ||
+			(claim.retentionClass === "ACCOUNT" && isTemporaryReferenceObjectKey(claim.objectKey))) &&
+		mediaJobEventsAvailable()
+	)
+		return deferOrWait(inputReviewSignal(claim.assetId, "POST"));
 }
 
 async function failMediaVerification(
@@ -3482,7 +3487,7 @@ async function recordMediaVerificationWaitOrFailure(
 		});
 		throw error;
 	});
-	if (failed) await wakeGuestReview(claim);
+	if (failed) await wakeInputReview(claim);
 	return completed;
 }
 

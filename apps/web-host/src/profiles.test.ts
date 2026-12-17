@@ -67,6 +67,7 @@ describe("deployment profiles", () => {
 					"/opengraph-image",
 					"/favicon.ico",
 					"/apple-touch-icon.png",
+					"/apple-touch-icon-precomposed.png",
 					"/manifest.json",
 					"/manifest.webmanifest",
 					"/site.webmanifest",

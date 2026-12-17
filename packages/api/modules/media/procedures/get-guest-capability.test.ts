@@ -86,6 +86,25 @@ describe("getGuestCapability", () => {
 		},
 	);
 
+	it.each(["BR", undefined])(
+		"keeps a region-limited selection local but still issues an upload identity for paid handoff (%s)",
+		async (country) => {
+			for (const checkTrial of [true, false]) {
+				const responseHeaders = new Headers();
+				const headers = new Headers({ "cf-ipcountry": "US" });
+				if (checkTrial) headers.set(GUEST_TRIAL_ALLOWANCE_HEADER, "1");
+				const result = await runWithCloudflareFreeEligibility(country, () =>
+					call(getGuestCapability, undefined, { context: { headers, responseHeaders } }),
+				);
+				expect(result.reason).toBe(country ? "REGION_EXCLUDED" : "REGION_UNVERIFIED");
+				expect(result.disabledProducts).toEqual(["image-minimax-h3"]);
+				expect(responseHeaders.has("set-cookie")).toBe(!checkTrial);
+			}
+			expect(capabilityMocks.trialUsed).not.toHaveBeenCalled();
+			expect(capabilityMocks.session).not.toHaveBeenCalled();
+		},
+	);
+
 	it("only sends eligibility, policy identity and disabled keys", async () => {
 		const responseHeaders = new Headers();
 		const result = await call(getGuestCapability, undefined, {

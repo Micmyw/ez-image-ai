@@ -55,8 +55,8 @@ export const getGuestCapability = publicProcedure
 			};
 		}
 		const region = getRequestGuestTrialEligibility();
-		const check =
-			region.status === "eligible" && context.headers.get(GUEST_TRIAL_ALLOWANCE_HEADER) === "1";
+		const trialRequested = context.headers.get(GUEST_TRIAL_ALLOWANCE_HEADER) === "1";
+		const check = trialRequested && region.status === "eligible";
 		const prepared = check && context.responseHeaders ? new Headers() : undefined;
 		const subject = !check
 			? null
@@ -81,7 +81,9 @@ export const getGuestCapability = publicProcedure
 				: snapshot.reason;
 		// Issue only after the live switches authorize the upload. A staged
 		// cookie is never published when the capability is disabled.
-		if (snapshot.enabled && context.responseHeaders) {
+		// A region-limited trial selection stays local through login. A paid
+		// handoff requests upload capability separately and still needs an identity.
+		if (snapshot.enabled && context.responseHeaders && (!trialRequested || check)) {
 			if (!subject) ensureGuestBrowserSubject(context.headers, context.responseHeaders);
 			else {
 				const cookie = prepared?.get("Set-Cookie");

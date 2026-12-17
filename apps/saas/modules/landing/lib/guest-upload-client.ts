@@ -15,8 +15,12 @@ import type {
 } from "./guest-draft-client";
 import { validateLandingImageFile } from "./guest-draft-client";
 
-export async function prepareGuestPhoto(source: File, maximumBytes = GUEST_UPLOAD_MAX_BYTES) {
-	const file = await prepareImageUpload(source, maximumBytes, { checksum: true });
+export async function prepareGuestPhoto(
+	source: File,
+	maximumBytes = GUEST_UPLOAD_MAX_BYTES,
+	options = { checksum: true },
+) {
+	const file = await prepareImageUpload(source, maximumBytes, options);
 	validateLandingImageFile(file, maximumBytes);
 	return file;
 }

@@ -22,6 +22,7 @@ export const config = {
 			"admin",
 			"ai-demo",
 			"api",
+			"apple-touch-icon-precomposed.png",
 			"apple-touch-icon.png",
 			"assets",
 			"blog",

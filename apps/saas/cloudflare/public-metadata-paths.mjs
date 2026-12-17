@@ -12,6 +12,7 @@ export const prerenderedMetadata = {
 export const publicIcons = {
 	"/favicon.ico": "/images/branding/favicon.ico",
 	"/apple-touch-icon.png": "/images/branding/apple-touch-icon.png",
+	"/apple-touch-icon-precomposed.png": "/images/branding/apple-touch-icon.png",
 };
 
 // EzPic does not currently advertise an installable app.

@@ -7,6 +7,7 @@ const harness = vi.hoisted(() => {
 	process.env.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KEY = "test-turnstile-site-key";
 	return {
 		cursor: 0,
+		deferGuestUpload: false,
 		states: [] as unknown[],
 		initialized: [] as boolean[],
 		refCursor: 0,
@@ -50,6 +51,9 @@ const harness = vi.hoisted(() => {
 	};
 });
 
+vi.mock("@shared/hooks/cookie-consent", () => ({
+	useCookieConsent: () => ({ deferGuestUpload: harness.deferGuestUpload }),
+}));
 vi.mock("@media/lib/tool-composer-context", () => ({
 	useToolComposer: () => harness.toolComposer,
 }));
@@ -185,6 +189,7 @@ describe("LandingGenerator verification feedback", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		harness.upload.mockReset();
+		harness.deferGuestUpload = false;
 		harness.queryClient.fetchQuery.mockImplementation(
 			(options: { queryKey: readonly unknown[] }) => {
 				expect(options.queryKey[0]).toBe("guest-capability");
@@ -759,6 +764,50 @@ describe("LandingGenerator verification feedback", () => {
 			expect(harness.getCapability).toHaveBeenCalledOnce();
 		},
 	);
+	it.each(["REGION_EXCLUDED", "TRIAL_AVAILABLE"])(
+		"defers only speculative verification until a fresh %s decision",
+		async (reason) => {
+			harness.deferGuestUpload = true;
+			let finish!: (value: unknown) => void;
+			harness.getCapability.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			);
+			choosePhoto(renderWorkspace(false), source);
+			await vi.waitFor(() =>
+				expect(findElement(renderWorkspace(false), "section")?.props["data-source-selected"]).toBe(
+					true,
+				),
+			);
+			expect(findElement(renderWorkspace(false), Turnstile)).toBeUndefined();
+			expect(harness.getCapability).toHaveBeenCalledOnce();
+			expect(harness.prepare).not.toHaveBeenCalled();
+			finish({ ...withProducts(product.key), reason });
+			await vi.waitFor(() =>
+				expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("ready"),
+			);
+			const tree = renderWorkspace(false);
+			if (reason === "REGION_EXCLUDED") {
+				expect(findElement(tree, Turnstile)).toBeUndefined();
+				expect(visibleText(tree)).toContain("actions.signInPhoto");
+			} else {
+				expect(findElement(tree, Turnstile)?.props.action).toBe("guest_upload");
+			}
+			harness.preparationEffect?.();
+			expect(harness.prepare).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps paid handoff verification parallel even with a region hint", async () => {
+		harness.deferGuestUpload = true;
+		setupPaidTemplate();
+		harness.getCapability.mockReturnValueOnce(new Promise(() => {}));
+		choosePhoto(renderWorkspace(false), source);
+		expect(findElement(renderWorkspace(false), Turnstile)?.props.action).toBe("guest_upload");
+		expect(harness.prepare).not.toHaveBeenCalled();
+	});
+
 	it("starts verification while reading the photo without allowing a text-only submission", async () => {
 		const file = new File(["slow"], "slow.png", { type: "image/png" });
 		const bytes = await file.arrayBuffer();
