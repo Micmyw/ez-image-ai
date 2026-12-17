@@ -1,6 +1,11 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { createRouteGraphSnapshot } from "@repo/ai";
-import { readDueVerificationAssets, readScheduledWork, type ScheduledWork } from "@repo/database";
+import {
+	deleteExpiredImagePhaseOwners,
+	readDueVerificationAssets,
+	readScheduledWork,
+	type ScheduledWork,
+} from "@repo/database";
 import { createSnapshotReader } from "@repo/database/client";
 import { PrismaClient } from "@repo/database/generated-client";
 import {
@@ -75,6 +80,10 @@ describe("database finalizing-generation recovery", () => {
 		};
 		const expected = await readScheduledWork(client, policy);
 		await expect(readScheduledWork(reader, policy)).resolves.toEqual(expected);
+		const input = { limit: 25, now: new Date() };
+		await expect(readDueVerificationAssets(reader, policy, input)).resolves.toEqual(
+			await readDueVerificationAssets(client, policy, input),
+		);
 	});
 
 	it("only omits guest maintenance after a clean expiry and safety snapshot", async () => {
@@ -424,9 +433,26 @@ describe("database finalizing-generation recovery", () => {
 			await tx.$executeRaw`UPDATE pg_temp.outbox_event SET "payload"='{"phase":"READY"}'`;
 			await expectWork();
 
-			await tx.$executeRaw`INSERT INTO pg_temp.media_workflow_phase_owner ("leasedUntil") VALUES (now()-interval '2 days')`;
+			// An old receipt cannot be cleaned while its matching subject is in use.
+			await tx.$executeRaw`INSERT INTO pg_temp.media_asset
+				(id,"verificationGeneration","verificationLeasedUntil") VALUES ('input',2,now()+interval '1 hour')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.generation_attempt
+				(id,"reconcileLeasedUntil") VALUES ('attempt',now()+interval '1 hour')`;
+			await tx.$executeRaw`INSERT INTO pg_temp.media_workflow_phase_owner
+				("phaseKey","phaseKind","subjectId",generation,"leasedUntil") VALUES
+				('review','verification','input',2,now()-interval '2 days'),
+				('model','generation','attempt',0,now()-interval '2 days')`;
+			await expectWork();
+			expect(await deleteExpiredImagePhaseOwners({ limit: 100 }, tx)).toBe(0);
+			await tx.$executeRaw`UPDATE pg_temp.media_asset SET "verificationGeneration"=3 WHERE id='input'`;
 			await expectWork({ verification: true });
-			await tx.$executeRaw`DELETE FROM pg_temp.media_workflow_phase_owner`;
+			expect(await deleteExpiredImagePhaseOwners({ limit: 100 }, tx)).toBe(1);
+			await expectWork();
+			await tx.$executeRaw`UPDATE pg_temp.generation_attempt SET "reconcileLeasedUntil"=now() WHERE id='attempt'`;
+			await expectWork({ verification: true });
+			expect(await deleteExpiredImagePhaseOwners({ limit: 100 }, tx)).toBe(1);
+			await tx.$executeRaw`DELETE FROM pg_temp.media_asset WHERE id='input'`;
+			await tx.$executeRaw`DELETE FROM pg_temp.generation_attempt WHERE id='attempt'`;
 			await expectWork();
 			await tx.$executeRaw`INSERT INTO pg_temp.media_asset ("kind","verificationEngine","status","verificationProvider","verificationRuleVersion","verificationPolicyVersion","verificationValidUntil")
 				VALUES ('INPUT','legacy','READY','seeapi','rule','version',now()+interval '1 day')`;

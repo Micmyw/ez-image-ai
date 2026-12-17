@@ -2,6 +2,8 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 import * as prisma from "../../prisma/queries/media/image-phase-ownership";
 import type { ImagePhaseLease } from "../../shared/image-phase-ownership";
 import * as drizzle from "./image-phase-ownership";
@@ -27,18 +29,14 @@ function harness(adapter: Adapter, responses: Record<string, unknown>[][]) {
 		calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
 	};
 	if (adapter === "Prisma") {
-		const capture = (strings: TemplateStringsArray, params: unknown[]) => {
-			const sql = strings.reduce(
-				(text, part, index) => text + (index ? `$${index}` : "") + part,
-				"",
-			);
-			record(sql, params);
+		const run = (strings: TemplateStringsArray, ...params: unknown[]) => {
+			const query = Prisma.sql(strings, ...params);
+			record(query.text, query.values);
+			return responses.shift() ?? [];
 		};
 		const tx = {
-			$queryRaw: vi.fn(async (strings: TemplateStringsArray, ...params: unknown[]) => {
-				capture(strings, params);
-				return responses.shift() ?? [];
-			}),
+			$queryRaw: async (...args: Parameters<typeof run>) => run(...args),
+			$executeRaw: async (...args: Parameters<typeof run>) => run(...args).length,
 		} as unknown as Parameters<typeof prisma.claimImagePhaseOwnerInTransaction>[1];
 		return {
 			calls,
@@ -204,7 +202,7 @@ describe.each(["Prisma", "Drizzle"] as const)(
 				const query = test.calls[0]!;
 				expect(query.params).toEqual([limit]);
 				expect(query.sql).toContain(
-					"owner.\"leasedUntil\" < clock_timestamp() - INTERVAL '24 hours'",
+					"owner.\"leasedUntil\" < statement_timestamp() - INTERVAL '24 hours'",
 				);
 				expect(query.sql).toContain(
 					'AND NOT EXISTS (SELECT 1 FROM "media_asset" asset WHERE owner."phaseKind" = \'verification\' AND asset."id" = owner."subjectId" AND asset."verificationGeneration" = owner."generation" AND asset."verificationLeasedUntil" > clock_timestamp())',
@@ -215,9 +213,8 @@ describe.each(["Prisma", "Drizzle"] as const)(
 				expect(query.sql).toContain(
 					'ORDER BY owner."leasedUntil", owner."phaseKey" FOR UPDATE OF owner SKIP LOCKED LIMIT $1',
 				);
-				expect(query.sql).toContain(
-					'WHERE owner."phaseKey" = expired."phaseKey" RETURNING owner."phaseKey"',
-				);
+				expect(query.sql).toContain('WHERE owner."phaseKey" = expired."phaseKey"');
+				expect(query.sql).not.toContain("RETURNING");
 			},
 		);
 	},

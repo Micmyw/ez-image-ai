@@ -106,6 +106,7 @@ import { guestCapabilityQueryOptions, refreshGuestCapability } from "../lib/gues
 import {
 	type GuestCapabilityPresentation,
 	type GuestProductKey,
+	loadGuestUploadClient,
 	submitGuestDraftHandoff,
 	submitPreparedGuestDraft,
 } from "../lib/guest-draft-client";
@@ -133,6 +134,11 @@ const GUEST_TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KE
 const LOCAL_TURNSTILE_EVIDENCE = "local-guest-upload";
 const textProducts = landingCatalogProducts(imageCatalog.products, "text-to-image");
 const referenceProducts = landingCatalogProducts(imageCatalog.products, "image-to-image");
+
+// Load only the static code while the picker is open. A failed import can retry on selection.
+function preloadPhotoTools() {
+	void loadGuestUploadClient().catch(() => undefined);
+}
 
 const loadGuestTrialWorkspace = () => import("@media/components/guest/GuestTrialWorkspace");
 const GuestTrialWorkspace = dynamic(() =>
@@ -1066,8 +1072,7 @@ function LandingGeneratorWorkspace({
 			setPreparingFile(true);
 			if (GUEST_TURNSTILE_SITE_KEY) resetChallenge();
 			void checkGuestCapability(revision);
-			// Fetch the upload code with the image decoder, while eligibility is in flight.
-			const { prepareGuestPhoto } = await import("../lib/guest-upload-client");
+			const { prepareGuestPhoto } = await loadGuestUploadClient();
 			const preparedFile = await prepareGuestPhoto(nextFile, maximumBytes, {
 				checksum: !deferPreparation,
 			});
@@ -1107,9 +1112,12 @@ function LandingGeneratorWorkspace({
 
 	function handleDragOver(event: DragEvent<HTMLButtonElement>) {
 		event.preventDefault();
-		if (isBusy) return;
+		if (isBusy || !event.dataTransfer.types.includes("Files")) return;
 		event.dataTransfer.dropEffect = "copy";
-		setIsDragging(true);
+		if (!isDragging) {
+			preloadPhotoTools();
+			setIsDragging(true);
+		}
 	}
 
 	function handleDrop(event: DragEvent<HTMLButtonElement>) {
@@ -1647,10 +1655,7 @@ function LandingGeneratorWorkspace({
 				onClick={() => {
 					openReferencePicker();
 				}}
-				onDragEnter={(event) => {
-					event.preventDefault();
-					if (!isBusy) setIsDragging(true);
-				}}
+				onDragEnter={handleDragOver}
 				onDragOver={handleDragOver}
 				onDragLeave={() => setIsDragging(false)}
 				onDrop={handleDrop}
@@ -1691,6 +1696,7 @@ function LandingGeneratorWorkspace({
 				aria-invalid={Boolean(fileError)}
 				disabled={isBusy}
 				className="inset-0 absolute size-full cursor-pointer opacity-0 data-[ready]:sr-only"
+				onClick={preloadPhotoTools}
 				onChange={handleFileChange}
 			/>
 			{fileError && (
@@ -2092,10 +2098,7 @@ function LandingGeneratorWorkspace({
 										onClick={() => {
 											openReferencePicker();
 										}}
-										onDragEnter={(event) => {
-											event.preventDefault();
-											if (!isBusy) setIsDragging(true);
-										}}
+										onDragEnter={handleDragOver}
 										onDragOver={handleDragOver}
 										onDragLeave={() => setIsDragging(false)}
 										onDrop={handleDrop}

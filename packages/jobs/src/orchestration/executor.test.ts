@@ -64,6 +64,8 @@ const mocks = vi.hoisted(() => {
 		purgeExpiredAnalytics: vi.fn(),
 		monitorGuest: vi.fn(),
 		findAssets: vi.fn(),
+		phaseCleanup: vi.fn(async () => 0),
+		requestSql: { $queryRaw: vi.fn(), $executeRaw: vi.fn() },
 		findAsset: vi.fn(),
 		continuation: vi.fn(async () => ({ eventIds: [] as string[] })),
 		findJob: vi.fn(),
@@ -113,6 +115,7 @@ vi.mock("@repo/database/media-account-input-copy", () => ({
 }));
 vi.mock("@repo/database/client", async (original) => ({
 	...(await original<Record<string, unknown>>()),
+	getRequestSqlDatabase: () => mocks.requestSql,
 	db: {
 		mediaAsset: { findUnique: mocks.findAsset },
 		generationJob: { findUnique: mocks.findJob },
@@ -140,7 +143,7 @@ vi.mock("@repo/database", async () => ({
 	getFinalizationContinuation: mocks.continuation,
 	getSubmittedGenerationContinuation: mocks.continuation,
 	getProviderEventContinuation: mocks.continuation,
-	deleteExpiredImagePhaseOwners: vi.fn(async () => 0),
+	deleteExpiredImagePhaseOwners: mocks.phaseCleanup,
 	prepareWorkflowOutboxDelivery: mocks.prepareEvent,
 	beginWorkflowOutboxExecution: mocks.beginEvent,
 	completeWorkflowOutboxExecution: mocks.completeEvent,
@@ -1561,8 +1564,9 @@ describe("Node task executor", () => {
 			}),
 		).toEqual({ recovered: 1 });
 		expect(mocks.recoverOriginalArchives).toHaveBeenCalledExactlyOnceWith(expect.anything());
+		expect(mocks.phaseCleanup).toHaveBeenCalledExactlyOnceWith({ limit: 100 }, mocks.requestSql);
 		expect(mocks.findAssets).toHaveBeenCalledExactlyOnceWith(
-			expect.anything(),
+			mocks.requestSql,
 			{
 				provider: "seeapi",
 				rule: MEDIA_VERIFICATION_RULE_VERSION,

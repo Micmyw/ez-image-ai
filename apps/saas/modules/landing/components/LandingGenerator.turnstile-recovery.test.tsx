@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => {
 		initialFileEffect: undefined as (() => unknown) | undefined,
 		queryClient: { fetchQuery: vi.fn() },
 		getCapability: vi.fn(),
+		loadUploadClient: vi.fn(() => import("../lib/guest-upload-client")),
 		prepare: vi.fn(),
 		saveAuthDraft: vi.fn(),
 		readAuthDraft: vi.fn(),
@@ -152,6 +153,7 @@ vi.mock("../lib/use-showcase-prompt", () => ({
 vi.mock("../lib/guest-draft-client", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/guest-draft-client")>()),
 	getGuestCapability: harness.getCapability,
+	loadGuestUploadClient: harness.loadUploadClient,
 	prepareGuestDraftUpload: harness.prepare,
 	submitPreparedGuestDraft: harness.upload,
 	submitGuestDraftHandoff: harness.handoff,
@@ -227,6 +229,42 @@ describe("LandingGenerator verification feedback", () => {
 		harness.toolPrompt = null;
 		harness.toolComposer = null;
 		harness.getCapability.mockResolvedValue(withProducts(product.key));
+	});
+	it("loads only the photo code on a picker click and retries a failed import on selection", async () => {
+		const tree = renderWorkspace(false);
+		expect(harness.loadUploadClient).not.toHaveBeenCalled();
+		harness.loadUploadClient.mockRejectedValueOnce(new Error("offline"));
+		callback<() => void>(tree, "input", "onClick")();
+		choosePhoto(tree);
+		expect(harness.loadUploadClient).toHaveBeenCalledOnce();
+		expect(harness.getCapability).not.toHaveBeenCalled();
+		expect(harness.prepare).not.toHaveBeenCalled();
+		expect(harness.journey).not.toHaveBeenCalled();
+		choosePhoto(tree, source);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), "section")?.props["data-source-selected"]).toBe(
+				true,
+			),
+		);
+		expect(harness.loadUploadClient).toHaveBeenCalledTimes(2);
+		expect(harness.getCapability).toHaveBeenCalledOnce();
+	});
+	it("loads photo code only for files dragged into the upload area", () => {
+		const zone = findElement(renderWorkspace(false), "button", (props) =>
+			Object.hasOwn(props, "data-reference-upload"),
+		);
+		const enter = callback<
+			(event: {
+				preventDefault(): void;
+				dataTransfer: { types: string[]; dropEffect?: string };
+			}) => void
+		>(zone, "button", "onDragEnter");
+		enter({ preventDefault: vi.fn(), dataTransfer: { types: ["text/plain"] } });
+		expect(harness.loadUploadClient).not.toHaveBeenCalled();
+		enter({ preventDefault: vi.fn(), dataTransfer: { types: ["Files"] } });
+		expect(harness.loadUploadClient).toHaveBeenCalledOnce();
+		expect(harness.getCapability).not.toHaveBeenCalled();
+		expect(harness.prepare).not.toHaveBeenCalled();
 	});
 	it("keeps the guest preset out of generic prompt suggestions without changing its binding", () => {
 		harness.toolComposer = {

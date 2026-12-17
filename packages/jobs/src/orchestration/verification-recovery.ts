@@ -5,7 +5,7 @@ import {
 } from "@repo/config";
 import { getGuestRiskBudgetMicros } from "@repo/config/server";
 import { readDueVerificationAssets, readScheduledWork } from "@repo/database";
-import type { db, SnapshotReader } from "@repo/database/client";
+import type { SnapshotReader } from "@repo/database/client";
 
 import type { RecoverMediaVerificationCandidate } from "../handlers/recover-media-verifications";
 
@@ -41,7 +41,7 @@ export function checkScheduledWork(
 }
 
 export async function listVerificationRecoveryCandidates(
-	database: Pick<typeof db, "$queryRaw">,
+	database: SnapshotReader,
 	input: { limit: number; now: Date },
 	environment: Record<string, string | undefined>,
 ): Promise<RecoverMediaVerificationCandidate[]> {

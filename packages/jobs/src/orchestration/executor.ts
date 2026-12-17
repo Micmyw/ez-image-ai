@@ -725,10 +725,11 @@ async function executeParsedTask(
 			);
 		case "media-recover-verifications": {
 			await recoverProviderOriginalArchives(db);
+			const sql = getRequestSqlDatabase();
 			const result = await recoverMediaVerifications(
 				{ limit: 25 },
 				{
-					listCandidates: (input) => listVerificationRecoveryCandidates(db, input, environment),
+					listCandidates: (input) => listVerificationRecoveryCandidates(sql, input, environment),
 					trigger: (candidate) =>
 						dispatch(
 							"media-verify-upload",
@@ -740,7 +741,7 @@ async function executeParsedTask(
 				},
 			);
 			// Keep bounded owner cleanup off the generation and callback paths.
-			await deleteExpiredImagePhaseOwners({ limit: 100 }, db);
+			await deleteExpiredImagePhaseOwners({ limit: 100 }, sql);
 			return result;
 		}
 		case "media-recover-payment-events":

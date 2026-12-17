@@ -2,6 +2,10 @@ import { TEMPORARY_REFERENCE_PREFIX } from "@repo/config";
 
 import { Prisma } from "#prisma-runtime-client";
 
+// A stable cutoff lets PostgreSQL look up the due range by index. Only the
+// read-only probe looks ahead. Claims keep their own database clock and locks.
+export const scheduledCutoff = Prisma.sql`(statement_timestamp() + interval '5 seconds')`;
+
 // Keep the exact predicate of outbox_copy_pending_idx, even with prepared
 // statements. The journal is PROCESSED before the physical copy has finished.
 // A READY copy with an uncertain writer retains its reservation. The orphan
@@ -45,6 +49,18 @@ export function archiveRecoverySql(until: Prisma.Sql) {
 	};
 }
 
+// Even an old phase receipt can still protect a live review or provider
+// attempt. Apply the same exclusions before scheduling and under the row lock.
+export function expiredPhaseOwners(until = Prisma.sql`statement_timestamp()`) {
+	return Prisma.sql`SELECT owner."phaseKey" FROM "media_workflow_phase_owner" owner
+		WHERE owner."leasedUntil" < ${until} - INTERVAL '24 hours'
+		AND NOT EXISTS (SELECT 1 FROM "media_asset" asset WHERE owner."phaseKind" = 'verification'
+			AND asset."id" = owner."subjectId" AND asset."verificationGeneration" = owner."generation"
+			AND asset."verificationLeasedUntil" > clock_timestamp())
+		AND NOT EXISTS (SELECT 1 FROM "generation_attempt" attempt WHERE owner."phaseKind" = 'generation'
+			AND attempt."id" = owner."subjectId" AND attempt."reconcileLeasedUntil" > clock_timestamp())`;
+}
+
 export function dueDraft(now: Date) {
 	return Prisma.sql`status='ACTIVE' AND "expiresAt" <= ${now}`;
 }
@@ -69,9 +85,7 @@ export type VerificationPolicy = { provider: string; rule: string; version: stri
 /** Use the same candidates for the minute probe and the bounded recovery batch.
  * Only the probe looks five seconds ahead. No request clock or grant is cached. */
 export function dueVerifications(policy: VerificationPolicy, now?: Date) {
-	const cutoff = now
-		? Prisma.sql`${now}::timestamptz`
-		: Prisma.sql`statement_timestamp() + interval '5 seconds'`;
+	const cutoff = now ? Prisma.sql`${now}::timestamptz` : scheduledCutoff;
 	const candidates = Prisma.sql`SELECT "id","mimeType","updatedAt","kind","status","objectKey",
 			"deleteAfter","verificationGeneration"
 		FROM "media_asset" WHERE "verificationEngine" = 'legacy' AND "deletedAt" IS NULL

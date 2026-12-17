@@ -9,6 +9,7 @@ import {
 	type ImageWorkflowPhase,
 } from "../../../shared/image-phase-ownership";
 import { getSnapshotReader, type SqlExecutor } from "../../client";
+import { expiredPhaseOwners } from "./recovery-sql";
 
 export * from "../../../shared/image-phase-ownership";
 
@@ -89,17 +90,10 @@ export async function deleteExpiredImagePhaseOwners(
 ): Promise<number> {
 	if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 1000)
 		throw new Error("INVALID_IMAGE_PHASE_CLEANUP_LIMIT");
-	const deleted = await tx.$queryRaw<Array<{ phaseKey: string }>>`
+	return tx.$executeRaw`
 		WITH expired AS (
-		 SELECT owner."phaseKey" FROM "media_workflow_phase_owner" owner
-		 WHERE owner."leasedUntil" < clock_timestamp() - INTERVAL '24 hours'
-		 AND NOT EXISTS (SELECT 1 FROM "media_asset" asset WHERE owner."phaseKind" = 'verification'
-		  AND asset."id" = owner."subjectId" AND asset."verificationGeneration" = owner."generation"
-		  AND asset."verificationLeasedUntil" > clock_timestamp())
-		 AND NOT EXISTS (SELECT 1 FROM "generation_attempt" attempt WHERE owner."phaseKind" = 'generation'
-		  AND attempt."id" = owner."subjectId" AND attempt."reconcileLeasedUntil" > clock_timestamp())
+		 ${expiredPhaseOwners()}
 		 ORDER BY owner."leasedUntil", owner."phaseKey" FOR UPDATE OF owner SKIP LOCKED LIMIT ${input.limit}
 		) DELETE FROM "media_workflow_phase_owner" owner USING expired
-		WHERE owner."phaseKey" = expired."phaseKey" RETURNING owner."phaseKey"`;
-	return deleted.length;
+		WHERE owner."phaseKey" = expired."phaseKey"`;
 }

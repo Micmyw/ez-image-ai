@@ -103,11 +103,13 @@ export interface GuestDraftSubmission extends GuestUploadContext {
 	frameDurationMs?: number;
 }
 
+export const loadGuestUploadClient = () => import("./guest-upload-client");
+
 export async function prepareGuestDraftUpload(
 	input: GuestUploadPreparationInput,
 	options?: Parameters<typeof import("./guest-upload-client").prepareGuestDraftUpload>[1],
 ): Promise<GuestDraftUploadCheckpoint> {
-	const client = await import("./guest-upload-client");
+	const client = await loadGuestUploadClient();
 	return client.prepareGuestDraftUpload(input, options);
 }
 
@@ -157,7 +159,7 @@ export async function submitPreparedGuestDraft(
 	input: GuestDraftSubmission,
 	options?: Parameters<typeof import("./guest-upload-client").submitPreparedGuestDraft>[1],
 ): Promise<{ handoff: GuestDraftHandoff; sourceAssetId: string }> {
-	const client = await import("./guest-upload-client");
+	const client = await loadGuestUploadClient();
 	return client.submitPreparedGuestDraft(input, options);
 }
 

@@ -40,9 +40,13 @@ export async function IllustratedPhotoIdeaArticle({
 			description={post.description}
 			eyebrow={
 				<nav aria-label={t("guides.breadcrumbLabel")} className="illustrated-breadcrumb">
-					<Link href="/blog">{t("guides.breadcrumb")}</Link>
+					<Link prefetch={false} href="/blog">
+						{t("guides.breadcrumb")}
+					</Link>
 					<span aria-hidden="true">/</span>
-					<Link href="/blog?category=photo-ideas">{t("guides.categories.photo-ideas")}</Link>
+					<Link prefetch={false} href="/blog?category=photo-ideas">
+						{t("guides.categories.photo-ideas")}
+					</Link>
 				</nav>
 			}
 		>

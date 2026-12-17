@@ -228,7 +228,7 @@ export function UserMenu({
 						<Link
 							{...props}
 							href="/settings/general"
-							prefetch={studio ? false : undefined}
+							prefetch={false}
 							className={cn(props.className, "flex items-center")}
 						>
 							<SettingsIcon className="mr-2 size-4" />
@@ -240,7 +240,12 @@ export function UserMenu({
 				<DropdownMenuItem
 					nativeButton={false}
 					render={(props) => (
-						<Link {...props} href="/docs" className={cn(props.className, "flex items-center")}>
+						<Link
+							{...props}
+							href="/docs"
+							prefetch={false}
+							className={cn(props.className, "flex items-center")}
+						>
 							<BookIcon className="mr-2 size-4" />
 							{t("app.userMenu.documentation")}
 						</Link>
@@ -250,7 +255,12 @@ export function UserMenu({
 				<DropdownMenuItem
 					nativeButton={false}
 					render={(props) => (
-						<Link {...props} href="/" className={cn(props.className, "flex items-center")}>
+						<Link
+							{...props}
+							href="/"
+							prefetch={false}
+							className={cn(props.className, "flex items-center")}
+						>
 							<HomeIcon className="mr-2 size-4" />
 							{t("app.userMenu.home")}
 						</Link>

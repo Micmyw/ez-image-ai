@@ -255,6 +255,7 @@ export function ImagePassPurchase({
 							</button>
 						)}
 						<Link
+							prefetch={false}
 							href={continuePath}
 							className="min-h-10 text-sm text-violet-200 inline-flex items-center underline underline-offset-4"
 						>
@@ -290,6 +291,7 @@ export function ImagePassPurchase({
 				</button>
 			) : !ownerId && offerAvailable ? (
 				<Link
+					prefetch={false}
 					href="/signup?redirectTo=%2Fimage-pass"
 					onClick={() => trackCheckoutStage("purchase_clicked", "IMAGE_PASS")}
 					className="mt-7 min-h-12 bg-white px-5 text-sm font-semibold inline-flex w-full items-center justify-center rounded-xl text-[#34246f]"
@@ -304,6 +306,7 @@ export function ImagePassPurchase({
 			)}
 			<p className="mt-4 text-xs leading-5 text-[#ad9ebc]">{t("fundingPolicy")}</p>
 			<Link
+				prefetch={false}
 				href={continuePath}
 				data-testid="image-pass-editor-return"
 				className="mt-6 min-h-10 text-sm text-violet-200 inline-flex items-center underline underline-offset-4"
