@@ -44,7 +44,7 @@ export function guestUploadBinding(
 }
 
 // No open transaction while waiting. Only an accepted listener can wait longer,
-// with a two-second fallback and the same six-read limit per request.
+// with a two-second fallback and at most six scheduled reads.
 const reviewRecoveryMs = 2_000;
 const maxReviewWaits = 5;
 
@@ -70,16 +70,18 @@ export async function waitForGuestReview(
 			const remaining =
 				started + (listener?.socket ? reviewRecoveryMs * maxReviewWaits : 3_000) - now;
 			const delay = (listener ? reviewRecoveryMs : review.retryAfterMs) - (now - checked);
-			if (poll === maxReviewWaits || remaining <= 0 || (!listener && delay > remaining)) {
+			const done = poll >= maxReviewWaits || remaining <= 0 || (!listener && delay > remaining);
+			if (!done) await pauseReview(Math.min(delay, remaining), listener?.signal ?? signal);
+			if (listener?.signal.aborted) {
+				// A commit can race even the last SQL snapshot. Consume the wake
+				// exactly once before returning a stale PENDING to the browser.
+				listener.socket?.close(1000);
+				listener = undefined;
+			} else if (done) {
 				return {
 					...review,
 					retryAfterMs: Math.max(review.retryAfterMs, Math.min(1000, remaining)),
 				};
-			}
-			await pauseReview(Math.min(delay, remaining), listener?.signal ?? signal);
-			if (listener?.signal.aborted) {
-				listener.socket?.close(1000);
-				listener = undefined;
 			}
 		}
 	} finally {

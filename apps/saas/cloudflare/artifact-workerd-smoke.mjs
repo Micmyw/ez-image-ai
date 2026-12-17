@@ -73,6 +73,14 @@ async function verifyStaticDocuments() {
 		}
 		assert.equal(count, editorDocumentCount);
 		for (const path of ["/", "/create"]) {
+			const bare = await site.request(path, {
+				headers: { accept: "*/*", "sec-fetch-mode": "cors" },
+			});
+			assert.equal(bare.response.headers.get("x-edge-cache"), "STATIC");
+			assert.equal(bare.response.headers.get("cache-control"), "private, no-store");
+			assert.equal(bare.response.headers.has("set-cookie"), false);
+			assert.equal(bare.response.headers.has("access-control-allow-origin"), false);
+			assert.equal(bare.body, (await site.requestDocument(path)).body);
 			const clean = await site.requestDocument(path + "?lang=fr");
 			const campaign = await site.requestDocument(
 				path + "?utm_source=search&utm_campaign=editor-launch&ref=search&gclid=ad&lang=fr",

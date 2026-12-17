@@ -126,6 +126,57 @@ describe("built anonymous editor documents", () => {
 		},
 	);
 
+	it.each(["/", "/create"])("reuses anonymous HTML for bare server fetches of %s", async (path) => {
+		const fetch = vi.fn(async (_request: Request) => asset());
+		const render = vi.fn(async () => html("origin"));
+		const options = { version: "release", assets: { fetch } };
+		const get = (extra: Record<string, string>, search = "") =>
+			serveAnonymousDocument(
+				new Request(`https://ezimageai.com${path}${search}`, {
+					headers: { "sec-fetch-mode": "cors", accept: "*/*", ...extra },
+				}),
+				context().execution,
+				render,
+				options,
+			);
+		const bare = await get({});
+		expect(bare.headers.get("x-edge-cache")).toBe("STATIC");
+		expect(bare.headers.get("cache-control")).toBe("private, no-store");
+		expect(bare.headers.has("access-control-allow-origin")).toBe(false);
+		expect(await bare.text()).toBe("static");
+		expect(await (await get({ accept: "text/html", "user-agent": "Googlebot" })).text()).toBe(
+			"static",
+		);
+		const base = path === "/" ? "home" : "create";
+		expect(fetch.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+			`/_editor-documents/${base}-en-undecided-browser.bin`,
+			`/_editor-documents/${base}-en-undecided-dom.bin`,
+		]);
+		for (const [request] of fetch.mock.calls) expect([...request.headers]).toEqual([]);
+		expect(render).not.toHaveBeenCalled();
+		for (const name of [
+			"origin",
+			"cookie",
+			"authorization",
+			"range",
+			"purpose",
+			"sec-purpose",
+			"sec-fetch-dest",
+			"sec-fetch-site",
+			"sec-fetch-user",
+			"x-requested-with",
+			"rsc",
+			"next-router-prefetch",
+		]) {
+			expect(await (await get({ [name]: "present" })).text(), name).toBe("origin");
+		}
+		for (const query of ["?ref=link", "?lang=de", "?job=private", "?_rsc=1"])
+			expect(await (await get({}, query)).text()).toBe("origin");
+		for (const accept of ["text/x-component, */*", "application/json", "image/*, */*"])
+			expect(await (await get({ accept })).text()).toBe("origin");
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
 	it("selects only the pre-rendered example and its own crawler variant", async () => {
 		const fetch = vi.fn(async (_request: Request) => asset());
 		const render = vi.fn(async () => html("origin"));

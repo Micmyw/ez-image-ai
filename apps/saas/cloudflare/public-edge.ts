@@ -30,6 +30,16 @@ const documentBypassHeaders = [
 ];
 const documentInternalHeader =
 	/^(?:next-|x-next-|x-nextjs-|x-middleware-|x-opennext-|x-prerender-|x-invoke-)/;
+const serverFetchBypassHeaders = [
+	"cookie",
+	"origin",
+	"sec-fetch-dest",
+	"sec-fetch-site",
+	"sec-fetch-user",
+	"purpose",
+	"sec-purpose",
+	"x-requested-with",
+];
 // The trial browser ID is consumed only by APIs. It cannot select HTML or
 // start a session. ASSETS receives no cookies, including this identifier.
 const privateDocumentCookie =
@@ -165,7 +175,7 @@ function anonymousDocumentVariant(request: Request, url: URL) {
 	)
 		return null;
 	const cookie = request.headers.get("cookie") ?? "";
-	if (bypassBuiltDocument(request, cookie, accept)) return null;
+	if (bypassBuiltDocument(request.headers, cookie, accept, url.search)) return null;
 	let lang: string | undefined;
 	let example: string | undefined;
 	for (const [key, value] of url.searchParams) {
@@ -230,8 +240,12 @@ async function readBuiltDocument(
 	}
 }
 
-function bypassBuiltDocument(request: Request, cookie: string, accept: string | null) {
-	const { headers } = request;
+function bypassBuiltDocument(
+	headers: Headers,
+	cookie: string,
+	accept: string | null,
+	search: string,
+) {
 	if (
 		hasBetterAuthCookie(cookie) ||
 		privateDocumentCookie.test(cookie) ||
@@ -241,12 +255,21 @@ function bypassBuiltDocument(request: Request, cookie: string, accept: string | 
 	if (documentBypassHeaders.some((header) => headers.has(header))) return true;
 	for (const name of headers.keys()) if (documentInternalHeader.test(name)) return true;
 	const mode = headers.get("sec-fetch-mode");
+	// Node fetch sends "cors" even for a plain GET. Only reuse the bare public
+	// page when there is no browser context, origin, cookie or query string.
+	if (mode && mode !== "navigate") {
+		return (
+			mode !== "cors" ||
+			search !== "" ||
+			(accept !== "*/*" && accept !== "text/html") ||
+			serverFetchBypassHeaders.some((header) => headers.has(header))
+		);
+	}
 	const destination = headers.get("sec-fetch-dest");
 	// A browser can prefetch the very same navigation. No validator is sent on
 	// private, no-store HTML, so If-Modified-Since alone still gets a fresh 200.
 	const purpose = `${headers.get("purpose") ?? ""},${headers.get("sec-purpose") ?? ""}`;
 	return (
-		Boolean(mode && mode !== "navigate") ||
 		Boolean(destination && destination !== "document") ||
 		(/\b(?:prefetch|prerender)\b/i.test(purpose) &&
 			(mode !== "navigate" || destination !== "document" || !accept?.includes("text/html")))
