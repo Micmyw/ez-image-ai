@@ -1,5 +1,6 @@
 import { GUEST_UPLOAD_PATH } from "@repo/config/guest-trial";
 import { guestAbuseHmacKeyIdentity } from "@repo/config/server";
+import { MediaUploadSessionExpiredError } from "@repo/database/media-assets";
 import { createFinalAssetObjectKey, MediaValidationError } from "@repo/storage";
 import { runWithRequestDefer } from "@repo/utils/request-lifecycle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ vi.mock("@repo/database/client", () => ({
 	getRequestSqlDatabase: () => ({}),
 }));
 vi.mock("@repo/database/media-assets", () => ({
+	MediaUploadSessionExpiredError: class extends Error {},
 	claimMediaUploadSessionFinalizationTransaction: mocks.claim,
 	completeMediaUploadSessionTransaction: mocks.complete,
 	failMediaUploadSessionFinalizationTransaction: mocks.fail,
@@ -324,6 +326,18 @@ describe("private single-request guest upload", () => {
 			assetId: identity.assetId,
 			expiresAt: expiresAt.toISOString(),
 		});
+	});
+	it.each(["claim", "seal"])("returns 410 if the upload expires during %s", async (step) => {
+		if (step === "claim") {
+			mocks.replay.mockResolvedValueOnce({ ...stored(), status: "PENDING", active: false });
+			mocks.claim.mockRejectedValueOnce(new MediaUploadSessionExpiredError());
+		} else mocks.complete.mockRejectedValueOnce(new MediaUploadSessionExpiredError());
+		const response = await send();
+		expect(response.status).toBe(410);
+		expect(await response.json()).toEqual({ message: "GUEST_UPLOAD_SESSION_EXPIRED" });
+		expect(mocks.write).toHaveBeenCalledTimes(step === "claim" ? 0 : 1);
+		expect(mocks.dispatch).not.toHaveBeenCalled();
+		expect(mocks.journey).not.toHaveBeenCalled();
 	});
 	it("uses the renewed lease for a permitted retry without creating another reservation", async () => {
 		const prior = { ...stored(), status: "FINALIZING", active: false };

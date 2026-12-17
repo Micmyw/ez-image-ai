@@ -6,6 +6,7 @@ import { getRequestSqlDatabase } from "@repo/database/client";
 import {
 	claimMediaUploadSessionFinalizationTransaction,
 	completeMediaUploadSessionTransaction,
+	MediaUploadSessionExpiredError,
 	releaseInterruptedGuestUpload,
 } from "@repo/database/media-assets";
 import {
@@ -275,7 +276,8 @@ export async function uploadGuestReference(request: Request) {
 		return receipt();
 	} catch (error) {
 		const code = error instanceof Error ? error.message : "";
-		if (code === "GUEST_UPLOAD_SESSION_EXPIRED") return reply({ message: code }, 410);
+		if (error instanceof MediaUploadSessionExpiredError || code === "GUEST_UPLOAD_SESSION_EXPIRED")
+			return reply({ message: "GUEST_UPLOAD_SESSION_EXPIRED" }, 410);
 		if (code === "GUEST_UPLOAD_PREVIOUS_PENDING" || code === "GUEST_UPLOAD_REQUEST_CONFLICT")
 			return reply({ message: code }, 409);
 		if (code === "GUEST_UPLOAD_RATE_LIMITED") {
