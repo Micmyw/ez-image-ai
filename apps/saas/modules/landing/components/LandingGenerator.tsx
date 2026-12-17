@@ -791,6 +791,7 @@ function LandingGeneratorWorkspace({
 			(!accountRequired || paidTemplate),
 		),
 		capabilityVersion: capability?.version,
+		uploadRetryAt: capability?.uploadRetryAt,
 		productKey: selectedProduct?.key,
 		maximumBytes,
 		turnstileToken: turnstileToken ?? "",
@@ -911,7 +912,8 @@ function LandingGeneratorWorkspace({
 				availableProducts,
 			)),
 	);
-	const uploadLimited = file && (!accountRequired || paidTemplate) && guestPreparation.rateLimited;
+	const uploadLimited =
+		hasSelection && (!accountRequired || paidTemplate) && guestPreparation.rateLimited;
 	const submitError = mustReplaceReference
 		? rejectedReference.reason === "invalidUpload"
 			? "referenceExpired"
@@ -1028,7 +1030,11 @@ function LandingGeneratorWorkspace({
 			const snapshot = retry
 				? await refreshGuestCapability(queryClient, !paidTemplate)
 				: await queryClient.fetchQuery(guestCapabilityQueryOptions(!paidTemplate));
-			if (revision === fileSelectionRevision.current) setGuestAvailability(snapshot);
+			if (revision !== fileSelectionRevision.current) return;
+			// Discard any speculative proof before unmounting the challenge for a long wait.
+			if (snapshot.uploadRetryAt && GUEST_TURNSTILE_SITE_KEY && !guestPreparation.getCheckpoint())
+				resetChallenge();
+			setGuestAvailability(snapshot);
 		} catch {
 			if (revision === fileSelectionRevision.current) setGuestAvailability("failed");
 		}

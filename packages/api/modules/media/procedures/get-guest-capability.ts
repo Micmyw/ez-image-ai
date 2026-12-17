@@ -1,6 +1,10 @@
 import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import { EZPIC_PRODUCT_KEYS } from "@repo/config";
-import { GUEST_TRIAL_ALLOWANCE_HEADER, GUEST_TRIAL_PRODUCT_KEYS } from "@repo/config/guest-trial";
+import {
+	GUEST_TRIAL_ALLOWANCE_HEADER,
+	GUEST_TRIAL_PRODUCT_KEYS,
+	GUEST_UPLOAD_RETRY_HEADER,
+} from "@repo/config/guest-trial";
 import { hasSessionCredentials } from "@repo/utils/auth-cookie";
 import { getRequestGuestTrialEligibility } from "@repo/utils/free-eligibility";
 import { z } from "zod";
@@ -66,7 +70,7 @@ export const getGuestCapability = publicProcedure
 		const user = subject ? await trialIdentity(context.headers) : undefined;
 		const account = user && !isAnonymousUser(user);
 		const { loadGuestCapability } = await import("../lib/guest-capability");
-		const { snapshot, trialUsed } = await loadGuestCapability(
+		const { snapshot, trialUsed, uploadRetryAt } = await loadGuestCapability(
 			process.env,
 			subject && user !== undefined && !account
 				? { browserSubjectHash: subject, ownerId: user?.id }
@@ -98,6 +102,13 @@ export const getGuestCapability = publicProcedure
 				reason = "ACCOUNT_REQUIRED";
 			else if (typeof trialUsed === "boolean")
 				reason = trialUsed ? "TRIAL_USED" : "TRIAL_AVAILABLE";
+		}
+		// This private hint covers a new trial upload only. Keep counters and
+		// policy limits off the wire and out of the capability fingerprint.
+		if (check && reason === "TRIAL_AVAILABLE" && uploadRetryAt) {
+			const seconds = Math.ceil((uploadRetryAt - Date.now()) / 1000);
+			if (seconds > 0 && seconds <= 3600)
+				context.responseHeaders?.set(GUEST_UPLOAD_RETRY_HEADER, String(seconds));
 		}
 		return {
 			version: snapshot.version,

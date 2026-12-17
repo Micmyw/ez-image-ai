@@ -335,6 +335,47 @@ test("a guest reading examples stays on the same example when the result arrives
 	}
 });
 
+test("a busy trial window keeps a mobile selection local until an explicit retry", async ({
+	page,
+	baseURL,
+}) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.clock.install();
+	const fixture = await installGuestBoundaries(page, baseURL, []);
+	let checks = 0;
+	await page.route("**/api/media/guest-capability", async (route) => {
+		checks++;
+		return route.fulfill({
+			json: { ...capability, reason: "TRIAL_AVAILABLE" },
+			headers: {
+				"Cache-Control": "no-store",
+				"Set-Cookie": `ezpic_guest=${GUEST_COOKIE}; HttpOnly; SameSite=Lax; Path=/`,
+				"x-ezpic-upload-retry-after": "30",
+			},
+		});
+	});
+	await openComposer(page, "/");
+	const prompt = page.locator("#landing-edit-prompt");
+	const generate = page.locator('[data-test="landing-generate"]');
+	await prompt.fill("Make the background blue.");
+	await page.locator("#landing-source-image").setInputFiles(pngFile("local.png"));
+	await expect(page.locator("#landing-submit-error")).toContainText(/guest upload limit reached/i);
+	await expect(generate).toBeDisabled();
+	await expect(page.getByRole("img", { name: "Preview of local.png" })).toBeVisible();
+	await generate.evaluate((node: HTMLButtonElement) => node.form?.requestSubmit());
+	await page.clock.fastForward(31_000);
+	await expect(generate).toBeEnabled();
+	await expect(page.locator("#landing-submit-error")).toHaveCount(0);
+	await expect(prompt).toHaveValue("Make the background blue.");
+	expect(checks).toBe(1);
+	expect(fixture.uploads).toHaveLength(0);
+	expect(fixture.submissions).toHaveLength(0);
+	await generate.click();
+	await expectInlineResult(page, fixture, "/");
+	expect(fixture.uploads).toHaveLength(1);
+	expect(fixture.submissions).toHaveLength(1);
+});
+
 test("a limited upload keeps the photo and prompt without repeating a transfer on Generate", async ({
 	page,
 	baseURL,

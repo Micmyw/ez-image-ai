@@ -34,6 +34,7 @@ export interface GuestCapabilitySnapshot {
 export interface LoadedGuestCapability {
 	replay?: GuestUploadMatch;
 	trialUsed?: boolean;
+	uploadRetryAt?: number;
 	snapshot: GuestCapabilitySnapshot;
 	config: GuestMediaConfig;
 }
@@ -78,9 +79,18 @@ export function resolveGuestCapability(
 	const disabledProducts = Object.freeze(
 		EZPIC_PRODUCT_KEYS.filter((key) => !available.includes(key)),
 	);
+	let uploadRetryAt: number | undefined;
+	for (const window of switches?.uploadWindows ?? []) {
+		const limit =
+			window.unit === "hour"
+				? config.limits.maximumGlobalRequestsPerHour
+				: config.limits.maximumGlobalRequestsPerMinute;
+		if (window.used >= limit) uploadRetryAt = Math.max(uploadRetryAt ?? 0, window.until);
+	}
 	return {
 		config,
 		trialUsed: switches?.trialUsed,
+		uploadRetryAt,
 		replay: switches?.replay,
 		snapshot: Object.freeze({
 			version: createGuestCapabilityVersion(runtimeVersion, config, disabledProducts),

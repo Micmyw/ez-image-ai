@@ -140,6 +140,11 @@ export function guestOverride({
 	return override;
 }
 
+type TrialAllowance = {
+	trialUsed: boolean;
+	uploadWindows?: { unit: "minute" | "hour"; used: number; until: number }[] | null;
+};
+
 /** Read the guest boundary and model kill switches in the same fresh snapshot. */
 export async function readGuestRuntimeSwitches(
 	client: SnapshotReader,
@@ -153,20 +158,32 @@ export async function readGuestRuntimeSwitches(
 		: trial
 			? Prisma.sql`EXISTS(SELECT 1 FROM "guest_trial_entitlement" WHERE "subjectKey"=${`browser:${trial.browserSubjectHash}`})`
 			: null;
+	// A used trial goes straight to sign-in. Only a new trial needs the two
+	// indexed window reads. These never reserve a slot or limit an upload replay.
+	const availability = used
+		? Prisma.sql`, CASE WHEN ${used} THEN '{"trialUsed":true}'::json
+		ELSE json_build_object('trialUsed', false, 'uploadWindows', (
+			SELECT json_agg(json_build_object('unit', unit, 'used', "requestCount",
+				'until', extract(epoch FROM "windowEnd") * 1000))
+			FROM (VALUES ('minute'),('hour')) AS windows(unit)
+			JOIN guest_abuse_bucket ON scope = 'guest-upload:global:' || unit
+				AND "subjectHash" = 'global' AND "windowStart" = date_trunc(unit, statement_timestamp(), 'UTC')
+		)) END AS allowance`
+		: Prisma.empty;
 	const [row] = await client.$queryRaw<
-		Array<GuestPolicyRow & { trialUsed?: boolean } & GuestUploadMatch>
+		Array<GuestPolicyRow & { allowance?: TrialAllowance } & GuestUploadMatch>
 	>(Prisma.sql`
 		SELECT policy.*
 			${upload ? Prisma.sql`, upload.*` : Prisma.empty}
-			${used ? Prisma.sql`, ${used} AS "trialUsed"` : Prisma.empty}
+			${availability}
 		FROM (${guestPolicyQuery(catalogKeys)}) policy
 		${upload ? uploadMatch(upload) : Prisma.empty}`);
 	if (!row) throw new Error("GUEST_RUNTIME_UNAVAILABLE");
-	const { value, version, createdAt, initial, disabledKeys, trialUsed, ...replay } = row;
+	const { value, version, createdAt, initial, disabledKeys, allowance, ...replay } = row;
 	return {
 		override: guestOverride({ value, version, createdAt, initial }),
 		disabledKeys,
-		...(trial ? { trialUsed } : {}),
+		...allowance,
 		...(replay.sessionId ? { replay } : {}),
 	};
 }

@@ -64,6 +64,7 @@ describe("guest media read and grant boundary", () => {
 			readGuestRuntimeSwitches(client, [], { ownerId, browserSubjectHash });
 		const used = await allowance(f.guestId);
 		expect(used.trialUsed).toBe(true);
+		expect(used).not.toHaveProperty("uploadWindows");
 		expect(JSON.stringify(used)).not.toContain(f.jobId);
 		expect(statements).toHaveLength(1);
 		await expect(

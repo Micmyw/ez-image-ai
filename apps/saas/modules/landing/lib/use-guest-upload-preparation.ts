@@ -118,6 +118,7 @@ export function createGuestPreparationController(
 export function useGuestUploadPreparation(input: {
 	file: File | null;
 	enabled: boolean;
+	uploadRetryAt?: number;
 	capabilityVersion?: string;
 	productKey?: GuestUploadPreparationInput["productKey"];
 	maximumBytes: number;
@@ -133,10 +134,12 @@ export function useGuestUploadPreparation(input: {
 	const controllerRef = useRef<ReturnType<typeof createGuestPreparationController> | null>(null);
 	controllerRef.current ??= createGuestPreparationController();
 	const controller = controllerRef.current;
-	controller.select(input.file);
-	const retryAt = controller.retryAt();
-	const rateLimited =
-		retryAt > 0 && retryAt > Date.now() && !controller.read()?.checkpoint?.receipt;
+	const selected = controller.select(input.file);
+	// A new selection may be deferred. A recovery probe must still discover
+	// whether an earlier transfer sealed, even when the current window is full.
+	const deferred = !selected?.checkpoint && !selected?.inFlight ? input.uploadRetryAt : undefined;
+	const retryAt = Math.max(controller.retryAt(), deferred ?? 0);
+	const rateLimited = retryAt > 0 && retryAt > Date.now() && !selected?.checkpoint?.receipt;
 	useEffect(() => {
 		if (!rateLimited) return;
 		const timer = setTimeout(() => setRevision((value) => value + 1), retryAt - Date.now() + 25);
@@ -150,6 +153,7 @@ export function useGuestUploadPreparation(input: {
 		if (!options.file || !options.capabilityVersion || !options.productKey || !options.enabled)
 			return Promise.reject(new Error("GUEST_CAPABILITY_UNAVAILABLE"));
 		if (session?.inFlight) return session.inFlight;
+		if (rateLimited) return Promise.reject(new Error("GUEST_UPLOAD_RATE_LIMITED"));
 		return controller.ensure(
 			{
 				file: options.file,
@@ -179,6 +183,8 @@ export function useGuestUploadPreparation(input: {
 		if (
 			!session ||
 			session.started ||
+			// After a refusal, restore Generate without sending a photo on a timer.
+			deferred ||
 			rateLimited ||
 			!input.enabled ||
 			!input.capabilityVersion ||
@@ -192,6 +198,7 @@ export function useGuestUploadPreparation(input: {
 		});
 	}, [
 		controller,
+		deferred,
 		rateLimited,
 		input.file,
 		input.enabled,

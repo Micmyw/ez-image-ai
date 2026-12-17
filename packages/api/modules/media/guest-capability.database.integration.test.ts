@@ -304,6 +304,57 @@ describe("guest capability database drift fence", () => {
 		expect(disabled.version).not.toBe(expected.version);
 	});
 
+	it("hints a full upload window on the existing trial check without touching a sealed upload", async () => {
+		const f = await fixture();
+		const original = await f.send();
+		expect(original.status).toBe(200);
+		const check = (trial = true) =>
+			editorRequest(async () => {
+				const { editor } = await import("../../editor");
+				const headers = new Headers(f.headers);
+				if (trial) headers.set(GUEST_TRIAL_ALLOWANCE_HEADER, "1");
+				return runWithCloudflareFreeEligibility("US", () =>
+					editor.request(saasOrigin + "/api/media/guest-capability", { headers }),
+				);
+			});
+		const hint = "x-ezpic-upload-retry-after";
+		const open = await check();
+		expect(open.headers.has(hint)).toBe(false);
+		const publicCapability = await open.json();
+		expect(publicCapability).toMatchObject({
+			reason: "TRIAL_AVAILABLE",
+			version: f.input.capabilityVersion,
+		});
+		const { limits } = (await loadGuestCapability()).config;
+		// Cover an hour rollover between the real upload and the HTTP checks.
+		await client.$executeRaw`INSERT INTO guest_abuse_bucket
+			(id, scope, "subjectHash", "windowStart", "windowEnd", "expiresAt", "updatedAt")
+			SELECT gen_random_uuid()::text, scope, "subjectHash", "windowEnd",
+				"windowEnd" + interval '1 hour', "expiresAt" + interval '1 hour', now()
+			FROM guest_abuse_bucket WHERE scope='guest-upload:global:hour'`;
+		await client.guestAbuseBucket.updateMany({
+			where: { scope: "guest-upload:global:hour" },
+			data: { requestCount: BigInt(limits.maximumGlobalRequestsPerHour) },
+		});
+		const full = await check();
+		expect(full.status).toBe(200);
+		expect(full.headers.get("cache-control")).toContain("no-store");
+		expect(Number(full.headers.get(hint))).toBeGreaterThan(0);
+		expect(Number(full.headers.get(hint))).toBeLessThanOrEqual(3600);
+		expect(await full.json()).toEqual(publicCapability);
+		expect((await check(false)).headers.has(hint)).toBe(false);
+		const ignored = await f.send(false, { requestId: crypto.randomUUID() });
+		expect(ignored.status).toBe(429);
+		expect(await (await f.send(true)).json()).toEqual(await original.json());
+		expect(mocks.put).toHaveBeenCalledOnce();
+		expect(await client.mediaUploadSession.count()).toBe(1);
+		await client.guestAbuseBucket.updateMany({
+			where: { scope: "guest-upload:global:hour" },
+			data: { requestCount: BigInt(limits.maximumGlobalRequestsPerHour - 1) },
+		});
+		expect((await check()).headers.has(hint)).toBe(false);
+	});
+
 	it("writes and schedules once, rejects mismatches, and returns one bound claim after a reviewed upload", async () => {
 		const f = await fixture();
 		await expect((await f.send(true)).json()).resolves.toEqual({ status: "RETRY" });

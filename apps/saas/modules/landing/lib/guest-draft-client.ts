@@ -5,7 +5,11 @@ import {
 	type ImageOutputFormat,
 	type ImageSkuKey,
 } from "@repo/config/client";
-import { GUEST_MEDIA_MIME_TYPES, GUEST_TRIAL_ALLOWANCE_HEADER } from "@repo/config/guest-trial";
+import {
+	GUEST_MEDIA_MIME_TYPES,
+	GUEST_TRIAL_ALLOWANCE_HEADER,
+	GUEST_UPLOAD_RETRY_HEADER,
+} from "@repo/config/guest-trial";
 import type { GuestDraftHandoff } from "@repo/config/guest-trial";
 
 import type { PublicImageSpecControl } from "../../media/lib/image-sku-selection";
@@ -45,6 +49,7 @@ export interface GuestCapabilityProduct {
 }
 
 export interface GuestCapabilityPresentation {
+	uploadRetryAt?: number;
 	version: string;
 	enabled: boolean;
 	reason: string | null;
@@ -136,7 +141,16 @@ export async function getGuestCapability(
 		(value.enabled && keys.length === EZPIC_PRODUCT_KEYS.length)
 	)
 		throw new Error("GUEST_CAPABILITY_INVALID");
+	if (checkTrial && value.enabled && value.reason === "TRIAL_AVAILABLE") {
+		const uploadRetryAt = guestUploadRetryAt(response.headers.get(GUEST_UPLOAD_RETRY_HEADER));
+		if (uploadRetryAt) return { ...value, uploadRetryAt };
+	}
 	return value;
+}
+
+export function guestUploadRetryAt(delay: string | null) {
+	if (!delay || !/^[1-9]\d{0,3}$/.test(delay) || Number(delay) > 3600) return undefined;
+	return Date.now() + Number(delay) * 1000;
 }
 
 export async function submitPreparedGuestDraft(
