@@ -244,7 +244,10 @@ export function SignupForm({ prefillEmail }: { prefillEmail?: string }) {
 
 			<div className="mt-6 text-sm text-center">
 				<span className="text-foreground/60">{t("auth.signup.alreadyHaveAccount")} </span>
-				<Link href={withQuery("/login", Object.fromEntries(searchParams.entries()))}>
+				<Link
+					prefetch={false}
+					href={withQuery("/login", Object.fromEntries(searchParams.entries()))}
+				>
 					{t("auth.signup.signIn")}
 					<ArrowRightIcon className="ml-1 size-4 inline align-middle" />
 				</Link>

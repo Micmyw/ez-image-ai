@@ -144,8 +144,6 @@ export function createApiApp(dependencies: Partial<ApiAppDependencies> = {}) {
 						? c.json({ code: "MODERATION_PROVIDER_RETIRED" }, 410)
 						: c.json({ code: "WEBHOOK_NOT_SUPPORTED" }, 404),
 			)
-			// Pure process liveness; no dependencies or business effects.
-			.get("/health", (c) => c.json({ status: "alive" }))
 			// Deliberately absent unless the guarded local/staging load-test environment is explicit.
 			.post("/testing/media-load", mediaLoadTestHandler)
 			// Read-only readiness checks. Storage access is metadata-only.

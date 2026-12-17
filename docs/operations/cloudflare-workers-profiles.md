@@ -122,6 +122,12 @@ from the matching Next prerender output into Static Assets.
 Keep those paths Worker-first in both deployment profiles. The exact analytics policy GET uses the current
 request's privacy signals and retains private, no-store caching.
 
+Exact GET and HEAD requests to `/api/health` run the shared Hono liveness handler with
+correlation and CORS middleware before application bindings. `/api/ready` still checks
+the deployment and its dependencies. Anonymous requests for root environment files,
+`service_account.json` and the unused XML-RPC endpoint receive an uncached 404.
+Keep credentialed requests, router navigations and Next actions on their existing routes.
+
 The build renders anonymous `/` and `/create` documents in workerd with outbound network access
 blocked. Each path has four languages, three consent states and three crawler variants.
 The build also renders each public Showcase example for English with undecided consent,
@@ -141,6 +147,11 @@ a guest session, private or mode parameters, ETags and Next.js router requests b
 The opaque `__Host-ezpic_guest` browser identifier alone can use the public document.
 It never reaches ASSETS. Trial, upload and submission APIs still verify the browser on each request.
 Browsers receive `private, no-store`. A different build origin requires rebuilding the pages.
+
+Login and signup links fetch the next form on click. Initial auth form documents without
+credentials hydrate the empty session at timestamp zero. An incoming session or OAuth cookie,
+authorization header or router navigation keeps the live lookup. Successful login still
+fetches the current session before returning to the editor.
 
 Workers pack the three disabled local test switches and the four `MEDIA_ALERT_*` settings
 in `EZPIC_LAUNCH_CONTROLS` for readiness. Set each source value in the deployment environment.
@@ -187,7 +198,9 @@ and entitlement on the server when the user acts. Never share a customer's respo
 The same exact route map handles anonymous traffic, consented events and authenticated
 consent updates. Preserve origin, credential, body size, bot and privacy checks. Each page
 counter or observation uses a single parameterized statement for admission and recording.
-The request pool can execute these two statements without initializing Prisma. Never replay
+The request pool can execute these two statements without initializing Prisma. The account
+analytics permission update locks the registered user and writes only a changed deadline,
+including withdrawal, through the same request pool. Never replay
 a failed write through another driver. Session and business mutations keep their existing
 authentication and transaction boundaries.
 

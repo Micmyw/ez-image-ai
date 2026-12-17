@@ -318,6 +318,7 @@ export function LoginForm() {
 												</div>
 											</FormControl>
 											<Link
+												prefetch={false}
 												href="/forgot-password"
 												className="right-0 top-0 rounded text-xs font-medium hover:text-white absolute text-[#a99db2] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b79cff]"
 											>
@@ -390,6 +391,7 @@ export function LoginForm() {
 						<div className="mt-7 text-sm text-center">
 							<span className="text-[#9f93aa]">{t("auth.login.dontHaveAnAccount")} </span>
 							<Link
+								prefetch={false}
 								href={withQuery("/signup", Object.fromEntries(searchParams.entries()))}
 								className="rounded font-semibold hover:text-white text-[#c9b9ff] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b79cff]"
 							>

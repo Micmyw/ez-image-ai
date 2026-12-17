@@ -8,6 +8,44 @@ const session = "__Secure-better-auth.session_token=historical";
 const request = (path: string, init?: RequestInit) => new Request(origin + path, init);
 
 describe("website metadata requests after origin validation", () => {
+	it("short-circuits anonymous deployment file requests without intercepting private routes", async () => {
+		const fetch = vi.fn();
+		for (const [path, method] of [
+			["/.env", "HEAD"],
+			["/.env.staging", "GET"],
+			["/.env.production.local", "GET"],
+			["/service_account.json", "GET"],
+			["/xmlrpc.php", "POST"],
+		] as const) {
+			const response = await servePublicMetadata(request(path, { method }), { fetch });
+			expect(response?.status).toBe(404);
+			expect(response?.headers.get("cache-control")).toBe("no-store");
+			expect(response?.headers.get("x-robots-tag")).toBe("noindex");
+			expect(response?.headers.has("location")).toBe(false);
+			expect(await response?.text()).toBe(method === "HEAD" ? "" : "Not found");
+			for (const [key, value] of [
+				["cookie", session],
+				["cookie", "__Host-better-auth.session_data.0=opaque"],
+				["authorization", "Bearer test"],
+				["next-action", "test"],
+				["rsc", "1"],
+			] as const) {
+				expect(
+					servePublicMetadata(request(path, { method, headers: { [key]: value } })),
+				).toBeNull();
+			}
+		}
+		for (const path of [
+			"/.environment",
+			"/.env?_rsc=1",
+			"/.env/child",
+			"/team.json",
+			"/xmlrpc.php/a",
+		])
+			expect(servePublicMetadata(request(path))).toBeNull();
+		expect(servePublicMetadata(request("/.env", { method: "POST" }))).toBeNull();
+		expect(fetch).not.toHaveBeenCalled();
+	});
 	it("keeps conditional responses bodyless and preserves validators when securing them", async () => {
 		const conditional = new Response(null, { status: 304, headers: { etag: '"current"' } });
 		const fetch = vi.fn(async () => conditional);

@@ -304,6 +304,15 @@ describe("deferred authentication form interactions", () => {
 	});
 
 	it.each(forms)(
+		"does not prefetch a second authentication form from $name",
+		({ name, component }) => {
+			const target = name === "login" ? "/signup" : "/login";
+			const link = required(renderForm(component), "a", (element) => element.props.href === target);
+			expect(link.props.prefetch).toBe(false);
+		},
+	);
+
+	it.each(forms)(
 		"keeps $name idle, then submits once while the SDK is delayed",
 		async ({ component, request }) => {
 			const sdk = deferred<typeof client>();
