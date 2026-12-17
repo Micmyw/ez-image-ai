@@ -32,7 +32,7 @@ export function EffectCallout({
 			<div>
 				<p className="blog-effect-title">{idea.post.title}</p>
 				<p>{idea.post.description}</p>
-				<Link href={effectPath(effect, presetId, sourceBlogId)}>
+				<Link prefetch={false} href={effectPath(effect, presetId, sourceBlogId)}>
 					{label}
 					<span aria-hidden="true"> →</span>
 				</Link>

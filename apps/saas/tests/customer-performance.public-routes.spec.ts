@@ -49,6 +49,7 @@ async function mockCustomerReads(page: Page, signedIn = false) {
 		if (url.pathname === "/api/rpc/notifications/unreadCount") return reply({ count: 0 });
 		if (url.pathname === "/api/rpc/notifications/getPreferences") return reply({ disabled: [] });
 		if (url.pathname === "/api/rpc/payments/listPurchases") return reply([]);
+		if (url.pathname === "/api/rpc/payments/getImagePassOffer") return reply({ available: true });
 		if (url.pathname === "/api/rpc/media/getDailyCheckIn")
 			return reply({
 				day: new Date().toISOString().slice(0, 10),
@@ -69,6 +70,16 @@ async function mockCustomerReads(page: Page, signedIn = false) {
 		return route.fulfill({ status: 503 });
 	});
 	return reads;
+}
+
+function observeRoutePrefetches(page: Page) {
+	const paths: string[] = [];
+	page.on("request", (request) => {
+		const headers = request.headers();
+		if (headers["next-router-prefetch"] || headers["next-router-segment-prefetch"])
+			paths.push(new URL(request.url()).pathname);
+	});
+	return paths;
 }
 
 function captureScripts(page: Page) {
@@ -107,10 +118,7 @@ for (const route of ["/", "/create"]) {
 		);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const reads = await mockCustomerReads(page);
-		const preloads: string[] = [];
-		page.on("request", (request) => {
-			if (request.headers()["next-router-prefetch"]) preloads.push(new URL(request.url()).pathname);
-		});
+		const preloads = observeRoutePrefetches(page);
 		await page.goto(route);
 		if (route === "/") {
 			const showcase = page.locator('[data-test="homepage-showcase"]');
@@ -137,6 +145,41 @@ for (const route of ["/", "/create"]) {
 		expect(reads).not.toContain("/api/auth/get-session");
 		expect(reads).not.toContain("/api/media/guest-capability");
 		await expect(page).toHaveURL((url) => url.pathname === route);
+	});
+}
+
+for (const [path, destinations] of [
+	["/blog/sheru-bhai-ai-photo", ["/blog", "/blog?category=photo-ideas"]],
+	[
+		"/blog/ai-image-editing-prompts",
+		[
+			"/blog/1980s-ai-photo?preset=studio-portrait&source=ai-image-editing-prompts",
+			"/blog/1980s-ai-photo?source=ai-image-editing-prompts",
+		],
+	],
+	["/image-pass", ["/signup?redirectTo=%2Fimage-pass", "/create"]],
+] as const) {
+	test(`${path} keeps editor links usable without prefetching their destinations`, async ({
+		page,
+	}) => {
+		test.skip(
+			process.env.E2E_USE_PRODUCTION_BUILD !== "true",
+			"Next only prefetches in production",
+		);
+		await page.setViewportSize({ width: 390, height: 844 });
+		await mockCustomerReads(page);
+		const preloads = observeRoutePrefetches(page);
+		await page.goto(path);
+		for (const href of destinations) {
+			const link = page.locator(`a[href="${href}"]:visible`).last();
+			await expect(link).toBeVisible();
+			await link.scrollIntoViewIfNeeded();
+			await expect(link).toBeInViewport();
+			await link.focus();
+		}
+		await page.waitForLoadState("networkidle");
+		expect(preloads).toEqual([]);
+		await expect(page).toHaveURL(path);
 	});
 }
 
@@ -411,10 +454,14 @@ test("account panels switch independently while the editor draft stays mounted",
 	await page.goto("/create");
 	const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
 	await prompt.fill("Keep the account panel draft");
+	const preloads = observeRoutePrefetches(page);
 	await page.locator(".studio-sidebar").getByRole("button", { name: "User menu" }).click();
+	await expect(page.locator('[data-studio-menu] a[href="/docs"]')).toBeVisible();
+	await expect(page.locator('[data-studio-menu] a[href="/"]')).toBeVisible();
 	await page.getByRole("menuitem", { name: "Account settings" }).click();
 	let panel = page.getByRole("region", { name: "Account settings", exact: true });
 	await expect(panel.getByText("Your name", { exact: true })).toBeVisible();
+	expect(preloads).toEqual([]);
 	await panel.getByRole("button", { name: "Login & security", exact: true }).click();
 	panel = page.getByRole("region", { name: "Login & security", exact: true });
 	await expect(panel.getByText("Active sessions", { exact: true })).toBeVisible();

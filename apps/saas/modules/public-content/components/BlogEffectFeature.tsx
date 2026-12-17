@@ -38,7 +38,11 @@ export function BlogEffectFeature({
 			</div>
 			{showExample && example && <EffectExample example={example} />}
 			{showPrompt && <BlogPresetPrompt post={post} effect={effect} presetId={preset.id} />}
-			<Link className="blog-effect-feature-cta" href={effectPath(effect, preset.id, post.id)}>
+			<Link
+				prefetch={false}
+				className="blog-effect-feature-cta"
+				href={effectPath(effect, preset.id, post.id)}
+			>
 				{t("guides.usePreset")}
 				<span aria-hidden="true"> →</span>
 			</Link>
