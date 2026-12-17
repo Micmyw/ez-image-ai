@@ -147,7 +147,7 @@ export function OtpForm() {
 			</Form>
 
 			<div className="mt-6 text-sm text-center">
-				<Link href="/login">
+				<Link prefetch={false} href="/login">
 					<ArrowLeftIcon className="mr-1 size-4 inline align-middle" />
 					{t("auth.verify.backToSignin")}
 				</Link>

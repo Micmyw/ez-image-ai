@@ -20,6 +20,7 @@ import { recordAggregateTraffic } from "./aggregate-traffic";
 import { recordGrowthObservations } from "./analytics";
 import { purgeExpiredAnalytics } from "./analytics-retention";
 import { recordGrowthEvent } from "./growth-events";
+import { setPvuvAnalyticsConsent } from "./users";
 
 const connectionString =
 	process.env.ADMIN_ANALYTICS_TEST_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
@@ -58,8 +59,8 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 		await client.query(`CREATE SCHEMA "${schema}"`);
 		created = true;
 		await client.query(`SET search_path TO "${schema}"`);
-		await client.query(`CREATE TABLE "user" (id text PRIMARY KEY);
-			INSERT INTO "user" VALUES ('customer');
+		await client.query(`CREATE TABLE "user" (id text PRIMARY KEY, "isAnonymous" boolean DEFAULT false, "pvuvAnalyticsUntil" timestamptz(3));
+			INSERT INTO "user" (id) VALUES ('customer');
 			CREATE TABLE rate_limit_bucket (id text PRIMARY KEY, action text, "subjectHash" text, "windowStart" timestamptz, "windowEnd" timestamptz, count bigint, "updatedAt" timestamptz, UNIQUE(action,"subjectHash","windowStart"));
 			CREATE INDEX ON rate_limit_bucket ("windowEnd");
 			CREATE TABLE generation_job (id text, "submittedByUserId" text, "createdAt" timestamptz, "terminalAt" timestamptz, status text, "failureCode" text, "productKey" text);
@@ -139,6 +140,45 @@ describe.skipIf(!enabled)("conversion migration and SQL in isolated PostgreSQL",
 		} finally {
 			await client.query("ROLLBACK");
 		}
+	});
+	it("serializes account permission changes and skips identical writes on the request pool", async () => {
+		const create = vi.fn(() => prisma);
+		const sql = createSnapshotReader(writerUrl);
+		const until = new Date("2030-01-01T12:00:00.123Z");
+		const state = () =>
+			query<{ id: string; version: string; until: Date | null }>(
+				`SELECT id, xmin::text AS version, "pvuvAnalyticsUntil" AS until FROM "user"
+				WHERE id IN ('visitor', 'permission') ORDER BY id`,
+				[],
+			);
+		await client.query(
+			`INSERT INTO "user" (id, "isAnonymous") VALUES ('visitor',true),('permission',false)`,
+		);
+		try {
+			await runWithDatabaseClient(
+				createLazyDatabaseClient(create),
+				async () => {
+					const before = await state();
+					await setPvuvAnalyticsConsent("permission", until);
+					await setPvuvAnalyticsConsent("visitor", until);
+					const allowed = await state();
+					expect(allowed[0]?.until).toEqual(until);
+					expect(allowed[1]).toEqual(before[1]);
+					await setPvuvAnalyticsConsent("permission", until);
+					expect(await state()).toEqual(allowed);
+					await setPvuvAnalyticsConsent("permission", null);
+					const withdrawn = await state();
+					expect(withdrawn[0]?.until).toBeNull();
+					await setPvuvAnalyticsConsent("permission", null);
+					expect(await state()).toEqual(withdrawn);
+				},
+				sql,
+			);
+		} finally {
+			await sql.$disconnect();
+			await client.query(`DELETE FROM "user" WHERE id IN ('visitor', 'permission')`);
+		}
+		expect(create).not.toHaveBeenCalled();
 	});
 	it("keeps request-owned analytics atomic, bounded and parameterized without loading Prisma", async () => {
 		const create = vi.fn(() => prisma);

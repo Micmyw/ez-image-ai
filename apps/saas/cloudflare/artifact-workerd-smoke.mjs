@@ -410,6 +410,8 @@ async function verifyPublicMetadata() {
 		"/manager/html",
 		"/wp-admin/install.php",
 		"/.well-known/traffic-advice",
+		"/.env.production.local",
+		"/service_account.json",
 	]) {
 		for (const method of ["GET", "HEAD"]) {
 			const missing = await request(endpoint + "?v=artifact", { method, status: 404 });
@@ -523,6 +525,9 @@ try {
 		request("/video", { status: 307 }),
 	]);
 	assert.deepEqual(JSON.parse(health.body), { status: "alive" });
+	assert.ok(health.response.headers.get("x-request-id"));
+	assert.equal(health.response.headers.get("cache-control"), "private, no-store");
+	assert.equal((await request("/api/health", { method: "HEAD" })).body, "");
 	assert.deepEqual(JSON.parse(edgeHealth.body), { status: "alive" });
 	assert.equal(edgeHealth.response.headers.get("location"), null);
 	assert.equal(edgeHealth.response.headers.get("cache-control"), "no-store");

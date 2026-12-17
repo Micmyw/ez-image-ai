@@ -2,7 +2,7 @@ import type { z } from "zod";
 
 import { Prisma as RuntimePrisma } from "#prisma-runtime-client";
 
-import { db } from "../client";
+import { db, getRequestSqlDatabase } from "../client";
 import type { Prisma } from "../generated/client";
 import type { UserSchema } from "../zod";
 
@@ -71,10 +71,15 @@ export async function getUserById(id: string) {
 }
 
 export async function setPvuvAnalyticsConsent(userId: string, until: Date | null) {
-	await db.user.updateMany({
-		where: { id: userId, isAnonymous: false },
-		data: { pvuvAnalyticsUntil: until },
-	});
+	// Serialize even a repeated withdrawal with concurrent consent changes,
+	// then skip the physical update when the recorded deadline is identical.
+	await getRequestSqlDatabase().$executeRaw`
+		WITH account AS (
+			SELECT id, "pvuvAnalyticsUntil" FROM "user"
+			WHERE id=${userId} AND "isAnonymous"=false FOR NO KEY UPDATE
+		)
+		UPDATE "user" u SET "pvuvAnalyticsUntil"=${until}::timestamptz
+		FROM account a WHERE u.id=a.id AND a."pvuvAnalyticsUntil" IS DISTINCT FROM ${until}::timestamptz`;
 }
 
 export async function hasPvuvAnalyticsConsent(

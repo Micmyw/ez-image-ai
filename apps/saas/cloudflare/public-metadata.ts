@@ -1,3 +1,5 @@
+import { hasSessionCredentials } from "@repo/utils/auth-cookie";
+
 import { setPublicDataSecurityHeaders } from "./public-data-headers";
 import { hasSessionCookie } from "./public-edge";
 import {
@@ -29,6 +31,25 @@ const navigationHeaders = [
 	"Next-Router-Segment-Prefetch",
 	"Next-Url",
 ];
+
+// Anonymous requests for deployment files and a nonexistent WordPress
+// endpoint used to render the account shell and redirect to login. A real
+// session, router navigation or server action still takes the regular path.
+const missingDeploymentFile =
+	/^\/(?:\.env(?:\.[a-z0-9_-]{1,32}){0,2}|service_account\.json|xmlrpc\.php)$/;
+
+function anonymousFileProbe(request: Request, url: URL) {
+	return (
+		missingDeploymentFile.test(url.pathname) &&
+		(request.method === "GET" ||
+			request.method === "HEAD" ||
+			(request.method === "POST" && url.pathname === "/xmlrpc.php")) &&
+		!hasSessionCredentials(request.headers) &&
+		!request.headers.has("next-action") &&
+		!navigationHeaders.some((name) => request.headers.has(name)) &&
+		!url.searchParams.has("_rsc")
+	);
+}
 const aliasVary = [
 	"Cookie",
 	"Accept",
@@ -43,7 +64,7 @@ export function servePublicMetadata(
 	assets?: PublicMetadataAssets,
 	url = new URL(request.url),
 ): Response | Promise<Response | null> | null {
-	if (url.pathname.startsWith(editorDocumentPrefix))
+	if (url.pathname.startsWith(editorDocumentPrefix) || anonymousFileProbe(request, url))
 		return notFound(request, url.protocol === "https:");
 	if (request.method !== "GET" && request.method !== "HEAD") return null;
 	const pathname = url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;

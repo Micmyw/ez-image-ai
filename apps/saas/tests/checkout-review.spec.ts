@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import pg from "pg";
 
 import { isExplicitVideoVerificationTarget } from "../../../tests/load/video-verification-target";
-import { submitPasswordSignIn } from "./helpers/password-sign-in";
+import { signInWithPassword } from "./helpers/sign-in-with-password";
 
 // Real local authentication and UI; provider outcomes are fixtures. The API and
 // serializable closure transaction have separate unit and PostgreSQL coverage.
@@ -46,19 +46,7 @@ test.describe("checkout review browser flow", () => {
 		await pool?.end();
 	});
 	test.beforeEach(async ({ page }) => {
-		const session = page.waitForResponse(
-			(response) =>
-				response.url().includes("/api/auth/get-session") && response.request().method() === "GET",
-			{ timeout: 90_000 },
-		);
-		await page.goto("/login");
-		await session;
-		await expect(page.locator('button[type="submit"]')).toBeEnabled({ timeout: 90_000 });
-		await page.getByRole("tab", { name: "Password", exact: true }).click();
-		await page.getByLabel(/email/i).fill(email);
-		await page.locator('input[type="password"]').fill(password);
-		await submitPasswordSignIn(page);
-		await expect(page).toHaveURL(/\/create/, { timeout: 60_000 });
+		await signInWithPassword(page, email, password);
 	});
 	test("requires review evidence, preserves the operation on retry and shows the closed result", async ({
 		page,

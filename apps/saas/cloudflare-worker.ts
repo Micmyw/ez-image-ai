@@ -95,6 +95,11 @@ export default {
 					const path = url.pathname;
 					const health = publicHealthResponse(forwardedRequest, path);
 					if (health) return health;
+					if (
+						path === "/api/health" &&
+						(forwardedRequest.method === "GET" || forwardedRequest.method === "HEAD")
+					)
+						return serveEditor(forwardedRequest);
 					const policy = serveAnalyticsPolicy(
 						forwardedRequest,
 						environment,

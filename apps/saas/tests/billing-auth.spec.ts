@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import pg from "pg";
 
-import { submitPasswordSignIn } from "./helpers/password-sign-in";
+import { signInWithPassword } from "./helpers/sign-in-with-password";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -60,7 +60,7 @@ test.describe("billing page authentication", () => {
 	test("renders billing for a member and redirects when the server session expires", async ({
 		page,
 	}) => {
-		await signIn(page, email, password);
+		await signInWithPassword(page, email, password);
 
 		const response = await page.goto("/settings/billing");
 		expect(response?.status()).toBe(200);
@@ -77,7 +77,7 @@ test.describe("billing page authentication", () => {
 	});
 
 	test("keeps anonymous trial sessions out of account billing", async ({ page }) => {
-		await signIn(page, email, password);
+		await signInWithPassword(page, email, password);
 		// Keep Better Auth's real signed cookie, but model a persisted trial user.
 		// Trial admission is separate from the account-rendering boundary under test.
 		await pool!.query(
@@ -94,22 +94,6 @@ test.describe("billing page authentication", () => {
 		}
 	});
 });
-
-async function signIn(page: Page, email: string, password: string) {
-	const session = page.waitForResponse(
-		(response) =>
-			response.url().includes("/api/auth/get-session") && response.request().method() === "GET",
-		{ timeout: 90_000 },
-	);
-	await page.goto("/login");
-	await session;
-	await expect(page.locator('button[type="submit"]')).toBeEnabled({ timeout: 90_000 });
-	await page.getByRole("tab", { name: "Password", exact: true }).click();
-	await page.getByLabel(/email/i).fill(email);
-	await page.locator('input[type="password"]').fill(password);
-	await submitPasswordSignIn(page);
-	await expect(page).toHaveURL(/\/create/, { timeout: 60_000 });
-}
 
 async function expectBillingRedirect(page: Page, destination: "/login" | "/try") {
 	// Inspect the original server response too: a layout redirect can otherwise

@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import pg from "pg";
 
-import { submitPasswordSignIn } from "./helpers/password-sign-in";
+import { signInWithPassword } from "./helpers/sign-in-with-password";
 
 // Real local authentication, database read and admin UI. Fixtures create no
 // provider checkout/payment and the test never generates media or sends email.
@@ -115,19 +115,7 @@ test.describe("order attribution administration", () => {
 	test("shows actual registration source, trigger page, inherited renewal meaning and historical unknowns", async ({
 		page,
 	}, testInfo) => {
-		const session = page.waitForResponse(
-			(response) =>
-				response.url().includes("/api/auth/get-session") && response.request().method() === "GET",
-			{ timeout: 90_000 },
-		);
-		await page.goto("/login?redirectTo=%2Fadmin%2Fmedia");
-		await session;
-		await expect(page.locator('button[type="submit"]')).toBeEnabled({ timeout: 90_000 });
-		await page.getByRole("tab", { name: "Password", exact: true }).click();
-		await page.getByLabel(/email/i).fill(email);
-		await page.locator('input[type="password"]').fill(password);
-		await submitPasswordSignIn(page);
-		await expect(page).toHaveURL(/\/admin\/media$/, { timeout: 60_000 });
+		await signInWithPassword(page, email, password, "/admin/media");
 		const panel = page.locator("#payment-attribution");
 		await expect(panel).toBeVisible({ timeout: 90_000 });
 		await panel.getByLabel("订单或结账编号（可选）").fill(purchaseId);

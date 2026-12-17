@@ -73,6 +73,8 @@ export function createApiTransport(scope: "application" | "editor" = "applicatio
 				}),
 			)
 
+			// Liveness uses the same correlation and CORS middleware in both runtimes.
+			.get("/health", (c) => c.json({ status: "alive" }))
 			.post("/media/guest-drafts/upload", async (c) => {
 				const { uploadGuestReference } = await import("./modules/media/guest-upload");
 				return uploadGuestReference(c.req.raw);

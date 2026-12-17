@@ -105,6 +105,9 @@ describe("website video runtime environment", () => {
 		const context = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
 		for (const [url, status] of [
 			["https://ezpic.example/health", 200],
+			["https://ezpic.example/.env.staging", 404],
+			["https://wrong.example/.env.staging", 421],
+			["https://wrong.example/api/health", 421],
 			["https://ezpic.example/api/analytics/policy", 200],
 			["http://ezpic.example/icon.png", 308],
 			["https://wrong.example/favicon.ico", 421],
@@ -118,6 +121,25 @@ describe("website video runtime environment", () => {
 		expect(mocks.remoteMedia).not.toHaveBeenCalled();
 		expect(mocks.fetch).not.toHaveBeenCalled();
 	});
+
+	it.each(["GET", "HEAD"])(
+		"keeps %s API liveness inside Hono without opening a database",
+		async (method) => {
+			const context = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
+			mocks.api.mockResolvedValueOnce(new Response(null, { headers: { "x-request-id": "trace" } }));
+			const response = await worker.fetch(
+				new Request("https://ezpic.example/api/health", { method }),
+				environment(),
+				context,
+			);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("x-request-id")).toBe("trace");
+			expect(response.headers.get("cache-control")).toBe("private, no-store");
+			expect(mocks.api).toHaveBeenCalledOnce();
+			expect(mocks.createDatabase).not.toHaveBeenCalled();
+			expect(mocks.fetch).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each([
 		"/?job=owned",
@@ -464,6 +486,10 @@ describe("website image callback ingress", () => {
 	);
 
 	it.each([
+		["GET", "/api/ready"],
+		["POST", "/api/health"],
+		["OPTIONS", "/api/health"],
+		["GET", "/api/health/extra"],
 		["GET", "/api/rpc/media/submitGeneration"],
 		["GET", "/api/rpc/videoV1/availability"],
 		["POST", "/api/rpc/videoV1/availability/"],
