@@ -198,6 +198,26 @@ describe("validateServerEnvironment", () => {
 		});
 	});
 
+	it("accepts fixed Waffo price versions only for annual bindings", () => {
+		const product = `PROD_${"a".repeat(22)}`;
+		const reference = `waffo:${product}:version-2`;
+		const base = {
+			...productionBase,
+			WAFFO_ENVIRONMENT: "prod",
+			WAFFO_STORE_ID: "STO_0123456789AbCdEfGhIjKl",
+			WAFFO_WEBHOOK_PUBLIC_KEY: "waffo-webhook-public-key",
+		};
+		for (const plan of ["CREATOR", "ULTIMATE", "STUDIO"]) {
+			const key = `WAFFO_PRODUCT_ID_${plan}_YEARLY`;
+			for (const value of [product, reference])
+				expect(validateServerEnvironment({ ...base, [key]: value }).billingEnabled).toBe(true);
+			for (const value of [`waffo:${product}:latest`, `waffo:${product}:current`, "waffo:bad:v1"])
+				expect(() => validateServerEnvironment({ ...base, [key]: value })).toThrow();
+		}
+		for (const key of ["WAFFO_PRODUCT_ID_CREATOR_MONTHLY", "WAFFO_PRODUCT_ID_CREDITS_1500"])
+			expect(() => validateServerEnvironment({ ...base, [key]: reference })).toThrow();
+	});
+
 	it("requires at least one complete PayPal or Waffo checkout configuration when billing is enabled", () => {
 		const input: Record<string, string | undefined> = { ...productionBase };
 		delete input.STRIPE_SECRET_KEY;

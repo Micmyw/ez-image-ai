@@ -145,7 +145,13 @@ Browsers receive `private, no-store`. A different build origin requires rebuildi
 Workers pack the three disabled local test switches and the four `MEDIA_ALERT_*` settings
 in `EZPIC_LAUNCH_CONTROLS` for readiness. Set each source value in the deployment environment.
 The launcher rejects enabled test switches. Missing alert settings keep `/api/ready` at 503.
-The `readiness.configuration.failed` log identifies only a fixed category or a schema field.
+The `readiness.configuration.failed` and `readiness.launch.failed` logs identify only a
+fixed category or an allowlisted field. The public response omits configuration details.
+
+New image dispatch, targeted event, verification and generation polling Workflows request
+`apac-se` placement near the PostgreSQL primary in Singapore. Cloudflare treats this as a
+preference. Revisit `imageWorkflowRegion` in `apps/workflows/src/dispatch.ts` if the primary
+moves. Placement leaves instance IDs, replay, the public site and scheduled batches unchanged.
 
 The editor ships its public model choices locally. The server checks current switches, price,
 identity and authorization on upload or admission as applicable. The exact editor route map

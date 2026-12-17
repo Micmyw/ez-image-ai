@@ -201,6 +201,30 @@ describe("API request security", () => {
 		});
 	});
 
+	it.each([
+		["MEDIA_ALERT_CHANNEL_ID is required", "MEDIA_ALERT_CHANNEL_ID"],
+		["MEDIA_ALERT_SECRET PRIVATE_TOKEN", "launch"],
+	] as const)("limits launch diagnostics to known fields (%s)", async (message, field) => {
+		vi.stubEnv("NODE_ENV", "production");
+		const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+		try {
+			vi.mocked(validateEzPicLaunchEnvironment).mockImplementationOnce(() => {
+				throw new Error(message);
+			});
+			const response = await app.request("/api/ready");
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({ status: "not_ready" });
+			expect(warn).toHaveBeenCalledWith(
+				"readiness.launch.failed",
+				{ field },
+				expect.objectContaining({ context: expect.any(Object) }),
+			);
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("PRIVATE_TOKEN");
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	it("keeps invalid configuration values out of logs and public readiness", async () => {
 		const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
 		try {

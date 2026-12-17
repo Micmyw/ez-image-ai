@@ -145,7 +145,9 @@ validation:
   `WAFFO_WEBHOOK_PUBLIC_KEY`, plus the applicable
   `WAFFO_PRODUCT_ID_{CREATOR|ULTIMATE|STUDIO}_{MONTHLY|YEARLY}` values and
   `WAFFO_PRODUCT_ID_CREDITS_{1500|3000|5000|8000}`. Do not advertise checkout unless the product
-  and exact `BillingPlan` snapshot both exist.
+  and exact `BillingPlan` snapshot both exist. Annual bindings can identify a fixed snapshot
+  with `waffo:<productId>:<versionId>`. Readiness uses the same parser as checkout.
+  Monthly plans and credit packs require the native product ID.
 
 The public subscription names are Pro, Ultimate, and Max; their stable internal keys remain
 `creator`, `ultimate`, and `studio`. Verify monthly and annual fulfillment for all three. For every
