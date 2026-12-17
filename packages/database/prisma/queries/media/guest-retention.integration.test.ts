@@ -32,7 +32,7 @@ describe("guest absolute media retention", () => {
 	beforeEach(async () => {
 		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
 		await client.$executeRawUnsafe(
-			'TRUNCATE TABLE "user", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote", "runtime_config_override", "audit_log" CASCADE',
+			'TRUNCATE TABLE "user", "media_asset", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote", "runtime_config_override", "audit_log" CASCADE',
 		);
 	});
 
@@ -102,6 +102,60 @@ describe("guest absolute media retention", () => {
 		for (const asset of assets) {
 			expect(await client.outboxEvent.count({ where: { aggregateId: asset.id } })).toBe(1);
 		}
+	});
+
+	it("releases a waiting trial exactly once when the Worker needs the credit model", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const start = new Date();
+		const graph = await createWaitingTrialGraph(start);
+		const now = new Date(start.getTime() + 24 * 60 * 60_000);
+		const budget = await client.guestRiskBudgetBucket.create({
+			data: {
+				promotionPeriod: "waiting-in-flight-period",
+				subjectHash: "global",
+				reservedMicros: 3500n,
+				expiresAt: new Date(now.getTime() + 60_000),
+			},
+		});
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect(await sweep()).toMatchObject({ expiredJobs: 1, expiredAssets: 0 });
+			expect(await sweep()).toMatchObject({ expiredJobs: 0, expiredAssets: 0 });
+		} finally {
+			await scope.dispose();
+		}
+		expect(await waitingGraphSnapshot(graph)).toMatchObject({
+			job: { status: "FAILED", failureCode: "GUEST_QUEUE_EXPIRED" },
+			reservation: { status: "RELEASED", settledAmount: 0n, releasedAmount: 4n },
+			account: { reservedCredits: 0n },
+		});
+		expect(
+			await client.guestRiskBudgetBucket.findUniqueOrThrow({ where: { id: budget.id } }),
+		).toMatchObject({ reservedMicros: 0n, version: 1 });
+		expect(
+			await client.creditLedgerEntry.count({
+				where: { reservationId: graph.reservationId, type: "RELEASE" },
+			}),
+		).toBe(1);
+	});
+
+	it("removes only the eligible anonymous principal when a Worker repeats the sweep", async () => {
+		const now = new Date();
+		const owner = await createAnonymousOwner("worker-expired");
+		const retained = await createAnonymousOwner("worker-live");
+		await createExpiredBootstrap(owner, now);
+		await createExpiredBootstrap(retained, new Date(now.getTime() + 30_000));
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect((await sweep()).removedAnonymousUsers).toBe(1);
+			expect((await sweep()).removedAnonymousUsers).toBe(0);
+		} finally {
+			await scope.dispose();
+		}
+		expect(await client.user.findUnique({ where: { id: owner } })).toBeNull();
+		expect(await client.user.findUnique({ where: { id: retained } })).not.toBeNull();
 	});
 
 	it("retains expired temporary quota for both known and uncertain uploads", async () => {

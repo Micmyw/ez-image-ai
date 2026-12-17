@@ -69,6 +69,11 @@ export interface ExpireGuestMediaResult {
 	removedAnonymousUsers: number;
 }
 
+function cleanupModels(tx: MediaMutation) {
+	if (!("generationJob" in tx)) throw new ModelTransactionRequired();
+	return tx;
+}
+
 export async function expireGuestMediaTransaction(
 	input: ExpireGuestMediaInput,
 	client: MediaTransactionClient,
@@ -206,7 +211,7 @@ async function expireDueGuestAssets(
 			"outputStagingObjectKey"=NULL,"outputPromotionMultipartUploadId"=NULL,"updatedAt"=clock_timestamp()
 		FROM due WHERE asset.id=due.id RETURNING due.*`;
 	if (!due.length) return { expiredAssets: 0, cleanupEvents: 0 };
-	if (!("outboxEvent" in tx)) throw new ModelTransactionRequired();
+	const events = cleanupModels(tx).outboxEvent;
 
 	// Read sessions after taking the asset locks, using a fresh snapshot.
 	const sessions = await tx.$queryRaw<GuestCleanupSession[]>`
@@ -214,7 +219,7 @@ async function expireDueGuestAssets(
 		FROM media_upload_session WHERE "assetId"=ANY(${due.map((asset) => asset.id)}::text[])
 		ORDER BY "assetId","createdAt",id`;
 	const byAsset = new Map(sessions.map((session) => [session.assetId, session]));
-	const queued = await tx.outboxEvent.createMany({
+	const queued = await events.createMany({
 		data: due.flatMap((asset) => guestAssetCleanupEvents(asset, byAsset.get(asset.id), input.now)),
 		skipDuplicates: true,
 	});
@@ -231,13 +236,11 @@ async function expireUndispatchedGuestJobs(
 		FOR UPDATE OF job, trial SKIP LOCKED
 		LIMIT ${input.limit}
 	`;
-	if (!due.length) return 0;
-	if (!("generationJob" in tx)) throw new ModelTransactionRequired();
 	let expired = 0;
 	for (const { id } of due) {
 		const result = await expireGuestJobBeforeProvider(
 			{ jobId: id, now: input.now, createReplacement: false },
-			tx,
+			cleanupModels(tx),
 		);
 		if (result.outcome !== "SKIPPED") expired += 1;
 	}
@@ -402,6 +405,8 @@ async function removeExpiredGuestPrincipals(
 	// Keep expired markers for anonymous owners skipped by LIMIT, a live session,
 	// or a competing sweeper. Registered owners no longer need those markers.
 	const ids = ownerCandidates.map(({ id }) => id);
+	// Request the model before writing anything we would have to roll back.
+	const users = ids.length ? cleanupModels(tx).user : null;
 	const due = dueGuestRecords(input.now, ids);
 	await tx.$executeRaw`
 		WITH grants AS (
@@ -431,9 +436,8 @@ async function removeExpiredGuestPrincipals(
 			"subnetHash"=NULL,"idempotencyFingerprint"=NULL,"abuseEvidenceDeletedAt"=${input.now},"updatedAt"=clock_timestamp()
 		FROM due WHERE t.id=due.id`;
 
-	if (!ids.length) return 0;
-	if (!("user" in tx)) throw new ModelTransactionRequired();
-	const removed = await tx.user.deleteMany({
+	if (!users) return 0;
+	const removed = await users.deleteMany({
 		where: {
 			id: { in: ids },
 			isAnonymous: true,
