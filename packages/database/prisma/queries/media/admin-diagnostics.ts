@@ -2,6 +2,7 @@ import { EZPIC_PRODUCT_KEYS, isImageAutomaticDeletionEnabled } from "@repo/confi
 
 import { Prisma } from "#prisma-runtime-client";
 
+import { getSnapshotReader } from "../../client";
 import type {
 	CreditReservationStatus,
 	GenerationAttemptStatus,
@@ -1059,16 +1060,24 @@ function guestSafetyFactsSql(options: MonitorGuestOperationalSafetyOptions, auto
 		) checks`;
 }
 
+// Read the latest switch and its evidence together. An absent switch yields
+// no row. A literal false skips the aggregates even when the monitor runs.
+function guestSafetySnapshot(options: MonitorGuestOperationalSafetyOptions, autoDelete: boolean) {
+	return Prisma.sql`SELECT value, CASE WHEN value <> 'false'::jsonb
+		THEN (SELECT to_jsonb(facts) FROM (${guestSafetyFactsSql(options, autoDelete)}) facts)
+		END AS safety
+		FROM (SELECT value FROM runtime_config_override
+			WHERE "configKey"=${GUEST_RUNTIME_CONFIG_KEY} AND active
+			ORDER BY version DESC LIMIT 1) current_config`;
+}
+
 export function scheduledGuestSafetySql(
 	options: MonitorGuestOperationalSafetyOptions,
 	autoDelete: boolean,
 ) {
 	if (!options.guestEnvironmentEnabled) return Prisma.sql`NULL::jsonb`;
-	// A literal false or an absent switch cannot close admission. Let the
-	// locked monitor check the exact override shape before a possible closure.
-	return Prisma.sql`CASE WHEN (SELECT value <> 'false'::jsonb FROM runtime_config_override
-		WHERE "configKey"=${GUEST_RUNTIME_CONFIG_KEY} AND active ORDER BY version DESC LIMIT 1)
-		THEN (SELECT to_jsonb(facts) FROM (${guestSafetyFactsSql(options, autoDelete)}) facts) END`;
+	// Only the monitor needs the exact switch value before closing admission.
+	return Prisma.sql`(SELECT safety FROM (${guestSafetySnapshot(options, autoDelete)}) snapshot)`;
 }
 
 export function guestSafetyDecision(
@@ -1108,19 +1117,13 @@ export async function monitorGuestOperationalSafety(
 ) {
 	if (options.guestEnvironmentEnabled !== true)
 		return { checked: false as const, reason: "ENVIRONMENT_DISABLED" as const };
-	const runtimeOverride = await client.runtimeConfigOverride.findFirst({
-		where: { configKey: GUEST_RUNTIME_CONFIG_KEY, active: true },
-		select: { value: true },
-		orderBy: { version: "desc" },
-	});
-	if (!runtimeOverride || !isGuestRuntimeConfigEnabledValue(runtimeOverride.value))
+	const [row] = await getSnapshotReader(client).$queryRaw<
+		Array<{ value: Prisma.JsonValue; safety: GuestSafetyFacts | null }>
+	>(guestSafetySnapshot(options, isImageAutomaticDeletionEnabled()));
+	if (!row || !isGuestRuntimeConfigEnabledValue(row.value))
 		return { checked: false as const, reason: "RUNTIME_DISABLED" as const };
-
-	const [row] = await client.$queryRaw<GuestSafetyFacts[]>(
-		guestSafetyFactsSql(options, isImageAutomaticDeletionEnabled()),
-	);
-	if (!row) throw new Error("GUEST_SAFETY_CHECK_UNAVAILABLE");
-	const safety = guestSafetyDecision(row, options);
+	if (!row.safety) throw new Error("GUEST_SAFETY_CHECK_UNAVAILABLE");
+	const safety = guestSafetyDecision(row.safety, options);
 	if (safety.automaticOverride) await closeGuestAdmissionForSafety(safety.closureReasons, client);
 	return {
 		checked: true as const,

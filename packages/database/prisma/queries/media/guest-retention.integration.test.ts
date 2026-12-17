@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+	createWorkerDatabaseScope,
+	db,
+	runWithDatabaseClientConstructionObserver,
+} from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { getAdminGuestDiagnostics, monitorGuestOperationalSafety } from "./admin-diagnostics";
 import { markMediaAssetDeletedTransaction } from "./assets";
@@ -27,12 +32,131 @@ describe("guest absolute media retention", () => {
 	beforeEach(async () => {
 		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "true");
 		await client.$executeRawUnsafe(
-			'TRUNCATE TABLE "user", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote", "runtime_config_override", "audit_log" CASCADE',
+			'TRUNCATE TABLE "user", "media_asset", "guest_abuse_bucket", "guest_risk_budget_bucket", "outbox_event", "generation_quote", "runtime_config_override", "audit_log" CASCADE',
 		);
 	});
 
 	afterAll(async () => client?.$disconnect());
 	afterEach(() => vi.unstubAllEnvs());
+
+	it("expires due counters and checks safety without building a model client", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const now = new Date();
+		const { assets } = await createGuestCleanupDiagnosticsFixture(now);
+		await client.guestAbuseBucket.createMany({
+			data: [-1, 1].map((offset) => ({
+				scope: "guest-bootstrap-ip-minute",
+				subjectHash: (offset < 0 ? "a" : "b").repeat(64),
+				windowStart: new Date(now.getTime() - 120_000),
+				windowEnd: new Date(now.getTime() - 60_000),
+				expiresAt: new Date(now.getTime() + offset),
+			})),
+		});
+
+		const built = vi.fn();
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			await runWithDatabaseClientConstructionObserver(built, () =>
+				scope.run(async () => {
+					const expired = await expireGuestMediaTransaction({ now, limit: 25 }, db);
+					expect(expired).toEqual({
+						expiredAssets: 0,
+						expiredJobs: 0,
+						cleanupEvents: 0,
+						removedAnonymousUsers: 0,
+					});
+					const safety = await monitorGuestOperationalSafety(db, {
+						guestEnvironmentEnabled: true,
+						guestPromotionPeriod: "consumed-terminal-period",
+						guestRiskBudgetMicros: null,
+						now,
+					});
+					expect(safety).toEqual({ checked: true, admissionOpen: true, closureReasons: [] });
+				}),
+			);
+		} finally {
+			await scope.dispose();
+		}
+		expect(built).not.toHaveBeenCalled();
+		expect(await client.guestAbuseBucket.findMany()).toMatchObject([
+			{ subjectHash: "b".repeat(64) },
+		]);
+		expect(
+			await client.mediaAsset.count({
+				where: { id: { in: assets.map((asset) => asset.id) }, deletedAt: null },
+			}),
+		).toBe(2);
+	});
+
+	it("uses the full cleanup transaction once for due assets in a Worker", async () => {
+		const now = new Date();
+		const { assets } = await createGuestCleanupDiagnosticsFixture(now);
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect(await sweep()).toMatchObject({ expiredAssets: 2, cleanupEvents: 2 });
+			expect(await sweep()).toMatchObject({ expiredAssets: 0, cleanupEvents: 0 });
+		} finally {
+			await scope.dispose();
+		}
+		for (const asset of assets) {
+			expect(await client.outboxEvent.count({ where: { aggregateId: asset.id } })).toBe(1);
+		}
+	});
+
+	it("releases a waiting trial exactly once when the Worker needs the credit model", async () => {
+		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", "false");
+		const start = new Date();
+		const graph = await createWaitingTrialGraph(start);
+		const now = new Date(start.getTime() + 24 * 60 * 60_000);
+		const budget = await client.guestRiskBudgetBucket.create({
+			data: {
+				promotionPeriod: "waiting-in-flight-period",
+				subjectHash: "global",
+				reservedMicros: 3500n,
+				expiresAt: new Date(now.getTime() + 60_000),
+			},
+		});
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect(await sweep()).toMatchObject({ expiredJobs: 1, expiredAssets: 0 });
+			expect(await sweep()).toMatchObject({ expiredJobs: 0, expiredAssets: 0 });
+		} finally {
+			await scope.dispose();
+		}
+		expect(await waitingGraphSnapshot(graph)).toMatchObject({
+			job: { status: "FAILED", failureCode: "GUEST_QUEUE_EXPIRED" },
+			reservation: { status: "RELEASED", settledAmount: 0n, releasedAmount: 4n },
+			account: { reservedCredits: 0n },
+		});
+		expect(
+			await client.guestRiskBudgetBucket.findUniqueOrThrow({ where: { id: budget.id } }),
+		).toMatchObject({ reservedMicros: 0n, version: 1 });
+		expect(
+			await client.creditLedgerEntry.count({
+				where: { reservationId: graph.reservationId, type: "RELEASE" },
+			}),
+		).toBe(1);
+	});
+
+	it("removes only the eligible anonymous principal when a Worker repeats the sweep", async () => {
+		const now = new Date();
+		const owner = await createAnonymousOwner("worker-expired");
+		const retained = await createAnonymousOwner("worker-live");
+		await createExpiredBootstrap(owner, now);
+		await createExpiredBootstrap(retained, new Date(now.getTime() + 30_000));
+		const scope = createWorkerDatabaseScope(TEST_DATABASE_URL!, { direct: true });
+		try {
+			const sweep = () => scope.run(() => expireGuestMediaTransaction({ now, limit: 25 }, db));
+			expect((await sweep()).removedAnonymousUsers).toBe(1);
+			expect((await sweep()).removedAnonymousUsers).toBe(0);
+		} finally {
+			await scope.dispose();
+		}
+		expect(await client.user.findUnique({ where: { id: owner } })).toBeNull();
+		expect(await client.user.findUnique({ where: { id: retained } })).not.toBeNull();
+	});
 
 	it("retains expired temporary quota for both known and uncertain uploads", async () => {
 		vi.stubEnv("MEDIA_IMAGE_AUTO_DELETE_ENABLED", undefined);

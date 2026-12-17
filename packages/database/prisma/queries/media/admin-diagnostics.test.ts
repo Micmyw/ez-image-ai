@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Prisma } from "#prisma-runtime-client";
 
 vi.mock("../../client", () => ({
+	getSnapshotReader: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Diagnostics unit tests must supply their own database dependencies");
 	},
@@ -115,11 +116,14 @@ describe("scheduled guest safety query budget", () => {
 					sql = query.sql;
 					return [
 						{
-							heldRiskMicros: "0",
-							committedRiskMicros: "0",
-							watermarkFailure: false,
-							billedSpendMismatch: false,
-							overdueCleanup: false,
+							value: true,
+							safety: {
+								heldRiskMicros: "0",
+								committedRiskMicros: "0",
+								watermarkFailure: false,
+								billedSpendMismatch: false,
+								overdueCleanup: false,
+							},
 						},
 					];
 				}),
@@ -132,8 +136,10 @@ describe("scheduled guest safety query budget", () => {
 					guestRiskBudgetMicros,
 				}),
 			).toEqual({ checked: true, admissionOpen: true, closureReasons: [] });
-			expect(client.runtimeConfigOverride.findFirst).toHaveBeenCalledOnce();
+			expect(client.runtimeConfigOverride.findFirst).not.toHaveBeenCalled();
 			expect(client.$queryRaw).toHaveBeenCalledOnce();
+			expect(sql).toContain("FROM runtime_config_override");
+			expect(sql).toContain("ORDER BY version DESC LIMIT 1");
 			expect(client.$transaction).not.toHaveBeenCalled();
 			expect(sql).not.toMatch(
 				/percentile_cont|credit_ledger_entry|credit_reservation|guest_abuse_bucket|asset_moderation_result|guest_result_access_grant/,
@@ -164,20 +170,26 @@ describe("scheduled guest safety query budget", () => {
 		expect(client.$queryRaw).not.toHaveBeenCalled();
 		expect(client.runtimeConfigOverride.findFirst).not.toHaveBeenCalled();
 	});
-	it.each([null, { value: false }])(
-		"reads only the runtime switch when admission is already closed: %s",
+	it.each([null, { value: false }, { value: { enabled: true } }])(
+		"rejects a missing, false or incomplete override without writing: %s",
 		async (override) => {
 			const client = {
-				$queryRaw: vi.fn(),
-				runtimeConfigOverride: { findFirst: vi.fn(async () => override) },
+				$queryRaw: vi.fn(async () => (override ? [override] : [])),
+				$transaction: vi.fn(),
 			};
 			expect(
 				await monitorGuestOperationalSafety(client as never, { guestEnvironmentEnabled: true }),
 			).toMatchObject({ checked: false, reason: "RUNTIME_DISABLED" });
-			expect(client.$queryRaw).not.toHaveBeenCalled();
-			expect(client.runtimeConfigOverride.findFirst).toHaveBeenCalledOnce();
+			expect(client.$queryRaw).toHaveBeenCalledOnce();
+			expect(client.$transaction).not.toHaveBeenCalled();
 		},
 	);
+	it("fails on missing evidence for an active switch", async () => {
+		const client = { $queryRaw: vi.fn(async () => [{ value: true, safety: null }]) };
+		await expect(
+			monitorGuestOperationalSafety(client as never, { guestEnvironmentEnabled: true }),
+		).rejects.toThrow("GUEST_SAFETY_CHECK_UNAVAILABLE");
+	});
 });
 
 describe("independent diagnostic sections", () => {

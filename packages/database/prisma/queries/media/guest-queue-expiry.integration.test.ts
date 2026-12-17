@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Prisma } from "#prisma-runtime-client";
 
 vi.mock("../../client", () => ({
+	getRequestSqlDatabase: (client: unknown) => client,
 	getDatabaseClient: () => {
 		throw new Error("Unexpected implicit database connection");
 	},
@@ -87,12 +88,14 @@ describe("guest provider queue expiry", () => {
 				},
 				// Stop after exercising the real expiry selector. Settlement/cancellation
 				// is covered by the existing full Prisma lifecycle integration suite.
+				generationJob: { update: vi.fn() },
 				$executeRaw: vi.fn(async () => 0),
 			};
 			await expireGuestMediaTransaction({ now, limit: 10 }, {
 				$transaction: async (operation: (value: typeof tx) => Promise<unknown>) => operation(tx),
 			} as never);
 			expect(selected.sort()).toEqual(["expired-file", "expired-trial"]);
+			expect(tx.generationJob.update).not.toHaveBeenCalled();
 			await client.query("ROLLBACK");
 		} finally {
 			await client.query("ROLLBACK");
