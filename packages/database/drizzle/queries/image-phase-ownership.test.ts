@@ -2,6 +2,8 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 import * as prisma from "../../prisma/queries/media/image-phase-ownership";
 import type { ImagePhaseLease } from "../../shared/image-phase-ownership";
 import * as drizzle from "./image-phase-ownership";
@@ -27,16 +29,10 @@ function harness(adapter: Adapter, responses: Record<string, unknown>[][]) {
 		calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
 	};
 	if (adapter === "Prisma") {
-		const capture = (strings: TemplateStringsArray, params: unknown[]) => {
-			const sql = strings.reduce(
-				(text, part, index) => text + (index ? `$${index}` : "") + part,
-				"",
-			);
-			record(sql, params);
-		};
 		const tx = {
 			$queryRaw: vi.fn(async (strings: TemplateStringsArray, ...params: unknown[]) => {
-				capture(strings, params);
+				const query = Prisma.sql(strings, ...params);
+				record(query.text, query.values);
 				return responses.shift() ?? [];
 			}),
 		} as unknown as Parameters<typeof prisma.claimImagePhaseOwnerInTransaction>[1];

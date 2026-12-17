@@ -17,6 +17,7 @@ import {
 	dueDraft,
 	dueUploads,
 	dueVerifications,
+	expiredPhaseOwners,
 	archiveRecoverySql,
 	pendingAccountCopy,
 	type VerificationPolicy,
@@ -60,7 +61,9 @@ function outboxClock(now?: Date): Prisma.Sql {
 	return now === undefined ? Prisma.sql`clock_timestamp()` : Prisma.sql`${now}::timestamptz`;
 }
 
-const archive = archiveRecoverySql(Prisma.sql`(SELECT "now" FROM tick)`);
+const scheduledCutoff = Prisma.sql`(SELECT "now" FROM tick)`;
+const archive = archiveRecoverySql(scheduledCutoff);
+const expiredOwners = expiredPhaseOwners(scheduledCutoff);
 const pendingFinalization = Prisma.sql`EXISTS (${actionableFinalizations()})`;
 const processingPayments = Prisma.sql`EXISTS (
 			SELECT 1 FROM "payment_event" WHERE "status" = 'PROCESSING'
@@ -157,8 +160,7 @@ export async function readScheduledWork(
 			(${!!fiveMinute} AND EXISTS (SELECT 1 FROM "generation_attempt"
 				WHERE "status" IN ('SUBMISSION_UNCERTAIN', 'SUBMITTED', 'RUNNING'))) AS "reconcile",
 			(EXISTS (${archive.expired}) OR EXISTS (${archive.guards}) OR EXISTS (${archive.stranded})
-				OR EXISTS (SELECT 1 FROM "media_workflow_phase_owner", tick
-					WHERE "leasedUntil" < tick."now" - interval '24 hours')
+				OR EXISTS (${expiredOwners})
 				OR EXISTS (${dueVerifications(policy)})) AS "verification",
 			EXISTS (SELECT 1 FROM "outbox_event", tick
 				WHERE ${dueOutbox} ${cleanupScope} ${cleanupRetention(policy.autoDelete)}
@@ -171,7 +173,7 @@ export async function readScheduledWork(
 }
 
 export function readDueVerificationAssets(
-	client: Pick<Prisma.TransactionClient, "$queryRaw">,
+	client: SnapshotReader,
 	policy: VerificationPolicy,
 	input: { limit: number; now: Date },
 ) {

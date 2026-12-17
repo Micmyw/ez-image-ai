@@ -45,6 +45,18 @@ export function archiveRecoverySql(until: Prisma.Sql) {
 	};
 }
 
+// Even an old phase receipt can still protect a live review or provider
+// attempt. Apply the same exclusions before scheduling and under the row lock.
+export function expiredPhaseOwners(until = Prisma.sql`clock_timestamp()`) {
+	return Prisma.sql`SELECT owner."phaseKey" FROM "media_workflow_phase_owner" owner
+		WHERE owner."leasedUntil" < ${until} - INTERVAL '24 hours'
+		AND NOT EXISTS (SELECT 1 FROM "media_asset" asset WHERE owner."phaseKind" = 'verification'
+			AND asset."id" = owner."subjectId" AND asset."verificationGeneration" = owner."generation"
+			AND asset."verificationLeasedUntil" > ${until})
+		AND NOT EXISTS (SELECT 1 FROM "generation_attempt" attempt WHERE owner."phaseKind" = 'generation'
+			AND attempt."id" = owner."subjectId" AND attempt."reconcileLeasedUntil" > ${until})`;
+}
+
 export function dueDraft(now: Date) {
 	return Prisma.sql`status='ACTIVE' AND "expiresAt" <= ${now}`;
 }
