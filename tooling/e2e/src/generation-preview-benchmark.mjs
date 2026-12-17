@@ -275,6 +275,8 @@ function freshScenario(name, overrides = {}) {
 
 function jobResponse(state) {
 	const observedAt = state.epoch + (state.staleResponse ? 0 : state.revision * 100);
+	// Browser startup must not consume the visibility window. Refetches keep the first deadline.
+	state.visibleUntil ??= Date.now() + state.visibleForMs;
 	const outputAssetId = state.outputAssetId ?? "asset-output";
 	const visible =
 		(state.staleResponse || !state.revoked) && (!state.downstream || state.outputReady);
@@ -307,7 +309,7 @@ function jobResponse(state) {
 						id: "asset-input",
 						kind: "INPUT",
 						mimeType: "image/png",
-						visibleUntil: state.epoch + state.visibleForMs,
+						visibleUntil: state.visibleUntil,
 					},
 				],
 		assets: visible
@@ -316,7 +318,7 @@ function jobResponse(state) {
 						id: outputAssetId,
 						mimeType: "image/png",
 						contentVersion: state.contentVersion,
-						visibleUntil: new Date(state.epoch + state.visibleForMs).toISOString(),
+						visibleUntil: new Date(state.visibleUntil).toISOString(),
 						...(mode === "after"
 							? {
 									preview: {
@@ -1003,8 +1005,11 @@ async function regressions() {
 	const expiryPage = await newPage();
 	try {
 		await visibleOutput(expiryPage.page);
+		const deadline = scenario.visibleUntil;
 		await outputImage(expiryPage.page).waitFor({ state: "detached" });
+		assert.ok(Date.now() >= deadline, "the visible output must not disappear early");
 		await expiryPage.page.getByText("comparisonUnavailable").waitFor({ state: "visible" });
+		assert.equal(scenario.visibleUntil, deadline, "a status refresh must not extend visibility");
 		report.regressions.push({
 			name: "asset visibility deadline removes output without waiting for the next poll",
 			passed: true,
