@@ -256,6 +256,18 @@ describe("temporary reference transactions with real PostgreSQL contention", () 
 							"TEMPORARY_REFERENCE_INVALID",
 						);
 						await expectNoPreparedReview(value, reserved.id);
+						await expect(
+							commitTemporaryReferenceVerificationTransaction(
+								{
+									ownerId: value.ownerId,
+									reservationId: reserved.id,
+									reference: { ...value, ownerId: "another-owner" },
+									verification,
+								},
+								db,
+							),
+						).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+						await expectNoPreparedReview(value, reserved.id);
 						const first = await commit(value, reserved.id, db);
 						expect(first.continuationEventIds).toHaveLength(1);
 						await expect(readTemporaryUpload(value, db)).resolves.toMatchObject({
@@ -535,6 +547,53 @@ describe("temporary reference transactions with real PostgreSQL contention", () 
 			await expectNoPreparedReview(value, reserved.id);
 		},
 	);
+
+	it("locks the reference binding before the reservation and rechecks the live switch after waiting", async () => {
+		const value = reference();
+		const { id } = await reserve(value);
+		const overrideId = crypto.randomUUID();
+		try {
+			const race = await behindLock(
+				async (tx) => {
+					await lockMediaAssetGenerationBindings([value.assetId], tx);
+					await tx.runtimeConfigOverride.create({
+						data: {
+							id: overrideId,
+							configKey: "media.generation.enabled",
+							version:
+								((await tx.runtimeConfigOverride.aggregate({ _max: { version: true } }))._max
+									.version ?? 0) + 1,
+							value: false,
+							reason: "test-upload-switch",
+							createdByUserId: value.ownerId,
+						},
+					});
+				},
+				(db) => commit(value, id, db),
+				async () => {
+					// The blocked commit must not already hold this row.
+					const row = await observer.query(
+						"SELECT id FROM storage_usage_reservation WHERE id=$1 FOR UPDATE NOWAIT",
+						[id],
+					);
+					expect(row.rowCount).toBe(1);
+				},
+			);
+			expect(race.result).toMatchObject({
+				status: "fulfilled",
+				value: { continuationEventIds: [] },
+			});
+			expect(await client.storageUsageReservation.findUnique({ where: { id } })).toMatchObject({
+				status: "COMMITTED",
+			});
+			expect(await client.mediaAsset.count({ where: { id: value.assetId } })).toBe(0);
+			expect(await client.outboxEvent.count({ where: { aggregateId: value.assetId } })).toBe(0);
+		} finally {
+			await client.runtimeConfigOverride.deleteMany({ where: { id: overrideId } });
+		}
+		expect((await commit(value, id)).continuationEventIds).toHaveLength(1);
+		expect((await commit(value, id)).continuationEventIds).toEqual([]);
+	});
 
 	it.each(["COMMITTED", "RELEASED", "EXPIRED"] as const)(
 		"observes legacy ACTIVE finalization to %s after its reservation row wait",

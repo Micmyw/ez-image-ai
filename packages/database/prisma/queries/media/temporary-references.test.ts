@@ -1,6 +1,8 @@
 import { temporaryReferenceObjectKey, type TemporaryReference } from "@repo/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 import {
 	adoptTemporaryReference,
 	commitTemporaryReferenceVerificationTransaction,
@@ -50,12 +52,49 @@ function store() {
 		return [{ id: "verification-event" }];
 	});
 	const commitActive = vi.fn(() => true);
+	const insertAsset = (params: unknown[]) => {
+		const [
+			id,
+			ownerId,
+			objectKey,
+			mimeType,
+			byteSize,
+			checksum,
+			deleteAfter,
+			verificationProvider,
+			verificationRuleVersion,
+			verificationPolicyVersion,
+		] = params.slice(-10);
+		state.asset = {
+			id,
+			ownerId,
+			objectKey,
+			mimeType,
+			byteSize,
+			checksum,
+			finalizedAt: state.clock,
+			deleteAfter,
+			verificationProvider,
+			verificationRuleVersion,
+			verificationPolicyVersion,
+			verificationDeadlineAt: new Date(state.clock.getTime() + 120_000),
+			kind: "INPUT",
+			status: "VERIFYING",
+			ownerType: "USER",
+			verificationGeneration: 1,
+			verificationEngine: "legacy",
+			verificationAttemptCount: 0,
+			verificationProviderTaskId: null,
+			verificationSubmissionToken: null,
+			verificationSubmissionUncertain: false,
+			deletedAt: null,
+		};
+		return saveEvent(id);
+	};
 	const tx = {
-		$executeRaw: vi.fn(async () => 1),
-		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...params: unknown[]) => {
-			const command = sql.join("?");
-			if (command.includes("INSERT INTO storage_usage_reservation"))
-				return [{ id: "reservation", bytes: BigInt(reference.bytes), denial: null }];
+		$executeRaw: vi.fn(async (_sql: TemplateStringsArray, ..._values: unknown[]) => 1),
+		$queryRaw: vi.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+			const { sql: command, values: params } = Prisma.sql(sql, ...values);
 			if (command.includes("FROM admission LEFT JOIN reserved"))
 				return state.clock >= state.reservation.expiresAt
 					? [{ denial: "TEMPORARY_REFERENCE_EXPIRED" }]
@@ -75,10 +114,17 @@ function store() {
 				const fresh = row.status === "ACTIVE";
 				if (fresh && commitActive()) row.status = "COMMITTED";
 				if (row.status !== "COMMITTED") return [];
-				return [{ fresh, now: state.clock, disabled: state.blocked }];
+				const event =
+					fresh &&
+					!state.blocked &&
+					state.clock < row.expiresAt &&
+					command.includes("INSERT INTO media_asset")
+						? (await insertAsset(params))[0]
+						: null;
+				return [{ fresh, now: state.clock, disabled: state.blocked, eventId: event?.id }];
 			}
 			if (command.includes("FROM media_asset WHERE id=")) {
-				const [, id, key, owner, bytes, expiresAt] = params;
+				const [id, key, owner, bytes, expiresAt] = params;
 				const r = state.reservation;
 				if (
 					r.status !== "COMMITTED" ||
@@ -91,52 +137,15 @@ function store() {
 					return [];
 				return [state.asset?.id === id ? state.asset : { id: null }];
 			}
-			if (command.includes("INSERT INTO media_asset")) {
-				const [
-					id,
-					ownerId,
-					objectKey,
-					mimeType,
-					byteSize,
-					checksum,
-					deleteAfter,
-					verificationProvider,
-					verificationRuleVersion,
-					verificationPolicyVersion,
-					verificationDeadlineAt,
-				] = params;
-				state.asset = {
-					id,
-					ownerId,
-					objectKey,
-					mimeType,
-					byteSize,
-					checksum,
-					finalizedAt: state.clock,
-					deleteAfter,
-					verificationProvider,
-					verificationRuleVersion,
-					verificationPolicyVersion,
-					verificationDeadlineAt,
-					kind: "INPUT",
-					status: "VERIFYING",
-					ownerType: "USER",
-					verificationGeneration: 1,
-					verificationEngine: "legacy",
-					verificationAttemptCount: 0,
-					verificationProviderTaskId: null,
-					verificationSubmissionToken: null,
-					verificationSubmissionUncertain: false,
-					deletedAt: null,
-				};
-				return saveEvent(id);
-			}
+			if (command.includes("INSERT INTO media_asset")) return insertAsset(params);
 			return [{ now: state.clock, pending: 0, reserved: 0n }];
 		}),
 		storageUsageReservation: { findUnique: vi.fn(async () => state.reservation) },
 	};
 	const queries = (part: string) =>
-		tx.$queryRaw.mock.calls.filter(([sql]) => sql.join("?").includes(part));
+		[...tx.$executeRaw.mock.calls, ...tx.$queryRaw.mock.calls]
+			.map(([sql, ...args]) => Prisma.sql(sql, ...args).sql)
+			.filter((command) => command.includes(part));
 	const client = {
 		$transaction: vi.fn(
 			async (
@@ -233,12 +242,10 @@ describe.each(["false", "true"])(
 				{ eventType: "MEDIA_ASSET_VERIFY", aggregateId: reference.assetId },
 			]);
 			expect(f.queries("UPDATE storage_usage_reservation")).toHaveLength(1);
-			expect(f.queries("INSERT INTO media_asset")[0]![0].join("?")).toContain(
-				"INSERT INTO outbox_event",
-			);
+			expect(f.queries("INSERT INTO media_asset")[0]).toContain("INSERT INTO outbox_event");
 			expect(f.queries("FOR UPDATE")).toHaveLength(enabled === "true" ? 1 : 0);
 			expect(f.tx.$executeRaw).toHaveBeenCalledOnce();
-			expect(f.tx.$queryRaw).toHaveBeenCalledTimes(enabled === "true" ? 3 : 2);
+			expect(f.tx.$queryRaw).toHaveBeenCalledOnce();
 		});
 
 		it("rolls back the quota commit and asset if durable event creation fails", async () => {
@@ -260,7 +267,7 @@ describe.each(["false", "true"])(
 			expect(await f.commit()).toEqual({ reference, continuationEventIds: [] });
 			expect(await f.adopt()).toMatchObject({ reference, asset: before });
 			expect(f.state.asset).toEqual(before);
-			expect(f.queries("INSERT INTO media_asset")).toHaveLength(1);
+			expect(f.state.events).toHaveLength(1);
 			expect(f.saveEvent).toHaveBeenCalledOnce();
 		});
 
@@ -290,7 +297,7 @@ describe.each(["false", "true"])(
 			const f = store();
 			Object.assign(f.state.reservation, change);
 			await expect(f.commit()).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
-			expect(f.queries("INSERT INTO media_asset")).toHaveLength(0);
+			expect(f.state.asset).toBeNull();
 		});
 
 		it("checks the database clock after admission locks and retains expiry for abandoned uploads", async () => {
@@ -433,13 +440,22 @@ describe("temporary reference isolation and rollback boundaries", () => {
 		expect(f.tx.storageUsageReservation.findUnique).not.toHaveBeenCalled();
 	});
 
+	it("stops before committing when the reservation row cannot be locked", async () => {
+		vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", "true");
+		const f = store();
+		f.tx.$executeRaw.mockResolvedValueOnce(0);
+		await expect(f.commit()).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+		expect(f.tx.$queryRaw).not.toHaveBeenCalled();
+		expect(f.state.reservation.status).toBe("ACTIVE");
+	});
+
 	it("rolls back preparation when a competing ACTIVE reservation transition wins", async () => {
 		vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", "true");
 		const f = store();
 		f.commitActive.mockReturnValueOnce(false);
 		await expect(f.commit()).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
 		expect(f.state.reservation.status).toBe("ACTIVE");
-		expect(f.queries("INSERT INTO media_asset")).toHaveLength(0);
+		expect(f.state.asset).toBeNull();
 		expect(f.saveEvent).not.toHaveBeenCalled();
 	});
 });
