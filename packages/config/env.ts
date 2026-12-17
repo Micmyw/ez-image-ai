@@ -110,6 +110,27 @@ const rawServerEnvironmentSchema = z.object({
 	MEDIA_TRUSTED_PROXY_PROVIDER: z.enum(["vercel", "cloudflare"]).optional(),
 });
 
+// Return only a name from the static schema. Zod messages and arbitrary
+// exception strings can contain credentials and must stay out of telemetry.
+export function serverEnvironmentFailureField(error: unknown): string {
+	const fields = Object.keys(rawServerEnvironmentSchema.shape);
+	if (error instanceof z.ZodError) {
+		const field = error.issues[0]?.path[0];
+		return typeof field === "string" && fields.includes(field) ? field : "schema";
+	}
+	if (!(error instanceof Error)) return "unknown";
+	const issue = error.message.replace(/^Invalid server environment: /, "").split(", ", 1)[0];
+	if (issue && fields.includes(issue)) return issue;
+	if (error.message.startsWith("WORKFLOWS_DISPATCH_")) return "workflows";
+	if (
+		/^(?:Waffo text moderation|SeeAPI image moderation|Enabled moderation provider)/.test(
+			error.message,
+		)
+	)
+		return "moderation";
+	return "configuration";
+}
+
 export interface ServerEnvironment {
 	nodeEnv: "development" | "test" | "production";
 	mediaGenerationEnabled: boolean;

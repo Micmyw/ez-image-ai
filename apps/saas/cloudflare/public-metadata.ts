@@ -15,7 +15,13 @@ const manifests = new Set(webManifestPaths);
 const iconAssets = new Map(Object.entries(publicIcons));
 // These exact paths are absent from the product. Leave other URLs, including
 // organization slugs, to Next. Public assets at these paths still win upstream.
-const absentSoftwarePaths = new Set(["/manager/html", "/wp-admin/install.php"]);
+const absentSoftwarePaths = new Set([
+	"/manager/html",
+	"/wp-admin/install.php",
+	"/.git/HEAD",
+	"/.git/config",
+	"/.well-known/traffic-advice",
+]);
 const navigationHeaders = [
 	"RSC",
 	"Next-Router-State-Tree",

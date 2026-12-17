@@ -24,6 +24,7 @@ const entries = {
 		"/images/published.png</image:loc></image:image></url></urlset>",
 	"/robots.txt": `User-Agent: *\nSitemap: ${origin}/sitemap.xml\nSitemap: ${origin}/sitemap-images.xml\n`,
 	"/icon.png": Buffer.from("89504e470d0a1a0a0000000d494844520000020000000200", "hex"),
+	"/opengraph-image": Buffer.from("89504e470d0a1a0a0000000d49484452000004b000000276", "hex"),
 };
 
 async function withBuild(verify) {
@@ -72,6 +73,7 @@ await test("routes only metadata and the listed video samples through the websit
 		"/sitemap-images.xml",
 		"/robots.txt",
 		"/icon.png",
+		"/opengraph-image",
 	]);
 	const wrangler = JSON.parse(await readFile(new URL("wrangler.jsonc", app), "utf8"));
 	const clips = [];
@@ -131,6 +133,18 @@ await test("requires every allowed route to have a complete static manifest entr
 			await writeManifest();
 			await assert.rejects(stageStaticMetadata(directory, origin), {
 				message: "STATIC_METADATA_ROUTE_NOT_PRERENDERED: /robots.txt",
+			});
+			assert.deepEqual(await readdir(assets), []);
+		});
+	}
+});
+
+await test("refuses HTML or a corrupt image at a PNG metadata path", async () => {
+	for (const pathname of ["/icon.png", "/opengraph-image"]) {
+		await withBuild(async ({ directory, source, assets }) => {
+			await writeFile(path.join(source, pathname.slice(1) + ".body"), "<html>");
+			await assert.rejects(stageStaticMetadata(directory, origin), {
+				message: `STATIC_METADATA_RESPONSE_INVALID: ${pathname}`,
 			});
 			assert.deepEqual(await readdir(assets), []);
 		});

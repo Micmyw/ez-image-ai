@@ -3,6 +3,7 @@ import { isAnonymousUser } from "@repo/auth/lib/anonymous-boundary";
 import {
 	assertWorkflowsConfiguration,
 	getGuestMediaConfig,
+	serverEnvironmentFailureField,
 	validateEzPicLaunchEnvironment,
 	validateServerEnvironment,
 } from "@repo/config/server";
@@ -15,6 +16,7 @@ import { createSourceTemplateWebhookHandler } from "@repo/jobs/video-v1/source-t
 import { createVideoTemplateProviderWebhookHandler } from "@repo/jobs/video-v1/template-webhooks";
 import { createVideoProviderWebhookHandler } from "@repo/jobs/video-v1/webhooks";
 import { getVideoWorkflowBinding } from "@repo/jobs/video-v1/workflow-binding";
+import { logger } from "@repo/logs";
 import { webhookHandler as paymentsWebhookHandler } from "@repo/payments";
 import { checkStorageMetadataAccess } from "@repo/storage";
 
@@ -157,6 +159,11 @@ export function createApiApp(dependencies: Partial<ApiAppDependencies> = {}) {
 					Promise.resolve().then(() => assertEzPicLaunchReadinessEnvironment()),
 				]);
 				const ready = checks.every((check) => check.status === "fulfilled");
+				if (checks[0].status === "rejected") {
+					logger.warn("readiness.configuration.failed", {
+						field: serverEnvironmentFailureField(checks[0].reason),
+					});
+				}
 				const session = await auth.api.getSession({ headers: c.req.raw.headers });
 				const isAdmin = session?.user.role === "admin";
 				return c.json(

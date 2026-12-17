@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { packEzPicImageModelFlags } from "@repo/config/server";
+import { packEzPicImageModelFlags, packWorkerLaunchControls } from "@repo/config/server";
 import { readVideoEffectAccessScope } from "@repo/config/video-effects-access.server";
 import {
 	expandVideoRuntimeEnvironment,
@@ -368,9 +368,6 @@ export function workersRuntimeEnvironment(environment: Record<string, string>) {
 		"GUEST_SUBNET_MAX_PER_24_HOURS",
 		"MEDIA_MAX_ACTIVE_ANONYMOUS_DRAFTS",
 		"MEDIA_MAX_ANONYMOUS_DRAFT_BYTES",
-		"E2E_TEST_MEDIA_ADAPTERS",
-		"E2E_DRAFT_HANDOFF",
-		"LOAD_TESTING_ENABLED",
 	]);
 	if (environment.MEDIA_SAFETY_ADAPTER === "configured") {
 		// Configured detectors default to disabled, so explicit false switches do
@@ -382,7 +379,7 @@ export function workersRuntimeEnvironment(environment: Record<string, string>) {
 	return packVideoRuntimeEnvironment(
 		packEzPicImageModelFlags({
 			...Object.fromEntries(
-				Object.entries(environment).filter(
+				Object.entries(packWorkerLaunchControls(environment)).filter(
 					([key]) =>
 						!nonRuntimeVariables.has(key) &&
 						!/^(?:DATABASE_URL$|DIRECT_URL$|NODE_EXTRA_CA_CERTS$|JOBS_RUNTIME_ENV$|WEB_RUNTIME_ENV$|CLOUDFLARE_|EZPIC_DEPLOYMENT_PROFILE$|EZPIC_WORKERS_BUILD$)/.test(

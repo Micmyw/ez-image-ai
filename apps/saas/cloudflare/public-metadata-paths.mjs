@@ -4,6 +4,7 @@ export const prerenderedMetadata = {
 	"/sitemap-images.xml": "application/xml; charset=utf-8",
 	"/robots.txt": "text/plain",
 	"/icon.png": "image/png",
+	"/opengraph-image": "image/png",
 };
 
 // Keep the bytes at namespaced URLs so OpenNext can still route an authenticated
@@ -32,8 +33,8 @@ export const documentHeaders = [
 export function editorDocumentGroup(path) {
 	return `${editorDocumentPrefix}${path === "/" ? "home" : "create"}-`;
 }
-export function editorDocumentPath({ path, lang, consent, bot }) {
-	return `${editorDocumentGroup(path)}${lang}-${consent}-${bot}.bin`;
+export function editorDocumentPath({ path, lang, consent, bot, example = "" }) {
+	return `${editorDocumentGroup(path)}${lang}-${consent}-${bot}${example ? "-" + example : ""}.bin`;
 }
 
 export const workerFirstMetadataPaths = [

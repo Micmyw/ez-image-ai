@@ -1,6 +1,8 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { Prisma } from "#prisma-runtime-client";
+
 import { assertSafeDatabaseUrl } from "../../../../../tests/load/assert-safe-target";
 import { createRuntimeDatabaseClient, db, runWithDatabaseClient } from "../../client";
 import { getAdminGuestDiagnostics } from "./admin-diagnostics";
@@ -51,11 +53,8 @@ describe.skipIf(!databaseUrl)("guest diagnostics PostgreSQL aggregates", () => {
 	async function read(period: string) {
 		const client = {
 			$queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
-				const sql = parts.reduce(
-					(text, part, index) => text + (index ? `$${index}` : "") + part,
-					"",
-				);
-				return (await database.query(sql, values)).rows;
+				const sql = Prisma.sql(parts, ...values);
+				return (await database.query(sql.text, sql.values)).rows;
 			},
 			runtimeConfigOverride: { findFirst: async () => null },
 		};

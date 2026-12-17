@@ -157,7 +157,7 @@ export function validateEzPicLaunchEnvironment(
 	input: Record<string, unknown>,
 	options: ValidateEzPicLaunchEnvironmentOptions = {},
 ): EzPicLaunchEnvironment {
-	input = resolveEzPicImageModelFlags(input);
+	input = resolveEzPicImageModelFlags(expandWorkerLaunchControls(input));
 	const environment = requiredString(input, "EZPIC_DEPLOYMENT_ENVIRONMENT");
 	if (environment !== "staging" && environment !== "production") {
 		throw new Error("EZPIC_DEPLOYMENT_ENVIRONMENT must be staging or production");
@@ -239,9 +239,7 @@ export function validateEzPicLaunchEnvironment(
 		requireTrue(input, key);
 	}
 
-	requireFalse(input, "E2E_TEST_MEDIA_ADAPTERS");
-	requireFalse(input, "E2E_DRAFT_HANDOFF");
-	requireFalse(input, "LOAD_TESTING_ENABLED");
+	for (const key of localTestSwitches) requireFalse(input, key);
 	requireFalse(input, "MEDIA_ALLOW_TEST_SAFETY_ADAPTER");
 	if (input.MEDIA_SAFETY_ADAPTER !== "configured") {
 		throw new Error(
@@ -470,6 +468,54 @@ export const EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS: Readonly<Record<string, strin
 );
 
 const imageModelFlagNames = new Set(Object.values(EZPIC_IMAGE_PRODUCT_ENVIRONMENT_KEYS));
+
+const localTestSwitches = [
+	"E2E_TEST_MEDIA_ADAPTERS",
+	"E2E_DRAFT_HANDOFF",
+	"LOAD_TESTING_ENABLED",
+] as const;
+const launchControls = new Set([
+	...localTestSwitches,
+	"MEDIA_ALERT_ERROR_RATE_BPS",
+	"MEDIA_ALERT_P95_LATENCY_MS",
+	"MEDIA_ALERT_MODERATION_REJECTION_RATE_BPS",
+	"MEDIA_ALERT_CHANNEL_ID",
+]);
+
+// These checks are only read by readiness. Preserve explicit false and missing
+// values in one Worker binding without making local test endpoints configurable.
+export function packWorkerLaunchControls(input: Record<string, string>) {
+	if (input.EZPIC_LAUNCH_CONTROLS !== undefined)
+		throw new Error("DUPLICATE_WORKER_LAUNCH_CONTROLS");
+	for (const key of localTestSwitches) if (input[key] !== undefined) requireFalse(input, key);
+	const environment = { ...input };
+	const controls: Record<string, string> = {};
+	for (const key of launchControls) {
+		const value = environment[key];
+		if (value === undefined) continue;
+		controls[key] = value;
+		delete environment[key];
+	}
+	if (Object.keys(controls).length) environment.EZPIC_LAUNCH_CONTROLS = JSON.stringify(controls);
+	return environment;
+}
+
+function expandWorkerLaunchControls(input: Record<string, unknown>) {
+	const packed = input.EZPIC_LAUNCH_CONTROLS;
+	if (packed === undefined) return input;
+	try {
+		if (input.EZPIC_RUNTIME !== "workers" || typeof packed !== "string") throw new Error();
+		for (const key of launchControls) if (input[key] !== undefined) throw new Error();
+		const values: unknown = JSON.parse(packed);
+		if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error();
+		for (const [key, value] of Object.entries(values)) {
+			if (!launchControls.has(key) || typeof value !== "string") throw new Error();
+		}
+		return { ...input, ...values };
+	} catch {
+		throw new Error("INVALID_WORKER_LAUNCH_CONTROLS");
+	}
+}
 
 /** Server-only binding: keep the original string values and absent-key semantics. */
 export function parseEzPicImageModelFlags(value: unknown): Record<string, "true" | "false"> {

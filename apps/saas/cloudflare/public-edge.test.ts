@@ -66,7 +66,7 @@ describe("built anonymous editor documents", () => {
 
 	it.each(["/", "/create"])("keeps campaign parameters in the browser only on %s", async (path) => {
 		const query =
-			"utm_source=search&utm_medium=cpc&utm_campaign=winter&utm_term=gift&utm_content=tile";
+			"utm_source=search&utm_medium=cpc&utm_campaign=winter&utm_term=gift&utm_content=tile&ref=site&gclid=ad&fbclid=social&msclkid=paid&gbraid=g&wbraid=w&gad_source=1&gad_campaignid=c&srsltid=s";
 		const request = new Request(`https://ezimageai.com${path}?${query}&lang=de`, {
 			headers: { cookie: "consent=false" },
 		});
@@ -84,6 +84,80 @@ describe("built anonymous editor documents", () => {
 		expect(result.headers.has("location")).toBe(false);
 		expect(await result.text()).toBe("static");
 		expect(render).not.toHaveBeenCalled();
+	});
+
+	it.each(["/", "/create"])(
+		"serves a real browser navigation prefetch of %s without forwarding visitor headers",
+		async (path) => {
+			const render = vi.fn(async () => html());
+			const fetch = vi.fn(async (_request: Request) => asset());
+			const headers = {
+				"sec-fetch-mode": "navigate",
+				"sec-fetch-dest": "document",
+				"sec-purpose": "prefetch",
+				accept: "text/html",
+				"if-modified-since": "Wed, 21 Oct 2015 07:28:00 GMT",
+			};
+			const request = new Request(`https://ezimageai.com${path}?ref=test`, { headers });
+			const options = { version: "release", assets: { fetch } };
+			const result = await serveAnonymousDocument(request, context().execution, render, options);
+			expect(result.status).toBe(200);
+			expect(result.headers.get("cache-control")).toBe("private, no-store");
+			expect(await result.text()).toBe("static");
+			const internal = fetch.mock.calls[0]![0];
+			expect([...internal.headers]).toEqual([]);
+			expect(new URL(internal.url).search).toBe("");
+			for (const [key, value] of [
+				["cookie", "better-auth.session_token=user"],
+				["rsc", "1"],
+				["next-router-prefetch", "1"],
+				["sec-fetch-dest", "empty"],
+				["accept", "text/x-component, text/html"],
+			] as const) {
+				await serveAnonymousDocument(
+					new Request(request, { headers: { ...headers, [key]: value } }),
+					context().execution,
+					render,
+					options,
+				);
+			}
+			expect(fetch).toHaveBeenCalledOnce();
+			expect(render).toHaveBeenCalledTimes(5);
+		},
+	);
+
+	it("selects only the pre-rendered example and its own crawler variant", async () => {
+		const fetch = vi.fn(async (_request: Request) => asset());
+		const render = vi.fn(async () => html("origin"));
+		const get = (query: string, cookie = "") =>
+			serveAnonymousDocument(
+				new Request("https://ezimageai.com" + query, {
+					headers: { cookie, "user-agent": "Googlebot" },
+				}),
+				context().execution,
+				render,
+				{ version: "release", assets: { fetch } },
+			);
+		expect(await (await get("/create?example=origamiKoi&ref=card")).text()).toBe("static");
+		expect(fetch.mock.calls[0]?.[0].url).toBe(
+			"https://ezimageai.com/_editor-documents/create-en-undecided-dom-origamiKoi.bin",
+		);
+		for (const suffix of ["&lang=fr", "&job=private", "&example=cobalt", "&_rsc=1", "&mode=video"])
+			expect(await (await get("/create?example=origamiKoi" + suffix)).text()).toBe("origin");
+		for (const cookie of [
+			"consent=true; consent_version=2",
+			"consent=false",
+			"better-auth.session_token=user",
+		])
+			expect(await (await get("/create?example=cobalt", cookie)).text()).toBe("origin");
+		for (const path of [
+			"/?example=cobalt",
+			"/create?example=shared-watercolor",
+			"/create?example=../home",
+			"/create?example=constructor",
+		])
+			expect(await (await get(path)).text()).toBe("origin");
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it.each<Record<string, string>>([
@@ -139,6 +213,8 @@ describe("built anonymous editor documents", () => {
 				"?mode=video",
 				"?resume",
 				"?utm_source=campaign&job=private",
+				"?ref=site&authDraft=private",
+				"?fbclid=ad&guestJob=private",
 				"?utm_medium=social&mode=video",
 				"?utm_content=tile&example=special",
 				"?utm_job=private",

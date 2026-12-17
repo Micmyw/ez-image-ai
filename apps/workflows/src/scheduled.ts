@@ -11,6 +11,10 @@ interface Environment {
 }
 
 type ReadEnvironment = () => Record<string, string | undefined>;
+// The expiry probes can exceed one second including Hyperdrive round trips.
+// Stay within the recovery query's five-second lookahead before a full scan.
+const probeTimeoutMs = 3_000;
+
 async function probe(databaseUrl: string, timestamp: number, getEnvironment: ReadEnvironment) {
 	const reader = createSnapshotReader(databaseUrl);
 	try {
@@ -32,20 +36,22 @@ async function scheduledWork(
 	getEnvironment: ReadEnvironment,
 ) {
 	if (!env.HYPERDRIVE) return;
-	const pending = probe(env.HYPERDRIVE.connectionString, timestamp, getEnvironment).catch(
-		() => undefined,
-	);
+	const pending = probe(env.HYPERDRIVE.connectionString, timestamp, getEnvironment).catch(() => {
+		console.warn("scheduled.probe.failed");
+		return undefined;
+	});
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const result = await Promise.race([
 			pending,
 			new Promise<"timeout">((resolve) => {
-				timer = setTimeout(() => resolve("timeout"), 1_000);
+				timer = setTimeout(() => resolve("timeout"), probeTimeoutMs);
 			}),
 		]);
 		if (result !== "timeout") return result;
 		// A slow lookup must not delay recovery or escape this request.
 		ctx.waitUntil(pending);
+		console.warn("scheduled.probe.timeout");
 	} finally {
 		clearTimeout(timer);
 	}

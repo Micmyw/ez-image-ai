@@ -142,6 +142,11 @@ describe("database finalizing-generation recovery", () => {
 				await tx.$executeRaw`INSERT INTO pg_temp."session" ("userId","expiresAt") VALUES ('owner',${now}::timestamp+interval '1 second')`;
 				await tx.$executeRaw`INSERT INTO pg_temp.guest_link_intent ("anonymousOwnerId","expiresAt") VALUES ('owner',${now})`;
 				await due(false);
+				// The session column is timestamp without time zone. It is still
+				// live for one second, including when the connection is east of UTC.
+				await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Shanghai'`;
+				await due(false);
+				await tx.$executeRaw`SET LOCAL TIME ZONE 'UTC'`;
 				await tx.$executeRaw`UPDATE pg_temp."user" SET "isAnonymous"=false`;
 				await due(true);
 				await tx.$executeRaw`UPDATE pg_temp."user" SET "isAnonymous"=true`;

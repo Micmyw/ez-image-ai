@@ -12,6 +12,7 @@ import {
 	getStripeLegacyLifecycleStatus,
 	getConfigurationFingerprint,
 	maximumMediaStorageBytes,
+	serverEnvironmentFailureField,
 	validateServerEnvironment,
 } from "./server";
 
@@ -47,6 +48,24 @@ const productionBase = {
 } as const;
 
 describe("validateServerEnvironment", () => {
+	it("restricts readiness diagnostics to schema fields or fixed categories", () => {
+		expect.assertions(4);
+		for (const value of ["private-value", undefined]) {
+			try {
+				validateServerEnvironment({ ...productionBase, SENTRY_DSN: value });
+			} catch (error) {
+				expect(serverEnvironmentFailureField(error)).toBe("SENTRY_DSN");
+			}
+		}
+		expect(
+			serverEnvironmentFailureField(new Error("Invalid server environment: PRIVATE_TOKEN")),
+		).toBe("configuration");
+		expect(
+			serverEnvironmentFailureField(
+				new Error("Enabled moderation provider requires PRIVATE_TOKEN"),
+			),
+		).toBe("moderation");
+	});
 	it.each([undefined, "sightengine", "unknown"])(
 		"rejects implicit or retired safety selector %s",
 		(selector) => {

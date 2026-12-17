@@ -832,6 +832,7 @@ model MediaAsset {
   @@index([verificationEngine, videoCleanupCompletedAt, createdAt, id], map: "media_asset_video_cleanup_idx")
   @@index([outputTransferLeaseExpiresAt])
   @@index([outputPromotionMultipartUploadId])
+  // PostgreSQL partial media_asset_guest_cleanup_idx skips retained images (migration 20261217032500).
   @@index([retentionClass, deleteAfter])
   @@map("media_asset")
 }
