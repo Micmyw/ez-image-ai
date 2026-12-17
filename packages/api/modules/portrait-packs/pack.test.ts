@@ -9,13 +9,13 @@ import {
 	getPortraitPackTrials,
 	hasPortraitPackPurchase,
 	issuePortraitPackTrial,
-} from "@repo/database";
+} from "@repo/database/portrait-packs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { portraitPacksRouter } from "./pack";
 
 vi.mock("@repo/auth", () => ({ auth: { api: { getSession: vi.fn() } } }));
-vi.mock("@repo/database", () => ({
+vi.mock("@repo/database/portrait-packs", () => ({
 	getPortraitPackTrials: vi.fn(),
 	hasPortraitPackPurchase: vi.fn(),
 	issuePortraitPackTrial: vi.fn(),

@@ -98,7 +98,11 @@ export function getGuestMediaConfig(
 ): GuestMediaConfig {
 	const nodeEnvironment = stringValue(environment.NODE_ENV);
 	const production = nodeEnvironment === "production";
-	const promotionPeriod = guestPromotionPeriod(environment.GUEST_PROMOTION_PERIOD);
+	const {
+		promotionPeriod,
+		secretKey: abuseSecretKey,
+		keyVersion: abuseKeyVersion,
+	} = getGuestLinkBinding(environment);
 	const costEvidenceId = normalizedNonEmptyString(environment.GUEST_COST_EVIDENCE_ID);
 	const hardBudgetMicros = positiveBigInt(environment.GUEST_HARD_BUDGET_MICROS);
 	const configuredRiskBudgetMicros = getGuestRiskBudgetMicros(environment);
@@ -108,8 +112,6 @@ export function getGuestMediaConfig(
 	const siteKey = normalizedNonEmptyString(environment.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KEY);
 	const secretKey = normalizedNonEmptyString(environment.GUEST_TURNSTILE_SECRET_KEY);
 	const proxyProvider = trustedProxyProvider(environment.MEDIA_TRUSTED_PROXY_PROVIDER);
-	const abuseSecretKey = stringValue(environment.GUEST_ABUSE_HMAC_SECRET);
-	const abuseKeyVersion = normalizedGuestAbuseHmacVersion(environment.GUEST_ABUSE_HMAC_VERSION);
 	const abuseKeyIdentity = abuseSecretKey ? guestAbuseHmacKeyIdentity(abuseSecretKey) : null;
 	const normalizedRuntimeOverride = normalizeRuntimeOverride(runtimeOverride);
 	const productionControlsRequired =
@@ -336,6 +338,16 @@ function isLocalHttpOrigin(url: URL): boolean {
 
 function isLoopbackHost(hostname: string): boolean {
 	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+// Validating a previously issued link uses only these deployment values.
+// Trial admission and issuance still require the full live guest policy.
+export function getGuestLinkBinding(environment: Record<string, unknown>) {
+	return {
+		promotionPeriod: guestPromotionPeriod(environment.GUEST_PROMOTION_PERIOD),
+		secretKey: stringValue(environment.GUEST_ABUSE_HMAC_SECRET),
+		keyVersion: normalizedGuestAbuseHmacVersion(environment.GUEST_ABUSE_HMAC_VERSION),
+	};
 }
 
 export function guestPromotionPeriod(value: unknown): string | null {

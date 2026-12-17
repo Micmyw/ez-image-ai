@@ -10,10 +10,15 @@ import {
 	isEzPicProductKey,
 	type EzPicProductKey,
 } from "@repo/config";
-import { getGuestMediaConfig, type GuestMediaConfig } from "@repo/config/guest-media";
+import {
+	getGuestLinkBinding,
+	getGuestMediaConfig,
+	type GuestMediaConfig,
+} from "@repo/config/guest-media";
 import { GUEST_TRIAL_MODELS } from "@repo/config/guest-trial";
 import { getSnapshotReader, type SnapshotReader } from "@repo/database/client";
 import {
+	hasActiveGuestLinkIntent,
 	readGuestRuntimeSwitches,
 	type GuestRuntimeLookup,
 	type GuestUploadMatch,
@@ -184,6 +189,39 @@ export function requireGuestAbuseHmac(config: {
 	const { secretKey, keyVersion } = config.abuseHmac;
 	if (!secretKey || !keyVersion) throw new Error("GUEST_CONFIGURATION_ERROR");
 	return { secretKey, keyVersion };
+}
+
+// A prior handoff can complete after new trials close. Its token, campaign,
+// anonymous principal, signed session and expiry must all still match.
+export async function hasGuestLinkIntent(
+	request: Request,
+	guestUserId: string,
+	guestSessionId: string,
+) {
+	const token = request.headers
+		.get("cookie")
+		?.match(/(?:^|;\s*)media_guest_link_intent=([^;]+)/)?.[1];
+	if (!guestUserId || !guestSessionId || !token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+	const { promotionPeriod, secretKey, keyVersion } = getGuestLinkBinding(process.env);
+	if (!promotionPeriod || !secretKey || !keyVersion) return false;
+	try {
+		return await hasActiveGuestLinkIntent(
+			{
+				tokenHash: hashGuestSecret(token),
+				anonymousOwnerId: guestUserId,
+				promotionPeriod,
+				sourceSessionHash: hashGuestAbuseBinding(
+					secretKey,
+					keyVersion,
+					"guest-source-session",
+					guestSessionId,
+				),
+			},
+			getSnapshotReader(),
+		);
+	} catch {
+		return false;
+	}
 }
 
 export function guestPrincipalEmail(secret: string, claimHash: string): string {

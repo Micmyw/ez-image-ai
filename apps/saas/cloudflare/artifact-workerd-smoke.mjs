@@ -202,6 +202,8 @@ async function verifyEditorRoutes() {
 	const headers = { origin, "content-type": "application/json" };
 	for (const [endpoint, status, body, expected] of [
 		["/api/auth/get-session", 200, undefined, null],
+		["/api/auth/update-user", 413, " ".repeat(1024 * 1024 + 1)],
+		["/api/rpc/portraitPacks/open", 400, '{"json":{"requestId":"invalid"}}'],
 		["/api/rpc/payments/getImagePassOffer", 200, "{}", { json: { available: false } }],
 		["/api/rpc/payments/listPurchases", 401, '{"json":{}}'],
 		[

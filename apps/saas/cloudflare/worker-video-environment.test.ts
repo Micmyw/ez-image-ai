@@ -373,6 +373,12 @@ describe("website image callback ingress", () => {
 		["POST", "/api/media/guest-drafts/upload"],
 		["POST", "/api/media/guest-drafts/upload-completions"],
 		["POST", "/api/auth/sign-in/anonymous"],
+		["POST", "/api/auth/update-user"],
+		["POST", "/api/auth/sign-in/email"],
+		["POST", "/api/auth/sign-in/social"],
+		["POST", "/api/auth/one-tap/callback"],
+		["POST", "/api/rpc/portraitPacks/status"],
+		["POST", "/api/rpc/portraitPacks/open"],
 		["POST", "/api/rpc/media/submitGuestGeneration"],
 	])(
 		"sends exactly one canonical %s %s to Hono and retains privacy and cookies",
@@ -489,7 +495,16 @@ describe("website image callback ingress", () => {
 	);
 
 	it.each([
-		["GET", "/api/ready"],
+		["POST", "/api/ready"],
+		["GET", "/api/ready/"],
+		["OPTIONS", "/api/ready"],
+		["GET", "/api/auth/update-user"],
+		["POST", "/api/auth/update-user/"],
+		["POST", "/api/auth/sign-in/email/extra"],
+		["GET", "/api/auth/callback/google"],
+		["GET", "/api/auth/one-tap/callback"],
+		["POST", "/api/auth/admin/ban-user"],
+		["POST", "/api/rpc/portraitPacks/status/extra"],
 		["POST", "/api/health"],
 		["OPTIONS", "/api/health"],
 		["GET", "/api/health/extra"],
@@ -527,30 +542,41 @@ describe("website image callback ingress", () => {
 		expect(mocks.callback).not.toHaveBeenCalled();
 	});
 
-	it("keeps workflow bindings and packed policy on the direct video navigation read", async () => {
-		const bindings = environment({
-			VIDEO_RUNTIME_CONFIG: JSON.stringify({ VIDEO_V1_UPLOAD_CORS_READY: "true" }),
-		});
-		mocks.api.mockImplementationOnce(async () => {
-			expect(getVideoWorkflowBinding()).toBe(bindings.VIDEO_WORKFLOW);
-			expect(getVideoWorkflowReadinessBindings()).toEqual({
-				workflow: true,
-				r2: true,
-				hyperdrive: true,
-				uploadCors: true,
+	it.each([
+		["POST", "/api/rpc/videoV1/availability"],
+		["GET", "/api/ready"],
+		["HEAD", "/api/ready"],
+	])(
+		"keeps workflow bindings, the live policy and request reader on %s %s",
+		async (method, path) => {
+			const bindings = environment({
+				VIDEO_RUNTIME_CONFIG: JSON.stringify({ VIDEO_V1_UPLOAD_CORS_READY: "true" }),
 			});
-			return Response.json({ available: true });
-		});
-		const { response } = await invoke(
-			new Request("https://ezpic.example/api/rpc/videoV1/availability", { method: "POST" }),
-			bindings,
-		);
-		expect(response.status).toBe(200);
-		expect(response.headers.get("cache-control")).toContain("no-store");
-		expect(mocks.api).toHaveBeenCalledOnce();
-		expect(mocks.fetch).not.toHaveBeenCalled();
-		expect(mocks.disconnect).toHaveBeenCalledOnce();
-	});
+			mocks.api.mockImplementationOnce(async () => {
+				expect(getVideoWorkflowBinding()).toBe(bindings.VIDEO_WORKFLOW);
+				expect(getVideoWorkflowReadinessBindings()).toEqual({
+					workflow: true,
+					r2: true,
+					hyperdrive: true,
+					uploadCors: true,
+				});
+				return Response.json({ available: true });
+			});
+			const { response } = await invoke(
+				new Request("https://ezpic.example" + path, { method }),
+				bindings,
+			);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toContain("no-store");
+			expect(mocks.createDatabase).toHaveBeenCalledExactlyOnceWith("test-only", {
+				direct: true,
+				maxConnections: 1,
+			});
+			expect(mocks.api).toHaveBeenCalledOnce();
+			expect(mocks.fetch).not.toHaveBeenCalled();
+			expect(mocks.disconnect).toHaveBeenCalledOnce();
+		},
+	);
 
 	it("retains the canonical origin boundary before invoking a callback", async () => {
 		const { response } = await invoke(

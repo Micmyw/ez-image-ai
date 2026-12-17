@@ -4,9 +4,11 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { GUEST_MEDIA_SPONSOR_CREDITS } from "@repo/config/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createSnapshotReader } from "../../client";
 import { PrismaClient } from "../../generated/client";
 import { createGuestGenerationTransaction, lockGuestOwnerPromotion } from "./guest-admission";
 import { beginGuestLinkIntentTransaction, completeGuestLinkIntentTransaction } from "./guest-link";
+import { hasActiveGuestLinkIntent } from "./guest-runtime";
 import { fingerprintGenerationQuoteSecurityPayload } from "./quotes";
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -31,6 +33,30 @@ describe("guest account-link fence", () => {
 		await client?.$disconnect();
 	});
 
+	it("checks the signed link owner, campaign, session, token, state and deadline on a single request reader", async () => {
+		const fixture = await createFixture("pre-admission");
+		const input = linkInput(fixture, hashFixture(`link:${fixture.ownerId}`));
+		const { id } = await beginGuestLinkIntentTransaction(input, client);
+		const reader = createSnapshotReader(safeTestDatabaseUrl());
+		try {
+			expect(await hasActiveGuestLinkIntent(input, reader)).toBe(true);
+			for (const override of [
+				{ anonymousOwnerId: "other" },
+				{ promotionPeriod: "other" },
+				{ tokenHash: hashFixture("another") },
+				{ sourceSessionHash: hashFixture("another") },
+			])
+				expect(await hasActiveGuestLinkIntent({ ...input, ...override }, reader)).toBe(false);
+			await client.guestLinkIntent.update({
+				where: { id },
+				data: { createdAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() - 1_000) },
+			});
+			expect(await hasActiveGuestLinkIntent(input, reader)).toBe(false);
+		} finally {
+			await reader.$disconnect();
+		}
+	});
+
 	it("durably links a pre-admission draft without leaving a trial, grant, or sponsor graph", async () => {
 		const fixture = await createFixture("pre-admission");
 		const tokenHash = hashFixture(`link:${fixture.ownerId}`);
@@ -48,6 +74,7 @@ describe("guest account-link fence", () => {
 		);
 
 		expect(completed).toMatchObject({ mode: "DRAFT", returnPath: "/create" });
+		expect(await hasActiveGuestLinkIntent(linkInput(fixture, tokenHash), client)).toBe(false);
 		await expect(
 			client.guestLinkIntent.findUniqueOrThrow({ where: { id: intent.id } }),
 		).resolves.toMatchObject({

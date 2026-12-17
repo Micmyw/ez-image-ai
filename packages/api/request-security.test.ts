@@ -7,7 +7,10 @@ vi.mock("@repo/config/server", async (importOriginal) => ({
 	validateEzPicLaunchEnvironment: vi.fn(),
 	validateServerEnvironment: vi.fn(),
 }));
-vi.mock("@repo/database/client", () => ({ db: { $queryRaw: vi.fn() } }));
+vi.mock("@repo/database/client", () => {
+	const db = { $queryRaw: vi.fn() };
+	return { db, getSnapshotReader: () => db };
+});
 vi.mock("@repo/jobs", () => ({
 	createProviderRegistry: () => ({ get: vi.fn() }),
 	createProviderWebhookVerifierRegistry: () => ({ get: vi.fn(() => null) }),
@@ -29,7 +32,10 @@ import { db } from "@repo/database/client";
 import { logger } from "@repo/logs";
 import { checkStorageMetadataAccess } from "@repo/storage";
 
+import { editor } from "./editor";
 import { app } from "./index";
+
+const withSession = { headers: { cookie: "better-auth.session_token=fixture" } };
 
 interface NodeStreamRequestInit extends RequestInit {
 	duplex: "half";
@@ -46,6 +52,38 @@ describe("API request security", () => {
 
 	afterEach(() => vi.unstubAllEnvs());
 
+	it.each([
+		["application", app],
+		["editor", editor],
+	] as const)(
+		"checks readiness on %s without auth initialization for a public request",
+		async (_, api) => {
+			vi.stubEnv("NODE_ENV", "test");
+			vi.stubEnv("WORKFLOWS_DISPATCH_URL", "https://jobs.ezpic.ai/internal/dispatch");
+			vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "workflows-dispatch-test-secret-32-characters");
+			const response = await api.request("/api/ready");
+			expect(await response.json()).toEqual({ status: "ready" });
+			expect(response.headers.get("cache-control")).toBe("private, no-store");
+			expect(auth.api.getSession).not.toHaveBeenCalled();
+			expect(db.$queryRaw).toHaveBeenCalledOnce();
+			expect(checkStorageMetadataAccess).toHaveBeenCalledOnce();
+		},
+	);
+	it("keeps the failing readiness check private from regular and anonymous sessions", async () => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("WORKFLOWS_DISPATCH_URL", undefined);
+		for (const user of [{ role: "user" }, { role: "admin", isAnonymous: true }]) {
+			vi.mocked(auth.api.getSession).mockResolvedValueOnce({ user } as never);
+			const response = await editor.request("/api/ready", withSession);
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({ status: "not_ready" });
+		}
+		expect(auth.api.getSession).toHaveBeenCalledTimes(2);
+		expect(auth.api.getSession).toHaveBeenCalledWith(
+			expect.objectContaining({ query: { disableCookieCache: true } }),
+		);
+	});
+
 	it("reports Workflows readiness without any Trigger configuration", async () => {
 		vi.stubEnv("NODE_ENV", "test");
 		vi.stubEnv("TRIGGER_PROJECT_REF", undefined);
@@ -54,7 +92,7 @@ describe("API request security", () => {
 		vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", "workflows-dispatch-test-secret-32-characters");
 		vi.mocked(auth.api.getSession).mockResolvedValueOnce({ user: { role: "admin" } } as never);
 
-		const response = await app.request("/api/ready");
+		const response = await app.request("/api/ready", withSession);
 		const payload = await response.json();
 
 		expect(response.status).toBe(200);
@@ -84,7 +122,7 @@ describe("API request security", () => {
 			vi.stubEnv("WORKFLOWS_DISPATCH_SECRET", secret);
 			vi.mocked(auth.api.getSession).mockResolvedValueOnce({ user: { role: "admin" } } as never);
 
-			const response = await app.request("/api/ready");
+			const response = await app.request("/api/ready", withSession);
 			const payload = await response.json();
 
 			expect(response.status).toBe(503);
@@ -256,7 +294,7 @@ describe("API request security", () => {
 		);
 		vi.mocked(auth.api.getSession).mockResolvedValueOnce({ user: { role: "admin" } } as never);
 
-		const response = await app.request("/api/ready");
+		const response = await app.request("/api/ready", withSession);
 		const payload = (await response.json()) as {
 			checks: Array<{ name: string; error?: string }>;
 		};
@@ -277,7 +315,7 @@ describe("API request security", () => {
 		);
 		vi.mocked(auth.api.getSession).mockResolvedValueOnce({ user: { role: "admin" } } as never);
 
-		const response = await app.request("/api/ready");
+		const response = await app.request("/api/ready", withSession);
 		const payload = (await response.json()) as {
 			checks: Array<{ name: string; error?: string }>;
 		};

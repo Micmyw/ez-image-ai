@@ -8,12 +8,16 @@ import { cors } from "hono/cors";
 import { logger as honoLogger } from "hono/logger";
 import type { StatusCode } from "hono/utils/http-status";
 
+import type { ApiAppDependencies } from "./auth-http";
 import { createFlowTiming, type FlowTiming } from "./modules/media/lib/flow-timing";
 import { redactVideoAccessLog } from "./modules/video-v1/log-redaction";
 import { handleProcedure } from "./orpc/handler";
 
 // Both entry points share the entire HTTP boundary. Only route registration differs.
-export function createApiTransport(scope: "application" | "editor" = "application") {
+export function createApiTransport(
+	scope: "application" | "editor",
+	dependencies: Partial<ApiAppDependencies> = {},
+) {
 	return (
 		new Hono<{ Variables: { mediaTiming?: FlowTiming } }>()
 			.basePath("/api")
@@ -92,6 +96,11 @@ export function createApiTransport(scope: "application" | "editor" = "applicatio
 				const { auth } = await import("@repo/auth");
 				return auth.handler(c.req.raw);
 			})
+			.on(["POST", "GET"], "/auth/*", async (c) => {
+				const { handleAuthRequest } = await import("./auth-http");
+				return handleAuthRequest(c, dependencies.hasGuestLinkIntent);
+			})
+			.get("/ready", async (c) => (await import("./readiness")).readiness(c))
 	);
 }
 

@@ -94,6 +94,12 @@ payments("getImagePassOffer", () => import("../modules/payments/procedures/get-i
 	get: "/api/payments/image-pass-offer",
 });
 
+const portraits = register("portraitPacks");
+const loadPortraits = async () =>
+	(await import("../modules/portrait-packs/pack")).portraitPacksRouter;
+portraits("status", loadPortraits);
+portraits("open", loadPortraits);
+
 const analytics = register("analytics");
 analytics(
 	"traffic",
@@ -117,7 +123,17 @@ export function editorProcedure(method: string, path: string) {
 	return method === "POST" ? post.get(path) : method === "GET" ? get.get(path) : undefined;
 }
 
+// Only exact JSON actions. OAuth redirects, verification links and other
+// browser navigations remain on the website.
+const authActions = new Set([
+	"/api/auth/sign-in/anonymous",
+	"/api/auth/sign-in/email",
+	"/api/auth/sign-in/social",
+	"/api/auth/one-tap/callback",
+	"/api/auth/update-user",
+]);
 export function editorRequestKind(method: string, path: string) {
+	if ((method === "GET" || method === "HEAD") && path === "/api/ready") return "readiness";
 	if (
 		method === "POST" &&
 		(path === GUEST_UPLOAD_PATH || path === "/api/media/temporary-references")
@@ -125,7 +141,7 @@ export function editorRequestKind(method: string, path: string) {
 		return "upload";
 	if (
 		(method === "GET" && path === "/api/auth/get-session") ||
-		(method === "POST" && path === "/api/auth/sign-in/anonymous") ||
+		(method === "POST" && authActions.has(path)) ||
 		editorProcedure(method, path) !== undefined
 	)
 		return "editor";

@@ -135,8 +135,9 @@ export default {
 					const imageAccess =
 						editor === "upload" || callbackIngress?.archivesImage ? "image-write" : "read";
 					const renderWebsite = (documentRequest: Request) => {
-						// The navigation read needs the same live video gates as the editor.
-						const needsVideo = !direct || path === VIDEO_NAVIGATION_RPC_PATH;
+						// Navigation and readiness need the same live video gates as the editor.
+						const needsVideo =
+							!direct || editor === "readiness" || path === VIDEO_NAVIGATION_RPC_PATH;
 						const runtimeEnvironment = needsVideo
 							? hydrateVideoRuntimeEnvironment(environment)
 							: environment;

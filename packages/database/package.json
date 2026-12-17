@@ -17,6 +17,7 @@
 		"./auth": "./prisma/queries/auth.ts",
 		"./purchases": "./prisma/queries/purchases.ts",
 		"./analytics": "./prisma/queries/analytics.ts",
+		"./portrait-packs": "./prisma/queries/portrait-packs.ts",
 		"./media-guest-job-status": "./prisma/queries/media/guest-job-status.ts",
 		"./media-temporary-reference-status": "./prisma/queries/media/temporary-reference-status.ts",
 		"./media-edit-sessions": "./prisma/queries/media/edit-sessions.ts",

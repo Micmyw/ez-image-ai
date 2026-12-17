@@ -9,16 +9,18 @@ const databaseMocks = vi.hoisted(() => ({
 	resolveGuestRuntimeConfigOverride: vi.fn(),
 }));
 
-const databaseClientMocks = vi.hoisted(() => ({
-	$queryRaw: vi.fn(),
-	guestLinkIntent: { findFirst: vi.fn() },
+const linkMocks = vi.hoisted(() => ({
+	hasActiveGuestLinkIntent: vi.fn(),
+	reader: { $queryRaw: vi.fn() },
+}));
+vi.mock("@repo/database/media-guest-runtime", () => ({
+	hasActiveGuestLinkIntent: linkMocks.hasActiveGuestLinkIntent,
 }));
 
 vi.mock("@repo/auth", () => ({
 	auth: { handler: vi.fn(), api: { getSession: vi.fn() } },
 }));
 vi.mock("@repo/config/server", () => ({
-	getGuestMediaConfig: vi.fn(),
 	isLocalProductionBuildE2EEnvironment: vi.fn(() => false),
 	validateEzPicLaunchEnvironment: vi.fn(),
 	validateServerEnvironment: vi.fn(),
@@ -27,7 +29,10 @@ vi.mock("@repo/database", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@repo/database")>()),
 	...databaseMocks,
 }));
-vi.mock("@repo/database/client", () => ({ db: databaseClientMocks }));
+vi.mock("@repo/database/client", () => ({
+	db: linkMocks.reader,
+	getSnapshotReader: () => linkMocks.reader,
+}));
 vi.mock("@repo/jobs", () => ({
 	createProviderWebhookVerifierRegistry: () => ({ get: vi.fn(() => null) }),
 }));
@@ -43,8 +48,8 @@ vi.mock("@repo/payments", () => ({
 vi.mock("@repo/jobs/orchestration/client", () => ({ dispatchJob: vi.fn(), wakeJob: vi.fn() }));
 
 import { auth } from "@repo/auth";
-import { getGuestMediaConfig } from "@repo/config/server";
 
+import { editor } from "./editor";
 import { app, createApiApp } from "./index";
 
 const createOpenBoundaryDependencies = () => ({
@@ -57,28 +62,7 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-guest-abuse-secret");
 		vi.stubEnv("GUEST_ABUSE_HMAC_VERSION", "launch-key-v1");
 		databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue(null);
-		databaseClientMocks.guestLinkIntent.findFirst.mockResolvedValue(null);
-		vi.mocked(getGuestMediaConfig).mockImplementation((environment, runtimeOverride) => {
-			const normalizedString = (value: unknown) =>
-				typeof value === "string" && value.trim() ? value.trim() : null;
-			return {
-				enabled:
-					runtimeOverride === true ||
-					(typeof runtimeOverride === "object" &&
-						runtimeOverride !== null &&
-						Reflect.get(runtimeOverride, "enabled") === true),
-				promotionPeriod: normalizedString(environment.GUEST_PROMOTION_PERIOD),
-				abuseHmac: {
-					secretKey:
-						typeof environment.GUEST_ABUSE_HMAC_SECRET === "string"
-							? environment.GUEST_ABUSE_HMAC_SECRET
-							: null,
-					keyVersion: normalizedString(environment.GUEST_ABUSE_HMAC_VERSION),
-				},
-				limits: {},
-				abuseEvidenceTtlMs: 30 * 24 * 60 * 60_000,
-			} as never;
-		});
+		linkMocks.hasActiveGuestLinkIntent.mockResolvedValue(false);
 		vi.mocked(auth.api.getSession).mockResolvedValue(null);
 		vi.mocked(auth.handler).mockImplementation(async () =>
 			Promise.resolve(new Response("handled", { status: 200 })),
@@ -105,7 +89,7 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		"never issues a session through the public %s anonymous sign-in path",
 		async (method) => {
 			databaseMocks.resolveGuestRuntimeConfigOverride.mockResolvedValue({ enabled: true });
-			for (const target of [app, (await import("./editor")).editor]) {
+			for (const target of [app, editor]) {
 				const response = await target.request("/api/auth/sign-in/anonymous", {
 					method,
 					headers: { cookie: `media_guest_bootstrap=${"a".repeat(43)}` },
@@ -166,37 +150,42 @@ describe("anonymous Better Auth wildcard boundary", () => {
 		},
 	);
 
-	it("uses the real durable LINKING intent for the exact anonymous owner and session", async () => {
-		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-link-secret");
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
-		vi.mocked(auth.api.getSession).mockResolvedValue({
-			user: { id: "guest", isAnonymous: true },
-			session: { id: "guest-session" },
-		} as never);
-		databaseClientMocks.guestLinkIntent.findFirst.mockResolvedValue({ id: "intent-1" });
-		const token = "a".repeat(43);
+	it.each([
+		["app", app],
+		["editor", editor],
+	] as const)(
+		"checks the durable LINKING intent for the exact anonymous owner and session in %s",
+		async (_, api) => {
+			vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-link-secret");
+			vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
+			vi.mocked(auth.api.getSession).mockResolvedValue({
+				user: { id: "guest", isAnonymous: true },
+				session: { id: "guest-session" },
+			} as never);
+			linkMocks.hasActiveGuestLinkIntent.mockResolvedValue(true);
+			const token = "a".repeat(43);
 
-		const response = await app.request("/api/auth/sign-in/email", {
-			method: "POST",
-			headers: { cookie: `media_guest_link_intent=${token}` },
-		});
+			const response = await api.request("/api/auth/sign-in/email", {
+				method: "POST",
+				headers: { cookie: `media_guest_link_intent=${token}` },
+			});
 
-		expect(response.status).toBe(200);
-		expect(databaseClientMocks.guestLinkIntent.findFirst).toHaveBeenCalledWith({
-			where: {
-				tokenHash: createHash("sha256").update(token, "utf8").digest("hex"),
-				anonymousOwnerId: "guest",
-				promotionPeriod: "2026-launch",
-				sourceSessionHash: createHmac("sha256", "independent-link-secret")
-					.update("launch-key-v1:guest-source-session:guest-session", "utf8")
-					.digest("hex"),
-				state: "LINKING",
-				expiresAt: { gt: expect.any(Date) },
-			},
-			select: { id: true },
-		});
-		expect(auth.handler).toHaveBeenCalledOnce();
-	});
+			expect(response.status).toBe(200);
+			expect(linkMocks.hasActiveGuestLinkIntent).toHaveBeenCalledExactlyOnceWith(
+				{
+					tokenHash: createHash("sha256").update(token, "utf8").digest("hex"),
+					anonymousOwnerId: "guest",
+					promotionPeriod: "2026-launch",
+					sourceSessionHash: createHmac("sha256", "independent-link-secret")
+						.update("launch-key-v1:guest-source-session:guest-session", "utf8")
+						.digest("hex"),
+				},
+				linkMocks.reader,
+			);
+			expect(databaseMocks.resolveGuestRuntimeConfigOverride).not.toHaveBeenCalled();
+			expect(auth.handler).toHaveBeenCalledOnce();
+		},
+	);
 
 	it("maps a malformed percent-encoded link cookie to the stable generic denial", async () => {
 		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-link-secret");
@@ -233,17 +222,18 @@ describe("anonymous Better Auth wildcard boundary", () => {
 
 		expect(response.status).toBe(403);
 		expect(await response.json()).toEqual({ code: "GUEST_LINK_INTENT_REQUIRED" });
-		expect(databaseClientMocks.guestLinkIntent.findFirst).not.toHaveBeenCalled();
+		expect(linkMocks.hasActiveGuestLinkIntent).not.toHaveBeenCalled();
 		expect(auth.handler).not.toHaveBeenCalled();
 	});
 
-	it("fails closed when the real link intent is wrong, expired, linked, or unavailable", async () => {
+	it("keeps a database failure private and denies the link", async () => {
+		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
 		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-link-secret");
 		vi.mocked(auth.api.getSession).mockResolvedValue({
 			user: { id: "guest", isAnonymous: true },
 			session: { id: "guest-session" },
 		} as never);
-		databaseClientMocks.guestLinkIntent.findFirst.mockRejectedValue(
+		linkMocks.hasActiveGuestLinkIntent.mockRejectedValue(
 			new Error("database unavailable: do-not-expose"),
 		);
 
@@ -258,60 +248,90 @@ describe("anonymous Better Auth wildcard boundary", () => {
 	});
 
 	it.each([
-		["wrong owner", { anonymousOwnerId: "other-guest" }],
-		["wrong session", { sourceSessionHash: "f".repeat(64) }],
-		["already linked", { state: "LINKED" }],
-		["expired", { expiresAt: new Date("2020-01-01T00:00:00.000Z") }],
-	] as const)("rejects a durable intent bound to the %s", async (_label, override) => {
-		vi.stubEnv("GUEST_ABUSE_HMAC_SECRET", "independent-link-secret");
-		vi.stubEnv("GUEST_PROMOTION_PERIOD", "2026-launch");
+		["GUEST_PROMOTION_PERIOD", "invalid!"],
+		["GUEST_ABUSE_HMAC_SECRET", ""],
+		["GUEST_ABUSE_HMAC_VERSION", "bad version"],
+	] as const)(
+		"rejects an invalid deployment binding %s before reading a link",
+		async (name, value) => {
+			vi.stubEnv("GUEST_PROMOTION_PERIOD", "active-period");
+			vi.stubEnv(name, value);
+			vi.mocked(auth.api.getSession).mockResolvedValue({
+				user: { id: "guest", isAnonymous: true },
+				session: { id: "guest-session" },
+			} as never);
+			const response = await editor.request("/api/auth/sign-in/email", {
+				method: "POST",
+				headers: { cookie: `media_guest_link_intent=${"a".repeat(43)}` },
+			});
+			expect(response.status).toBe(403);
+			expect(linkMocks.hasActiveGuestLinkIntent).not.toHaveBeenCalled();
+			expect(auth.handler).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		["app", app],
+		["editor", editor],
+	] as const)(
+		"denies guest profile writes and anonymous transitions without a link intent in %s",
+		async (_, api) => {
+			vi.mocked(auth.api.getSession).mockResolvedValue({
+				user: { id: "guest", isAnonymous: true },
+				session: { id: "guest-session" },
+			} as never);
+			for (const path of [
+				"/update-user",
+				"/sign-in/email",
+				"/sign-in/social",
+				"/one-tap/callback",
+			]) {
+				const response = await api.request("/api/auth" + path, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				});
+				expect(response.status).toBe(403);
+				expect(await response.json()).toEqual({
+					code:
+						path === "/update-user"
+							? "ANONYMOUS_AUTH_ROUTE_FORBIDDEN"
+							: "GUEST_LINK_INTENT_REQUIRED",
+				});
+			}
+			expect(auth.handler).not.toHaveBeenCalled();
+		},
+	);
+	it("forwards the profile body once and preserves every session cookie and cooldown", async () => {
 		vi.mocked(auth.api.getSession).mockResolvedValue({
-			user: { id: "guest", isAnonymous: true },
-			session: { id: "guest-session" },
+			user: { id: "member" },
+			session: { id: "current" },
 		} as never);
-		const token = "a".repeat(43);
-		const row = {
-			tokenHash: createHash("sha256").update(token, "utf8").digest("hex"),
-			anonymousOwnerId: "guest",
-			promotionPeriod: "2026-launch",
-			sourceSessionHash: createHmac("sha256", "independent-link-secret")
-				.update("launch-key-v1:guest-source-session:guest-session", "utf8")
-				.digest("hex"),
-			state: "LINKING",
-			expiresAt: new Date("2099-01-01T00:00:00.000Z"),
-			...override,
-		};
-		databaseClientMocks.guestLinkIntent.findFirst.mockImplementation(
-			async (query: {
-				where: {
-					tokenHash: string;
-					anonymousOwnerId: string;
-					promotionPeriod: string;
-					sourceSessionHash: string;
-					state: string;
-					expiresAt: { gt: Date };
-				};
-			}) =>
-				row.tokenHash === query.where.tokenHash &&
-				row.anonymousOwnerId === query.where.anonymousOwnerId &&
-				row.promotionPeriod === query.where.promotionPeriod &&
-				row.sourceSessionHash === query.where.sourceSessionHash &&
-				row.state === query.where.state &&
-				row.expiresAt > query.where.expiresAt.gt
-					? { id: "intent-1" }
-					: null,
-		);
-
-		const response = await app.request("/api/auth/sign-in/email", {
-			method: "POST",
-			headers: { cookie: `media_guest_link_intent=${token}` },
+		const payload = JSON.stringify({ name: "Customer", onboardingComplete: true });
+		const cookies = ["session_token=renewed; HttpOnly; Path=/", "session_data=; Max-Age=0; Path=/"];
+		vi.mocked(auth.handler).mockImplementationOnce(async (request) => {
+			expect(await request.text()).toBe(payload);
+			expect(request.headers.get("origin")).toBe("https://app.example.com");
+			const headers = new Headers({ "X-Retry-After": "10" });
+			for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+			return new Response("Cooldown", { status: 429, headers });
 		});
-
-		expect(response.status).toBe(403);
-		expect(await response.json()).toEqual({ code: "GUEST_LINK_INTENT_REQUIRED" });
-		expect(auth.handler).not.toHaveBeenCalled();
+		const result = await editor.request("/api/auth/update-user", {
+			method: "POST",
+			headers: {
+				origin: "https://app.example.com",
+				"content-type": "application/json",
+				cookie: "better-auth.session_token=member",
+			},
+			body: payload,
+		});
+		expect(auth.handler).toHaveBeenCalledOnce();
+		expect(auth.api.getSession).toHaveBeenCalledOnce();
+		expect(result.status).toBe(429);
+		expect(result.headers.getSetCookie()).toEqual(cookies);
+		expect(result.headers.get("x-retry-after")).toBe("10");
+		expect(await result.text()).toBe("Cooldown");
 	});
-
 	it.each([
 		["POST", "/api/auth/passkey/verify-authentication"],
 		["POST", "/api/auth/phone-number/verify"],
