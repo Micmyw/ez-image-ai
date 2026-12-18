@@ -106,6 +106,73 @@ async function readPvuvEventInventory(token, period) {
 	return res.json();
 }
 
+function visibilityCounts(counts) {
+	if (!Array.isArray(counts) || counts.length !== 2 || !counts.every(Number.isSafeInteger))
+		return null;
+	const [signupVisitors, visibleResultVisitors] = counts;
+	if (visibleResultVisitors < 0 || visibleResultVisitors > signupVisitors) return null;
+	return { signupVisitors, visibleResultVisitors };
+}
+
+function visibilityByDevice(split, total) {
+	if (split?.dim !== "device" || !Array.isArray(split.rows)) return null;
+	const devices = {};
+	let signups = 0;
+	let visible = 0;
+	for (const row of split.rows) {
+		const key = row?.key === "(unknown)" ? "unknown" : row?.key;
+		const counts = visibilityCounts(row?.counts);
+		if (!["mobile", "desktop", "tablet", "unknown"].includes(key) || devices[key] || !counts)
+			return null;
+		devices[key] = counts;
+		signups += counts.signupVisitors;
+		visible += counts.visibleResultVisitors;
+	}
+	return signups === total.signupVisitors && visible === total.visibleResultVisitors
+		? devices
+		: null;
+}
+
+// Observable same-visitor signal only. Missing visibility does not prove a failed job or sale.
+async function readSignupResult24h(call, today) {
+	// Release #95 enabled image_result_visible partway through Dec 11 UTC.
+	// Exclude earlier signups and leave yesterday for the final day's 24h follow-up.
+	const firstFullDay = "2026-12-12";
+	const end = shiftDate(today, -2);
+	if (end < firstFullDay) return null;
+	const weekStart = shiftDate(today, -8);
+	const start = weekStart < firstFullDay ? firstFullDay : weekStart;
+	const period = start + ".." + end;
+	const options = { mode: "ordered", window_days: 1, base: "all", traffic: "clean" };
+	const events = ["signup", "image_result_visible"];
+	const result = await call("get_funnel", {
+		period,
+		...options,
+		breakdown: "device",
+		steps: events.map((value) => ({ type: "event", value })),
+	});
+	check(
+		result.clean_only === true &&
+			(result.period === undefined ||
+				result.period === period ||
+				(result.period?.start === start && result.period?.end === end)) &&
+			Object.entries(options).every(([key, value]) => result.options?.[key] === value) &&
+			result.steps?.length === 2 &&
+			result.steps.every((s, i) => s.type === "event" && s.value === events[i]),
+	);
+	const total = visibilityCounts(result.steps.map((s) => s.visitors));
+	check(total && result.entered === total.signupVisitors);
+	return {
+		period: { start, end },
+		mode: options.mode,
+		base: options.base,
+		traffic: options.traffic,
+		windowHours: 24,
+		...total,
+		byDevice: visibilityByDevice(result.breakdown, total),
+	};
+}
+
 export async function pvuvSnapshot(call, today, funnelId, pages, readInventory) {
 	const { sites } = await call("list_sites", {});
 	check(
@@ -121,11 +188,12 @@ export async function pvuvSnapshot(call, today, funnelId, pages, readInventory) 
 	const eventInventory = readInventory
 		? await pvuvEventInventory(readInventory, today).catch(() => null)
 		: null;
-	const [overview, daily, entries, funnel] = await Promise.all([
+	const [overview, daily, entries, funnel, signupResult24h] = await Promise.all([
 		call("get_overview", { period: today + ".." + today }),
 		call("get_timeseries", { period, metric: "pv", interval: "day", filters: clean }),
 		call("get_breakdown", { period, dimension: "entry_page", limit: 100, filters: clean }),
 		call("get_funnel", { period, funnel_id: funnelId, traffic: "clean" }),
+		readSignupResult24h(call, today).catch(() => null),
 	]);
 	check(overview.period?.start === today && overview.period?.end === today);
 	check(daily.metric === "pv" && daily.interval === "day" && daily.points?.length === 7);
@@ -144,6 +212,7 @@ export async function pvuvSnapshot(call, today, funnelId, pages, readInventory) 
 		period: { start, end: today },
 		partialDay: today,
 		eventInventory,
+		signupResult24h,
 		today: Object.fromEntries(
 			["pv", "uv_clean", "clean_count", "suspect_count", "bot_count", "crawler_count"].map((k) => [
 				k,
@@ -347,26 +416,29 @@ export async function refresh(dir, readers, now = new Date().toISOString()) {
 			continue;
 		}
 		const path = join(dir, name + ".json");
-		if (name === "pvuv" && Object.hasOwn(snapshot, "eventInventory")) {
-			const latest = snapshot.eventInventory;
-			let previousInventory = null;
-			if (!latest) {
+		if (name === "pvuv") {
+			const diagnostics = ["eventInventory", "signupResult24h"].filter((key) =>
+				Object.hasOwn(snapshot, key),
+			);
+			let prior = {};
+			if (diagnostics.some((key) => !snapshot[key])) {
 				try {
-					previousInventory = JSON.parse(await readFile(path, "utf8")).eventInventory ?? null;
+					prior = JSON.parse(await readFile(path, "utf8")) ?? {};
 				} catch {
 					// A missing legacy diagnostic cannot prevent a fresh traffic snapshot.
 				}
 			}
-			snapshot = {
-				...snapshot,
-				eventInventory: latest
+			snapshot = { ...snapshot };
+			for (const key of diagnostics) {
+				const latest = snapshot[key];
+				snapshot[key] = latest
 					? { status: "ok", lastSuccess: now, latest }
 					: {
 							status: "unavailable",
-							lastSuccess: previousInventory?.lastSuccess ?? null,
-							latest: previousInventory?.latest ?? null,
-						},
-			};
+							lastSuccess: prior[key]?.lastSuccess ?? null,
+							latest: prior[key]?.latest ?? null,
+						};
+			}
 		}
 		await save(path, { fetchedAt: now, ...snapshot });
 		sources[name] = { status: "ok", lastSuccess: now };

@@ -33,6 +33,14 @@ Better Auth reports `signup` from the committed user creation hook. A valid firs
 
 Apply `20261201010000_pvuv_analytics_consent` before updating the site and jobs readers. Set the site-scoped, ingest-only `PVUV_INGEST_TOKEN` in the private runtime configuration for both the website and the payment jobs. To verify the credential, submit `{"events":[]}` to the site's events endpoint. A valid key returns HTTP 200 with zero accepted events. The canonical site origin enables reporting in production. Local development and sandbox payments do not feed the live reports. A signed-in choice or checkout updates the account permission used by asynchronous payments. It expires with the recorded choice, with a one-day fallback for an older consent cookie.
 
+### First day after signup
+
+The private PVUV funnel “注册后 24 小时内看到图片” follows the same clean visitor from `signup` to `image_result_visible` in order within one day. The private report collector requests these steps directly, independently of the seven-day purchase funnel. Each UTC run considers up to seven signup days ending two days before the run. December 12, 2026 was the first full UTC day of result tracking. In PVUV, select the same signup dates when checking a report.
+
+For each review, check the source timestamp, then `signupResult24h.status`, `lastSuccess` and `latest.period` in the private PVUV snapshot. An unavailable diagnostic retains its last successful values. Use a fresh read before acting on stale figures. Report `visibleResultVisitors` out of `signupVisitors`. Device counts are omitted when they cannot be reconciled. Overlapping windows share visitors.
+
+Compare the same registration period with eligible accounts, submitted and admitted jobs, reviewed outputs and first payments in the business reports. If jobs succeeded but views are missing, check consent, identity linkage, delivery, decoding and visibility before changing the editor. If few jobs were admitted, trace deliberate Generate actions, draft recovery and review outcomes first. A visible image can also be a reopened result. Changes in recording coverage alone cannot establish improved delivery or sales.
+
 ## GA4 and Clarity
 
 Set the public collection IDs `NEXT_PUBLIC_GOOGLE_ANALYTICS_ID` and `NEXT_PUBLIC_CLARITY_PROJECT_ID` before building. No management keys belong in public variables. Use the existing Cloudflare prepare/build workflow; build or secret preparation is not deployment. `ANALYTICS_OPT_OUT_COUNTRIES` is a runtime server setting.

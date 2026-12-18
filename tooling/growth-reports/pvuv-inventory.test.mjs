@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { pvuvEventInventory, pvuvSnapshot, refresh } from "./collect.mjs";
 
-const day = "2026-01-02";
+const day = "2027-01-02";
 
 await test("Inventory exports only safe aggregates for the two selected events", async () => {
 	const observed = await pvuvEventInventory(async (period) => {
@@ -66,23 +66,30 @@ await test("The read token is bound to the expected property before inventory ca
 	assert.equal(called, false);
 });
 
-await test("An unavailable inventory keeps its last success without marking the entire PVUV source failed", async () => {
+await test("Unavailable diagnostics retain their own last success while the PVUV source updates", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "growth-inventory-"));
 	try {
-		const first = "2026-01-02T01:00:00Z";
-		const second = "2026-01-02T04:00:00Z";
+		const first = day + "T01:00:00Z";
+		const second = day + "T04:00:00Z";
 		const inventory = await pvuvEventInventory(
 			async () => ({ rows: [{ name: "signup", events: 2, visitors: 1, server: 2 }] }),
 			day,
 		);
+		const result = { signupVisitors: 5, visibleResultVisitors: 0 };
 		await refresh(
 			dir,
-			{ pvuv: () => ({ today: { clean_count: 7 }, eventInventory: inventory }) },
+			{
+				pvuv: () => ({
+					today: { clean_count: 7 },
+					eventInventory: inventory,
+					signupResult24h: result,
+				}),
+			},
 			first,
 		);
 		const states = await refresh(
 			dir,
-			{ pvuv: () => ({ today: { clean_count: 12 }, eventInventory: null }) },
+			{ pvuv: () => ({ today: { clean_count: 12 }, eventInventory: null, signupResult24h: null }) },
 			second,
 		);
 		const saved = JSON.parse(await readFile(join(dir, "pvuv.json"), "utf8"));
@@ -93,21 +100,25 @@ await test("An unavailable inventory keeps its last success without marking the 
 			lastSuccess: first,
 			latest: inventory,
 		});
+		assert.deepEqual(saved.signupResult24h, {
+			status: "unavailable",
+			lastSuccess: first,
+			latest: result,
+		});
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
 });
 
-await test("The collector reads inventory before the funnel and preserves the funnel on a read failure", async () => {
-	const calls = [];
-	const source = async (name) => {
+function trafficSource(calls, readCohort, today = day) {
+	return async (name, args) => {
 		calls.push(name);
 		if (name === "list_sites") {
 			return { sites: [{ site_id: "rTVWLsSg", domains: ["ezimageai.com"], timezone: "UTC" }] };
 		}
 		if (name === "get_overview") {
 			return {
-				period: { start: day, end: day },
+				period: { start: today, end: today },
 				pv: 3,
 				uv_clean: 2,
 				clean_count: 3,
@@ -120,19 +131,17 @@ await test("The collector reads inventory before the funnel and preserves the fu
 			return {
 				metric: "pv",
 				interval: "day",
-				points: [
-					"2025-12-27",
-					"2025-12-28",
-					"2025-12-29",
-					"2025-12-30",
-					"2025-12-31",
-					"2026-01-01",
-					day,
-				].map((date) => ({ from: date, to: date, status: "complete", value: 1 })),
+				points: Array.from({ length: 7 }, (_, index) => {
+					const date = new Date(Date.parse(today) - (6 - index) * 86_400_000)
+						.toISOString()
+						.slice(0, 10);
+					return { from: date, to: date, status: "complete", value: 1 };
+				}),
 			};
 		}
 		if (name === "get_breakdown") return { dim: "entry_page", rows: [] };
 		if (name === "get_funnel") {
+			if (args.steps) return readCohort(args);
 			return {
 				options: { mode: "ordered", window_days: 7, traffic: "clean" },
 				steps: ["signup", "purchase"].map((value) => ({ type: "event", value, visitors: 0 })),
@@ -140,6 +149,13 @@ await test("The collector reads inventory before the funnel and preserves the fu
 		}
 		throw new Error("unexpected source method");
 	};
+}
+
+await test("The collector reads inventory before the funnel and preserves the funnel on a read failure", async () => {
+	const calls = [];
+	const source = trafficSource(calls, () => {
+		throw new Error("cohort unavailable");
+	});
 	const report = await pvuvSnapshot(source, day, "funnel", new Set(), async () => {
 		calls.push("inventory");
 		throw new Error("diagnostic unavailable");
@@ -147,8 +163,101 @@ await test("The collector reads inventory before the funnel and preserves the fu
 	assert.deepEqual(calls.slice(0, 2), ["list_sites", "inventory"]);
 	assert.ok(calls.includes("get_funnel"));
 	assert.equal(report.eventInventory, null);
+	assert.equal(report.signupResult24h, null);
 	assert.deepEqual(report.funnel.steps, [
 		{ event: "signup", visitors: 0 },
 		{ event: "purchase", visitors: 0 },
 	]);
+});
+
+const cohort = {
+	options: { mode: "ordered", window_days: 1, base: "all", traffic: "clean" },
+	clean_only: true,
+	entered: 12,
+	steps: [
+		{ type: "event", value: "signup", visitors: 12 },
+		{ type: "event", value: "image_result_visible", visitors: 1 },
+	],
+	breakdown: {
+		dim: "device",
+		rows: [
+			{ key: "mobile", counts: [9, 0], extra: "private" },
+			{ key: "desktop", counts: [2, 1] },
+			{ key: "(unknown)", counts: [1, 0] },
+		],
+	},
+};
+
+await test("Only registrations with a complete 24h window enter same-visitor visibility counts", async () => {
+	let query;
+	const source = trafficSource([], (args) => {
+		query = args;
+		return cohort;
+	});
+	const report = await pvuvSnapshot(source, day, "funnel", new Set());
+	assert.deepEqual(query, {
+		period: "2026-12-25..2026-12-31",
+		...cohort.options,
+		breakdown: "device",
+		steps: [
+			{ type: "event", value: "signup" },
+			{ type: "event", value: "image_result_visible" },
+		],
+	});
+	assert.deepEqual(report.signupResult24h, {
+		period: { start: "2026-12-25", end: "2026-12-31" },
+		mode: "ordered",
+		base: "all",
+		traffic: "clean",
+		windowHours: 24,
+		signupVisitors: 12,
+		visibleResultVisitors: 1,
+		byDevice: {
+			mobile: { signupVisitors: 9, visibleResultVisitors: 0 },
+			desktop: { signupVisitors: 2, visibleResultVisitors: 1 },
+			unknown: { signupVisitors: 1, visibleResultVisitors: 0 },
+		},
+	});
+});
+
+await test("Signups before the first full day of result tracking never dilute visibility", async () => {
+	const periods = [];
+	const read = async (today) => {
+		const source = trafficSource(
+			[],
+			({ period }) => {
+				periods.push(period);
+				return cohort;
+			},
+			today,
+		);
+		return (await pvuvSnapshot(source, today, "funnel", new Set())).signupResult24h;
+	};
+	assert.equal(await read("2026-12-13"), null);
+	assert.deepEqual((await read("2026-12-18")).period, { start: "2026-12-12", end: "2026-12-16" });
+	assert.deepEqual(periods, ["2026-12-12..2026-12-16"]);
+});
+
+await test("Invalid cohorts stay unavailable and unsafe or incomplete device splits stay out", async () => {
+	const read = async (change) => {
+		const source = trafficSource([], () => ({ ...cohort, ...change }));
+		return (await pvuvSnapshot(source, day, "funnel", new Set())).signupResult24h;
+	};
+	for (const invalid of [
+		{ period: "2026-12-26..2027-01-01" },
+		{ options: { ...cohort.options, window_days: 7 } },
+		{ options: { ...cohort.options, traffic: "human" } },
+		{ steps: [cohort.steps[0], { ...cohort.steps[1], value: "purchase" }] },
+		{ steps: [cohort.steps[0], { ...cohort.steps[1], visitors: 13 }] },
+	]) {
+		assert.equal(await read(invalid), null);
+	}
+	for (const rows of [
+		[{ key: "private", counts: [12, 1] }],
+		[{ key: "mobile", counts: [11, 1] }],
+	]) {
+		const result = await read({ breakdown: { dim: "device", rows } });
+		assert.equal(result.visibleResultVisitors, 1);
+		assert.equal(result.byDevice, null);
+	}
 });
