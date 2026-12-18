@@ -111,6 +111,65 @@ describe("approved image visibility", () => {
 		expect(disconnect).toHaveBeenCalledOnce();
 	});
 
+	it("unlocks result actions once on browsers without checkVisibility", async () => {
+		const seen = vi.fn();
+		const result = useResultVisibility("job", "asset", undefined, seen);
+		const parent = { parentElement: null };
+		const image = {
+			...photo(),
+			checkVisibility: undefined,
+			parentElement: parent,
+			getBoundingClientRect: () => ({ width: 320, height: 240 }),
+		};
+		const style = vi.fn(() => ({ visibility: "visible", opacity: "1", display: "block" }));
+		vi.stubGlobal("getComputedStyle", style);
+		result.loaded(image as unknown as HTMLImageElement);
+		await Promise.resolve();
+		intersect(0.009);
+		expect(style).not.toHaveBeenCalled();
+		expect(seen).not.toHaveBeenCalled();
+		intersect(0.01);
+		intersect(1);
+		expect(seen).toHaveBeenCalledExactlyOnceWith("job");
+		expect(journey).toHaveBeenCalledExactlyOnceWith("job");
+	});
+
+	it.each(["zero-size", "hidden", "transparent-parent", "skipped-parent"])(
+		"does not count a %s result without checkVisibility",
+		async (reason) => {
+			const seen = vi.fn();
+			const result = useResultVisibility("job", "asset", undefined, seen);
+			const parent = { parentElement: null };
+			const image = {
+				...photo(),
+				checkVisibility: undefined,
+				parentElement: parent,
+				getBoundingClientRect: () => ({ width: reason === "zero-size" ? 0 : 320, height: 240 }),
+			};
+			vi.stubGlobal("getComputedStyle", (node: unknown) => ({
+				visibility: node === image && reason === "hidden" ? "hidden" : "visible",
+				opacity: node === parent && reason === "transparent-parent" ? "0" : "1",
+				contentVisibility: node === parent && reason === "skipped-parent" ? "hidden" : "visible",
+			}));
+			result.loaded(image as unknown as HTMLImageElement);
+			await Promise.resolve();
+			intersect(1);
+			expect(seen).not.toHaveBeenCalled();
+			expect(journey).not.toHaveBeenCalled();
+		},
+	);
+
+	it("respects a native hidden verdict even when the image intersects", async () => {
+		const seen = vi.fn();
+		const result = useResultVisibility("job", "asset", undefined, seen);
+		const image = { ...photo(), checkVisibility: () => false };
+		result.loaded(image as unknown as HTMLImageElement);
+		await Promise.resolve();
+		intersect(1);
+		expect(seen).not.toHaveBeenCalled();
+		expect(journey).not.toHaveBeenCalled();
+	});
+
 	it("ignores replaced or unmounted previews while decoding", async () => {
 		const result = useResultVisibility("job", "asset", undefined, vi.fn());
 		result.loaded(photo() as unknown as HTMLImageElement);

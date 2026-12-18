@@ -3,6 +3,22 @@
 import { trackJourneyResultVisible } from "@shared/lib/generation-journey";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+// Some browsers support IntersectionObserver but lack checkVisibility.
+// Only inspect styles after a decoded preview intersects the viewport.
+function isPreviewRendered(image: HTMLImageElement) {
+	if (typeof image.checkVisibility === "function") {
+		return image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+	}
+	const { width, height } = image.getBoundingClientRect();
+	if (width <= 0 || height <= 0) return false;
+	for (let node: HTMLElement | null = image; node; node = node.parentElement) {
+		const style = getComputedStyle(node);
+		if (node === image && style.visibility !== "visible") return false;
+		if (style.opacity === "0" || style.contentVisibility === "hidden") return false;
+	}
+	return true;
+}
+
 /** Only count the exact decoded result once it is on screen. */
 export function useResultVisibility(
 	jobId: string | null | undefined,
@@ -60,7 +76,7 @@ export function useResultVisibility(
 				document.visibilityState !== "visible" ||
 				!image.isConnected ||
 				!image.naturalWidth ||
-				!image.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true })
+				!isPreviewRendered(image)
 			)
 				return;
 			dispose();

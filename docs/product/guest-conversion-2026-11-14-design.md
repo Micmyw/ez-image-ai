@@ -8,6 +8,10 @@ The subsequent request prioritizes feasibility and measured timing of proposal 3
 
 ## Decisions
 
+### December 18 — Keep version actions available across browsers
+
+Guest and signed-in previews share the same visibility check. Some browsers can measure viewport intersection but lack `Element.checkVisibility`. On those browsers, check the decoded image's dimensions and computed visibility, including transparent or skipped ancestors. Keep the foreground tab and 1% intersection requirements. A partially loaded preview may scroll into view but cannot unlock version actions. Supported actions appear independently of analytics consent or delivery. Model, size, login, credit and moderation checks stay in place.
+
 ### December 15 — From the first tap to a visible result
 
 The guest picker accepts a file before hydration and hands that selection to the normal validation path once. Preserve the visitor's current prompt, including an intentional deletion. Start local preparation, eligibility and upload verification together. Once the upload starts, obtain a separate proof for Generate. Never treat an in-progress photo as an empty text-only draft. Concurrent first edits in the same browser share a device identity and retain separate submission keys.
