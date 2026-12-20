@@ -1,6 +1,11 @@
 "use client";
 
-import { getPlanUsageEstimate, PLAN_ENTITLEMENTS, PUBLIC_CREDIT_PACKS } from "@repo/config/client";
+import {
+	getPlanEntitlement,
+	getPlanUsageEstimate,
+	PAID_PLAN_IDS,
+	PUBLIC_CREDIT_PACKS,
+} from "@repo/config/client";
 import { useGrowthExperiment } from "@shared/hooks/use-growth-experiment";
 import {
 	ArrowRightIcon,
@@ -43,8 +48,6 @@ function preloadCreditPackCheckout() {
 	return import("./CreditPackCheckoutActions").then(() => undefined).catch(() => undefined);
 }
 
-const planIds = ["creator", "ultimate", "studio"] as const;
-
 type PricingView = "month" | "year" | "credit-packs";
 
 export function PublicPricingPlans({
@@ -78,19 +81,24 @@ export function PublicPricingPlans({
 	const openUpgrade = useUpgrade();
 	const payment = usePaymentAction();
 	const PlanHeading = headingLevel === 2 ? "h2" : "h3";
-	const plans = planIds.flatMap((planId) => {
-		const entitlement = PLAN_ENTITLEMENTS.find((plan) => plan.id === planId);
-		return entitlement ? [{ entitlement, planId }] : [];
-	});
-	const billablePriceSets = plans.map(({ entitlement }) => entitlement.prices);
-	const annualPricings = plans
+	const plans = PAID_PLAN_IDS.map((planId) => ({
+		planId,
+		entitlement: getPlanEntitlement(planId),
+	}));
+	// The yearly savings badge applies only to plans offered at that cadence.
+	const annualPlans = plans.filter(({ entitlement }) =>
+		entitlement.prices.some((price) => price.interval === "year"),
+	);
+	const visiblePlans = view === "month" ? plans : annualPlans;
+	const billablePriceSets = annualPlans.map(({ entitlement }) => entitlement.prices);
+	const annualPricings = annualPlans
 		.map(({ entitlement }) => calculateAnnualPlanPricing(entitlement.prices))
 		.filter((pricing) => pricing !== null);
 	const hasAnnualPricing = hasCompleteAnnualBilling(billablePriceSets);
 	const firstAnnualPricing = annualPricings[0];
 	const sharedSavingsPercent =
 		hasAnnualPricing &&
-		annualPricings.length === plans.length &&
+		annualPricings.length === annualPlans.length &&
 		firstAnnualPricing &&
 		annualPricings.every((pricing) => pricing.savingsPercent === firstAnnualPricing.savingsPercent)
 			? firstAnnualPricing.savingsPercent
@@ -206,11 +214,12 @@ export function PublicPricingPlans({
 				<div
 					id={subscriptionId}
 					hidden={showingCreditPacks}
-					className="mt-6 gap-3 lg:grid-cols-3 lg:items-stretch grid"
+					className={`mt-6 gap-3 grid items-stretch ${view === "month" ? "md:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3"}`}
 				>
-					{plans.map(({ entitlement, planId }) => {
+					{visiblePlans.map(({ entitlement, planId }) => {
 						const monthlyPrice = entitlement.prices.find((price) => price.interval === "month");
 						const annualBilling = calculateAnnualBillingPrice(entitlement.prices);
+						if (!monthlyPrice || (view === "year" && !annualBilling)) return null;
 						const annualPricing = calculateAnnualPlanPricing(entitlement.prices);
 						const showAnnualPrice = view === "year" && annualBilling !== null;
 						const usage = getPlanUsageEstimate(entitlement.id);
@@ -235,8 +244,10 @@ export function PublicPricingPlans({
 						];
 						const displayAmount = showAnnualPrice
 							? annualBilling.monthlyEquivalent
-							: (monthlyPrice?.amount ?? 0);
-						const displayCurrency = annualBilling?.currency ?? monthlyPrice?.currency ?? "USD";
+							: monthlyPrice.amount;
+						const displayCurrency = showAnnualPrice
+							? annualBilling.currency
+							: monthlyPrice.currency;
 
 						return (
 							<article
@@ -257,7 +268,7 @@ export function PublicPricingPlans({
 									/>
 								)}
 								<div className="relative flex h-full flex-col">
-									<div className="gap-3 flex items-start justify-between">
+									<div className="gap-2 flex flex-wrap items-start justify-between">
 										<PlanHeading className="text-2xl font-semibold text-white tracking-[-0.035em]">
 											{t(`pricing.products.${planId}.title`)}
 										</PlanHeading>
@@ -272,14 +283,14 @@ export function PublicPricingPlans({
 									</p>
 
 									<div className="mt-5">
-										{showAnnualPrice && annualPricing && monthlyPrice && (
+										{showAnnualPrice && annualPricing && (
 											<p className="text-xs text-[#94899e] line-through" aria-hidden="true">
 												{formatCurrency(locale, monthlyPrice.amount, monthlyPrice.currency)}
 											</p>
 										)}
-										<p className="mt-0.5 text-white flex items-end">
+										<p className="mt-0.5 text-white flex flex-wrap items-end">
 											<strong
-												className="font-semibold text-[2.8rem] leading-none tracking-[-0.055em]"
+												className="font-semibold text-[clamp(2rem,3.4vw,2.8rem)] leading-none tracking-[-0.055em]"
 												data-test={`public-pricing-${planId}-price`}
 											>
 												{formatCurrency(locale, displayAmount, displayCurrency)}

@@ -147,19 +147,15 @@ describe("getProviderAvailability", () => {
 		});
 	});
 
-	it("accepts the Ultimate subscription tier", async () => {
+	it.each([
+		{ planId: "ultimate", interval: "year" },
+		{ planId: "starter", interval: "month" },
+	] as const)("accepts $planId $interval for provider lookup", async (selection) => {
 		resolveProviderAvailability.mockResolvedValue([]);
 
 		await expect(
-			call(
-				getProviderAvailability,
-				{ planId: "ultimate", interval: "year" },
-				{ context: { headers: new Headers() } },
-			),
+			call(getProviderAvailability, selection, { context: { headers: new Headers() } }),
 		).resolves.toEqual({ providers: [] });
-		expect(resolveProviderAvailability).toHaveBeenCalledWith(
-			{ planId: "ultimate", interval: "year" },
-			expect.any(Object),
-		);
+		expect(resolveProviderAvailability).toHaveBeenCalledWith(selection, expect.any(Object));
 	});
 });

@@ -64,6 +64,7 @@ const rawServerEnvironmentSchema = z.object({
 	PAYPAL_CLIENT_ID: optionalSecretSchema,
 	PAYPAL_CLIENT_SECRET: optionalSecretSchema,
 	PAYPAL_WEBHOOK_ID: optionalSecretSchema,
+	PAYPAL_PLAN_ID_STARTER_MONTHLY: optionalPayPalPlanIdSchema,
 	PAYPAL_PLAN_ID_CREATOR_MONTHLY: optionalPayPalPlanIdSchema,
 	PAYPAL_PLAN_ID_CREATOR_YEARLY: optionalPayPalPlanIdSchema,
 	PAYPAL_PLAN_ID_ULTIMATE_MONTHLY: optionalPayPalPlanIdSchema,
@@ -79,6 +80,7 @@ const rawServerEnvironmentSchema = z.object({
 	WAFFO_MERCHANT_ID: optionalSecretSchema,
 	WAFFO_PRIVATE_KEY: optionalSecretSchema,
 	WAFFO_WEBHOOK_PUBLIC_KEY: optionalSecretSchema,
+	WAFFO_PRODUCT_ID_STARTER_MONTHLY: optionalWaffoProductIdSchema,
 	WAFFO_PRODUCT_ID_CREATOR_MONTHLY: optionalWaffoProductIdSchema,
 	WAFFO_PRODUCT_ID_CREATOR_YEARLY: optionalWaffoAnnualPriceSchema,
 	WAFFO_PRODUCT_ID_ULTIMATE_MONTHLY: optionalWaffoProductIdSchema,
@@ -345,6 +347,7 @@ function validateOptionalPaymentProviders(
 		issues,
 		[...PAYPAL_REQUIRED_CONFIGURATION_KEYS],
 		[
+			"PAYPAL_PLAN_ID_STARTER_MONTHLY",
 			"PAYPAL_PLAN_ID_CREATOR_MONTHLY",
 			"PAYPAL_PLAN_ID_CREATOR_YEARLY",
 			"PAYPAL_PLAN_ID_ULTIMATE_MONTHLY",
@@ -362,6 +365,7 @@ function validateOptionalPaymentProviders(
 		issues,
 		[...WAFFO_REQUIRED_CONFIGURATION_KEYS],
 		[
+			"WAFFO_PRODUCT_ID_STARTER_MONTHLY",
 			"WAFFO_PRODUCT_ID_CREATOR_MONTHLY",
 			"WAFFO_PRODUCT_ID_CREATOR_YEARLY",
 			"WAFFO_PRODUCT_ID_ULTIMATE_MONTHLY",

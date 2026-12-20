@@ -9,9 +9,8 @@ import {
 } from "@payments/lib/annual-plan-pricing";
 import { upgradeHref, type UpgradeSelection } from "@payments/lib/upgrade-selection";
 import type { PlanId } from "@payments/types";
-import { PLAN_ENTITLEMENTS } from "@repo/config/client";
+import { getPlanEntitlement, isPaidPlanId, PAID_PLAN_IDS } from "@repo/config/client";
 import { config as paymentsConfig } from "@repo/payments/config";
-import type { PaidPlan } from "@repo/payments/types";
 import { cn } from "@repo/ui";
 import { Button } from "@repo/ui/components/button";
 import { Tabs, TabsList, TabsTrigger } from "@repo/ui/components/tabs";
@@ -191,15 +190,13 @@ export function PricingTable({
 		trackCheckoutStage("purchase_clicked", "PLAN");
 		captureCheckoutTrigger();
 		if (!(userId || organizationId)) {
-			if (planId === "creator" || planId === "ultimate" || planId === "studio") {
-				router.push(
-					`/login?redirectTo=${encodeURIComponent(upgradeHref({ planId, interval }, locale))}`,
-				);
-			}
+			router.push(
+				`/login?redirectTo=${encodeURIComponent(upgradeHref({ planId, interval }, locale))}`,
+			);
 			return;
 		}
 
-		if (!provider || (planId !== "creator" && planId !== "ultimate" && planId !== "studio")) {
+		if (!provider) {
 			setCheckoutUnavailable(true);
 			trackCheckoutStage("checkout_failed", "PLAN", { code: "SERVICE_UNAVAILABLE" });
 			return;
@@ -258,13 +255,6 @@ export function PricingTable({
 		}
 	};
 
-	const filteredPlans = Object.entries(plans).filter(([planId]) => planId !== activePlanId);
-
-	const hasSubscriptions = filteredPlans.some(([_, plan]) =>
-		"prices" in plan
-			? (plan as PaidPlan).prices.some((price) => price.type === "subscription")
-			: false,
-	);
 	if (hasSubscription) {
 		return <SubscriptionCheckoutNotice blockers={subscriptionBlockers} />;
 	}
@@ -287,9 +277,10 @@ export function PricingTable({
 		</>
 	);
 	if (compact) {
-		const selectedPrice = PLAN_ENTITLEMENTS.find((plan) => plan.id === selectedPlan)!.prices.find(
+		// No implicit substitution when a monthly-only selection switches to yearly billing.
+		const selectedPrice = getPlanEntitlement(selectedPlan).prices.find(
 			(price) => price.interval === interval,
-		)!;
+		);
 		return (
 			<div className={cn("studio-upgrade-picker", className)} data-test="upgrade-plan-picker">
 				{ownerId && !organizationId && !hasSubscription && (
@@ -318,9 +309,10 @@ export function PricingTable({
 				<div ref={planList} className="studio-upgrade-plan-list" data-test="upgrade-plan-list">
 					<fieldset disabled={Boolean(payment.action)} className="gap-3 grid">
 						<legend className="sr-only">{t("pricing.choosePlan")}</legend>
-						{(["creator", "ultimate", "studio"] as const).map((planId) => {
-							const plan = PLAN_ENTITLEMENTS.find((entry) => entry.id === planId)!;
-							const price = plan.prices.find((entry) => entry.interval === interval)!;
+						{PAID_PLAN_IDS.map((planId) => {
+							const plan = getPlanEntitlement(planId);
+							const price = plan.prices.find((entry) => entry.interval === interval);
+							if (!price) return null;
 							const annual = interval === "year" ? calculateAnnualBillingPrice(plan.prices) : null;
 							const savings = interval === "year" ? calculateAnnualPlanPricing(plan.prices) : null;
 							return (
@@ -384,7 +376,10 @@ export function PricingTable({
 				</div>
 				<div className="studio-checkout-footer">
 					{notices}
-					{!hasPendingCheckout && (
+					{!hasPendingCheckout && !selectedPrice && (
+						<output className="pt-3 text-sm block text-[#e7ddff]">{t("pricing.choosePlan")}</output>
+					)}
+					{!hasPendingCheckout && selectedPrice && (
 						<div
 							className="gap-3 pt-3 text-sm flex items-center justify-between text-[#e7ddff]"
 							data-test="checkout-selection"
@@ -400,20 +395,22 @@ export function PricingTable({
 							</span>
 						</div>
 					)}
-					<CheckoutControls
-						planId={selectedPlan}
-						interval={interval}
-						recommended
-						authenticated={authenticated}
-						active={active}
-						loading={loading === selectedPlan}
-						disabled={checkoutBlocked}
-						hideAction={hasPendingCheckout}
-						onCheckout={(provider) => onSelectPlan(selectedPlan, interval, provider)}
-						compact
-					/>
+					{selectedPrice && (
+						<CheckoutControls
+							planId={selectedPlan}
+							interval={interval}
+							recommended
+							authenticated={authenticated}
+							active={active}
+							loading={loading === selectedPlan}
+							disabled={checkoutBlocked}
+							hideAction={hasPendingCheckout}
+							onCheckout={(provider) => onSelectPlan(selectedPlan, interval, provider)}
+							compact
+						/>
+					)}
 					{authenticated && <PendingSubscriptionCheckout compact />}
-					{!hasPendingCheckout && (
+					{!hasPendingCheckout && selectedPrice && (
 						<output
 							className="mt-3 text-xs leading-5 block text-center text-[#a99cb5]"
 							aria-live="polite"
@@ -424,7 +421,11 @@ export function PricingTable({
 											? "pricing.upgrade.redirectingHint"
 											: "pricing.upgrade.processingHint",
 									)
-								: t("pricing.upgrade.secureHint")}
+								: t(
+										selectedPlan === "starter"
+											? "pricing.upgrade.starterTerms"
+											: "pricing.upgrade.secureHint",
+									)}
 						</output>
 					)}
 				</div>
@@ -432,6 +433,23 @@ export function PricingTable({
 		);
 	}
 
+	const filteredPlans = Object.entries(plans).filter(
+		([planId, plan]) => planId !== activePlanId && !plan.hidden,
+	);
+	const hasSubscriptions = filteredPlans.some(
+		([, plan]) => "prices" in plan && plan.prices.some((price) => price.type === "subscription"),
+	);
+	const visiblePlans = filteredPlans.flatMap(([planId, plan]) => {
+		const price =
+			"prices" in plan
+				? plan.prices.find(
+						(price) =>
+							(price.type === "one-time" || price.interval === interval) &&
+							price.currency === localeCurrency,
+					)
+				: undefined;
+		return price || "isEnterprise" in plan ? [{ planId, plan, price }] : [];
+	});
 	return (
 		<div className={cn("@container", className)}>
 			{ownerId && !organizationId && !hasSubscription && (
@@ -472,16 +490,13 @@ export function PricingTable({
 			)}
 			<div
 				className={cn("gap-4 grid grid-cols-1", {
-					"@xl:grid-cols-2": filteredPlans.length >= 2,
-					"@3xl:grid-cols-3": filteredPlans.length >= 3,
-					"@4xl:grid-cols-4": filteredPlans.length >= 4,
+					"@xl:grid-cols-2": visiblePlans.length >= 2,
+					"@3xl:grid-cols-3": visiblePlans.length === 3,
+					"@5xl:grid-cols-4": visiblePlans.length >= 4,
 				})}
 			>
-				{filteredPlans.map(([planId, plan]) => {
-					const isEnterprise = "isEnterprise" in plan ? plan.isEnterprise : false;
-					const prices = "prices" in plan ? (plan as PaidPlan).prices : undefined;
+				{visiblePlans.map(({ planId, plan, price }) => {
 					const recommended = plan.recommended ?? false;
-					const hidden = plan.hidden ?? false;
 
 					const planDataEntry = planData[planId as keyof typeof planData];
 
@@ -490,17 +505,6 @@ export function PricingTable({
 					}
 
 					const { title, description, features } = planDataEntry;
-
-					const price = prices?.find(
-						(price) =>
-							!hidden &&
-							(price.type === "one-time" || price.interval === interval) &&
-							price.currency === localeCurrency,
-					);
-
-					if (!price && !isEnterprise) {
-						return null;
-					}
 
 					return (
 						<div
@@ -583,8 +587,7 @@ export function PricingTable({
 										</strong>
 									)}
 
-									{price?.type === "subscription" &&
-									(planId === "creator" || planId === "ultimate" || planId === "studio") ? (
+									{price?.type === "subscription" && isPaidPlanId(planId) ? (
 										<CheckoutControls
 											planId={planId}
 											interval={price.interval}

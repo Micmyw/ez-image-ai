@@ -20,7 +20,8 @@ vi.mock("next-intl", () => ({
 			title: "Unlock more image models",
 			description:
 				"Your image, instruction, and model settings stay saved while you compare plans.",
-			modelDescription: `${values?.model} is included in Pro, Ultimate, and Max.`,
+			modelDescription: `${values?.model} is included in paid plans.`,
+			"planNames.starter": "Starter",
 			"planNames.creator": "Pro",
 			"planNames.ultimate": "Ultimate",
 			"planNames.studio": "Max",
@@ -48,6 +49,8 @@ describe("EditorUpgradeDialog", () => {
 		expect(visibleText).toContain("Unlock more image models");
 		expect(visibleText).toContain("Seedream 5 Pro is included");
 		expect(visibleText).toContain("image, instruction, and model settings stay saved");
+		expect(visibleText).toContain("Starter");
+		expect(visibleText).toContain("250 credits/mo");
 		expect(visibleText).toContain("Pro");
 		expect(visibleText).toContain("Ultimate");
 		expect(visibleText).toContain("Max");

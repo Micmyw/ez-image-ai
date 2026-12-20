@@ -17,6 +17,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { type HomepageShowcaseCopy, type HomepageShowcaseSlide } from "../lib/homepage-showcase";
 import { isPublicPhotoStyle } from "../lib/quick-start-ideas";
+import { HomepageStarterOffer } from "./HomepageStarterOffer";
 import { SharePhotoStyle } from "./SharePhotoStyle";
 
 export function HomepageShowcaseDialogContent({
@@ -146,6 +147,7 @@ export function HomepageShowcaseDialogContent({
 						)}
 					</div>
 				</div>
+				{showPicker && <HomepageStarterOffer offer={copy.starter} />}
 				{showPicker && (
 					<div className="homepage-showcase-navigation">
 						<button

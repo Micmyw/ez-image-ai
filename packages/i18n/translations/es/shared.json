@@ -59,6 +59,15 @@
 		"paymentOptionsLoading": "Comprobando las opciones de pago…",
 		"privateAssets": "Recursos privados",
 		"products": {
+			"starter": {
+				"description": "Para retoques ocasionales con pago mensual.",
+				"features": {
+					"editLevels": "Todos los modelos de imagen y las resoluciones disponibles",
+					"privateAssets": "Imágenes de origen y recursos editados privados",
+					"editHistory": "Sesiones e historial de edición privados"
+				},
+				"title": "Starter"
+			},
 			"creator": {
 				"description": "Para creadores que convierten ideas visuales habituales en recursos terminados.",
 				"features": {
@@ -149,7 +158,8 @@
 			"secureHint": "El pago se completa en una página de pago segura.",
 			"language": "Idioma",
 			"creditsLabel": "{credits} créditos disponibles. Añadir créditos",
-			"creditsUnavailable": "Créditos no disponibles. Ver paquetes de créditos"
+			"creditsUnavailable": "Créditos no disponibles. Ver paquetes de créditos",
+			"starterTerms": "Se renueva cada mes hasta que canceles. Los créditos sin usar caducan cada mes."
 		},
 		"buyCredits": "Comprar créditos",
 		"resultGuide": {

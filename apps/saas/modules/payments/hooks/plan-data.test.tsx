@@ -43,6 +43,13 @@ describe("SaaS plan data", () => {
 			"Localized size 10",
 			"Localized pricing.products.free.features.contract",
 		]);
+		expect(planData?.starter?.features.slice(0, 5)).toEqual([
+			"Localized credits 250",
+			"Localized images 2-50 at 5-100",
+			"Localized monthly expiry",
+			"Localized size 20",
+			"Localized pricing.products.starter.features.contract",
+		]);
 		expect(planData?.creator?.features.slice(0, 5)).toEqual([
 			"Localized credits 700",
 			"Localized images 7-140 at 5-100",

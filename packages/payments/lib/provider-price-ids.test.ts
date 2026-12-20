@@ -7,6 +7,9 @@ import {
 } from "./provider-price-ids";
 
 const PROVIDER_ENV_KEYS = [
+	"PAYPAL_PLAN_ID_STARTER_MONTHLY",
+	"WAFFO_PRODUCT_ID_STARTER_MONTHLY",
+	"PAYPAL_PLAN_ID_STARTER_YEARLY",
 	"PRICE_ID_CREATOR_MONTHLY",
 	"PRICE_ID_ULTIMATE_MONTHLY",
 	"PAYPAL_PLAN_ID_ULTIMATE_MONTHLY",
@@ -35,6 +38,28 @@ describe("provider-scoped price mappings", () => {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
 		}
+	});
+
+	it("only resolves the configured monthly Starter for each provider", () => {
+		process.env.PAYPAL_PLAN_ID_STARTER_MONTHLY = "P-STARTER-MONTHLY";
+		process.env.PAYPAL_PLAN_ID_STARTER_YEARLY = "P-INVALID-YEAR";
+		process.env.WAFFO_PRODUCT_ID_STARTER_MONTHLY = "PROD_0123456789AbCdEfGhIjKl";
+		for (const [provider, id] of [
+			["paypal", "P-STARTER-MONTHLY"],
+			["waffo", "PROD_0123456789AbCdEfGhIjKl"],
+		] as const) {
+			expect(
+				getProviderPriceIdByPlanId(provider, "starter", {
+					type: "subscription",
+					interval: "month",
+				}),
+			).toBe(id);
+			expect(getPlanIdByProviderPriceId(provider, id)).toBe("starter");
+			expect(
+				getProviderPriceIdByPlanId(provider, "starter", { type: "subscription", interval: "year" }),
+			).toBeNull();
+		}
+		expect(getPlanIdByProviderPriceId("paypal", "P-INVALID-YEAR")).toBeNull();
 	});
 
 	it("keeps identical provider identifiers isolated by provider", () => {

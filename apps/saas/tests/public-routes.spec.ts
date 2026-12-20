@@ -1697,7 +1697,7 @@ test.describe("consolidated public routes", () => {
 		}
 	});
 
-	test("pricing defaults to yearly and exposes three subscriptions plus four credit packs", async ({
+	test("pricing offers three annual plans, four monthly plans and four credit packs", async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
@@ -1743,6 +1743,9 @@ test.describe("consolidated public routes", () => {
 
 		await monthly.click();
 		await expect(monthly).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator('[data-test="public-pricing-plan"]')).toHaveCount(4);
+		await expect(page.locator('[data-test="public-pricing-starter-price"]')).toHaveText("$9.90");
+		await expect(page.locator('[data-plan-id="starter"]')).toContainText("250 credits per month");
 		await expect(page.locator('[data-test="public-pricing-creator-price"]')).toHaveText("$19");
 		await expect(page.locator('[data-test="public-pricing-ultimate-price"]')).toHaveText("$49");
 		await expect(page.locator('[data-test="public-pricing-studio-price"]')).toHaveText("$79");

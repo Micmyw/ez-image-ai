@@ -2524,10 +2524,11 @@
 			"storageUnavailable": "Le navigateur n’a pas pu enregistrer le brouillon. Gardez cet onglet ouvert et réessayez.",
 			"cancel": "Continuer la retouche",
 			"continue": "Choisir un forfait",
-			"modelDescription": "{model} est inclus dans Pro, Ultimate et Max. Choisissez le forfait adapté à vos besoins de retouche.",
+			"modelDescription": "{model} est inclus dans Starter, Pro, Ultimate et Max. Choisissez le forfait adapté à vos besoins de retouche.",
 			"monthlyCredits": "{credits, number} crédits/mois",
 			"planDetails": "Images jusqu’à {megabytes, number} Mo",
 			"planNames": {
+				"starter": "Starter",
 				"creator": "Pro",
 				"ultimate": "Ultimate",
 				"studio": "Max"

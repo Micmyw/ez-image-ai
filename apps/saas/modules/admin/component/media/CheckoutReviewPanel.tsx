@@ -1,5 +1,6 @@
 "use client";
 
+import { isPaidPlanId } from "@repo/config/client";
 import { Button } from "@repo/ui/components/button";
 import { Card } from "@repo/ui/components/card";
 import { Input } from "@repo/ui/components/input";
@@ -81,7 +82,7 @@ export function CheckoutReviewPanel() {
 						<div>
 							<dt className="text-muted-foreground">{t("plan")}</dt>
 							<dd>
-								{["creator", "ultimate", "studio"].includes(review.planId)
+								{isPaidPlanId(review.planId)
 									? pricing(`products.${review.planId}.title`)
 									: review.planId}{" "}
 								· {pricing(review.interval === "year" ? "yearly" : "monthly")}

@@ -1,5 +1,6 @@
 import {
 	type CreditPackKey,
+	type PaidPlanId,
 	BILLING_PRICING_VERSION,
 	getPlanEntitlement,
 	resolvePlanEntitlement,
@@ -22,7 +23,7 @@ export const checkoutPaymentProviderNames = [
 ] as const satisfies readonly CheckoutPaymentProviderName[];
 
 export interface PaymentAvailabilitySelection {
-	planId: "creator" | "ultimate" | "studio";
+	planId: PaidPlanId;
 	interval: "month" | "year";
 }
 
@@ -128,6 +129,15 @@ export function isExactBillingPlanSnapshot(
 	});
 	if (!price) return false;
 	const entitlement = getPlanEntitlement(selection.planId);
+	// Only older plans have historical rows with aliases or image pricing metadata.
+	// Checkout recovery and the return handler require the canonical plan name.
+	if (
+		selection.planId === "starter" &&
+		(billingPlan.name !== selection.planId ||
+			metadataString(billingPlan.metadata, "planId") !== selection.planId ||
+			metadataString(billingPlan.metadata, "billingPricingVersion") !== BILLING_PRICING_VERSION)
+	)
+		return false;
 	let resolvedPlanId: string;
 	try {
 		resolvedPlanId = resolvePlanEntitlement(billingPlan.metadata, billingPlan.name).id;

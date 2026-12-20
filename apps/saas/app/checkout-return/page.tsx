@@ -1,6 +1,7 @@
 import { CheckoutReturnContent } from "@payments/components/CheckoutReturnContent";
 import { getCheckoutReturnParams } from "@payments/lib/checkout-return-session";
 import { createChoosePlanPath, sanitizeEditorReturnPath } from "@payments/lib/editor-upgrade";
+import { isPaidPlanId } from "@repo/config/client";
 import { AuthWrapper } from "@shared/components/AuthWrapper";
 import { RegisteredWorkspaceBoundary } from "@shared/components/RegisteredWorkspaceBoundary";
 import { getTranslations } from "next-intl/server";
@@ -43,11 +44,7 @@ export default async function CheckoutReturnPage({
 	const safeReturnTo = sanitizeEditorReturnPath(
 		typeof params.returnTo === "string" ? params.returnTo : undefined,
 	);
-	if (
-		expectedPlanId !== "creator" &&
-		expectedPlanId !== "ultimate" &&
-		expectedPlanId !== "studio"
-	) {
+	if (!isPaidPlanId(expectedPlanId)) {
 		redirect(createChoosePlanPath(safeReturnTo));
 	}
 

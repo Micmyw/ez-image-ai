@@ -2524,10 +2524,11 @@
 			"storageUnavailable": "El navegador no pudo guardar el borrador. Mantén esta pestaña abierta e inténtalo de nuevo.",
 			"cancel": "Seguir editando",
 			"continue": "Elegir un plan",
-			"modelDescription": "{model} está incluido en Pro, Ultimate y Max. Elige el plan que se adapte a tus necesidades de edición.",
+			"modelDescription": "{model} está incluido en Starter, Pro, Ultimate y Max. Elige el plan que se adapte a tus necesidades de edición.",
 			"monthlyCredits": "{credits, number} créditos/mes",
 			"planDetails": "Imágenes de hasta {megabytes, number} MB",
 			"planNames": {
+				"starter": "Starter",
 				"creator": "Pro",
 				"ultimate": "Ultimate",
 				"studio": "Max"

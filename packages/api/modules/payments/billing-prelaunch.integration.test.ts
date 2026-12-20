@@ -857,10 +857,16 @@ describe("production payment business regressions", () => {
 		expect(await effective(fixture.ownerId)).toEqual(replacement);
 	});
 
-	it.each(["paypal", "waffo"] as const)(
-		"%s does not restore paid access from an older payment after refund and a past-due callback",
-		async (provider) => {
+	it.each([
+		["paypal", "creator", 700n, 19_000_000n, "19.00"],
+		["waffo", "creator", 700n, 19_000_000n, "19.00"],
+		["paypal", "starter", 250n, 9_900_000n, "9.90"],
+		["waffo", "starter", 250n, 9_900_000n, "9.90"],
+	] as const)(
+		"%s %s grants each paid month once and never restores access after refund and a past-due callback",
+		async (provider, planId, credits, priceMicros, refundAmount) => {
 			const first = await prepare(provider, "month", {
+				planId,
 				startsAt: addMonths(new Date(now.getTime() - 86400000), -1),
 			});
 			const renewal = {
@@ -882,9 +888,20 @@ describe("production payment business regressions", () => {
 			};
 			await runSerializable(client, (tx) => applyProviderBillingFact(renewal.fact, tx));
 			expect(await loadUserPlanEntitlement(first.ownerId, { client, now })).toMatchObject({
-				id: "creator",
+				id: planId,
+				monthlyCredits: Number(credits),
 			});
-			const receipt = await refund(renewal, "latest-payment-full-refund", "19.00");
+			expect(
+				await client.creditLot.findMany({
+					where: { account: { ownerId: first.ownerId } },
+					orderBy: { expiresAt: "asc" },
+					select: { grantedAmount: true, expiresAt: true },
+				}),
+			).toEqual([
+				{ grantedAmount: credits, expiresAt: first.endsAt },
+				{ grantedAmount: credits, expiresAt: renewal.endsAt },
+			]);
+			const receipt = await refund(renewal, "latest-payment-full-refund", refundAmount);
 			expect(await effective(first.ownerId)).toBeNull();
 			await runSerializable(client, (tx) =>
 				applyProviderBillingFact(
@@ -907,18 +924,21 @@ describe("production payment business regressions", () => {
 			expect(await effective(first.ownerId)).toBeNull();
 			const periods = await periodsFor(first.fact.providerSubscriptionId);
 			expect(periods).toHaveLength(2);
-			expect(periods[0]).toMatchObject({ paidAmount: 19000000n, refundedAmount: 0n });
+			expect(periods[0]).toMatchObject({ paidAmount: priceMicros, refundedAmount: 0n });
 			expect(periods[1]).toMatchObject({
 				status: "REFUNDED",
-				paidAmount: 19000000n,
-				refundedAmount: 19000000n,
-				refundedCredits: 700n,
+				paidAmount: priceMicros,
+				refundedAmount: priceMicros,
+				refundedCredits: credits,
 			});
-			expect(
-				await client.creditLedgerEntry.count({
-					where: { referenceKey: periods[1]!.grantReferenceKey! },
-				}),
-			).toBe(1);
+			const grants = await client.creditLedgerEntry.findMany({
+				where: { account: { ownerId: first.ownerId }, type: "GRANT" },
+				select: { amount: true, referenceKey: true },
+			});
+			expect(grants).toHaveLength(2);
+			for (const period of periods) {
+				expect(grants).toContainEqual({ amount: credits, referenceKey: period.grantReferenceKey });
+			}
 		},
 	);
 
@@ -1426,6 +1446,7 @@ async function prepare(
 	provider: "paypal" | "waffo",
 	interval: "month" | "year",
 	options: {
+		planId?: "creator" | "starter";
 		ownerId?: string;
 		payerId?: string;
 		startsAt?: Date;
@@ -1434,6 +1455,7 @@ async function prepare(
 	} = {},
 ) {
 	const label = crypto.randomUUID();
+	const planId = options.planId ?? "creator";
 	const ownerId = options.ownerId ?? `${prefix}-${label}`;
 	await client.user.upsert({
 		where: { id: ownerId },
@@ -1451,11 +1473,11 @@ async function prepare(
 		data: {
 			provider,
 			providerPriceId: `${prefix}-${label}`,
-			name: "creator",
-			priceMicros: interval === "year" ? 190000000n : 19000000n,
-			creditsPerPeriod: 700n,
+			name: planId,
+			priceMicros: planId === "starter" ? 9_900_000n : interval === "year" ? 190000000n : 19000000n,
+			creditsPerPeriod: planId === "starter" ? 250n : 700n,
 			currency: "USD",
-			metadata: { planId: "creator", interval, version: 1 },
+			metadata: { planId, interval, version: 1 },
 		},
 	});
 	const checkout = await createPaymentCheckoutIntent(
@@ -1465,7 +1487,7 @@ async function prepare(
 			ownerId,
 			submittedByUserId: ownerId,
 			billingPlanId: plan.id,
-			planKey: "creator",
+			planKey: planId,
 			interval,
 			idempotencyKey: `${prefix}-${label}`,
 			attribution: {

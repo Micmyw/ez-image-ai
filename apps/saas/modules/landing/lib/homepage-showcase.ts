@@ -65,6 +65,7 @@ export type HomepageShowcaseSlide = HomepageShowcaseEntry & {
 	);
 
 export type HomepageShowcaseCopy = {
+	starter: { href: string; title: string; detail: string; action: string };
 	trigger: string;
 	eyebrow: string;
 	image: string;

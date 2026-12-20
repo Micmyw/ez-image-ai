@@ -1,4 +1,4 @@
-import { EZPIC_PRODUCT_KEYS } from "@repo/config/client";
+import { EZPIC_PRODUCT_KEYS, PLAN_IDS, type PaidPlanId } from "@repo/config/client";
 import {
 	GENERATION_JOURNEY_OBSERVED,
 	generationJourneyObservationSchema,
@@ -213,7 +213,7 @@ export const growthAnalyticsPropertiesSchema = z
 			.enum(["unavailable", "conflict", "unauthorized", "network", "unknown"])
 			.optional(),
 		task_hash: analyticsHashSchema.optional(),
-		plan: z.enum(["free", "creator", "ultimate", "studio"]).optional(),
+		plan: z.enum(PLAN_IDS).optional(),
 		productKey: z.enum(EZPIC_ANALYTICS_PRODUCT_KEYS).optional(),
 		status: z
 			.enum([
@@ -790,7 +790,6 @@ export async function getOrCreateBrowserGrowthAnalyticsSessionHash(): Promise<st
 }
 
 type EzPicProductKey = (typeof EZPIC_ANALYTICS_PRODUCT_KEYS)[number];
-type EzPicPaidPlan = "creator" | "ultimate" | "studio";
 type TrackGrowthEvent = (
 	event: GrowthAnalyticsEvent,
 	options?: GrowthTrackOptions,
@@ -883,12 +882,12 @@ export function createSaasGrowthFunnel(track: TrackGrowthEvent = trackBrowserGro
 				{ name: "upgrade_prompt_viewed", properties: { productKey, status: "viewed" } },
 				{ dedupeKey: `upgrade-prompt-viewed:${productKey}` },
 			),
-		checkoutStarted: (key: string, plan: EzPicPaidPlan) =>
+		checkoutStarted: (key: string, plan: PaidPlanId) =>
 			track(
 				{ name: "checkout_started", properties: { plan, status: "started" } },
 				{ dedupeKey: `checkout-started:${key}` },
 			),
-		subscriptionActivated: (plan: EzPicPaidPlan) =>
+		subscriptionActivated: (plan: PaidPlanId) =>
 			track(
 				{ name: "subscription_activated", properties: { plan, status: "activated" } },
 				{ dedupeKey: `subscription-activated:${plan}` },

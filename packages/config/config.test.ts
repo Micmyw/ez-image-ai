@@ -564,6 +564,13 @@ describe("product configuration", () => {
 				prices: [],
 			},
 			{
+				id: "starter",
+				monthlyCredits: 250,
+				maximumInputBytes: 20 * 1024 * 1024,
+				allowedProducts: DEFAULT_PRODUCT_CONFIG.productKeys,
+				prices: [{ interval: "month", amount: 9.9, currency: "USD" }],
+			},
+			{
 				id: "creator",
 				monthlyCredits: 700,
 				maximumInputBytes: 20 * 1024 * 1024,

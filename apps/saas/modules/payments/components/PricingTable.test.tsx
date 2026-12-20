@@ -20,6 +20,7 @@ const testState = vi.hoisted(() => ({
 	redirecting: vi.fn(),
 	started: vi.fn(),
 	bindReturn: vi.fn(),
+	push: vi.fn(),
 	pendingReads: [] as unknown[],
 	pendingCache: new Map<string, { id: string } | null>(),
 }));
@@ -82,6 +83,7 @@ vi.mock("@auth/lib/api", () => ({
 vi.mock("@payments/hooks/plan-data", () => ({
 	usePlanData: () => ({
 		planData: {
+			starter: { title: "Starter", description: "Starter plan", features: [] },
 			creator: { title: "Pro", description: "Pro plan", features: [] },
 			ultimate: { title: "Ultimate", description: "Ultimate plan", features: [] },
 			studio: { title: "Max", description: "Max plan", features: [] },
@@ -112,7 +114,7 @@ vi.mock("@repo/ui/components/tabs", () => ({
 	),
 }));
 vi.mock("@shared/hooks/locale-currency", () => ({ useLocaleCurrency: () => "USD" }));
-vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: testState.push }) }));
 vi.mock("@shared/lib/growth-analytics", () => ({
 	saasGrowthFunnel: { checkoutStarted: testState.started },
 }));
@@ -161,7 +163,8 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("next-intl", () => ({
 	useLocale: () => "en",
 	useFormatter: () => ({
-		number: (value: number, { currency }: { currency: string }) => `${currency} ${value}`,
+		number: (value: number, options: Intl.NumberFormatOptions) =>
+			new Intl.NumberFormat("en-US", options).format(value),
 	}),
 	useTranslations: () => (key: string) => key,
 }));
@@ -195,12 +198,17 @@ async function flush() {
 }
 
 describe("PricingTable", () => {
-	it("shows subscription management instead of a second paid checkout for subscribers", () => {
-		const markup = renderToStaticMarkup(<PricingTable userId="user-1" activePlanId="ultimate" />);
-		expect(markup).toContain("pricing.subscriptionAlreadyExists");
-		expect(markup).not.toContain("data-provider-selector");
-		expect(markup).not.toContain("pricing.choosePlan");
-	});
+	it.each(["starter", "ultimate"])(
+		"blocks second paid checkout for %s subscribers",
+		(activePlanId) => {
+			const markup = renderToStaticMarkup(
+				<PricingTable userId="user-1" activePlanId={activePlanId} />,
+			);
+			expect(markup).toContain("pricing.subscriptionAlreadyExists");
+			expect(markup).not.toContain("data-provider-selector");
+			expect(markup).not.toContain("pricing.choosePlan");
+		},
+	);
 	beforeEach(() => {
 		vi.clearAllMocks();
 		testState.availabilityInputs.length = 0;
@@ -238,31 +246,93 @@ describe("PricingTable", () => {
 		const markup = renderToStaticMarkup(<PricingTable userId="user-1" />);
 
 		expect(markup).toContain('data-selected-interval="year"');
-		expect(markup).toContain("USD 114");
-		expect(markup).toContain("USD 294");
-		expect(markup).toContain("USD 474");
+		expect(markup).toContain("$114.00");
+		expect(markup).toContain("$294.00");
+		expect(markup).toContain("$474.00");
+		expect(markup).not.toContain("Starter");
 	});
 
 	it("shows half-price annual equivalents and the full annual checkout total in the upgrade picker", () => {
 		const markup = renderToStaticMarkup(<PricingTable userId="user-1" compact />);
 		for (const amount of [9.5, 24.5, 39.5]) {
-			expect(markup).toContain(`>USD ${amount}</span>`);
+			expect(markup).toContain(`>$${amount.toFixed(2)}</span>`);
 		}
 		expect(markup.match(/−50%/g)).toHaveLength(3);
-		expect(markup).toContain("USD 294/pricing.year");
+		expect(markup).toContain("$294.00/pricing.year");
+		expect(markup).not.toContain('value="starter"');
 	});
 
-	it("keeps authenticated monthly selection at the existing prices", () => {
+	it("shows all four authenticated monthly prices with their exact checkout selections", () => {
 		const markup = renderToStaticMarkup(
 			<PricingTable userId="user-1" initialSelection={{ planId: "ultimate", interval: "month" }} />,
 		);
 		expect(markup).toContain('data-selected-interval="month"');
-		for (const amount of [19, 49, 79]) {
-			expect(markup).toContain(`data-test="price-table-plan-price">USD ${amount}<span`);
+		for (const amount of [9.9, 19, 49, 79]) {
+			expect(markup).toContain(`data-test="price-table-plan-price">$${amount.toFixed(2)}<span`);
 		}
-		for (const planId of ["creator", "ultimate", "studio"]) {
+		for (const planId of ["starter", "creator", "ultimate", "studio"]) {
 			expect(testState.availabilityInputs).toContainEqual({ planId, interval: "month" });
 		}
+	});
+
+	it("selects Starter for the monthly link and quotes only that plan", () => {
+		const initialSelection = { planId: "starter", interval: "month" } as const;
+		const markup = renderToStaticMarkup(
+			<PricingTable userId="user-1" compact initialSelection={initialSelection} />,
+		);
+		expect(markup).toMatch(/<input(?=[^>]*value="starter")(?=[^>]*checked)/);
+		expect(markup).toContain("$9.90/pricing.month");
+		expect(testState.availabilityInputs).toEqual([initialSelection]);
+	});
+
+	it("never substitutes an annual plan when Starter is selected", () => {
+		const markup = renderToStaticMarkup(
+			<PricingTable
+				userId="user-1"
+				compact
+				initialSelection={{ planId: "starter", interval: "year" }}
+			/>,
+		);
+		expect(markup).not.toContain("starter");
+		expect(markup).not.toContain("subscription-checkout");
+		expect(markup).not.toContain("checkout-selection");
+		expect(markup).not.toContain("checked=");
+		expect(markup).toContain("pricing.choosePlan");
+		expect(testState.availabilityInputs).toHaveLength(0);
+	});
+
+	it("keeps the monthly Starter selection through sign-in, without creating an order", async () => {
+		testState.behavior = true;
+		testState.cursor = 0;
+		const panel = PricingTable({
+			compact: true,
+			initialSelection: { planId: "starter", interval: "month" },
+		});
+		await checkout(panel)("paypal");
+		expect(testState.push).toHaveBeenCalledWith(
+			"/login?redirectTo=%2Fpricing%3Fplan%3Dstarter%26interval%3Dmonth",
+		);
+		expect(testState.checkout).not.toHaveBeenCalled();
+	});
+
+	it("submits the Starter monthly selection once on repeated clicks", async () => {
+		testState.behavior = true;
+		testState.cursor = 0;
+		const initialSelection = { planId: "starter", interval: "month" } as const;
+		const submit = checkout(PricingTable({ compact: true, userId: "user-1", initialSelection }));
+		testState.checkout.mockResolvedValueOnce({
+			checkoutLink: "/pay",
+			checkoutIntentId: "starter-order",
+		});
+		await Promise.all([submit("paypal"), submit("paypal")]);
+		expect(testState.checkout).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				...initialSelection,
+				provider: "paypal",
+				idempotencyKey: expect.any(String),
+			}),
+		);
+		expect(testState.started).toHaveBeenCalledWith(expect.any(String), "starter");
 	});
 
 	it("renders checkout controls and provider availability for Ultimate", () => {

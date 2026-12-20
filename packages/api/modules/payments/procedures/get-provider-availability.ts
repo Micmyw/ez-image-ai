@@ -1,3 +1,4 @@
+import { PAID_PLAN_IDS } from "@repo/config/client";
 import { getProviderPriceIdByPlanId } from "@repo/payments/catalog";
 import { z } from "zod";
 
@@ -24,7 +25,7 @@ export const getProviderAvailability = protectedProcedure
 	.input(
 		z
 			.object({
-				planId: z.enum(["creator", "ultimate", "studio"]),
+				planId: z.enum(PAID_PLAN_IDS),
 				interval: z.enum(["month", "year"]),
 			})
 			.strict(),

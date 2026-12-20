@@ -1,4 +1,5 @@
 import { ORPCError } from "@orpc/server";
+import { getPlanEntitlement, PAID_PLAN_IDS, type PaidPlanId } from "@repo/config";
 import {
 	assertPaymentSubscriptionCheckoutAllowed,
 	bindPaymentCheckoutIntentSession,
@@ -35,7 +36,7 @@ import { resumableCheckoutLink, wakeCheckoutRecovery } from "./pending-subscript
 export const checkoutInputSchema = z
 	.object({
 		provider: z.enum(["paypal", "waffo"]),
-		planId: z.enum(["creator", "ultimate", "studio"]),
+		planId: z.enum(PAID_PLAN_IDS),
 		interval: z.enum(["month", "year"]),
 		attribution: checkoutTriggerInputSchema,
 		idempotencyKey: z
@@ -43,7 +44,12 @@ export const checkoutInputSchema = z
 			.trim()
 			.regex(/^\w[\w.:-]{7,127}$/),
 	})
-	.strict();
+	.strict()
+	.refine(
+		({ planId, interval }) =>
+			getPlanEntitlement(planId).prices.some((price) => price.interval === interval),
+		{ path: ["interval"], message: "Unsupported billing interval for this plan" },
+	);
 
 export const createCheckoutLink = protectedProcedure
 	.use(localeMiddleware)
@@ -256,11 +262,7 @@ export const createCheckoutLink = protectedProcedure
 		}
 	});
 
-function checkoutReturnUrl(
-	planId: "creator" | "ultimate" | "studio",
-	checkoutIntentId: string,
-	canceled = false,
-): string {
+function checkoutReturnUrl(planId: PaidPlanId, checkoutIntentId: string, canceled = false): string {
 	const url = new URL("/checkout-return", getBaseUrl(process.env.NEXT_PUBLIC_SAAS_URL, 3000));
 	url.searchParams.set("expectedPlanId", planId);
 	url.searchParams.set("checkoutIntentId", checkoutIntentId);
@@ -288,7 +290,7 @@ async function resolveCheckoutOwner(
 function isTrustedSubscriptionIntent(
 	intent: NonNullable<Awaited<ReturnType<typeof getPaymentCheckoutIntentForOwnerByIdempotencyKey>>>,
 	provider: "paypal" | "waffo",
-	planId: "creator" | "ultimate" | "studio",
+	planId: PaidPlanId,
 	interval: "month" | "year",
 	submittedByUserId: string,
 ): boolean {

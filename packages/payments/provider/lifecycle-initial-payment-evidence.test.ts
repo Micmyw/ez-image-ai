@@ -1,3 +1,4 @@
+import { createCreditGrant } from "@repo/database";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderBillingFact } from "./lifecycle-normalization";
@@ -42,6 +43,7 @@ function fixture(provider: "paypal" | "waffo", historical = false) {
 	};
 	let current: Record<string, unknown> | null = historical ? baseSubscription() : null;
 	const periods: Record<string, unknown>[] = [];
+	const grants = new Set<string>();
 	function baseSubscription() {
 		return {
 			id: "sub",
@@ -98,6 +100,10 @@ function fixture(provider: "paypal" | "waffo", historical = false) {
 						(period.startsAt as Date).getTime() ===
 						where.subscriptionId_startsAt.startsAt.getTime(),
 				) ?? null,
+			update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+				const saved = periods.find((p) => p.id === where.id)!;
+				return Object.assign(saved, data);
+			},
 			create: async ({ data }: { data: Record<string, unknown> }) => {
 				const period = { id: `period-${periods.length}`, refundedCredits: 0n, ...data };
 				periods.push(period);
@@ -105,7 +111,10 @@ function fixture(provider: "paypal" | "waffo", historical = false) {
 			},
 		},
 		creditAccount: { findUnique: async () => ({ id: "account" }) },
-		creditLedgerEntry: { findUnique: async () => null },
+		creditLedgerEntry: {
+			findUnique: async ({ where }: { where: { referenceKey: string } }) =>
+				grants.has(where.referenceKey) ? { id: where.referenceKey } : null,
+		},
 	};
 	const fact: ProviderBillingFact = {
 		provider,
@@ -123,6 +132,9 @@ function fixture(provider: "paypal" | "waffo", historical = false) {
 		client: client as unknown as Parameters<typeof applyProviderBillingFact>[1],
 		fact,
 		subscription: () => current,
+		plan,
+		grants,
+		periods,
 	};
 }
 
@@ -173,6 +185,92 @@ describe("provider reducer persists first-checkout evidence atomically", () => {
 			expect(state.subscription()?.initialPaymentEvidence).toEqual(frozen);
 		},
 	);
+	it.each(["paypal", "waffo"] as const)(
+		"grants Starter credits once per paid month for %s",
+		async (provider) => {
+			const state = fixture(provider);
+			Object.assign(state.plan, {
+				priceMicros: 9_900_000n,
+				creditsPerPeriod: 250n,
+				metadata: { interval: "month", planId: "starter" },
+			});
+			const grant = vi.mocked(createCreditGrant);
+			grant.mockClear();
+			await expect(applyProviderBillingFact(state.fact, state.client)).resolves.toEqual({
+				grantsCreated: 0,
+			});
+			expect(grant).not.toHaveBeenCalled();
+			const payment = {
+				providerPaymentId: "starter-first",
+				amountMicros: 9_900_000n,
+				currency: "USD",
+				periodStart: start,
+				periodEnd: end,
+			};
+			const paid = {
+				...state.fact,
+				currentPeriod: null,
+				providerEventId: "starter-paid",
+				occurredAt: new Date(start.getTime() + 1000),
+				payment,
+			};
+			for (const [change, code] of [
+				[{ amountMicros: 9_000_000n }, "PAYMENT_PROVIDER_AMOUNT_MISMATCH"],
+				[{ currency: "EUR" }, "PAYMENT_PROVIDER_CURRENCY_MISMATCH"],
+			] as const) {
+				await expect(
+					applyProviderBillingFact({ ...paid, payment: { ...payment, ...change } }, state.client),
+				).rejects.toThrow(code);
+			}
+			expect(grant).not.toHaveBeenCalled();
+			await expect(applyProviderBillingFact(paid, state.client)).resolves.toEqual({
+				grantsCreated: 1,
+			});
+			expect(grant).toHaveBeenCalledWith(
+				expect.objectContaining({
+					amount: 250n,
+					expiresAt: end,
+					referenceKey: provider + "-payment:starter-first:period:0:grant",
+				}),
+				state.client,
+			);
+			state.grants.add(grant.mock.calls[0]![0].referenceKey);
+			await expect(
+				applyProviderBillingFact(
+					{
+						...paid,
+						providerEventId: "starter-duplicate",
+						occurredAt: new Date(start.getTime() + 2000),
+					},
+					state.client,
+				),
+			).resolves.toEqual({ grantsCreated: 0 });
+			const renewalEnd = new Date("2026-12-01T00:00:00Z");
+			await expect(
+				applyProviderBillingFact(
+					{
+						...paid,
+						providerEventId: "starter-renewal",
+						occurredAt: new Date(end.getTime() + 1000),
+						payment: {
+							...payment,
+							providerPaymentId: "starter-second",
+							periodStart: end,
+							periodEnd: renewalEnd,
+						},
+					},
+					state.client,
+				),
+			).resolves.toEqual({ grantsCreated: 1 });
+			expect(grant).toHaveBeenCalledTimes(2);
+			expect(grant).toHaveBeenLastCalledWith(
+				expect.objectContaining({ amount: 250n, expiresAt: renewalEnd }),
+				state.client,
+			);
+			expect(state.periods).toHaveLength(2);
+		},
+	);
+
 	it("does not claim first-payment provenance for an old subscription", async () => {
 		const state = fixture("paypal", true);
 		await applyProviderBillingFact(

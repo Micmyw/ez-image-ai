@@ -8,6 +8,7 @@ type PlanEntitlement = (typeof PLAN_ENTITLEMENTS)[number];
 
 const PUBLIC_PLAN_NAMES = {
 	free: "Free",
+	starter: "Starter",
 	creator: "Pro",
 	ultimate: "Ultimate",
 	studio: "Max",
@@ -18,7 +19,7 @@ const PUBLIC_PAGES = [
 		"/",
 		"AI image editor for flexible prompt editing, optional reference images, and signed-in text-to-image.",
 	],
-	["/pricing", "Free, Pro, Ultimate, and Max plans, monthly credits, and upload limits."],
+	["/pricing", "Free, Starter, Pro, Ultimate, and Max plans, monthly credits, and upload limits."],
 	["/models", "Image models available in the editor."],
 	["/create", "Sign in to generate images from text. A reference photo is optional."],
 	["/image-to-image", "Edit an image from a reference and a prompt."],
@@ -128,18 +129,25 @@ function paidUploadLimit(plans: readonly PlanEntitlement[]): string {
 function paidPlanSummary(plans: readonly PlanEntitlement[]): string {
 	const sentences = plans.map((entry) => {
 		const monthly = price(entry, "month");
-		const yearly = price(entry, "year");
-		return `${PUBLIC_PLAN_NAMES[entry.id]} is ${monthly} or ${yearly} for ${entry.monthlyCredits.toLocaleString("en-US")} monthly credits`;
+		const yearly = entry.prices.some(({ interval }) => interval === "year")
+			? " or " + price(entry, "year")
+			: "";
+		return `${PUBLIC_PLAN_NAMES[entry.id]} is ${monthly}${yearly} for ${entry.monthlyCredits.toLocaleString("en-US")} monthly credits`;
 	});
 	return `${sentences.join(". ")}.`;
 }
 
 function price(entry: PlanEntitlement, interval: "month" | "year"): string {
 	const amount = entry.prices.find((candidate) => candidate.interval === interval);
-	if (!amount || amount.currency !== "USD" || !Number.isInteger(amount.amount)) {
+	if (
+		!amount ||
+		amount.currency !== "USD" ||
+		!Number.isFinite(amount.amount) ||
+		amount.amount <= 0
+	) {
 		throw new Error(`Missing USD ${interval} price for ${entry.id}`);
 	}
-	return `$${amount.amount} per ${interval === "month" ? "month" : "year"}`;
+	return `$${Number.isInteger(amount.amount) ? amount.amount : amount.amount.toFixed(2)} per ${interval === "month" ? "month" : "year"}`;
 }
 
 function megabytes(bytes: number): string {

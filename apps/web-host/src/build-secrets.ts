@@ -38,6 +38,7 @@ import {
 import { withAnnualPlanBindings } from "./annual-plan-bindings";
 import { assessOptionalVideoEffectOptions } from "./optional-video-effect-readiness";
 import { requireRumpelstiltskinPreparation } from "./profiles";
+import { isStarterPlanBuildSecret, withStarterPlanBindings } from "./starter-plan-bindings";
 
 const variableName = "CLOUDFLARE_PRODUCTION_ENV";
 const partPrefix = `${variableName}_PART_`;
@@ -105,13 +106,14 @@ export function readCloudflareBuildEnvironment(
 		),
 		environment,
 	);
-	return withAnnualPlanBindings(
+	const withAnnualPrices = withAnnualPlanBindings(
 		withReleaseFeatureBuildOverrides(
 			withImageModelBuildOverride(withBooleanBuildOverride(source, environment), environment),
 			environment,
 		),
 		environment.ANNUAL_PLAN_BINDINGS,
 	);
+	return withStarterPlanBindings(withAnnualPrices, environment.STARTER_PLAN_BINDINGS);
 }
 
 function withImageModelBuildOverride(
@@ -695,6 +697,7 @@ export function withoutCloudflareBuildSecrets<T extends Record<string, string | 
 				(control) => control === key || control.replace("_BUILD_ENABLED", "_ENABLED") === key,
 			) ||
 			key === "ANNUAL_PLAN_BINDINGS" ||
+			isStarterPlanBuildSecret(key) ||
 			key === "GUEST_TEMPORARY_PRINCIPAL_BUILD_MAX_TOTAL" ||
 			key === "ACCOUNT_INPUT_COPY_ENABLED" ||
 			key === "VIDEO_RUNTIME_CONFIG" ||

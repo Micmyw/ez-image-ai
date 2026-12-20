@@ -1,4 +1,5 @@
 import { ORPCError } from "@orpc/server";
+import { isPaidPlanId, type PaidPlanId } from "@repo/config/client";
 import { getSnapshotReader } from "@repo/database/client";
 import { readPurchasesForOwner, type CustomerPurchase } from "@repo/database/purchases";
 import { PurchaseSchema } from "@repo/database/schema";
@@ -112,7 +113,7 @@ export const listPurchases = protectedProcedure
 	});
 
 function resolvePersistedSubscriptionPlan(purchase: CustomerPurchase): {
-	planId: "creator" | "ultimate" | "studio";
+	planId: PaidPlanId;
 	subscription: {
 		cancelAtPeriodEnd: boolean;
 		currentPeriodEnd: Date | null;
@@ -150,7 +151,7 @@ function resolvePersistedSubscriptionPlan(purchase: CustomerPurchase): {
 	const interval = metadataString(subscription.plan.metadata, "interval");
 	const priceMicros = Number(subscription.plan.priceMicros);
 	if (
-		(planId !== "creator" && planId !== "ultimate" && planId !== "studio") ||
+		!isPaidPlanId(planId) ||
 		(interval !== "month" && interval !== "year") ||
 		!Number.isSafeInteger(priceMicros)
 	) {

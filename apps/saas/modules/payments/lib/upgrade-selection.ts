@@ -1,7 +1,8 @@
+import { getPlanEntitlement, isPaidPlanId, type PaidPlanId } from "@repo/config/client";
 import { isLocale } from "@repo/i18n";
 
 export type UpgradeSelection = {
-	planId: "creator" | "ultimate" | "studio";
+	planId: PaidPlanId;
 	interval: "month" | "year";
 	view?: "plans" | "credit-packs";
 };
@@ -17,10 +18,12 @@ export function upgradeHref(selection: UpgradeSelection, locale = "en") {
 
 export function parseUpgradeSelection(search: URLSearchParams): UpgradeSelection | null {
 	const planId = search.get("plan");
-	if (planId !== "creator" && planId !== "ultimate" && planId !== "studio") return null;
+	if (!isPaidPlanId(planId)) return null;
+	const interval = search.get("interval") === "month" ? "month" : "year";
+	if (!getPlanEntitlement(planId).prices.some((price) => price.interval === interval)) return null;
 	return {
 		planId,
-		interval: search.get("interval") === "month" ? "month" : "year",
+		interval,
 		view: search.get("view") === "credit-packs" ? "credit-packs" : "plans",
 	};
 }

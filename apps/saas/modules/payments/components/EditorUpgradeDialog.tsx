@@ -1,7 +1,7 @@
 "use client";
 
 import { ImageModelIcon } from "@media/components/ImageModelIcon";
-import { getPlanEntitlement } from "@repo/config/client";
+import { getPlanEntitlement, PAID_PLAN_IDS, type PaidPlanId } from "@repo/config/client";
 import { Button } from "@repo/ui/components/button";
 import {
 	Dialog,
@@ -40,9 +40,6 @@ export function EditorUpgradeDialog({
 	busy?: boolean;
 }) {
 	const t = useTranslations("media.upgradeDialog");
-	const creator = planValues("creator");
-	const ultimate = planValues("ultimate");
-	const studio = planValues("studio");
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -76,22 +73,19 @@ export function EditorUpgradeDialog({
 						disabled={busy}
 					/>
 				)}
-				<ul className="gap-2 text-sm sm:grid-cols-3 grid">
-					{(
-						[
-							["creator", creator],
-							["ultimate", ultimate],
-							["studio", studio],
-						] as const
-					).map(([plan, values]) => (
-						<li key={plan} className="border-white/10 bg-white/[0.035] p-3 rounded-xl border">
-							<p className="font-semibold text-violet-200">{t(`planNames.${plan}`)}</p>
-							<p className="mt-2 text-lg font-semibold sm:text-base tabular-nums">
-								{t("monthlyCredits", values)}
-							</p>
-							<p className="mt-1 text-xs leading-5 text-[#bfb3cd]">{t("planDetails", values)}</p>
-						</li>
-					))}
+				<ul className="gap-2 text-sm grid grid-cols-2">
+					{PAID_PLAN_IDS.map((plan) => {
+						const values = planValues(plan);
+						return (
+							<li key={plan} className="border-white/10 bg-white/[0.035] p-3 rounded-xl border">
+								<p className="font-semibold text-violet-200">{t(`planNames.${plan}`)}</p>
+								<p className="mt-2 text-lg font-semibold sm:text-base tabular-nums">
+									{t("monthlyCredits", values)}
+								</p>
+								<p className="mt-1 text-xs leading-5 text-[#bfb3cd]">{t("planDetails", values)}</p>
+							</li>
+						);
+					})}
 				</ul>
 				<p className="text-xs leading-5 text-[#bfb3cd]">{t("description")}</p>
 				{storageUnavailable && (
@@ -112,7 +106,7 @@ export function EditorUpgradeDialog({
 	);
 }
 
-function planValues(planId: "creator" | "ultimate" | "studio") {
+function planValues(planId: PaidPlanId) {
 	const entitlement = getPlanEntitlement(planId);
 	return {
 		credits: entitlement.monthlyCredits,

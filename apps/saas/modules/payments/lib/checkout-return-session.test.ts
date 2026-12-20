@@ -41,6 +41,12 @@ afterEach(() => {
 });
 
 describe("checkout sign-in continuations", () => {
+	it("preserves a Starter checkout across reauthentication without claiming payment", async () => {
+		const params = { expectedPlanId: "starter", checkoutIntentId: "starter-order" };
+		const resume = await loginTicket(subscription, params);
+		getSession.mockResolvedValue(owner);
+		await expect(getCheckoutReturnParams(subscription, { resume })).resolves.toEqual(params);
+	});
 	it("restores two independent checkouts, including legacy explicit confirmation", async () => {
 		const credit = await loginTicket(pack, {
 			intentId: "my-intent",

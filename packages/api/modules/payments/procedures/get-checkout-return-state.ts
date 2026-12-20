@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/client";
-import { resolvePlanEntitlement } from "@repo/config";
+import { PAID_PLAN_IDS, type PaidPlanId, resolvePlanEntitlement } from "@repo/config";
 import { getPaymentCheckoutIntentForOwner, readCheckoutRecovery } from "@repo/database";
 import { db } from "@repo/database/client";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { protectedProcedure } from "../../../orpc/procedures";
 
 const checkoutReturnStateSchema = z.object({
 	status: z.enum(["PENDING", "ACTIVE", "PAST_DUE", "REVIEW", "EXPIRED", "CANCELED"]),
-	planId: z.enum(["creator", "ultimate", "studio"]).nullable(),
+	planId: z.enum(PAID_PLAN_IDS).nullable(),
 	paidThrough: z.date().nullable(),
 });
 type CheckoutReturnState = z.infer<typeof checkoutReturnStateSchema>;
@@ -24,7 +24,7 @@ export const getCheckoutReturnState = protectedProcedure
 	.input(
 		z.object({
 			organizationId: z.string().optional(),
-			expectedPlanId: z.enum(["creator", "ultimate", "studio"]),
+			expectedPlanId: z.enum(PAID_PLAN_IDS),
 			checkoutIntentId: z.string().trim().min(1).max(128).optional(),
 		}),
 	)
@@ -119,7 +119,7 @@ export function resolveCheckoutReturnState(
 		currentPeriodEnd: Date | null;
 		refundTerminationRequestedAt?: Date | null;
 	} | null,
-	expectedPlanId: "creator" | "ultimate" | "studio",
+	expectedPlanId: PaidPlanId,
 	now = new Date(),
 ): CheckoutReturnState {
 	const planId = subscription

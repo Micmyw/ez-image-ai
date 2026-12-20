@@ -428,7 +428,7 @@
 			"paidSignIn": "Anmelden und Konto-Credits nutzen",
 			"oneOutput": "Ein Ergebnis",
 			"freeQueue": "Ein kostenloser Test · Wasserzeichen · bis zu 24 Stunden verfügbar",
-			"qualityAccess": "{model} erfordert eine Anmeldung und einen Pro-, Ultimate- oder Max-Tarif.",
+			"qualityAccess": "Melde dich an, um {model} mit Abo-Credits, gekauften Credits oder einem gültigen Image Pass zu nutzen.",
 			"freeAccountAccess": "Melde dich an, um {model} mit deinen kostenlosen Credits auszuprobieren.",
 			"temporaryResult": "Deine Vorschau bleibt privat und vorübergehend.",
 			"temporarySessionDisclosure": "EzImageAI erstellt für diesen Test eine temporäre Sitzung, bewahrt Gastmedien bis zu 24 Stunden auf und nutzt pseudonyme Missbrauchssignale für den in unserer Datenschutzerklärung beschriebenen Zeitraum.",
@@ -547,7 +547,7 @@
 					"label": "Weitere Bildmodelle",
 					"badge": "Bezahltes Konto",
 					"description": "Jedes Modell behält eigene verifizierte Ausgabeeinstellungen und einen eigenen EzImageAI-Credit-Betrag",
-					"access": "Pro, Ultimate oder Max erforderlich"
+					"access": "Mit Abo-Credits, gekauften Credits oder einem gültigen Image Pass"
 				}
 			},
 			"loginNotice": "Melde dich an, um Bilder aus Text zu erstellen. Die Schaltfläche zeigt vor dem Start die Credit-Kosten. Mit Referenzbild können berechtigte Gäste GPT Image 2 1K, MiniMax H3 1K oder Nano Banana 2 Lite 1K einmal testen, wenn die Gastwarteschlange offen ist.",
@@ -1067,7 +1067,12 @@
 			"video": "Videovorlage",
 			"before": "Original",
 			"after": "Ergebnis",
-			"compare": "Zum Vergleichen ziehen"
+			"compare": "Zum Vergleichen ziehen",
+			"starter": {
+				"title": "{credits} Credits · {price}/Monat",
+				"detail": "Reicht für {count} Bearbeitungen mit GPT Image 2 in 1K. Monatliche Verlängerung, jederzeit kündbar.",
+				"action": "Starter ansehen"
+			}
 		}
 	},
 	"newsletter": {

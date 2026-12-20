@@ -1,8 +1,9 @@
+import type { PaidPlanId } from "@repo/config/client";
 import type { PaymentProviderName } from "@repo/payments/types";
 
 export interface CheckoutSelection {
 	provider: SubscriptionCheckoutProvider;
-	planId: "creator" | "ultimate" | "studio";
+	planId: PaidPlanId;
 	interval: "month" | "year";
 }
 

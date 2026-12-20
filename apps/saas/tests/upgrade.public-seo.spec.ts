@@ -189,11 +189,17 @@ test("a lost check-in response refreshes the receipt and balance without a secon
 	expect(requests).toEqual(["getDailyCheckIn", "claimDailyCheckIn", "getDailyCheckIn"]);
 });
 
+async function dismissHomepagePreviewWhenNeeded(page: Page) {
+	const preview = page.locator('[data-test="homepage-showcase"]');
+	await page.addLocatorHandler(preview, () => preview.locator("[data-showcase-close]").click());
+}
+
 test("header shows real available credits and opens the upgrade picker at desktop and mobile widths", async ({
 	page,
 }) => {
 	test.setTimeout(120_000);
 	await mockBilling(page);
+	await dismissHomepagePreviewWhenNeeded(page);
 	await page.goto("/");
 	await expect(page.locator('[data-test="header-credits"]')).toHaveText("1,250");
 	for (const viewport of [
@@ -338,6 +344,117 @@ test("credit-pack payment locks every pack and restores retry after failure", as
 	await expect(dialog.getByRole("alert")).toBeVisible();
 });
 
+test("Starter on the homepage opens a monthly checkout and keeps that choice through sign-in", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	await mockBilling(page, { registered: false });
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/");
+	const offer = page.locator('[data-test="homepage-starter"]');
+	await expect(offer).toBeInViewport({ ratio: 1 });
+	await expect(offer).toContainText("250 credits · $9.90/month");
+	await expect(offer).toContainText("50 GPT Image 2");
+	await expect(offer).toHaveAttribute("href", "/pricing?plan=starter&interval=month");
+	await page.screenshot({ path: test.info().outputPath("starter-mobile.png") });
+	await offer.click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
+	await dialog.getByRole("button", { name: "Yearly", exact: true }).click();
+	await expect(dialog.locator('input[value="starter"]')).toHaveCount(0);
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toHaveCount(0);
+	await dialog.getByRole("button", { name: "Monthly", exact: true }).click();
+	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await dialog.getByRole("button", { name: "Sign in to continue" }).click();
+	await expect(page).toHaveURL(/\/login\?redirectTo=/);
+	const destination = new URL(page.url()).searchParams.get("redirectTo");
+	expect(destination).toBe("/pricing?plan=starter&interval=month");
+	await page.unrouteAll({ behavior: "wait" });
+	await mockBilling(page);
+	await page.goto(destination!);
+	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeEnabled();
+	await expect(dialog).toContainText("Unused credits expire each month.");
+	await expect
+		.poll(() =>
+			dialog.evaluate(
+				(el) => el.getAnimations().filter((anim) => anim.playState === "running").length,
+			),
+		)
+		.toBe(0);
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({ ratio: 1 });
+	await page.screenshot({ path: test.info().outputPath("starter-checkout-mobile.png") });
+});
+
+for (const language of ["de", "fr", "es"] as const) {
+	test("Starter retains the local price and language for " + language, async ({ page }) => {
+		await mockBilling(page, { registered: false });
+		await page.setViewportSize({ width: 320, height: 720 });
+		await page.goto("/?lang=" + language);
+		const offer = page.locator('[data-test="homepage-starter"]');
+		await expect(offer).toBeInViewport({ ratio: 1 });
+		await expect(offer).toContainText("250");
+		await expect(offer).toContainText("9,90");
+		await expect(offer).toContainText("50");
+		await expect(offer).toHaveAttribute(
+			"href",
+			"/pricing?plan=starter&interval=month&lang=" + language,
+		);
+		await expect.poll(() => offer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await page.screenshot({ path: test.info().outputPath("starter-" + language + ".png") });
+		await offer.click();
+		const dialog = page.getByRole("dialog");
+		await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+		await expect(dialog.locator('[data-test="checkout-selection"]')).toContainText("9,90");
+		await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({
+			ratio: 1,
+		});
+	});
+}
+
+test("Starter only submits a monthly request after an explicit payment click", async ({ page }) => {
+	await mockBilling(page);
+	const calls: unknown[] = [];
+	await page.route("**/api/rpc/payments/createCheckoutLink", async (route) => {
+		calls.push(route.request().postDataJSON().json);
+		await route.fulfill({ status: 503, json: { error: "unavailable" } });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/");
+	const offer = page.locator('[data-test="homepage-starter"]');
+	await expect(offer).toBeInViewport({ ratio: 1 });
+	await page.screenshot({ path: test.info().outputPath("starter-desktop.png") });
+	await offer.click();
+	const dialog = page.getByRole("dialog");
+	const checkout = dialog.locator('[data-test="subscription-checkout"]');
+	await expect(checkout).toBeEnabled();
+	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
+	expect(calls).toEqual([]);
+	await checkout.evaluate((button: HTMLButtonElement) => {
+		button.click();
+		button.click();
+	});
+	await expect(dialog.getByRole("alert")).toBeVisible();
+	expect(calls).toEqual([expect.objectContaining({ planId: "starter", interval: "month" })]);
+});
+
+for (const status of ["pending", "subscribed"] as const) {
+	test("Starter is hidden for " + status + " accounts", async ({ page }) => {
+		await mockBilling(page, { [status]: true });
+		const loaded = Promise.all(
+			["listPurchases", "getPendingSubscriptionCheckout"].map((path) =>
+				page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/" + path)),
+			),
+		);
+		await page.goto("/");
+		await expect(page.locator('[data-test="homepage-showcase"]')).toBeVisible();
+		await loaded;
+		await expect(page.locator('[data-test="homepage-starter"]')).toHaveCount(0);
+	});
+}
+
 test("a monthly plan goes straight to its selected checkout and rapid clicks send exactly one request", async ({
 	page,
 }) => {
@@ -360,6 +477,7 @@ test("a monthly plan goes straight to its selected checkout and rapid clicks sen
 	await page.route("https://checkout.example.invalid/**", (route) =>
 		route.fulfill({ contentType: "text/html", body: "<h1>Payment destination</h1>" }),
 	);
+	await dismissHomepagePreviewWhenNeeded(page);
 	await page.goto("/");
 	await page.locator('[data-test="public-pricing-interval-month"]').click();
 	await page.locator('[data-plan-id="creator"] a').click();
@@ -485,8 +603,7 @@ test("language selection updates public UI and uses translated canonical indexin
 	);
 	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
 	await page.goto("/");
-	const preview = page.locator('[data-test="homepage-showcase"]');
-	await page.addLocatorHandler(preview, () => preview.locator("[data-showcase-close]").click());
+	await dismissHomepagePreviewWhenNeeded(page);
 	await page.getByRole("button", { name: "Language", exact: true }).click();
 	await page.getByRole("menuitemradio", { name: "Deutsch", exact: true }).click();
 	await page.waitForURL(/lang=de/);

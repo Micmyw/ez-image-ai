@@ -35,6 +35,8 @@ const translations: Record<string, string> = {
 		"About {minimum}–{maximum} images per month at {minimumCredits}–{maximumCredits} credits each",
 	"pricing.oneTime": "one-time",
 	"pricing.privateAssets": "Private assets",
+	"pricing.products.starter.description": "For occasional projects.",
+	"pricing.products.starter.title": "Starter",
 	"pricing.products.creator.description": "For individual creators.",
 	"pricing.products.creator.title": "Pro",
 	"pricing.products.free.description": "Try the included 1K model.",
@@ -131,6 +133,12 @@ vi.mock("@repo/config/client", async (importOriginal) => ({
 				minimumCreditsPerImage: 5,
 				maximumCreditsPerImage: 5,
 			},
+			starter: {
+				minimumImageEdits: 14,
+				maximumImageEdits: 50,
+				minimumCreditsPerImage: 5,
+				maximumCreditsPerImage: 17,
+			},
 			creator: {
 				minimumImageEdits: 41,
 				maximumImageEdits: 140,
@@ -199,6 +207,7 @@ describe("PublicPricingPlans", () => {
 		expect(markup).toContain('data-plan-id="ultimate"');
 		expect(markup).toContain('data-plan-id="studio"');
 		expect(markup).not.toContain('data-plan-id="free"');
+		expect(markup).not.toContain('data-plan-id="starter"');
 		expect(visibleText).toContain("Pro");
 		expect(visibleText).toContain("Ultimate");
 		expect(visibleText).toContain("Max");
@@ -230,10 +239,14 @@ describe("PublicPricingPlans", () => {
 		expect(markup).toMatch(/data-plan-id="ultimate"[^>]*data-recommended="true"/);
 	});
 
-	it("keeps monthly prices, allowances, and checkout cadence unchanged", () => {
+	it("adds Starter to monthly without changing the other prices, credits or cadence", () => {
 		const markup = renderToStaticMarkup(<PublicPricingPlans locale="en-US" initialView="month" />);
 		const visibleText = markup.replaceAll(/<[^>]+>/g, " ");
+		expect(markup.match(/data-test="public-pricing-plan"/g)).toHaveLength(4);
+		expect(visibleText).toContain("Starter");
+		expect(visibleText).toContain("-50%");
 		for (const [planId, amount, credits] of [
+			["starter", "9.90", 250],
 			["creator", 19, 700],
 			["ultimate", 49, 1800],
 			["studio", 79, 3000],
@@ -244,6 +257,19 @@ describe("PublicPricingPlans", () => {
 		}
 		expect(markup).not.toContain("annual-summary");
 	});
+
+	it.each(["fr", "de", "es"])(
+		"localizes the Starter price and keeps its monthly link in %s",
+		(locale) => {
+			const markup = renderToStaticMarkup(
+				<PublicPricingPlans locale={locale} initialView="month" />,
+			);
+			expect(markup).toMatch(/data-test="public-pricing-starter-price">9,90[^<]*\$[^<]*<\/strong>/);
+			expect(markup).toContain(
+				`href="/pricing?plan=starter&amp;interval=month&amp;lang=${locale}"`,
+			);
+		},
+	);
 
 	it("shows stable product capabilities without provider or cost details", () => {
 		const markup = renderToStaticMarkup(<PublicPricingPlans locale="en-US" />);

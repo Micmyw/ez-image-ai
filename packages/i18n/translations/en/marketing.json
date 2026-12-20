@@ -428,7 +428,7 @@
 			"paidSignIn": "Sign in and use account credits",
 			"oneOutput": "One output",
 			"freeQueue": "One free trial · watermarked · available for up to 24 hours",
-			"qualityAccess": "{model} requires sign-in and a Pro, Ultimate, or Max plan.",
+			"qualityAccess": "Sign in to use {model} with subscription credits, purchased credits or an eligible Image Pass.",
 			"freeAccountAccess": "Sign in to try {model} with your free credits.",
 			"temporaryResult": "Your preview stays private and temporary.",
 			"temporarySessionDisclosure": "EzImageAI creates a temporary session for this trial, keeps guest media for up to 24 hours, and uses pseudonymous abuse signals for the policy period described in our Privacy Policy.",
@@ -547,7 +547,7 @@
 					"label": "More image models",
 					"badge": "Paid account",
 					"description": "Each model keeps its own verified output settings and EzImageAI Credit amount",
-					"access": "Pro, Ultimate, or Max plan required"
+					"access": "Use subscription credits, purchased credits or an eligible Image Pass"
 				}
 			},
 			"loginNotice": "Sign in to generate from text. The button shows the credit cost before you start. With a reference image, eligible guests can try GPT Image 2 1K, MiniMax H3 1K, or Nano Banana 2 Lite 1K once when the guest queue is open.",
@@ -1067,7 +1067,12 @@
 			"video": "Video template",
 			"before": "Original",
 			"after": "Result",
-			"compare": "Drag to compare"
+			"compare": "Drag to compare",
+			"starter": {
+				"title": "{credits} credits · {price}/month",
+				"detail": "Enough for {count} GPT Image 2 edits at 1K. Renews monthly. Cancel anytime.",
+				"action": "See Starter"
+			}
 		}
 	},
 	"newsletter": {

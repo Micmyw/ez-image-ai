@@ -193,6 +193,36 @@ describe("checkout-specific subscription payment confirmation", () => {
 	});
 	afterEach(() => vi.useRealTimers());
 
+	it("confirms a bound Starter subscription only after a paid period arrives", async () => {
+		const intent = completedIntent();
+		mocks.getIntent.mockResolvedValue({
+			...intent,
+			planKey: "starter",
+			billingPlanId: "billing-starter",
+			billingPlan: { ...intent.billingPlan, id: "billing-starter", name: "starter" },
+		});
+		const subscription = {
+			...boundSubscription(),
+			planId: "billing-starter",
+			plan: { name: "starter", metadata: { planId: "starter", interval: "month" } },
+		};
+		subscription.periods[0]!.paidAmount = 9_900_000n;
+		mocks.findSubscription
+			.mockResolvedValueOnce({ ...subscription, periods: [] })
+			.mockResolvedValueOnce(subscription);
+		const check = () =>
+			call(
+				getCheckoutReturnState,
+				{ expectedPlanId: "starter", checkoutIntentId: intent.id },
+				{ context: { headers: new Headers() } },
+			);
+		await expect(check()).resolves.toEqual(pending);
+		await expect(check()).resolves.toEqual({
+			status: "ACTIVE",
+			planId: "starter",
+			paidThrough: end,
+		});
+	});
 	it("does not mistake an existing same-plan subscription for a legacy checkout without an intent", async () => {
 		await expect(readReturn()).resolves.toEqual(pending);
 		expect(mocks.getIntent).not.toHaveBeenCalled();

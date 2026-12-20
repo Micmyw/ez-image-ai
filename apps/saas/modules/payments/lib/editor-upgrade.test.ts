@@ -209,6 +209,7 @@ describe("editor upgrade navigation", () => {
 	it("allows a Free account to enter choose-plan but redirects an existing paid plan", () => {
 		expect(shouldRedirectFromChoosePlan(undefined)).toBe(false);
 		expect(shouldRedirectFromChoosePlan("free")).toBe(false);
+		expect(shouldRedirectFromChoosePlan("starter")).toBe(true);
 		expect(shouldRedirectFromChoosePlan("creator")).toBe(true);
 		expect(shouldRedirectFromChoosePlan("ultimate")).toBe(true);
 		expect(shouldRedirectFromChoosePlan("studio")).toBe(true);

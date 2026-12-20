@@ -2524,10 +2524,11 @@
 			"storageUnavailable": "Dieser Browser konnte den Bearbeitungsentwurf nicht speichern. Lassen Sie diesen Tab geöffnet und versuchen Sie es erneut.",
 			"cancel": "Weiterbearbeiten",
 			"continue": "Tarif auswählen",
-			"modelDescription": "{model} ist in Pro, Ultimate und Max enthalten. Wähle den passenden Tarif für deine Bildbearbeitung.",
+			"modelDescription": "{model} ist in Starter, Pro, Ultimate und Max enthalten. Wähle den passenden Tarif für deine Bildbearbeitung.",
 			"monthlyCredits": "{credits, number} Credits/Monat",
 			"planDetails": "Bilder bis {megabytes, number} MB",
 			"planNames": {
+				"starter": "Starter",
 				"creator": "Pro",
 				"ultimate": "Ultimate",
 				"studio": "Max"

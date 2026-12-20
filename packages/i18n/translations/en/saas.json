@@ -2524,10 +2524,11 @@
 			"storageUnavailable": "This browser could not save the editor draft. Keep this tab open and try again.",
 			"cancel": "Keep editing",
 			"continue": "Choose a plan",
-			"modelDescription": "{model} is included in Pro, Ultimate, and Max. Choose the plan that fits your editing needs.",
+			"modelDescription": "{model} is included in Starter, Pro, Ultimate, and Max. Choose the plan that fits your editing needs.",
 			"monthlyCredits": "{credits, number} credits/mo",
 			"planDetails": "{megabytes, number} MB images",
 			"planNames": {
+				"starter": "Starter",
 				"creator": "Pro",
 				"ultimate": "Ultimate",
 				"studio": "Max"

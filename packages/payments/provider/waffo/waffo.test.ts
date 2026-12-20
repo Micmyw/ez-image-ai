@@ -132,6 +132,7 @@ describe("Waffo Pancake SDK boundary", () => {
 	});
 
 	it.each([
+		{ priceId: checkoutOptions.priceId, amountMicros: 9_900_000n, expected: "9.90" },
 		{ priceId: checkoutOptions.priceId, amountMicros: 190_000_000n, expected: "190.00" },
 		{ priceId: checkoutOptions.priceId, amountMicros: 490_000_000n, expected: "490.00" },
 		{ priceId: checkoutOptions.priceId, amountMicros: 790_000_000n, expected: "790.00" },

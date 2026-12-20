@@ -2,6 +2,7 @@
 
 import { useSessionQuery } from "@auth/lib/api";
 import { config } from "@config";
+import { isPaidPlanId } from "@repo/config/client";
 import { cn } from "@repo/ui";
 import { Button } from "@repo/ui/components/button";
 import { orpc } from "@shared/lib/orpc-query-utils";
@@ -74,7 +75,7 @@ export function PendingSubscriptionCheckout({ compact = false }: { compact?: boo
 	if (!ownerId || !pending.data) return null;
 	const checkout = pending.data;
 	const provider = checkout.provider === "paypal" ? "PayPal" : "Waffo";
-	const plan = ["creator", "ultimate", "studio"].includes(checkout.planId)
+	const plan = isPaidPlanId(checkout.planId)
 		? pricing(`products.${checkout.planId}.title`)
 		: pricing("choosePlan");
 	const period = checkout.interval === "year" ? pricing("yearly") : pricing("monthly");

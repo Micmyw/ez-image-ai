@@ -1,3 +1,1 @@
-import type { PlanId as ProductPlanId } from "@repo/config";
-
-export type PlanId = Exclude<ProductPlanId, "free">;
+export type { PaidPlanId as PlanId } from "@repo/config/client";

@@ -1080,6 +1080,36 @@ describe("prepared deployment artifacts", () => {
 			}
 		},
 	);
+	it("fits both Starter payment identifiers in two remaining private bindings", () => {
+		const source = "PAYPAL_ENVIRONMENT=live\nWAFFO_ENVIRONMENT=prod";
+		const bindings = {
+			PAYPAL_PLAN_ID_STARTER_MONTHLY: "P-STARTERFIXTURE",
+			WAFFO_PRODUCT_ID_STARTER_MONTHLY: `PROD_${"s".repeat(22)}`,
+		};
+		const count = (result: ReturnType<typeof artifacts>, target: "website" | "workflows") =>
+			Object.keys(result[target].vars ?? {}).length +
+			Object.keys(result[`${target}.secrets`]).length;
+		const before = artifacts("workers", { PAYPAL_ENVIRONMENT: "live", WAFFO_ENVIRONMENT: "prod" });
+		const used = Math.max(count(before, "website"), count(before, "workflows"));
+		const extras = Object.fromEntries(
+			Array.from({ length: 126 - used }, (_, index) => [`EXTRA_${index}`, "value"]),
+		);
+		const merged = readCloudflareBuildEnvironment({
+			CLOUDFLARE_PRODUCTION_ENV: source,
+			STARTER_PLAN_BINDINGS: JSON.stringify(bindings),
+		});
+		const prepared = Object.fromEntries(
+			Object.entries(parseEnv(merged)).filter(
+				(entry): entry is [string, string] => typeof entry[1] === "string",
+			),
+		);
+		const result = artifacts("workers", { ...extras, ...prepared });
+		for (const target of ["website", "workflows"] as const) {
+			expect(count(result, target)).toBe(count(before, target) + Object.keys(extras).length + 2);
+			expect(result[`${target}.secrets`]).toMatchObject(bindings);
+			expect(JSON.stringify(result[target])).not.toContain("STARTER");
+		}
+	});
 	it("rejects more than 128 text bindings before uploading either Worker", () => {
 		const extras = Object.fromEntries(
 			Array.from({ length: 128 }, (_, index) => [`EXTRA_${index}`, "value"]),

@@ -59,6 +59,15 @@
 		"paymentOptionsLoading": "Zahlungsoptionen werden geprüft…",
 		"privateAssets": "Private Assets",
 		"products": {
+			"starter": {
+				"description": "Für gelegentliche Bearbeitungen, monatlich abgerechnet.",
+				"features": {
+					"editLevels": "Alle Bildmodelle und unterstützten Auflösungen",
+					"privateAssets": "Private Quellbilder und bearbeitete Assets",
+					"editHistory": "Private Bearbeitungssitzungen und Verlauf"
+				},
+				"title": "Starter"
+			},
 			"creator": {
 				"description": "Für Kreative, die regelmäßige Bildideen in fertige Assets verwandeln.",
 				"features": {
@@ -149,7 +158,8 @@
 			"secureHint": "Die Zahlung erfolgt auf einer sicheren Zahlungsseite.",
 			"language": "Sprache",
 			"creditsLabel": "{credits} Credits verfügbar. Credits hinzufügen",
-			"creditsUnavailable": "Credits nicht verfügbar. Credit-Pakete ansehen"
+			"creditsUnavailable": "Credits nicht verfügbar. Credit-Pakete ansehen",
+			"starterTerms": "Monatliche Verlängerung bis zur Kündigung. Ungenutzte Credits verfallen monatlich."
 		},
 		"buyCredits": "Credits kaufen",
 		"resultGuide": {

@@ -39,6 +39,10 @@ async function props(params: Record<string, string | string[]>) {
 }
 beforeEach(() => vi.clearAllMocks());
 describe("subscription checkout return query", () => {
+	it("passes a Starter order to its owner-scoped lookup", async () => {
+		const params = { expectedPlanId: "starter", checkoutIntentId: "starter-order" };
+		expect(await props(params)).toMatchObject({ ...params, approved: false, canceled: false });
+	});
 	it("gives any cancellation parameter priority over approval", async () => {
 		expect(
 			await props({

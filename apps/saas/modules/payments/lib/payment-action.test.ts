@@ -26,6 +26,17 @@ describe("payment admission across visible checkout controls", () => {
 });
 
 describe("selected plan handoff after sign-in", () => {
+	it("restores Starter only with a real monthly selection", () => {
+		const selection = { planId: "starter", interval: "month" } as const;
+		const href = upgradeHref(selection);
+		expect(href).toBe("/pricing?plan=starter&interval=month");
+		expect(parseUpgradeSelection(new URLSearchParams(href.slice(href.indexOf("?"))))).toEqual({
+			...selection,
+			view: "plans",
+		});
+		expect(parseUpgradeSelection(new URLSearchParams("plan=starter&interval=year"))).toBeNull();
+		expect(parseUpgradeSelection(new URLSearchParams("plan=starter"))).toBeNull();
+	});
 	it("round-trips the exact public plan and interval", () => {
 		const href = upgradeHref({ planId: "studio", interval: "month" }, "fr");
 		expect(href).toBe("/pricing?plan=studio&interval=month&lang=fr");

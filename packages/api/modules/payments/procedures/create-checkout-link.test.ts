@@ -1,6 +1,6 @@
 import { call } from "@orpc/server";
 import type { Session } from "@repo/auth";
-import { DEFAULT_PRODUCT_CONFIG } from "@repo/config";
+import { BILLING_PRICING_VERSION, DEFAULT_PRODUCT_CONFIG, getPlanEntitlement } from "@repo/config";
 import { ANALYTICS_CONSENT_VERSION } from "@repo/utils/lib/analytics-policy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -414,6 +414,87 @@ describe("createCheckoutLink", () => {
 		expect(findBillingPlan).not.toHaveBeenCalled();
 		expect(providerCheckout).not.toHaveBeenCalled();
 	});
+
+	it("rejects Starter annual checkout before provider or database calls", async () => {
+		await expect(
+			call(
+				createCheckoutLink,
+				{
+					provider: "paypal",
+					planId: "starter",
+					interval: "year",
+					idempotencyKey: "starter-annual",
+				},
+				{ context: { headers: new Headers() } },
+			),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		expect(isPaymentProviderCheckoutAvailable).not.toHaveBeenCalled();
+		expect(findBillingPlan).not.toHaveBeenCalled();
+		expect(createCheckoutIntent).not.toHaveBeenCalled();
+		expect(providerCheckout).not.toHaveBeenCalled();
+	});
+
+	it.each(["paypal", "waffo"] as const)(
+		"binds Starter checkout to the %s monthly price and the owner's return",
+		async (provider) => {
+			const priceId = provider === "paypal" ? "P-STARTER-MONTHLY" : "PROD_STARTERMONTHLY12345678";
+			const { currency } = getPlanEntitlement("starter").prices[0]!;
+			vi.mocked(findPriceByPlanId).mockReturnValue({
+				type: "subscription",
+				interval: "month",
+				amount: 9.9,
+				currency,
+			});
+			vi.mocked(getProviderPriceIdByPlanId).mockReturnValue(priceId);
+			const plan = {
+				...billingPlan,
+				id: `billing-${provider}-starter`,
+				provider,
+				providerPriceId: priceId,
+				name: "starter",
+				creditsPerPeriod: 250n,
+				priceMicros: 9_900_000n,
+				currency,
+				metadata: {
+					planId: "starter",
+					interval: "month",
+					version: 1,
+					billingPricingVersion: BILLING_PRICING_VERSION,
+				},
+			};
+			findBillingPlan.mockResolvedValue(plan);
+			createCheckoutIntent.mockImplementationOnce(async (input) => ({
+				intent: { ...input, id: "starter-checkout", status: "CREATED" },
+				replayed: false,
+			}));
+			await call(
+				createCheckoutLink,
+				{ provider, planId: "starter", interval: "month", idempotencyKey: "starter-monthly" },
+				{ context: { headers: new Headers() } },
+			);
+			expect(createCheckoutIntent).toHaveBeenCalledWith(
+				expect.objectContaining({
+					billingPlanId: plan.id,
+					provider,
+					planKey: "starter",
+					interval: "month",
+					ownerId: "user-1",
+				}),
+				expect.anything(),
+			);
+			expect(providerCheckout).toHaveBeenCalledWith(
+				expect.objectContaining({
+					priceId,
+					currency,
+					amountMicros: 9_900_000n,
+					planKey: "starter",
+					redirectUrl: expect.stringContaining(
+						"expectedPlanId=starter&checkoutIntentId=starter-checkout",
+					),
+				}),
+			);
+		},
+	);
 
 	it("accepts the Ultimate subscription tier", () => {
 		expect(

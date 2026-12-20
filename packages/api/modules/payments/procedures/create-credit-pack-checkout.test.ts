@@ -413,6 +413,31 @@ describe("createCreditPackCheckout", () => {
 		expect(providerCheckout).not.toHaveBeenCalled();
 	});
 
+	it("recognizes Starter for the subscriber bonus at reservation and frozen intent validation", async () => {
+		findEffectivePaidSubscription.mockResolvedValueOnce({
+			id: "subscription-starter",
+			ownerType: "USER",
+			ownerId: "user-1",
+			plan: { metadata: { planId: "starter" }, name: "starter" },
+		});
+		getPaymentCheckoutIntentForOwner.mockResolvedValueOnce({
+			...ownedCreditPackIntent,
+			creditPackSubscriberSubscriptionId: "subscription-starter",
+			creditPackSubscriberPlanKey: "starter",
+		});
+		await call(
+			createCreditPackCheckout,
+			{ provider: "paypal", packKey: "credits-1500", idempotencyKey: "starter-credit-pack" },
+			{ context: { headers: new Headers() } },
+		);
+		expect(createCheckoutIntent.mock.calls[0]![0].creditPackSnapshot).toMatchObject({
+			subscriberSubscriptionId: "subscription-starter",
+			subscriberPlanKey: "starter",
+			subscriberBonusEligible: true,
+			bonusCredits: 300n,
+		});
+	});
+
 	it("freezes subscription eligibility and creates a PayPal one-time checkout", async () => {
 		getPaymentCheckoutIntentForOwner.mockResolvedValue({
 			id: "credit-pack-intent-1",

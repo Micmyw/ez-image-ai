@@ -16,6 +16,7 @@ const SAAS_KEYS = [
 	"media.upgradeDialog.title",
 	"media.upgradeDialog.description",
 	"media.upgradeDialog.modelDescription",
+	"media.upgradeDialog.planNames.starter",
 	"media.upgradeDialog.planNames.creator",
 	"media.upgradeDialog.planNames.ultimate",
 	"media.upgradeDialog.planNames.studio",
@@ -45,7 +46,9 @@ describe("subscription copy", () => {
 		expect(readKey(saas, "media.upgradeDialog.planDetails")).toContain("{megabytes");
 		expect(readKey(saas, "media.upgradeDialog.planDetails")).not.toContain("{concurrency");
 		expect(readKey(shared, "pricing.checkoutUnavailable")).toEqual(expect.any(String));
-		for (const planId of ["free", "creator", "ultimate", "studio"] as const) {
+		for (const planId of ["free", "starter", "creator", "ultimate", "studio"] as const) {
+			expect(readKey(shared, `pricing.products.${planId}.title`)).toEqual(expect.any(String));
+			expect(readKey(shared, `pricing.products.${planId}.description`)).toEqual(expect.any(String));
 			expect(readKey(shared, `pricing.products.${planId}.features.privateAssets`)).toEqual(
 				expect.any(String),
 			);

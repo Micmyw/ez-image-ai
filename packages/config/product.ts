@@ -1,6 +1,13 @@
 import type { ProductConfig } from "./product-schemas";
 
-export const PLAN_IDS = ["free", "creator", "ultimate", "studio"] as const;
+export const PAID_PLAN_IDS = ["starter", "creator", "ultimate", "studio"] as const;
+export type PaidPlanId = (typeof PAID_PLAN_IDS)[number];
+export const PLAN_IDS = ["free", ...PAID_PLAN_IDS] as const;
+
+export function isPaidPlanId(value: unknown): value is PaidPlanId {
+	return PAID_PLAN_IDS.some((id) => value === id);
+}
+
 export const PRODUCT_MODEL_KEYS = [
 	"image-fast",
 	"image-quality",

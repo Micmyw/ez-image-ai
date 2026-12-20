@@ -1,6 +1,11 @@
 import { readdir } from "node:fs/promises";
 
-import { BILLING_PRICING_VERSION, CREDIT_PACK_KEYS, getPlanEntitlement } from "@repo/config";
+import {
+	BILLING_PRICING_VERSION,
+	CREDIT_PACK_KEYS,
+	getPlanEntitlement,
+	PAID_PLAN_IDS,
+} from "@repo/config";
 import { createCreditPackCheckoutSnapshot } from "@repo/config/server";
 import { assertLiveBillingDataIsolation, db } from "@repo/database";
 import {
@@ -36,10 +41,17 @@ const record = (name: string, pass: boolean, detail?: string | number) =>
 function snapshots(provider: Provider) {
 	const providerEnvironment =
 		process.env[provider === "paypal" ? "PAYPAL_ENVIRONMENT" : "WAFFO_ENVIRONMENT"];
-	const plans = (["creator", "ultimate", "studio"] as const).flatMap((planId) => {
+	const starterId =
+		provider === "paypal"
+			? process.env.PAYPAL_PLAN_ID_STARTER_MONTHLY
+			: process.env.WAFFO_PRODUCT_ID_STARTER_MONTHLY;
+	const plans = PAID_PLAN_IDS.flatMap((planId) => {
+		// Starter can launch on either channel. An explicitly configured but invalid ID
+		// must still fail preflight, as must every missing legacy plan or pack.
+		if (planId === "starter" && !starterId?.trim()) return [];
 		const plan = getPlanEntitlement(planId);
-		return (["month", "year"] as const).map((interval) => {
-			const price = plan.prices.find((price) => price.interval === interval)!;
+		return plan.prices.map((price) => {
+			const { interval } = price;
 			return {
 				provider,
 				providerPriceId: getProviderPriceIdByPlanId(provider, planId, {
@@ -90,10 +102,11 @@ function snapshots(provider: Provider) {
 }
 
 async function main() {
+	const manifest = providers.flatMap(snapshots);
 	if (process.argv.includes("--manifest")) {
 		console.log(
 			JSON.stringify(
-				providers.flatMap(snapshots),
+				manifest,
 				(_, value) => (typeof value === "bigint" ? value.toString() : value),
 				2,
 			),
@@ -101,6 +114,13 @@ async function main() {
 		return;
 	}
 	record("payment_provider_selected", providers.length > 0);
+	record(
+		"starter.month.provider_mapping",
+		manifest.some(
+			(plan) =>
+				plan.name === "starter" && plan.metadata.interval === "month" && plan.providerPriceId,
+		),
+	);
 	for (const provider of providers) {
 		record(
 			`${provider}.live_environment`,
@@ -108,7 +128,7 @@ async function main() {
 				(provider === "paypal" ? "live" : "prod"),
 		);
 		record(`${provider}.credentials_present`, isPaymentProviderConfigured(provider));
-		for (const plan of snapshots(provider))
+		for (const plan of manifest.filter((item) => item.provider === provider))
 			record(
 				`${provider}.${plan.name}.${"interval" in plan.metadata ? plan.metadata.interval : "one-time"}.mapping`,
 				Boolean(plan.providerPriceId),
@@ -135,7 +155,7 @@ async function main() {
 			record("test_payment_data_isolated", false, "BILLING_TEST_DATA_ISOLATION_REQUIRED");
 		}
 		for (const provider of providers) {
-			for (const expectedPlan of snapshots(provider)) {
+			for (const expectedPlan of manifest.filter((item) => item.provider === provider)) {
 				const saved = expectedPlan.providerPriceId
 					? await db.billingPlan.findUnique({
 							where: {

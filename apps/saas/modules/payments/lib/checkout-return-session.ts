@@ -6,6 +6,7 @@ import {
 	openCheckoutReturn,
 	sealCheckoutReturn,
 } from "@repo/auth/lib/checkout-return-ticket";
+import { isPaidPlanId } from "@repo/config/client";
 import { redirect } from "next/navigation";
 
 import { sanitizeEditorReturnPath } from "./editor-upgrade";
@@ -18,7 +19,7 @@ function checkoutQuery(path: CheckoutReturnPath, params: Query): URLSearchParams
 		typeof value === "string" && value.trim().length <= 128 ? value.trim() : "";
 	if (path === "/checkout-return") {
 		const plan = params.expectedPlanId;
-		if (plan !== "creator" && plan !== "ultimate" && plan !== "studio") return null;
+		if (!isPaidPlanId(plan)) return null;
 		query.set("expectedPlanId", plan);
 		const intent = id(params.checkoutIntentId);
 		if (params.checkoutIntentId !== undefined && !intent) return null;

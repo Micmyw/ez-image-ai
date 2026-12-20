@@ -1,4 +1,4 @@
-import { DEFAULT_PRODUCT_CONFIG, getPlanEntitlement } from "@repo/config";
+import { BILLING_PRICING_VERSION, DEFAULT_PRODUCT_CONFIG, getPlanEntitlement } from "@repo/config";
 import { createCreditPackCheckoutSnapshot } from "@repo/config/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -89,6 +89,52 @@ function availability(
 }
 
 describe("payment provider availability", () => {
+	it("only advertises exact monthly Starter snapshots and never a yearly provider", async () => {
+		vi.stubEnv("PAYPAL_ENVIRONMENT", "live");
+		vi.stubEnv("WAFFO_ENVIRONMENT", "prod");
+		const starter = { planId: "starter", interval: "month" } as const;
+		const snapshot = (provider: "paypal" | "waffo") => ({
+			...availabilitySnapshot("subscription", provider),
+			name: "starter",
+			creditsPerPeriod: 250n,
+			priceMicros: 9_900_000n,
+			currency: getPlanEntitlement("starter").prices[0]!.currency,
+			metadata: {
+				...starter,
+				version: 1,
+				billingPricingVersion: BILLING_PRICING_VERSION,
+				providerEnvironment: provider === "paypal" ? "live" : "prod",
+			},
+		});
+		const isCheckoutAvailable = vi.fn(() => true);
+		const dependencies: AvailabilityDependencies = {
+			isCheckoutAvailable,
+			getProviderPriceId: (provider) => `${provider}-price`,
+			findBillingPlan: async (provider) => snapshot(provider),
+		};
+		await expect(
+			resolveProviderAvailability({ ...starter, interval: "year" }, dependencies),
+		).resolves.toEqual([]);
+		expect(isCheckoutAvailable).not.toHaveBeenCalled();
+		expect(
+			(await resolveProviderAvailability(starter, dependencies)).map(({ name }) => name),
+		).toEqual(["paypal", "waffo"]);
+		for (const drift of [
+			{ creditsPerPeriod: 700n },
+			{ priceMicros: 9_000_000n },
+			{ currency: "EUR" },
+			{ name: "creator" },
+			{ metadata: { ...snapshot("waffo").metadata, planId: "unknown" } },
+		]) {
+			const available = await resolveProviderAvailability(starter, {
+				...dependencies,
+				findBillingPlan: async (provider) =>
+					provider === "waffo" ? { ...snapshot(provider), ...drift } : snapshot(provider),
+			});
+			expect(available.map(({ name }) => name)).toEqual(["paypal"]);
+		}
+	});
+
 	it.each(["subscription", "credit-pack"] as const)(
 		"checks %s providers independently while preserving PayPal then Waffo output order",
 		async (kind) => {

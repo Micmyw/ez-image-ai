@@ -25,6 +25,13 @@ export const PLAN_ENTITLEMENTS: PlanEntitlement[] = [
 		prices: [],
 	},
 	{
+		id: "starter",
+		monthlyCredits: 250,
+		maximumInputBytes: 20 * 1024 * 1024,
+		allowedProducts: [...EZPIC_PRODUCT_KEYS],
+		prices: [{ interval: "month", amount: 9.9, currency: "USD" }],
+	},
+	{
 		id: "creator",
 		monthlyCredits: 700,
 		maximumInputBytes: 20 * 1024 * 1024,
@@ -126,6 +133,7 @@ export function resolvePlanEntitlement(
 
 const PUBLIC_PLAN_NAME_ALIASES: Readonly<Record<string, PlanEntitlement["id"]>> = {
 	free: "free",
+	starter: "starter",
 	creator: "creator",
 	pro: "creator",
 	ultimate: "ultimate",

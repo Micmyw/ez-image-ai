@@ -59,6 +59,15 @@
 		"paymentOptionsLoading": "Vérification des options de paiement…",
 		"privateAssets": "Ressources privées",
 		"products": {
+			"starter": {
+				"description": "Pour des retouches occasionnelles, avec paiement mensuel.",
+				"features": {
+					"editLevels": "Tous les modèles d’image et toutes les résolutions disponibles",
+					"privateAssets": "Images source et ressources retouchées privées",
+					"editHistory": "Sessions et historique de retouche privés"
+				},
+				"title": "Starter"
+			},
 			"creator": {
 				"description": "Pour les créateurs qui transforment leurs idées visuelles en ressources finalisées.",
 				"features": {
@@ -149,7 +158,8 @@
 			"secureHint": "Le paiement est effectué sur une page sécurisée.",
 			"language": "Langue",
 			"creditsLabel": "{credits} crédits disponibles. Ajouter des crédits",
-			"creditsUnavailable": "Crédits indisponibles. Voir les packs de crédits"
+			"creditsUnavailable": "Crédits indisponibles. Voir les packs de crédits",
+			"starterTerms": "Renouvellement mensuel jusqu’à résiliation. Les crédits inutilisés expirent chaque mois."
 		},
 		"buyCredits": "Acheter des crédits",
 		"resultGuide": {

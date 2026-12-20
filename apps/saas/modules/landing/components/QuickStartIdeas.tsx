@@ -1,3 +1,5 @@
+import { upgradeHref } from "@payments/lib/upgrade-selection";
+import { getPlanEntitlement, IMAGE_SKU_CREDIT_COSTS } from "@repo/config/client";
 import { getVideoTemplate } from "@repo/config/video-template-library";
 import { getLocale, getTranslations } from "next-intl/server";
 
@@ -55,7 +57,24 @@ export async function QuickStartIdeas() {
 				: t(`home.showcasePopup.items.${key}.action`),
 		description: t(`home.showcasePopup.items.${key}.description`),
 	}));
+	const starter = getPlanEntitlement("starter");
+	const monthly = starter.prices.find(({ interval }) => interval === "month")!;
+	const starterPrice = new Intl.NumberFormat(locale, {
+		style: "currency",
+		currency: monthly.currency,
+	}).format(monthly.amount);
 	const previewCopy = {
+		starter: {
+			href: upgradeHref({ planId: "starter", interval: "month" }, locale),
+			title: t("home.showcasePopup.starter.title", {
+				credits: starter.monthlyCredits,
+				price: starterPrice,
+			}),
+			detail: t("home.showcasePopup.starter.detail", {
+				count: Math.floor(starter.monthlyCredits / IMAGE_SKU_CREDIT_COSTS["gpt-image-2-1k"]),
+			}),
+			action: t("home.showcasePopup.starter.action"),
+		},
 		trigger: t("home.showcasePopup.trigger"),
 		eyebrow: t("home.showcasePopup.eyebrow"),
 		image: t("home.showcasePopup.image"),

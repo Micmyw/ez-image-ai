@@ -199,9 +199,12 @@ describe("listPurchases", () => {
 					currentPeriodEnd: null,
 					plan: {
 						provider,
-						priceMicros: "19000000",
+						priceMicros: canonicalId === "current-subscription" ? "9900000" : "19000000",
 						currency: "USD",
-						metadata: { planId: "creator", interval: "month" },
+						metadata: {
+							planId: canonicalId === "current-subscription" ? "starter" : "creator",
+							interval: "month",
+						},
 					},
 				},
 			})) as never,
@@ -209,7 +212,12 @@ describe("listPurchases", () => {
 		const result = await call(listPurchases, {}, { context: { headers: new Headers() } });
 		expect(result).toEqual([
 			expect.objectContaining({ provider: "waffo", isEffectiveSubscription: false }),
-			expect.objectContaining({ provider: "paypal", isEffectiveSubscription: true }),
+			expect.objectContaining({
+				provider: "paypal",
+				isEffectiveSubscription: true,
+				planId: "starter",
+				planPrice: { type: "subscription", amount: 9.9, currency: "USD", interval: "month" },
+			}),
 		]);
 	});
 	it.each(["PENDING", "RETRYING", "COMPLETED"] as const)(

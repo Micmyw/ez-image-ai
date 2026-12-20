@@ -1,5 +1,10 @@
 import { ORPCError } from "@orpc/server";
-import { creditPackKeySchema, resolvePlanEntitlement } from "@repo/config";
+import {
+	creditPackKeySchema,
+	isPaidPlanId,
+	type PaidPlanId,
+	resolvePlanEntitlement,
+} from "@repo/config";
 import { createCreditPackCheckoutSnapshot } from "@repo/config/server";
 import {
 	bindPaymentCheckoutIntentSession,
@@ -338,7 +343,7 @@ function resolveSubscriberPlanKey(
 		plan: { metadata: unknown; name: string };
 	} | null,
 	owner: { ownerType: "USER" | "ORGANIZATION"; ownerId: string },
-): "creator" | "ultimate" | "studio" | null {
+): PaidPlanId | null {
 	if (
 		!subscription ||
 		subscription.ownerType !== owner.ownerType ||
@@ -347,7 +352,7 @@ function resolveSubscriberPlanKey(
 		return null;
 	}
 	const planId = resolvePlanEntitlement(subscription.plan.metadata, subscription.plan.name).id;
-	return planId === "creator" || planId === "ultimate" || planId === "studio" ? planId : null;
+	return isPaidPlanId(planId) ? planId : null;
 }
 
 function isTrustedCreditPackIntent(
@@ -399,7 +404,7 @@ function validFrozenSubscriberEligibility(intent: {
 			intent.creditPackBonusCredits &&
 			intent.creditPackBonusCredits > 0n &&
 			nonempty(intent.creditPackSubscriberSubscriptionId) &&
-			isPaidPlanKey(intent.creditPackSubscriberPlanKey),
+			isPaidPlanId(intent.creditPackSubscriberPlanKey),
 		);
 	}
 	return (
@@ -412,10 +417,6 @@ function validFrozenSubscriberEligibility(intent: {
 
 function nonempty(value: string | null): value is string {
 	return typeof value === "string" && value.trim().length > 0;
-}
-
-function isPaidPlanKey(value: string | null): boolean {
-	return value === "creator" || value === "ultimate" || value === "studio";
 }
 
 function creditPackCheckoutReturnUrl(intentId: string, canceled = false): string {

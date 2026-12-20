@@ -52,6 +52,7 @@ describe("EzImageAI llms.txt", () => {
 		expect(body).toContain("30-day");
 		expect(body).toContain("GPT Image 2 1K");
 		expect(body).toContain(`${FREE_ACCOUNT_SIGN_IN_CREDITS} sign-in credits`);
+		expect(body).toContain("Starter is $9.90 per month for 250 monthly credits");
 		expect(body).toContain("Pro is $19 per month or $114 per year for 700 monthly credits");
 		expect(body).toContain("Ultimate is $49 per month or $294 per year for 1,800 monthly credits");
 		expect(body).toContain("Max is $79 per month or $474 per year for 3,000 monthly credits");

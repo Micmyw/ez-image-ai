@@ -3,6 +3,7 @@ import {
 	IMAGE_ASPECT_RATIOS,
 	IMAGE_BACKGROUNDS,
 	IMAGE_OUTPUT_FORMATS,
+	isPaidPlanId,
 	parseImageSelection,
 	IMAGE_SKU_KEYS,
 } from "@repo/config/client";
@@ -135,7 +136,7 @@ export function checkoutReturnDestination(
 }
 
 export function shouldRedirectFromChoosePlan(activePlanId: string | undefined): boolean {
-	return activePlanId === "creator" || activePlanId === "ultimate" || activePlanId === "studio";
+	return isPaidPlanId(activePlanId);
 }
 
 export function activePlanChoosePlanDestination(

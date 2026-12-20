@@ -59,6 +59,15 @@
 		"paymentOptionsLoading": "Checking payment options…",
 		"privateAssets": "Private assets",
 		"products": {
+			"starter": {
+				"description": "For occasional edits, billed monthly.",
+				"features": {
+					"editLevels": "All image models and supported resolutions",
+					"privateAssets": "Private source images and edited assets",
+					"editHistory": "Private edit sessions and history"
+				},
+				"title": "Starter"
+			},
 			"creator": {
 				"description": "For individual creators turning regular image ideas into finished assets.",
 				"features": {
@@ -149,7 +158,8 @@
 			"secureHint": "Payment is completed on a secure checkout page.",
 			"language": "Language",
 			"creditsLabel": "{credits} credits available. Add credits",
-			"creditsUnavailable": "Credits unavailable. View credit packs"
+			"creditsUnavailable": "Credits unavailable. View credit packs",
+			"starterTerms": "Renews monthly until canceled. Unused credits expire each month."
 		},
 		"buyCredits": "Buy credits",
 		"resultGuide": {

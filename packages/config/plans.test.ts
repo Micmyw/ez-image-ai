@@ -51,7 +51,13 @@ describe("subscription plan catalog", () => {
 		}
 	});
 	it("publishes the approved paid tiers under stable internal plan IDs", () => {
-		expect(DEFAULT_PRODUCT_CONFIG.planIds).toEqual(["free", "creator", "ultimate", "studio"]);
+		expect(DEFAULT_PRODUCT_CONFIG.planIds).toEqual([
+			"free",
+			"starter",
+			"creator",
+			"ultimate",
+			"studio",
+		]);
 		expect(
 			PLAN_ENTITLEMENTS.filter(({ id }) => id !== "free").map(({ id, monthlyCredits, prices }) => ({
 				id,
@@ -59,6 +65,11 @@ describe("subscription plan catalog", () => {
 				prices,
 			})),
 		).toEqual([
+			{
+				id: "starter",
+				monthlyCredits: 250,
+				prices: [{ interval: "month", amount: 9.9, currency: "USD" }],
+			},
 			{
 				id: "creator",
 				monthlyCredits: 700,
@@ -87,7 +98,7 @@ describe("subscription plan catalog", () => {
 	});
 
 	it("keeps recurring annual prices at half of twelve monthly payments", () => {
-		for (const plan of PLAN_ENTITLEMENTS.filter(({ id }) => id !== "free")) {
+		for (const plan of PLAN_ENTITLEMENTS.filter(({ id }) => id !== "free" && id !== "starter")) {
 			const monthly = plan.prices.find(({ interval }) => interval === "month");
 			const yearly = plan.prices.find(({ interval }) => interval === "year");
 
@@ -110,6 +121,7 @@ describe("subscription plan catalog", () => {
 		});
 		expect(resolvePlanEntitlement({ planId: "ultimate" }, undefined).id).toBe("ultimate");
 		expect(resolvePlanEntitlement(undefined, "Ultimate").id).toBe("ultimate");
+		expect(resolvePlanEntitlement(undefined, "Starter").id).toBe("starter");
 		expect(resolvePlanEntitlement(undefined, "Pro").id).toBe("creator");
 		expect(resolvePlanEntitlement(undefined, "Max").id).toBe("studio");
 	});

@@ -1,11 +1,14 @@
 import {
 	CREDIT_PACK_KEYS,
+	getPlanEntitlement,
+	PAID_PLAN_IDS,
 	type CreditPackKey,
 	WAFFO_PRODUCT_ID_PATTERN,
 } from "@repo/config/client";
 
 import type { PaymentProviderName, PlanPrice } from "../types";
 import { findPriceByPlanId, type PlanId, type RecurringInterval } from "./plans";
+import { providerEnvironmentKey } from "./provider-environment-key";
 import { parseWaffoPriceReference } from "./waffo-price-reference";
 
 interface ProviderPriceMappingEntry {
@@ -16,10 +19,8 @@ interface ProviderPriceMappingEntry {
 	environmentKey: string;
 }
 
-const providerPriceMappings: ProviderPriceMappingEntry[] = (
-	["creator", "ultimate", "studio"] as const
-).flatMap((planId) =>
-	(["month", "year"] as const).flatMap((interval) =>
+const providerPriceMappings: ProviderPriceMappingEntry[] = PAID_PLAN_IDS.flatMap((planId) =>
+	getPlanEntitlement(planId).prices.flatMap(({ interval }) =>
 		(["stripe", "paypal", "waffo"] as const).map((provider) => ({
 			provider,
 			planId,
@@ -139,20 +140,6 @@ function findMapping(provider: PaymentProviderName, priceId: string) {
 	return providerPriceMappings.find(
 		(entry) => entry.provider === provider && process.env[entry.environmentKey]?.trim() === priceId,
 	);
-}
-
-function providerEnvironmentKey(
-	provider: PaymentProviderName,
-	planId: "creator" | "ultimate" | "studio",
-	interval: RecurringInterval,
-): string {
-	const prefix =
-		provider === "stripe"
-			? "PRICE_ID"
-			: provider === "paypal"
-				? "PAYPAL_PLAN_ID"
-				: "WAFFO_PRODUCT_ID";
-	return `${prefix}_${planId.toUpperCase()}_${interval === "month" ? "MONTHLY" : "YEARLY"}`;
 }
 
 function creditPackEnvironmentKey(provider: CreditPackProvider, packKey: CreditPackKey): string {
