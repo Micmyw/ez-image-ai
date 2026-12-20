@@ -422,6 +422,7 @@ describe("EditorResultPanel", () => {
 		const markup = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
 		expect(markup).toContain("summary.providerBlocked");
 		expect(markup).toContain("billing.pending");
+		expect(markup).toContain("next.providerBillingPending");
 		expect(markup).not.toMatch(/creditSummaryReserved|creditSummaryReturned/);
 	});
 

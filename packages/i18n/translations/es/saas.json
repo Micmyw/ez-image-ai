@@ -2757,8 +2757,8 @@
 			},
 			"reviewUncertain": "No se ha confirmado una infracción de contenido. La comprobación automática de seguridad no produjo un resultado concluyente. Inténtalo de nuevo más tarde.",
 			"billing": {
-				"pending": "Tus créditos siguen reservados mientras revisamos la facturación de esta edición.",
-				"pendingPass": "Tu pase de imagen sigue reservado mientras revisamos la facturación de esta edición.",
+				"pending": "Tus créditos siguen reservados. Aún no hemos confirmado si se cobrarán o se liberarán.",
+				"pendingPass": "Tu pase de imágenes sigue reservado. Aún no hemos confirmado si se usará o se devolverá.",
 				"beforeGeneration": "No se cobraron créditos de generación.",
 				"waived": "No se cobraron créditos: se aplicó la exención única de la política de precios guardada para esta generación.",
 				"charged": "Se cobraron {credits} créditos por esta generación, según la cotización.",
@@ -2769,6 +2769,7 @@
 				"sponsored": "No se cobraron créditos a tu cuenta. Esta fue una prueba patrocinada."
 			},
 			"next": {
+				"providerBillingPending": "No vuelvas a enviar la misma solicitud mientras la revisamos. Si necesitas ayuda, contacta con soporte.",
 				"prompt": "Adapta la instrucción a la política de contenido antes de volver a intentarlo.",
 				"input": "Elige otra imagen de referencia que cumpla la política de contenido.",
 				"output": "Edita la instrucción o elige otra imagen de referencia antes de iniciar una nueva generación. El nuevo presupuesto mostrará su coste en créditos.",

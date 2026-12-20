@@ -33,7 +33,11 @@ describe("customer moderation feedback", () => {
 			creditsCharged: "0",
 		});
 		expect(markup).toContain("The generation provider rejected");
-		expect(markup).toContain("reserved");
+		expect(markup).toContain("Your credits are still reserved.");
+		expect(markup).toContain("We haven’t confirmed whether they’ll be charged or released.");
+		expect(markup).toContain("Don’t submit the same request again while we check.");
+		expect(markup).toContain('href="/contact#report-content"');
+		expect(markup).not.toMatch(/sexually explicit|NSFW|choose a different reference image/i);
 		expect(markup).not.toMatch(
 			/No credits were charged|quoted credits were charged|credits were released/i,
 		);
@@ -71,6 +75,7 @@ describe("customer moderation feedback", () => {
 			expect(markup).not.toMatch(/restricted by our policy|laut unserer Richtlinie/i);
 			expect(markup).not.toContain("The image was generated");
 			expect(markup).not.toContain("waiver had already been used");
+			expect(markup).not.toContain("Don’t submit the same request again while we check.");
 			expect(markup).not.toContain("{credits}");
 		},
 	);

@@ -2757,8 +2757,8 @@
 			},
 			"reviewUncertain": "Il ne s’agit pas d’une infraction confirmée. La vérification automatique de sécurité n’a pas donné de résultat concluant. Réessayez plus tard.",
 			"billing": {
-				"pending": "Vos crédits restent réservés pendant la vérification de la facturation de cette retouche.",
-				"pendingPass": "Votre pass image reste réservé pendant la vérification de la facturation de cette retouche.",
+				"pending": "Vos crédits sont toujours réservés. Nous n’avons pas encore confirmé s’ils seront débités ou libérés.",
+				"pendingPass": "Votre pass image est toujours réservé. Nous n’avons pas encore confirmé s’il sera utilisé ou rendu.",
 				"beforeGeneration": "Aucun crédit de génération n’a été facturé.",
 				"waived": "Aucun crédit n’a été facturé : l’exonération unique prévue par la politique tarifaire enregistrée pour cette génération a été appliquée.",
 				"charged": "{credits} crédits ont été facturés pour cette génération, conformément au devis.",
@@ -2769,6 +2769,7 @@
 				"sponsored": "Aucun crédit n’a été facturé à votre compte. Il s’agissait d’un essai sponsorisé."
 			},
 			"next": {
+				"providerBillingPending": "Ne renvoyez pas la même demande pendant la vérification. Si vous avez besoin d’aide, contactez l’assistance.",
 				"prompt": "Adaptez l’instruction à la politique de contenu avant de réessayer.",
 				"input": "Choisissez une autre image de référence conforme à la politique de contenu.",
 				"output": "Modifiez l’instruction ou choisissez une autre image de référence avant de lancer une nouvelle génération. Le nouveau devis indiquera son coût en crédits.",

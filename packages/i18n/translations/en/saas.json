@@ -2757,8 +2757,8 @@
 			},
 			"reviewUncertain": "This is not a confirmed content violation. The automated safety check did not return a clear result. Please try again later.",
 			"billing": {
-				"pending": "Your credits remain reserved while we check the billing for this edit.",
-				"pendingPass": "Your image pass remains reserved while we check the billing for this edit.",
+				"pending": "Your credits are still reserved. We haven’t confirmed whether they’ll be charged or released.",
+				"pendingPass": "Your image pass is still reserved. We haven’t confirmed whether it’ll be used or returned.",
 				"beforeGeneration": "No generation credits were charged.",
 				"waived": "No credits were charged: the one-time waiver in this generation’s saved pricing policy was used.",
 				"charged": "{credits} credits were charged for this generation, as quoted.",
@@ -2769,6 +2769,7 @@
 				"sponsored": "No credits were charged to your account. This was a sponsored trial."
 			},
 			"next": {
+				"providerBillingPending": "Don’t submit the same request again while we check. Contact support if you need help.",
 				"prompt": "Edit the instruction to follow the content policy before trying again.",
 				"input": "Choose a different reference image that follows the content policy.",
 				"output": "Edit the instruction or choose a different reference image before starting a new generation. The new quote will show its credit cost.",

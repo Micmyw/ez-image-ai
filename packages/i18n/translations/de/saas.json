@@ -2757,8 +2757,8 @@
 			},
 			"reviewUncertain": "Dies ist kein bestätigter Richtlinienverstoß. Die automatische Sicherheitsprüfung hat kein eindeutiges Ergebnis geliefert. Bitte versuche es später erneut.",
 			"billing": {
-				"pending": "Deine Credits bleiben reserviert, bis wir die Abrechnung für diese Bearbeitung geprüft haben.",
-				"pendingPass": "Dein Bildpass bleibt reserviert, bis wir die Abrechnung für diese Bearbeitung geprüft haben.",
+				"pending": "Deine Credits sind weiterhin reserviert. Wir haben noch nicht bestätigt, ob sie abgebucht oder freigegeben werden.",
+				"pendingPass": "Dein Bildpass ist weiterhin reserviert. Wir haben noch nicht bestätigt, ob er verwendet oder freigegeben wird.",
 				"beforeGeneration": "Es wurden keine Generierungs-Credits berechnet.",
 				"waived": "Es wurden keine Credits berechnet: Der einmalige Erlass aus der für diese Generierung gespeicherten Preisregel wurde angewendet.",
 				"charged": "Für diese Generierung wurden wie angeboten {credits} Credits berechnet.",
@@ -2769,6 +2769,7 @@
 				"sponsored": "Deinem Konto wurden keine Credits berechnet. Dies war ein gesponserter Test."
 			},
 			"next": {
+				"providerBillingPending": "Sende dieselbe Anfrage nicht erneut, solange wir sie prüfen. Wenn du Hilfe brauchst, wende dich an den Support.",
 				"prompt": "Passe die Anweisung an die Inhaltsrichtlinie an, bevor du es erneut versuchst.",
 				"input": "Wähle ein anderes Referenzbild, das der Inhaltsrichtlinie entspricht.",
 				"output": "Ändere die Anweisung oder wähle ein anderes Referenzbild, bevor du eine neue Generierung startest. Die neuen Credit-Kosten werden vorher angezeigt.",

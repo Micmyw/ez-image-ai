@@ -93,7 +93,11 @@ export function ContentSafetyNotice({
 	const safeReason = isPublicModerationReason(reason) ? reason : "restrictedContent";
 	const blockedPrompt = blocked && stage === "prompt" && billing === "beforeGeneration";
 	const startDifferentPrompt = blockedPrompt && safeReason !== "sexualContent" && !!onNewPrompt;
-	const canRevise = blocked || outcome === "review" || outcome === "unsupportedLanguage";
+	const pendingProviderBilling = blocked && providerRejection && billing === "pending";
+	const showPortraitRecovery = blocked && !pendingProviderBilling && safeReason === "sexualContent";
+	const canRevise =
+		!pendingProviderBilling &&
+		(blocked || outcome === "review" || outcome === "unsupportedLanguage");
 	const Icon = blocked ? ShieldAlertIcon : InfoIcon;
 	const linkClass =
 		"inline-flex min-h-8 items-center rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4";
@@ -173,18 +177,20 @@ export function ContentSafetyNotice({
 						<dt className="font-medium">{t("nextLabel")}</dt>
 						<dd className="mt-0.5 text-muted-foreground">
 							{t(
-								billing === "sponsored"
-									? "next.guestOutput"
-									: startDifferentPrompt
-										? "next.differentRequest"
-										: blocked
-											? `next.${stage}`
-											: `next.${outcome}`,
+								pendingProviderBilling
+									? "next.providerBillingPending"
+									: billing === "sponsored"
+										? "next.guestOutput"
+										: startDifferentPrompt
+											? "next.differentRequest"
+											: blocked
+												? `next.${stage}`
+												: `next.${outcome}`,
 							)}
 						</dd>
 					</div>
 				</dl>
-				{blocked && safeReason === "sexualContent" && onStartPortrait && (
+				{showPortraitRecovery && onStartPortrait && (
 					<Button
 						type="button"
 						size="sm"
@@ -234,7 +240,7 @@ export function ContentSafetyNotice({
 						{t(blocked ? "appeal" : "support")}
 					</a>
 				</div>
-				{blocked && offerPortraitPack && safeReason === "sexualContent" && (
+				{showPortraitRecovery && offerPortraitPack && (
 					<LazyPortraitPackInvitation autoOpen={false} />
 				)}
 				{jobId && (
