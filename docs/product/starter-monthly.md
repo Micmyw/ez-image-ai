@@ -2,8 +2,8 @@
 
 ## Scope
 
-The local pricing example uses USD 9.90 per paid month for 250 credits. Confirm the charge
-currency before creating live products. The existing subscription contract supports USD.
+Starter costs USD 9.90 per paid month for 250 credits, as confirmed by the owner.
+PayPal and Waffo use separate monthly subscriptions with the same terms.
 There is no annual Starter price, trial, setup fee or automatic change to an existing plan.
 Monthly and yearly Pro, Ultimate and Max prices and existing purchases keep their terms.
 
@@ -34,7 +34,7 @@ yearly while Starter is selected, require a new choice.
    `WAFFO_PRODUCT_ID_STARTER_MONTHLY`, or both. Keep the existing environment and other
    mappings unchanged in both website and jobs builds.
 3. Inspect the billing preflight manifest. Add only new provider-specific PLAN snapshots,
-   version 1, starter, month, 250 credits, USD 9,900,000 micros for the USD example.
+   version 1, starter, month, 250 credits, USD 9,900,000 micros.
    Match the current subscription pricing cohort and the live or prod provider environment.
    Never edit a prior snapshot. No schema migration is needed.
 4. Confirm compatible consumers and both runtime mappings, then check provider availability
