@@ -1,5 +1,5 @@
 import type { NormalizedResult, ProviderOutput } from "@repo/ai";
-import { hasKieChargeOrOutputEvidence } from "@repo/config";
+import { hasKieChargeOrOutputEvidence, hasKieOutputEvidence } from "@repo/config";
 import {
 	readProviderTerminalEvidence,
 	type ProviderAttemptIdentity,
@@ -63,7 +63,11 @@ export function providerOutputsFromTransferEnvelope(
 export function responseSnapshotForResult(
 	result: Pick<
 		NormalizedResult,
-		"outputs" | "providerCharged" | "confirmedTechnicalFailure" | "confirmedZeroCostRejection"
+		| "outputs"
+		| "providerCharged"
+		| "confirmedTechnicalFailure"
+		| "confirmedZeroCostRejection"
+		| "confirmedKieFailure"
 	>,
 	previous?: ProviderAttemptIdentity & { responseSnapshot: unknown },
 ) {
@@ -89,6 +93,10 @@ export function responseSnapshotForResult(
 		providerCharged: result.providerCharged || prior?.providerCharged === true,
 		outputCount: Math.max(result.outputs.length, priorOutputCount),
 		...(providerTerminalEvidence ? { providerTerminalEvidence } : {}),
+		...(previous?.provider === "kie" && hasKieOutputEvidence(previous.responseSnapshot)
+			? { kieOutputConflict: true }
+			: {}),
+		...(result.confirmedKieFailure ? { confirmedKieFailure: result.confirmedKieFailure } : {}),
 		...(previous?.provider === "kie" && hasKieChargeOrOutputEvidence(previous.responseSnapshot)
 			? { zeroCostRejectionConflict: true }
 			: {}),

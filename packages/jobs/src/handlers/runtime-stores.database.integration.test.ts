@@ -14,6 +14,7 @@ import {
 } from "@repo/ai";
 import {
 	DEFAULT_PRODUCT_CONFIG,
+	KIE_GOOGLE_REJECTION_MESSAGE,
 	LEGACY_OUTPUT_MODERATION_BILLING_POLICY,
 	OUTPUT_MODERATION_BILLING_POLICY,
 } from "@repo/config";
@@ -53,6 +54,7 @@ import {
 	createDatabaseSettlementStore,
 	createDatabaseVerifyUploadDependencies,
 	resolveDatabaseDispatchRoute,
+	stageRetrievedKieFailure,
 	type DispatchRuntimeOptions,
 } from "../runtime";
 import { deliverOutboxEvent } from "./deliver-outbox-event";
@@ -288,8 +290,8 @@ describe("production media runtime stores", () => {
 				where: { id: seeded.attemptId },
 			});
 			expect(attempt).toMatchObject({
-				status: "NEEDS_RECONCILIATION",
-				uncertainSubmission: true,
+				status: alreadyHeld ? "NEEDS_RECONCILIATION" : "FAILED",
+				uncertainSubmission: alreadyHeld,
 				errorSnapshot: {
 					providerDiagnostic: {
 						attemptId: seeded.attemptId,
@@ -309,7 +311,10 @@ describe("production media runtime stores", () => {
 					where: { id: seeded.jobId },
 					include: { reservation: true },
 				}),
-			).toMatchObject({ status: "NEEDS_RECONCILIATION", reservation: { status: "ACTIVE" } });
+			).toMatchObject({
+				status: alreadyHeld ? "NEEDS_RECONCILIATION" : "FINALIZING",
+				reservation: { status: "ACTIVE" },
+			});
 			expect(
 				await client.creditLedgerEntry.count({ where: { referenceKey: `settle:${seeded.jobId}` } }),
 			).toBe(0);
@@ -322,7 +327,16 @@ describe("production media runtime stores", () => {
 			);
 			const callbackStore = createDatabaseProviderEventStore(client);
 			const claim = await callbackStore.claimProviderEvent(event.id);
-			expect(claim).toBeDefined();
+			if (!alreadyHeld) {
+				expect(claim).toBeNull();
+				expect(
+					await client.outboxEvent.count({
+						where: { aggregateId: seeded.jobId, eventType: "GENERATION_SETTLE" },
+					}),
+				).toBe(1);
+				return;
+			}
+			expect(claim).not.toBeNull();
 			await callbackStore.recordProviderProgress(claim!, {
 				outputs: [],
 				progress: null,
@@ -4919,7 +4933,223 @@ describe("production media runtime stores", () => {
 		).toBe(1);
 	});
 
-	it("zero-cost polling retains contradictory earlier billing evidence instead of overwriting it", async () => {
+	it.each([
+		["poll", KIE_GOOGLE_REJECTION_MESSAGE, 0, 5n],
+		["held-recheck", KIE_GOOGLE_REJECTION_MESSAGE, 0, 5n],
+		[
+			"poll",
+			"Google declined to generate an image for this request. Please adjust the prompt and try again.",
+			0,
+			0n,
+		],
+		[
+			"held-recheck",
+			"Google declined to generate an image for this request. Please adjust the prompt and try again.",
+			0,
+			0n,
+		],
+		["poll", "Unknown server failure", 3, 0n],
+		["poll", "Unknown server failure", undefined, 0n],
+	] as const)(
+		"settles %s failure with historical supplier charge once: %s (%s)",
+		async (mode, failMsg, consumed, charged) => {
+			const pending = mode === "poll";
+			const seeded = await seedHeldKieRejection(pending, {
+				pricingSnapshot: {
+					credits: "5",
+					kiePolicyRejectionBillingPolicy: "charge-quoted-credits-v1",
+					settlementPolicy: { unitCredits: "5", requestedOutputCount: 1, maxCharge: "5" },
+				},
+			});
+			const terminal = {
+				version: 1,
+				provider: "kie",
+				source: "kie-record-info",
+				attemptId: seeded.attemptId,
+				providerTaskId: seeded.providerTaskId,
+				status: "FAILED",
+				verifiedAt: new Date().toISOString(),
+			};
+			await client.generationAttempt.update({
+				where: { id: seeded.attemptId },
+				data: {
+					providerCostMicros: 15_000n,
+					nextReconcileAt: pending ? new Date(0) : null,
+					responseSnapshot: {
+						providerCharged: true,
+						outputCount: 0,
+						zeroCostRejectionConflict: true,
+						...(!pending ? { providerTerminalEvidence: terminal } : {}),
+					},
+				},
+			});
+			const { snapshot, result } = await zeroCostRejectionResult(seeded.providerTaskId, {
+				model: "nano-banana-2-lite",
+				failMsg,
+				creditsConsumed: consumed,
+			});
+			if (pending) {
+				const store = createDatabaseReconciliationStore(client);
+				const [lease] = await store.claimStale({
+					attemptId: seeded.attemptId,
+					limit: 1,
+					leaseSeconds: 60,
+					now: new Date(),
+				});
+				await store.recordReconciled(lease!, snapshot, result);
+				expect(await store.recordReconciled(lease!, snapshot, result)).toMatchObject({
+					outboxCommitted: false,
+				});
+			} else {
+				const recheck = () =>
+					client.$transaction(async (tx) => {
+						await tx.$queryRaw`SELECT id FROM generation_attempt WHERE id=${seeded.attemptId} FOR UPDATE`;
+						const attempt = await tx.generationAttempt.findUniqueOrThrow({
+							where: { id: seeded.attemptId },
+						});
+						return stageRetrievedKieFailure(tx, attempt, snapshot, result, "held-recheck");
+					});
+				expect(await recheck()).toEqual({ outboxCommitted: true });
+				expect(await recheck()).toBeNull();
+			}
+			const settlement = { store: createDatabaseSettlementStore(client) };
+			await Promise.all([
+				settleGeneration({ ...seeded, version: 0 }, settlement),
+				settleGeneration({ ...seeded, version: 0 }, settlement),
+			]);
+			const job = await client.generationJob.findUniqueOrThrow({
+				where: { id: seeded.jobId },
+				include: { attempts: true, reservation: { include: { account: true } } },
+			});
+			expect(job).toMatchObject({
+				status: "FAILED",
+				failureCode: charged ? "PROVIDER_POLICY_REJECTED_CHARGED" : "KIE_IMAGE_FAILED_NO_OUTPUT",
+				reservation: {
+					status: "SETTLED",
+					settledAmount: charged,
+					releasedAmount: 5n - charged,
+					account: { spendableCredits: 100n - charged, reservedCredits: 0n },
+				},
+				attempts: [
+					{
+						status: "FAILED",
+						providerCostMicros: 15_000n,
+						uncertainSubmission: false,
+						responseSnapshot: {
+							providerCharged: true,
+							confirmedKieFailure: { consumedCredits: consumed ?? null },
+						},
+					},
+				],
+			});
+			expect(
+				await client.creditLedgerEntry.count({
+					where: { reservationId: job.reservation!.id, type: "SETTLE" },
+				}),
+			).toBe(1);
+			expect(
+				await client.creditLedgerEntry.count({
+					where: { reservationId: job.reservation!.id, type: "RELEASE" },
+				}),
+			).toBe(charged ? 0 : 1);
+			if (consumed === 0)
+				expect(
+					await client.auditLog.findMany({
+						where: { targetId: seeded.attemptId, action: "MEDIA_KIE_SUPPLIER_COST_REVIEW" },
+					}),
+				).toMatchObject([
+					{
+						metadata: {
+							previousProviderCostMicros: "15000",
+							terminalProviderCostMicros: 0,
+							heldRecheck: !pending,
+						},
+					},
+				]);
+		},
+	);
+
+	it.each([
+		"wrong-model",
+		"prior-output",
+		"prior-success",
+		"signed-success",
+		"transfer",
+		"extra-attempt",
+		"unknown-shape",
+	] as const)("does not settle a retrieved failure with %s evidence", async (conflict) => {
+		const seeded = await seedPendingProviderJob("image-nano-banana-2-lite");
+		const { snapshot, result } = await zeroCostRejectionResult(seeded.providerTaskId, {
+			model: conflict === "wrong-model" ? "other-model" : "nano-banana-2-lite",
+			failMsg: "Ambiguous decline",
+		});
+		await client.generationAttempt.update({
+			where: { id: seeded.attemptId },
+			data: {
+				nextReconcileAt: new Date(0),
+				providerCostMicros: 15_000n,
+				responseSnapshot: {
+					providerCharged: true,
+					outputCount: conflict === "prior-output" ? 1 : 0,
+					...(conflict === "prior-success"
+						? { providerTerminalEvidence: { status: "SUCCEEDED" } }
+						: {}),
+					...(conflict === "unknown-shape" ? { kieOutputConflict: true } : {}),
+				},
+			},
+		});
+		const attempt = await client.generationAttempt.findUniqueOrThrow({
+			where: { id: seeded.attemptId },
+		});
+		if (conflict === "extra-attempt")
+			await client.generationAttempt.create({
+				data: {
+					jobId: seeded.jobId,
+					attemptNumber: attempt.attemptNumber + 1,
+					provider: "kie",
+					providerModelId: "nano-banana-2-lite",
+					requestSnapshot: {},
+				},
+			});
+		if (conflict === "transfer")
+			await client.generationAttemptTransferEnvelope.create({
+				data: { attemptId: seeded.attemptId, payload: { outputs: [] } },
+			});
+		const store = createDatabaseReconciliationStore(client);
+		const [lease] = await store.claimStale({
+			attemptId: seeded.attemptId,
+			limit: 1,
+			leaseSeconds: 60,
+			now: new Date(),
+		});
+		if (conflict === "signed-success")
+			await client.providerWebhookEvent.create({
+				data: {
+					provider: "kie-image-completion-notice",
+					providerTaskId: seeded.providerTaskId,
+					providerEventId: `image-completion-v1:${seeded.attemptId}:${seeded.providerTaskId}`,
+					envelope: { completion: { providerTaskId: seeded.providerTaskId } },
+					verifiedAt: new Date(),
+				},
+			});
+		await store.recordReconciled(lease!, snapshot, result);
+		expect(
+			await client.generationJob.findUniqueOrThrow({
+				where: { id: seeded.jobId },
+				include: { reservation: true },
+			}),
+		).toMatchObject({
+			status: "NEEDS_RECONCILIATION",
+			reservation: { status: "ACTIVE", releasedAmount: 0n, settledAmount: 0n },
+		});
+		expect(
+			await client.outboxEvent.count({
+				where: { aggregateId: seeded.jobId, eventType: "GENERATION_SETTLE" },
+			}),
+		).toBe(0);
+	});
+
+	it("holds conflicting supplier costs when the retrieved model is missing", async () => {
 		const seeded = await seedPendingProviderJob("image-nano-banana-2-lite");
 		await client.generationAttempt.update({
 			where: { id: seeded.attemptId },
@@ -6102,7 +6332,10 @@ async function seedHeldKieRejection(
 	};
 }
 
-async function zeroCostRejectionResult(providerTaskId: string) {
+async function zeroCostRejectionResult(
+	providerTaskId: string,
+	overrides: Record<string, unknown> = {},
+) {
 	const adapter = new KieProviderAdapter({
 		apiKey: "test",
 		fetch: responseFetch(200, {
@@ -6114,6 +6347,7 @@ async function zeroCostRejectionResult(providerTaskId: string) {
 				creditsConsumed: 0,
 				failMsg:
 					"The input or output was flagged as sensitive. Please try again with different inputs.",
+				...overrides,
 			},
 		}),
 	});

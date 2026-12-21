@@ -224,6 +224,7 @@ describe("image-pass funding contract", () => {
 			job: {
 				id: "pass-job",
 				executionEngine: "legacy",
+				fundingSource: "IMAGE_PASS",
 				productKey: "image-nano-banana-pro",
 				reservation: null,
 				_count: { attempts: 1, assets: 0 },
@@ -231,6 +232,7 @@ describe("image-pass funding contract", () => {
 		};
 		const tx = {
 			generationAttempt: { findUnique: async () => attempt },
+			providerWebhookEvent: { findUnique: async () => null },
 			$queryRaw: async () => [
 				{ id: "pass-hold", amount: 1n, status: "ACTIVE", fundingSource: "IMAGE_PASS" },
 			],

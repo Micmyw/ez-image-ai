@@ -202,6 +202,18 @@ describe("fresh-read credit settlement", () => {
 			);
 		},
 	);
+	it.each(["KIE_IMAGE_FAILED_NO_OUTPUT", "PROVIDER_POLICY_REJECTED_NO_CHARGE"])(
+		"holds %s if an output appeared before settlement",
+		async (failureCode) => {
+			const f = fixture();
+			Object.assign(f.job, { failureCode });
+			await expect(settleGeneration(payload, { store: f.store })).rejects.toThrow(
+				"KIE_FAILURE_OUTPUT_CONFLICT",
+			);
+			expect(funding.settle).not.toHaveBeenCalled();
+			expect(funding.write).not.toHaveBeenCalled();
+		},
+	);
 	it("does not charge a claimed content rejection without the same attempt evidence", async () => {
 		const f = fixture();
 		Object.assign(f.job, { failureCode: "PROVIDER_POLICY_REJECTED_NO_CHARGE", assets: [] });

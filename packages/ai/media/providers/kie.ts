@@ -3,6 +3,7 @@ import {
 	MOTION_LAYERS,
 	acceptsNanoBanana3Reference,
 	isKieRejectionWithoutOutput,
+	kieImageFailureSchema,
 	kieZeroCostRejectionEvidenceSchema,
 	parseImageSelection,
 	isGptImage26Sku,
@@ -81,7 +82,7 @@ const kieJobResultSchema = z
 	.passthrough();
 
 // Unknown fields on a failed task may carry output in a new wire format.
-// Only the financial rejection path needs this closed set.
+// Neither the release path nor the policy charge path may assume those fields are empty.
 const kieRejectionRecordFields = new Set([
 	"taskId",
 	"model",
@@ -263,9 +264,11 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 			);
 			const data = job.data.data;
 			const failCode = String(data.failCode ?? "");
-			const rejection =
+			const failure =
 				snapshot.status === "FAILED" &&
+				data.state === "fail" &&
 				snapshot.retrieval?.source === "kie-record-info" &&
+				(data.model == null || typeof data.model === "string") &&
 				(data.successFlag == null || data.successFlag === 2 || data.successFlag === 3) &&
 				(data.errorCode == null ||
 					data.errorCode === failCode ||
@@ -278,23 +281,29 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 					data.failMsg ?? "",
 				) &&
 				Object.keys(data).every((key) => kieRejectionRecordFields.has(key))
-					? kieZeroCostRejectionEvidenceSchema.safeParse({
+					? kieImageFailureSchema.safeParse({
 							version: 1,
-							provider: "kie",
 							source: "record-info",
 							taskId: snapshot.providerTaskId,
 							...(typeof data.model === "string" ? { model: data.model } : {}),
 							state: data.state,
-							failCode,
-							failMsg: data.failMsg,
-							consumptionField: "creditsConsumed",
-							consumedCredits: data.creditsConsumed,
+							consumedCredits: data.creditsConsumed ?? null,
 							outputCount: result.outputs.length,
 							observedAt: snapshot.retrieval.observedAt,
 						})
 					: null;
+			const rejection = failure?.success
+				? kieZeroCostRejectionEvidenceSchema.safeParse({
+						...failure.data,
+						provider: "kie",
+						failCode,
+						failMsg: data.failMsg,
+						consumptionField: "creditsConsumed",
+					})
+				: null;
 			return {
 				...result,
+				...(failure?.success ? { confirmedKieFailure: failure.data } : {}),
 				...(rejection?.success ? { confirmedZeroCostRejection: rejection.data } : {}),
 				...(snapshot.status === "FAILED" && result.outputs.length === 0
 					? { confirmedTechnicalFailure: confirmedJobTechnicalFailure(job.data.data) }
