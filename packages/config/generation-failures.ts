@@ -22,6 +22,7 @@ export type GenerationFailureCategory = "input" | "provider" | "timeout" | "tran
 const PRESERVED_FAILURE_CATEGORIES = {
 	GENERATION_TIMEOUT: "timeout",
 	GENERATION_SERVICE_UNAVAILABLE: "provider",
+	KIE_IMAGE_FAILED_NO_OUTPUT: "provider",
 	PROVIDER_UNAVAILABLE: "provider",
 	PROVIDER_ADAPTER_UNAVAILABLE: "provider",
 	PROVIDER_RECOVERY_UNAVAILABLE: "provider",

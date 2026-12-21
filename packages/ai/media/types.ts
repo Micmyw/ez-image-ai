@@ -1,4 +1,8 @@
-import type { KieZeroCostRejectionEvidence, TechnicalGenerationFailureCode } from "@repo/config";
+import type {
+	KieImageFailure,
+	KieZeroCostRejectionEvidence,
+	TechnicalGenerationFailureCode,
+} from "@repo/config";
 
 import type { MediaModelInput } from "./catalog/schemas";
 
@@ -129,6 +133,7 @@ export interface NormalizedResult {
 	providerCharged: boolean;
 	/** Only set for a validated terminal task failure, never a transport timeout. */
 	confirmedTechnicalFailure?: TechnicalGenerationFailureCode;
+	confirmedKieFailure?: KieImageFailure;
 	confirmedZeroCostRejection?: KieZeroCostRejectionEvidence;
 }
 export interface VerifiedProviderEvent {

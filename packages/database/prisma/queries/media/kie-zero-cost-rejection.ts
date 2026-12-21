@@ -3,13 +3,21 @@ import { createHash } from "node:crypto";
 import {
 	KIE_ZERO_COST_REJECTION_CODE,
 	hasKieChargeOrOutputEvidence,
+	hasKieOutputEvidence,
+	kieImageFailureSchema,
 	kieZeroCostRejectionEvidenceSchema,
+	type KieImageFailure,
 	type KieZeroCostRejectionEvidence,
 } from "@repo/config";
 import { readProviderDiagnostic } from "@repo/config/provider-diagnostics";
+import { readProviderTerminalEvidence } from "@repo/config/provider-terminal-evidence";
 
 import type { Prisma } from "../../generated/client";
 import { getGenerationFundingReservation } from "./image-passes";
+import {
+	KIE_IMAGE_COMPLETION_NOTICE_PREFIX,
+	KIE_IMAGE_COMPLETION_NOTICE_PROVIDER,
+} from "./kie-callback";
 import { runSerializable, type MediaTransactionClient } from "./types";
 
 /** The caller holds the attempt row lock; no positive-cost or output evidence may be overwritten. */
@@ -20,12 +28,42 @@ export async function canSettleKieZeroCostRejection(
 ): Promise<boolean> {
 	const parsed = kieZeroCostRejectionEvidenceSchema.safeParse(evidence);
 	if (!parsed.success) return false;
+	return canCloseKieFailure(attemptId, parsed.data, tx);
+}
+
+/** Called under the attempt and job locks, before recording a retrieved failure. */
+export async function canRecordKieImageFailure(
+	attemptId: string,
+	failure: KieImageFailure,
+	tx: Prisma.TransactionClient,
+): Promise<boolean> {
+	const parsed = kieImageFailureSchema.safeParse(failure);
+	return parsed.success && canCloseKieFailure(attemptId, parsed.data, tx);
+}
+
+async function canCloseKieFailure(
+	attemptId: string,
+	evidence: KieZeroCostRejectionEvidence | KieImageFailure,
+	tx: Prisma.TransactionClient,
+) {
 	const attempt = await tx.generationAttempt.findUnique({
 		where: { id: attemptId },
-		include: {
+		select: {
+			id: true,
+			jobId: true,
+			provider: true,
+			providerTaskId: true,
+			providerModelId: true,
+			status: true,
+			providerCostMicros: true,
+			responseSnapshot: true,
+			providerResultUrl: true,
 			transferEnvelope: { select: { attemptId: true } },
 			job: {
-				include: {
+				select: {
+					executionEngine: true,
+					productKey: true,
+					fundingSource: true,
 					reservation: true,
 					_count: { select: { attempts: true, assets: { where: { role: "OUTPUT" } } } },
 				},
@@ -33,6 +71,53 @@ export async function canSettleKieZeroCostRejection(
 		},
 	});
 	if (!attempt) return false;
+	const prior = attempt.responseSnapshot as Record<string, unknown> | null;
+	if (hasKieOutputEvidence(prior)) return false;
+	const terminal = readProviderTerminalEvidence(prior?.providerTerminalEvidence, attempt);
+	if (prior?.providerTerminalEvidence !== undefined && terminal?.status !== "FAILED") return false;
+	const beforeRecording = !("provider" in evidence);
+	const receipt = kieImageFailureSchema.safeParse(prior?.confirmedKieFailure);
+	// A dashboard attestation or a legacy receipt cannot relax the original cost fence.
+	// For the new path, re-bind both receipts to the very same authenticated observation.
+	const retrieved =
+		beforeRecording ||
+		(evidence.source === "record-info" &&
+			attempt.status === "FAILED" &&
+			receipt.success &&
+			receipt.data.taskId === evidence.taskId &&
+			receipt.data.model === evidence.model &&
+			receipt.data.consumedCredits === 0 &&
+			receipt.data.observedAt === evidence.observedAt &&
+			terminal?.verifiedAt === evidence.observedAt);
+	if (prior?.confirmedKieFailure !== undefined && !retrieved) return false;
+	if (
+		(attempt.providerCostMicros !== null && attempt.providerCostMicros !== 0n) ||
+		hasKieChargeOrOutputEvidence(prior)
+	) {
+		// Old conflict flags could also mean malformed output. Only an identified
+		// task/model with a recorded supplier charge can explain a cost-only flag.
+		if (
+			!retrieved ||
+			!evidence.model ||
+			(prior?.zeroCostRejectionConflict === true && prior.providerCharged !== true) ||
+			(attempt.providerCostMicros !== null && attempt.providerCostMicros < 0n)
+		)
+			return false;
+	}
+	if (attempt.providerTaskId) {
+		const notice = await tx.providerWebhookEvent.findUnique({
+			where: {
+				provider_providerEventId: {
+					provider: KIE_IMAGE_COMPLETION_NOTICE_PROVIDER,
+					providerEventId:
+						KIE_IMAGE_COMPLETION_NOTICE_PREFIX + attemptId + ":" + attempt.providerTaskId,
+				},
+			},
+			select: { envelope: true },
+		});
+		if (notice && (notice.envelope as Record<string, unknown> | null)?.completion !== undefined)
+			return false;
+	}
 	const reservation = await getGenerationFundingReservation(
 		attempt.jobId,
 		tx,
@@ -48,9 +133,8 @@ export async function canSettleKieZeroCostRejection(
 		attempt.job._count.assets === 0 &&
 		attempt.transferEnvelope === null &&
 		attempt.providerResultUrl === null &&
-		(attempt.providerCostMicros === null || attempt.providerCostMicros === 0n) &&
-		!hasKieChargeOrOutputEvidence(attempt.responseSnapshot) &&
 		reservation?.status === "ACTIVE" &&
+		reservation.fundingSource === attempt.job.fundingSource &&
 		(reservation.fundingSource === "IMAGE_PASS" ||
 			(attempt.job.reservation?.settledAmount === 0n &&
 				attempt.job.reservation.releasedAmount === 0n))

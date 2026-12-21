@@ -798,6 +798,89 @@ describe("Kie image jobs", () => {
 		expect((await adapter.normalizeResult(snapshot)).confirmedTechnicalFailure).toBeUndefined();
 	});
 
+	it.each([
+		[
+			"nano-banana-2-lite",
+			"400",
+			"No images found in AI response. The image was filtered out because it violated Google's Generative AI Prohibited Use policy.",
+			true,
+		],
+		[
+			"nano-banana-2-lite",
+			"400",
+			"Google declined to generate an image for this request. Please adjust the prompt and try again.",
+			false,
+		],
+		[
+			"nano-banana-2-lite",
+			"422",
+			"No images found in AI response. The image was filtered out because it violated Google's Generative AI Prohibited Use policy.",
+			false,
+		],
+		[
+			"gpt-image-2-image-to-image",
+			"400",
+			"No images found in AI response. The image was filtered out because it violated Google's Generative AI Prohibited Use policy.",
+			false,
+		],
+	] as const)(
+		"separates %s failure from a proven policy refusal (%s, %s)",
+		async (model, failCode, failMsg, policy) => {
+			const data = {
+				taskId: "kie-image-1",
+				state: "fail",
+				model,
+				failCode,
+				failMsg,
+				creditsConsumed: 0,
+			};
+			const adapter = new KieProviderAdapter({
+				apiKey: "key",
+				fetch: capturingFetch({ code: 200, data }, []),
+			});
+			const snapshot = await adapter.retrieve({
+				providerTaskId: data.taskId,
+				statusUrl: "https://api.kie.ai/api/v1/jobs/recordInfo?taskId=kie-image-1",
+			});
+			const result = await adapter.normalizeResult(snapshot);
+			expect(result.confirmedKieFailure).toMatchObject({
+				taskId: data.taskId,
+				model,
+				outputCount: 0,
+			});
+			expect(Boolean(result.confirmedZeroCostRejection)).toBe(policy);
+			expect(
+				(await adapter.normalizeResult({ ...snapshot, retrieval: undefined })).confirmedKieFailure,
+			).toBeUndefined();
+		},
+	);
+
+	it.each([
+		{ resultJson: '{"unrecognizedOutput":"value"}' },
+		{ resultUrls: ["unexpected"] },
+		{ errorMessage: "other" },
+		{ successFlag: 1 },
+		{ model: {} },
+		{ state: "generating" },
+	])("does not release a contradictory or ambiguous record %j", async (extra) => {
+		const data = {
+			taskId: "kie-image-1",
+			state: "fail",
+			failCode: "500",
+			failMsg: "Unknown",
+			...extra,
+		};
+		const adapter = new KieProviderAdapter({
+			apiKey: "key",
+			fetch: capturingFetch({ code: 200, data }, []),
+		});
+		const snapshot = await adapter.retrieve({
+			providerTaskId: data.taskId,
+			statusUrl: "https://api.kie.ai/api/v1/jobs/recordInfo?taskId=kie-image-1",
+		});
+		expect((await adapter.normalizeResult(snapshot)).confirmedKieFailure).toBeUndefined();
+	});
+
 	it("retains explicit zero-cost moderation rejection evidence from a retrieved task", async () => {
 		const adapter = new KieProviderAdapter({
 			apiKey: "key",

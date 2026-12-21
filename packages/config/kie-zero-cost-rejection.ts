@@ -8,9 +8,12 @@ export const KIE_SENSITIVE_REJECTION_MESSAGE =
 	"The input or output was flagged as sensitive. Please try again with different inputs.";
 const KIE_OPENAI_REJECTION_MESSAGE =
 	"Sorry, but the image we created may violate OpenAI's content policies.";
+export const KIE_GOOGLE_REJECTION_MESSAGE =
+	"No images found in AI response. The image was filtered out because it violated Google's Generative AI Prohibited Use policy.";
 export const kiePolicyRejectionMessage = z.enum([
 	KIE_SENSITIVE_REJECTION_MESSAGE,
 	KIE_OPENAI_REJECTION_MESSAGE,
+	KIE_GOOGLE_REJECTION_MESSAGE,
 ]);
 
 export function isKiePolicyRejectionCode(code: string | null) {
@@ -42,7 +45,16 @@ export const kieZeroCostRejectionEvidenceSchema = z
 			value.source === "record-info" && value.model === "gpt-image-2-image-to-image";
 		const gptEditMessage =
 			value.failCode === "422" ? KIE_SENSITIVE_REJECTION_MESSAGE : KIE_OPENAI_REJECTION_MESSAGE;
-		if (!originalPair && !(gptEditRetrieval && value.failMsg === gptEditMessage)) {
+		const googleRejection =
+			value.source === "record-info" &&
+			value.model === "nano-banana-2-lite" &&
+			value.failCode === "400" &&
+			value.failMsg === KIE_GOOGLE_REJECTION_MESSAGE;
+		if (
+			!originalPair &&
+			!googleRejection &&
+			!(gptEditRetrieval && value.failMsg === gptEditMessage)
+		) {
 			context.addIssue({
 				code: "custom",
 				message: "Unsupported Kie rejection for this model and evidence source",
@@ -61,14 +73,38 @@ export const kieZeroCostRejectionEvidenceSchema = z
 
 export type KieZeroCostRejectionEvidence = z.infer<typeof kieZeroCostRejectionEvidenceSchema>;
 
+/** Authenticated task outcome. Only a separate, validated policy receipt can authorize a charge. */
+export const kieImageFailureSchema = z.strictObject({
+	version: z.literal(1),
+	source: z.literal("record-info"),
+	taskId: z.string().min(1).max(512),
+	model: z.string().min(1).max(256).optional(),
+	state: z.literal("fail"),
+	outputCount: z.literal(0),
+	consumedCredits: z.number().finite().nonnegative().nullable(),
+	observedAt: z.iso.datetime(),
+});
+export type KieImageFailure = z.infer<typeof kieImageFailureSchema>;
+
 /** Historical snapshots may contain outputs rather than outputCount. Unknown shapes stay held. */
 export function hasKieChargeOrOutputEvidence(snapshot: unknown): boolean {
+	if (hasKieOutputEvidence(snapshot)) return true;
+	const value = snapshot as Record<string, unknown> | null;
+	return (
+		value?.zeroCostRejectionConflict === true ||
+		(value?.providerCharged !== undefined && value.providerCharged !== false)
+	);
+}
+
+/** Preserve evidence of output separately from the running poll's provisional cost. */
+export function hasKieOutputEvidence(snapshot: unknown): boolean {
 	if (snapshot === null || snapshot === undefined) return false;
 	if (typeof snapshot !== "object" || Array.isArray(snapshot)) return true;
 	const value = snapshot as Record<string, unknown>;
 	return (
-		value.zeroCostRejectionConflict === true ||
-		(value.providerCharged !== undefined && value.providerCharged !== false) ||
+		value.kieOutputConflict === true ||
+		value.phaseCompletion !== undefined ||
+		(value.providerCharged !== undefined && typeof value.providerCharged !== "boolean") ||
 		(value.outputCount !== undefined && value.outputCount !== 0) ||
 		(value.outputs !== undefined && (!Array.isArray(value.outputs) || value.outputs.length > 0))
 	);

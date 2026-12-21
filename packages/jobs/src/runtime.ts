@@ -127,6 +127,7 @@ import {
 } from "@repo/database";
 import {
 	claimOutputModerationGraceInTransaction,
+	canRecordKieImageFailure,
 	canSettleKieZeroCostRejection,
 	claimGenerationOutputTransferTransaction,
 	claimOutboxBatch,
@@ -3907,6 +3908,13 @@ async function settleLockedGenerationCredits(
 	outputState: Awaited<ReturnType<typeof evaluateSettlementOutputs>>,
 ): Promise<string | undefined> {
 	if (!job.reservation) throw new Error("GENERATION_FUNDING_CONFLICT");
+	if (
+		job.assets.length &&
+		(job.failureCode === "KIE_IMAGE_FAILED_NO_OUTPUT" ||
+			job.failureCode === KIE_ZERO_COST_REJECTION_CODE ||
+			job.failureCode === KIE_CHARGED_POLICY_REJECTION_CODE)
+	)
+		throw new Error("KIE_FAILURE_OUTPUT_CONFLICT");
 	let chargeCredits = calculateSettlementCharge({
 		status: job.status,
 		failureCode: job.failureCode,
@@ -5807,6 +5815,155 @@ export interface ReconciliationRuntimeOptions extends ImagePhaseContext {
 	afterAttemptUpdate?: () => Promise<void>;
 }
 
+/** The caller holds the attempt lock. A recheck of an old hold is explicit, never a callback. */
+export async function stageRetrievedKieFailure(
+	tx: Prisma.TransactionClient,
+	attempt: Pick<
+		NonNullable<Awaited<ReturnType<typeof lockGenerationReconciliation>>>["attempt"],
+		| "id"
+		| "jobId"
+		| "provider"
+		| "providerTaskId"
+		| "providerModelId"
+		| "status"
+		| "providerCostMicros"
+		| "responseSnapshot"
+		| "errorSnapshot"
+	>,
+	snapshot: ProviderTaskSnapshot,
+	result: NormalizedResult,
+	source: "poll" | "held-recheck",
+) {
+	const terminal = createRetrievedProviderTerminalEvidence(attempt, snapshot);
+	const failure = result.confirmedKieFailure;
+	const rejection = result.confirmedZeroCostRejection;
+	const held = source === "held-recheck";
+	if (
+		!failure ||
+		terminal?.status !== "FAILED" ||
+		failure.observedAt !== terminal.verifiedAt ||
+		failure.taskId !== attempt.providerTaskId ||
+		result.outputs.length ||
+		(failure.model && failure.model !== attempt.providerModelId) ||
+		(held
+			? attempt.status !== "NEEDS_RECONCILIATION"
+			: !["SUBMISSION_UNCERTAIN", "SUBMITTED", "RUNNING"].includes(attempt.status)) ||
+		(rejection &&
+			(!kieZeroCostRejectionEvidenceSchema.safeParse(rejection).success ||
+				rejection.source !== "record-info" ||
+				rejection.observedAt !== failure.observedAt ||
+				rejection.taskId !== failure.taskId ||
+				rejection.model !== failure.model ||
+				failure.consumedCredits !== 0 ||
+				result.providerCostMicros !== 0 ||
+				result.providerCharged))
+	)
+		return null;
+	const previous = objectRecord(attempt.responseSnapshot);
+	if (
+		held &&
+		(!failure.model ||
+			previous?.outputCount !== 0 ||
+			Date.now() - Date.parse(failure.observedAt) > 15 * 60_000 ||
+			readProviderTerminalEvidence(previous?.providerTerminalEvidence, attempt)?.status !==
+				"FAILED")
+	)
+		return null;
+	await tx.$queryRaw`SELECT "id" FROM "generation_job" WHERE "id" = ${attempt.jobId} FOR UPDATE`;
+	if (!(await canRecordKieImageFailure(attempt.id, failure, tx))) return null;
+	const failureCode = rejection
+		? KIE_ZERO_COST_REJECTION_CODE
+		: (confirmedTechnicalFailureCode(snapshot, result) ?? "KIE_IMAGE_FAILED_NO_OUTPUT");
+	const diagnostic = retrievedFailureDiagnostic(attempt, snapshot, result);
+	const changed = await tx.generationAttempt.updateMany({
+		where: {
+			id: attempt.id,
+			jobId: attempt.jobId,
+			provider: "kie",
+			providerTaskId: failure.taskId,
+			status: attempt.status,
+			...(held
+				? {
+						uncertainSubmission: true,
+						reconcileLeaseToken: null,
+						reconcileLeasedUntil: null,
+						nextReconcileAt: null,
+					}
+				: {}),
+		},
+		data: {
+			status: "FAILED",
+			uncertainSubmission: false,
+			completedAt: new Date(),
+			providerCostMicros: providerCostForResult(result, attempt),
+			responseSnapshot: {
+				...responseSnapshotForResult(result, attempt),
+				providerTerminalEvidence: terminal,
+			} as Prisma.InputJsonValue,
+			errorSnapshot: {
+				...allowlistedUncertaintyEvidence(
+					withProviderDiagnostic(attempt.errorSnapshot, diagnostic, attempt),
+				),
+				code: failureCode,
+				retryable: Boolean(result.confirmedTechnicalFailure),
+			},
+			reconcileLeaseToken: null,
+			reconcileLeasedUntil: null,
+			nextReconcileAt: null,
+		},
+	});
+	if (changed.count !== 1) throw new Error("KIE_FAILURE_ATTEMPT_STATE_CONFLICT");
+	const advanced = await tx.generationJob.updateMany({
+		where: {
+			id: attempt.jobId,
+			executionEngine: "legacy",
+			terminalAt: null,
+			...(held
+				? { status: "NEEDS_RECONCILIATION", failureCode: "RECONCILIATION_TERMINAL_UNVERIFIED" }
+				: { status: { in: ["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] } }),
+		},
+		data: { status: "FINALIZING", failureCode, version: { increment: 1 } },
+	});
+	if (advanced.count !== 1) throw new Error("KIE_FAILURE_JOB_STATE_CONFLICT");
+	await tx.outboxEvent.create({
+		data: {
+			eventType: "GENERATION_SETTLE",
+			aggregateType: "GENERATION_JOB",
+			aggregateId: attempt.jobId,
+			dedupeKey: `generation-settle:${attempt.jobId}`,
+			payload: { jobId: attempt.jobId },
+		},
+	});
+	const previousCost = attempt.providerCostMicros;
+	const costConflict =
+		(previousCost !== null &&
+			previousCost > 0n &&
+			(result.providerCostMicros === null || previousCost !== BigInt(result.providerCostMicros))) ||
+		(previous?.providerCharged === true && !result.providerCharged);
+	await tx.auditLog.create({
+		data: {
+			action: costConflict
+				? "MEDIA_KIE_SUPPLIER_COST_REVIEW"
+				: rejection
+					? "MEDIA_KIE_ZERO_COST_REJECTION_CONFIRMED"
+					: "MEDIA_KIE_FAILURE_CONFIRMED",
+			targetType: "GENERATION_ATTEMPT",
+			targetId: attempt.id,
+			metadata: {
+				jobId: attempt.jobId,
+				source: "AUTHENTICATED_RETRIEVAL",
+				heldRecheck: held,
+				evidence: rejection ?? failure,
+				failureCode,
+				previousProviderCostMicros: previousCost?.toString() ?? null,
+				previousProviderCharged: previous?.providerCharged === true,
+				terminalProviderCostMicros: result.providerCostMicros,
+			},
+		},
+	});
+	return { outboxCommitted: true };
+}
+
 function completedPoll(row: GenerationPollRow): ReconciliationLease["completion"] {
 	const { providerTaskId, providerModelId, productKey } = row;
 	if (!providerTaskId) return;
@@ -5914,6 +6071,17 @@ export function createDatabaseReconciliationStore(
 				// Supplier occupancy can end while billing/output reconciliation
 				// still needs frozen credits. Only authenticated retrieval writes this.
 				const providerTerminalEvidence = createRetrievedProviderTerminalEvidence(attempt, snapshot);
+				const kieImageFailure =
+					terminalFailure &&
+					attempt.provider === "kie" &&
+					attempt.productKey.startsWith("image-") &&
+					(attempt.fundingSource === "CREDITS" || Boolean(result.confirmedZeroCostRejection));
+				const manual =
+					attempt.status === "NEEDS_RECONCILIATION" || attempt.jobStatus === "NEEDS_RECONCILIATION";
+				if (kieImageFailure && !manual && "generationAttempt" in tx) {
+					const staged = await stageRetrievedKieFailure(tx, attempt, snapshot, result, "poll");
+					if (staged) return staged;
+				}
 				const diagnostic = retrievedFailureDiagnostic(attempt, snapshot, result);
 				const rejection = result.confirmedZeroCostRejection;
 				if (diagnostic) {
@@ -5925,6 +6093,10 @@ export function createDatabaseReconciliationStore(
 				}
 				if (providerTerminalEvidence) {
 					const previous = objectRecord(attempt.responseSnapshot);
+					const conflictingTerminal =
+						previous?.providerTerminalEvidence !== undefined &&
+						readProviderTerminalEvidence(previous.providerTerminalEvidence, attempt)?.status !==
+							providerTerminalEvidence.status;
 					// A submission ACK can precede the first result and have no output count.
 					// Fill only a missing count from the same authenticated rejection.
 					const observedEmpty =
@@ -5937,8 +6109,8 @@ export function createDatabaseReconciliationStore(
 						result.outputs.length === 0;
 					attempt.responseSnapshot = {
 						...previous,
-						...(!previous && attempt.responseSnapshot !== null
-							? { zeroCostRejectionConflict: true }
+						...((!previous && attempt.responseSnapshot !== null) || conflictingTerminal
+							? { zeroCostRejectionConflict: true, kieOutputConflict: true }
 							: {}),
 						...(observedEmpty &&
 						previous?.outputCount === undefined &&
@@ -5946,11 +6118,11 @@ export function createDatabaseReconciliationStore(
 						(previous || attempt.responseSnapshot === null)
 							? { outputCount: 0 }
 							: {}),
-						providerTerminalEvidence,
+						providerTerminalEvidence: conflictingTerminal
+							? previous.providerTerminalEvidence
+							: providerTerminalEvidence,
 					} as Prisma.JsonValue;
 				}
-				const manual =
-					attempt.status === "NEEDS_RECONCILIATION" || attempt.jobStatus === "NEEDS_RECONCILIATION";
 				const envelope =
 					!manual && snapshot.status === "SUCCEEDED"
 						? createOutputTransferEnvelope(mediaKindForJob(attempt.productKey), result.outputs)
@@ -6015,75 +6187,7 @@ export function createDatabaseReconciliationStore(
 					});
 					return { outboxCommitted: false };
 				}
-				if (
-					snapshot.status === "FAILED" &&
-					result.outputs.length === 0 &&
-					result.providerCostMicros === 0 &&
-					!result.providerCharged &&
-					rejection?.source === "record-info" &&
-					snapshot.retrieval?.source === "kie-record-info" &&
-					rejection.observedAt === snapshot.retrieval.observedAt
-				) {
-					await tx.$queryRaw`SELECT "id" FROM "generation_job" WHERE "id" = ${attempt.jobId} FOR UPDATE`;
-					if (await canSettleKieZeroCostRejection(attempt.id, rejection, tx)) {
-						await tx.generationAttempt.update({
-							where: { id: attempt.id },
-							data: {
-								status: "FAILED",
-								uncertainSubmission: false,
-								completedAt: new Date(),
-								providerCostMicros: 0n,
-								responseSnapshot: responseSnapshotForResult(
-									result,
-									attempt,
-								) as Prisma.InputJsonValue,
-								errorSnapshot: {
-									...allowlistedUncertaintyEvidence(attempt.errorSnapshot),
-									code: KIE_ZERO_COST_REJECTION_CODE,
-									retryable: false,
-								},
-								reconcileLeaseToken: null,
-								reconcileLeasedUntil: null,
-								nextReconcileAt: null,
-							},
-						});
-						const changed = await tx.generationJob.updateMany({
-							where: {
-								id: attempt.jobId,
-								executionEngine: "legacy",
-								status: { in: ["SUBMITTING", "PROVIDER_PENDING", "PROVIDER_RUNNING"] },
-							},
-							data: {
-								status: "FINALIZING",
-								failureCode: KIE_ZERO_COST_REJECTION_CODE,
-								version: { increment: 1 },
-							},
-						});
-						if (changed.count !== 1) throw new Error("KIE_REJECTION_JOB_STATE_CONFLICT");
-						const inserted = await tx.outboxEvent.createMany({
-							skipDuplicates: true,
-							data: {
-								eventType: "GENERATION_SETTLE",
-								aggregateType: "GENERATION_JOB",
-								aggregateId: attempt.jobId,
-								dedupeKey: `generation-settle:${attempt.jobId}`,
-								payload: { jobId: attempt.jobId },
-							},
-						});
-						await tx.auditLog.create({
-							data: {
-								action: "MEDIA_KIE_ZERO_COST_REJECTION_CONFIRMED",
-								targetType: "GENERATION_ATTEMPT",
-								targetId: attempt.id,
-								metadata: {
-									jobId: attempt.jobId,
-									evidence: rejection,
-									source: "AUTHENTICATED_RETRIEVAL",
-								},
-							},
-						});
-						return { outboxCommitted: inserted.count > 0 };
-					}
+				if (kieImageFailure && rejection) {
 					await moveAttemptToManualReconciliation(tx, {
 						attempt,
 						jobStatus: attempt.jobStatus,
@@ -6100,28 +6204,22 @@ export function createDatabaseReconciliationStore(
 					});
 					return { outboxCommitted: false };
 				}
-				const observedAt = Date.parse(snapshot.retrieval?.observedAt ?? "");
-				// A pass promises a usable image, independently of supplier billing.
-				// Only authenticated retrieval of this exact task closes its unknown hold.
+				// Image Pass reservations depend on usable delivery, not supplier cost.
 				const passReservation =
 					terminalFailure &&
 					result.outputs.length === 0 &&
 					attempt.fundingSource === "IMAGE_PASS" &&
-					attempt.provider === "kie" &&
-					lease.provider === "kie" &&
-					Boolean(attempt.providerTaskId) &&
-					lease.providerTaskId === attempt.providerTaskId &&
-					snapshot.retrieval?.source === "kie-record-info" &&
-					Number.isFinite(observedAt) &&
-					observedAt <= Date.now()
+					providerTerminalEvidence &&
+					lease.providerTaskId === attempt.providerTaskId
 						? await getGenerationFundingReservation(attempt.jobId, tx)
 						: null;
 				const imagePassFailure =
 					passReservation?.fundingSource === "IMAGE_PASS" && passReservation.status === "ACTIVE"
 						? "IMAGE_PASS_PROVIDER_FAILED_CONFIRMED"
 						: undefined;
-				const technicalFailure = confirmedTechnicalFailureCode(snapshot, result);
-				const knownFailure = technicalFailure ?? imagePassFailure;
+				const knownFailure = kieImageFailure
+					? null
+					: (confirmedTechnicalFailureCode(snapshot, result) ?? imagePassFailure);
 				if (snapshot.status === "SUCCEEDED") {
 					await transitionTerminalSuccessWithoutMedia(tx, {
 						attemptId: attempt.id,
