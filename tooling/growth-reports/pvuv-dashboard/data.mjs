@@ -7,13 +7,21 @@ const events = [
 	"photo_example_selected",
 	"image_result_visible",
 	"result_version_selected",
+	"starter_plan_clicked",
 	"signup",
 	"purchase",
 ];
 const properties = {
-	example: ["watercolor", "portrait_lighting", "product_background"],
-	entry: ["homepage", "image_to_image"],
-	version: ["variation", "print"],
+	example: {
+		event: "photo_example_selected",
+		values: ["watercolor", "portrait_lighting", "product_background"],
+	},
+	entry: { event: "photo_example_selected", values: ["homepage", "image_to_image"] },
+	version: { event: "result_version_selected", values: ["variation", "print"] },
+	starter_entry: {
+		event: "starter_plan_clicked",
+		values: ["homepage_popup", "homepage_pricing", "create_pricing", "pricing_page", "plan_picker"],
+	},
 };
 const day = (date) => date.toISOString().slice(0, 10);
 const pageStep = (value) => ({ type: "page", value });
@@ -89,6 +97,10 @@ export function inventory(data, period) {
 	return selected;
 }
 
+export function propertyDimensions(selected) {
+	return Object.keys(properties).filter((key) => selected[properties[key].event]?.count);
+}
+
 function traffic(totals) {
 	return { uv: count(totals.uv), pv: count(totals.pv) };
 }
@@ -148,7 +160,7 @@ export function dimension(data, dim, published) {
 			return path && { path, visits: count(r.sessions) };
 		}
 		if (dim.startsWith("prop:")) {
-			if (!properties[dim.slice(5)].includes(r.key)) return null;
+			if (!properties[dim.slice(5)].values.includes(r.key)) return null;
 			return { key: r.key, visitors: count(r.uv), count: count(r.events) };
 		}
 		const key = safeSource(r.key);
@@ -286,10 +298,7 @@ async function collectRange(call, published, range) {
 		}),
 	);
 	const { page, entry_page, exit_page, ...summary } = data;
-	const details = Object.keys(properties).filter(
-		(key) =>
-			data.events[key === "version" ? "result_version_selected" : "photo_example_selected"]?.count,
-	);
+	const details = propertyDimensions(data.events);
 	const props = Object.fromEntries(
 		await pool(details, async (key) => [key, await breakdown("prop:" + key)]),
 	);

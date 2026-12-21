@@ -32,6 +32,7 @@ import {
 	calculateAnnualPlanPricing,
 	hasCompleteAnnualBilling,
 } from "../lib/annual-plan-pricing";
+import { trackStarterClick } from "../lib/conversion";
 import { upgradeHref } from "../lib/upgrade-selection";
 import { useUpgrade } from "./upgrade-context";
 
@@ -55,6 +56,7 @@ export function PublicPricingPlans({
 	headingLevel = 2,
 	locale,
 	initialView,
+	starterEntry = "pricing_page",
 	hideViewToggle = false,
 	active = true,
 }: {
@@ -62,6 +64,7 @@ export function PublicPricingPlans({
 	headingLevel?: 2 | 3;
 	locale: string;
 	initialView?: PricingView;
+	starterEntry?: "homepage_pricing" | "create_pricing" | "pricing_page";
 	hideViewToggle?: boolean;
 	active?: boolean;
 }) {
@@ -344,6 +347,7 @@ export function PublicPricingPlans({
 												event.preventDefault();
 												return;
 											}
+											if (planId === "starter" && view === "month") trackStarterClick(starterEntry);
 											experiment.trackClick();
 											setView(view);
 											if (

@@ -118,7 +118,15 @@ export const ingestGrowthEvent = publicProcedure
 				throw new ORPCError("BAD_REQUEST");
 			if (journey?.stage === "auth_viewed" && !isAuthenticationAnalyticsPath(path))
 				return { accepted: false };
-			if (event.name === "page_viewed" && (!path || !publicAnalyticsPath(new URL(path, origin))))
+			const entry = event.properties.starterEntry;
+			if (entry === "create_pricing" && path !== "/create") return { accepted: false };
+			if (entry === "pricing_page" && path !== "/pricing") return { accepted: false };
+			if ((entry === "homepage_popup" || entry === "homepage_pricing") && path !== "/")
+				return { accepted: false };
+			if (
+				(event.name === "page_viewed" || entry === "plan_picker") &&
+				(!path || !publicAnalyticsPath(new URL(path, origin)))
+			)
 				return { accepted: false };
 		}
 		const firstTouch = sanitizeFirstTouchAttribution(input.firstTouch, origin);
@@ -168,6 +176,13 @@ export const ingestGrowthEvent = publicProcedure
 				name: "image_result_visible",
 				...identity,
 				key: `result-visible:${taskHash}`,
+			});
+		} else if (event.name === "starter_plan_clicked" && event.properties.starterEntry) {
+			await reportPvuvEvent({
+				...identity,
+				name: event.name,
+				key: id,
+				props: { starter_entry: event.properties.starterEntry },
 			});
 		} else if (example) {
 			await reportPvuvEvent({

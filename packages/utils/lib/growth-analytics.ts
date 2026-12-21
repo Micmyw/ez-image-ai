@@ -50,6 +50,7 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"page_viewed",
 	"identity_observed",
 	"purchase_clicked",
+	"starter_plan_clicked",
 	"checkout_requested",
 	"checkout_redirected",
 	"checkout_failed",
@@ -184,6 +185,9 @@ export const growthAnalyticsPropertiesSchema = z
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
 		resultVersion: z.enum(["print", "variation"]).optional(),
+		starterEntry: z
+			.enum(["homepage_popup", "homepage_pricing", "create_pricing", "pricing_page", "plan_picker"])
+			.optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),
 		homepageVariant: z.enum(HOMEPAGE_BIRTHDAY_VARIANTS).optional(),
 		experiment: z
@@ -265,6 +269,17 @@ export const growthAnalyticsEventSchema = z
 		properties: growthAnalyticsPropertiesSchema.optional().default({}),
 	})
 	.strict()
+	.refine(({ name, properties }) =>
+		name === "starter_plan_clicked"
+			? Boolean(properties.starterEntry) &&
+				Object.keys(properties).every(
+					(key) =>
+						key === "starterEntry" ||
+						key === "anonymousSessionHash" ||
+						Object.hasOwn(contentAttributionShape, key),
+				)
+			: !properties.starterEntry,
+	)
 	.refine((event) =>
 		event.name === GENERATION_JOURNEY_OBSERVED
 			? Boolean(event.properties.journey) && !event.properties.generation
@@ -288,6 +303,7 @@ export const growthAnalyticsEventSchema = z
 
 export type GrowthAnalyticsEventName = z.infer<typeof growthAnalyticsEventNameSchema>;
 export type GrowthAnalyticsProperties = z.infer<typeof growthAnalyticsPropertiesSchema>;
+export type StarterEntry = NonNullable<GrowthAnalyticsProperties["starterEntry"]>;
 export type GrowthAnalyticsEvent = z.infer<typeof growthAnalyticsEventSchema>;
 export type GrowthAnalyticsTrackResult = "blocked" | "duplicate" | "failed" | "rejected" | "sent";
 

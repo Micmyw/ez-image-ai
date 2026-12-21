@@ -76,10 +76,14 @@ const groups = {
 	desktop: "电脑",
 	tablet: "平板",
 };
-const actions = [
+const featureActions = [
 	["photo_example_selected", "选用照片案例", "picture", "gold"],
 	["image_result_visible", "看到图片结果", "eye", "cyan"],
 	["result_version_selected", "选择结果版本", "layers", "violet"],
+	["starter_plan_clicked", "点击 Starter 月付", "click", "gold"],
+];
+const actions = [
+	...featureActions,
 	["signup", "完成注册", "user", "mint"],
 	["purchase", "完成付款", "card", "peach"],
 ];
@@ -91,6 +95,11 @@ const propLabels = {
 	image_to_image: "图生图",
 	print: "打印版",
 	variation: "变体",
+	homepage_popup: "首页弹窗",
+	homepage_pricing: "首页价格区",
+	create_pricing: "创作页价格区",
+	pricing_page: "定价页",
+	plan_picker: "升级窗口",
 };
 const icons = {
 	refresh: '<path d="M20 5v5h-5M4 19v-5h5M20 10A8.2 8.2 0 0 0 5 8M4 14a8.2 8.2 0 0 0 15 2"/>',
@@ -472,6 +481,15 @@ function features(r) {
 		],
 		props,
 	)}<p class="tip">同一次点击可同时按案例和入口统计，不能相加。</p></section></div>
+	<div class="stack">
+	<section>${title("Starter 月付点击入口")}${gridTable(
+		[
+			["", "入口"],
+			["", "人数"],
+			["", "次数"],
+		],
+		(r.props.starter_entry ?? []).map((p) => [propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
+	)}<p class="tip">只统计主动点击。一个人可能点击多个入口，去重人数请看功能使用明细。</p></section>
 	<section>${title("同一访客的后续操作")}
 	<p class="tip">每行独立计算，两步都要在所选时段内依次发生。</p>
 	${flow("首页 → 创作工作台", r.workspace)}
@@ -479,7 +497,7 @@ function features(r) {
 	${flow("选用案例 → 看到图片结果", r.exampleResult)}
 	${flow("看到图片结果 → 选择版本", r.versions)}
 	${flow("注册 → 付款", r.payment, !r.events.purchase)}
-	<p class="tip">未收到付款事件时，实际收款请查账单。跨出统计时段的后续操作不计入本次漏斗。</p></section></div>
+	<p class="tip">未收到付款事件时，实际收款请查账单。跨出统计时段的后续操作不计入本次漏斗。</p></section></div></div>
 	<section>${title("还有哪些操作看不到？")}<p class="note">首页和创作工作台共用图片与视频入口。仅靠页面访问无法区分两种模式。当前 PVUV 数据也无法单独统计上传、点击生成、具体模型、失败原因和下载人数。</p></section>`;
 }
 
@@ -581,7 +599,7 @@ function showPage(path) {
 	const j = p.journey;
 	const activity = j
 		? `<h3>访问后的操作 · 漏斗起点 ${fmt(j.start)} 人</h3>
-	<div class="pairs">${pairs([["随后注册", fmt(j.finish)], ...actions.slice(0, 3).map(([k, label]) => [label, fmt(j.actions[k])])])}</div>
+	<div class="pairs">${pairs([["随后注册", fmt(j.finish)], ...featureActions.map(([k, label]) => [label, fmt(j.actions?.[k])])])}</div>
 	<p class="tip">后续操作可发生在其他页面，各项独立计算。同一访客也可能出现在多个页面中。</p>
 	<h3>这批访客从哪里来</h3>
 	${gridTable(

@@ -2,6 +2,7 @@
 
 import { useSessionQuery } from "@auth/lib/api";
 import { useUpgrade } from "@payments/components/upgrade-context";
+import { trackStarterClick } from "@payments/lib/conversion";
 import { createPurchasesHelper } from "@repo/payments/lib/helper";
 import { orpc } from "@shared/lib/orpc-query-utils";
 import { useQuery } from "@tanstack/react-query";
@@ -39,6 +40,7 @@ export function HomepageStarterOffer({ offer }: { offer: HomepageShowcaseCopy["s
 			data-test="homepage-starter"
 			href={offer.href}
 			onClick={(event) => {
+				trackStarterClick("homepage_popup");
 				if (!openUpgrade || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
 					return;
 				const showcase =

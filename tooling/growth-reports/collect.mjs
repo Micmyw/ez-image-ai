@@ -85,7 +85,7 @@ export async function pvuvEventInventory(read, today) {
 	}
 	const rows = payload.events ?? payload.rows;
 	check(Array.isArray(rows) && rows.every((r) => typeof r?.name === "string"));
-	const events = ["signup", "purchase"].flatMap((event) => {
+	const events = ["signup", "purchase", "starter_plan_clicked"].flatMap((event) => {
 		const candidates = rows.filter((r) => r.name === event);
 		check(candidates.length <= 1);
 		const row = candidates[0];

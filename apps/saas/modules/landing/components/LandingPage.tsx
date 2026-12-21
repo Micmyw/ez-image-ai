@@ -275,7 +275,12 @@ export async function LandingPage({
 								<ImagePassBanner />
 							</div>
 						)}
-						<PublicPricingPlans locale={locale} headingLevel={3} className="mt-10 sm:mt-12" />
+						<PublicPricingPlans
+							locale={locale}
+							headingLevel={3}
+							className="mt-10 sm:mt-12"
+							starterEntry={workspace ? "create_pricing" : "homepage_pricing"}
+						/>
 					</div>
 				</section>
 

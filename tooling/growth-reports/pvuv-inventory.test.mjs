@@ -8,7 +8,7 @@ import { pvuvEventInventory, pvuvSnapshot, refresh } from "./collect.mjs";
 
 const day = "2027-01-02";
 
-await test("Inventory exports only safe aggregates for the two selected events", async () => {
+await test("Inventory exports only safe aggregates for selected events", async () => {
 	const observed = await pvuvEventInventory(async (period) => {
 		assert.equal(period, day + ".." + day);
 		return {
@@ -16,6 +16,13 @@ await test("Inventory exports only safe aggregates for the two selected events",
 			events: [
 				{ name: "signup", events: 3, visitors: 2, server: 3, properties: { raw: "private" } },
 				{ name: "purchase", events: 2, visitors: 1, ignoredMetadata: "private" },
+				{
+					name: "starter_plan_clicked",
+					events: 6,
+					visitors: 3,
+					server: 6,
+					properties: { raw: "private" },
+				},
 				{ name: "test-only-event", events: 9, visitors: 8, actor: "private" },
 			],
 		};
@@ -26,6 +33,7 @@ await test("Inventory exports only safe aggregates for the two selected events",
 		events: [
 			{ event: "signup", count: 3, visitors: 2, server: 3 },
 			{ event: "purchase", count: 2, visitors: 1, server: null },
+			{ event: "starter_plan_clicked", count: 6, visitors: 3, server: 6 },
 		],
 	});
 });

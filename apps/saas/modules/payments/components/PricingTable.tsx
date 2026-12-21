@@ -29,7 +29,7 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import { bindVideoEffectPaymentReturn } from "../../video-effects/lib/payment-return";
-import { trackCheckoutStage } from "../lib/conversion";
+import { trackCheckoutStage, trackStarterClick } from "../lib/conversion";
 import {
 	createCheckoutAttemptController,
 	filterSubscriptionCheckoutProviders,
@@ -332,6 +332,10 @@ export function PricingTable({
 										name="upgrade-plan"
 										value={planId}
 										checked={selectedPlan === planId}
+										onClick={() => {
+											if (planId === "starter" && interval === "month" && !payment.action)
+												trackStarterClick("plan_picker");
+										}}
 										onChange={() => setSelectedPlan(planId)}
 										className="size-5 shrink-0 accent-[#b79cff]"
 									/>

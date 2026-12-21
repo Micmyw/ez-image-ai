@@ -227,6 +227,82 @@ describe("consented first-party ingestion", () => {
 		});
 	});
 
+	it.each([
+		["homepage_popup", "/?lang=fr", "/"],
+		["homepage_pricing", "/", "/"],
+		["create_pricing", "/create?mode=video", "/create"],
+		["pricing_page", "/pricing?plan=starter&interval=month", "/pricing"],
+		["plan_picker", "/create?job=private", "/create"],
+	])(
+		"reports a single recorded Starter click from %s with only its entry",
+		async (starterEntry, path, safePath) => {
+			const name = "starter_plan_clicked";
+			const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
+			const headers = {
+				cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}`,
+			};
+			const body = {
+				...input,
+				path,
+				event: { name, properties: { anonymousSessionHash: hash, starterEntry } },
+			};
+			expect(await invoke(body, headers)).toEqual({ accepted: true });
+			expect(mocks.record).toHaveBeenCalledWith(
+				expect.objectContaining({
+					path: safePath,
+					observations: [expect.objectContaining({ name, diagnostics: { starterEntry } })],
+				}),
+			);
+			mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
+			await invoke(body, headers);
+			expect(mocks.report).toHaveBeenCalledOnce();
+			expect(mocks.report).toHaveBeenCalledWith({
+				name,
+				visitorId,
+				userId: undefined,
+				key: input.id,
+				timestamp: expect.any(Number),
+				props: { starter_entry: starterEntry },
+			});
+		},
+	);
+
+	it("rejects invalid Starter entries and skips private, unconsented and internal clicks", async () => {
+		const click = (starterEntry?: string, path = "/pricing", name = "starter_plan_clicked") => ({
+			...input,
+			path,
+			event: { name, properties: { anonymousSessionHash: hash, starterEntry } },
+		});
+		for (const invalid of [
+			click(),
+			click("other"),
+			click("pricing_page", "/pricing", "purchase_clicked"),
+		])
+			await expect(invoke(invalid)).rejects.toThrow();
+		for (const invalid of [
+			click("homepage_popup"),
+			click("homepage_pricing"),
+			click("create_pricing"),
+			click("pricing_page", "/"),
+			click("plan_picker", "/auth/login"),
+			click("plan_picker", "/admin"),
+		])
+			expect(await invoke(invalid)).toEqual({ accepted: false });
+		const body = click("pricing_page");
+		await invoke(body, {
+			cookie: `consent=false; consent_version=2; ezpic_analytics_session=${hash}`,
+		});
+		await invoke(body, { "user-agent": "crawler" });
+		expect(mocks.record).not.toHaveBeenCalled();
+		mocks.session.mockResolvedValueOnce({ user: { id: "admin", role: "admin" }, session: {} });
+		await invoke(body);
+		expect(mocks.report).not.toHaveBeenCalled();
+		await invoke(body);
+		expect(mocks.report).toHaveBeenCalledWith(
+			expect.objectContaining({ userId: "customer", name: "starter_plan_clicked" }),
+		);
+	});
+
 	it("includes the existing homepage watercolor action in the case funnel", async () => {
 		await invoke({
 			...input,

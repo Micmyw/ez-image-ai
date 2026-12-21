@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { CREDIT_PACK_KEYS } from "@repo/config/client";
 
+import { captureConsentedGrowthEvents } from "./growth-events";
 import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const pendingCheckoutFixture = {
@@ -344,11 +345,88 @@ test("credit-pack payment locks every pack and restores retry after failure", as
 	await expect(dialog.getByRole("alert")).toBeVisible();
 });
 
-test("Starter on the homepage opens a monthly checkout and keeps that choice through sign-in", async ({
+async function captureStarterClicks(page: Page, baseURL: string) {
+	const clicks: { path: string; entry: string; id: string }[] = [];
+	const origin = new URL(baseURL).origin;
+	await page.route(
+		(url) => url.origin !== origin,
+		(route) => route.abort(),
+	);
+	await page.route("**/api/analytics/policy", (route) =>
+		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
+	);
+	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
+	await page.route("**/api/analytics/events", (route) => {
+		const { path, observations } = route.request().postDataJSON();
+		for (const { id, event } of observations) {
+			if (event.name === "starter_plan_clicked")
+				clicks.push({ path, entry: event.properties.starterEntry, id });
+		}
+		return route.fulfill({ json: { accepted: true } });
+	});
+	return clicks;
+}
+
+test("Starter records each explicit click once with its entry and ignores automatic selections", async ({
 	page,
+	baseURL,
 }) => {
 	test.setTimeout(90_000);
 	await mockBilling(page, { registered: false });
+	await captureConsentedGrowthEvents(page);
+	const clicks = await captureStarterClicks(page, baseURL!);
+	await page.goto("/");
+	const offer = page.locator('[data-test="homepage-starter"]');
+	await expect(offer).toBeVisible();
+	expect(clicks).toHaveLength(0);
+	await offer.click();
+	const dialog = page.getByRole("dialog");
+	const starter = dialog.locator('input[value="starter"]');
+	await expect(starter).toBeChecked();
+	await expect.poll(() => clicks.length).toBe(1);
+	await dialog.getByRole("button", { name: "Yearly", exact: true }).click();
+	await expect(starter).toHaveCount(0);
+	await dialog.getByRole("button", { name: "Monthly", exact: true }).click();
+	await expect(starter).toBeChecked();
+	expect(clicks).toHaveLength(1);
+	// Clicking an already selected label also dispatches a native radio click.
+	await dialog
+		.locator('[data-test="upgrade-plan-list"]')
+		.getByText("Starter", { exact: true })
+		.click();
+	await expect.poll(() => clicks.length).toBe(2);
+	await dialog.locator('input[value="creator"]').check();
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	expect(clicks).toHaveLength(2);
+
+	for (const [index, path] of ["/", "/pricing", "/create"].entries()) {
+		if (path !== "/") await page.goto(path);
+		await page.locator('[data-test="public-pricing-interval-month"]').click();
+		await page
+			.locator('#public-subscription-pricing [data-plan-id="starter"]')
+			.getByRole("link")
+			.click();
+		await expect(starter).toBeChecked();
+		await expect.poll(() => clicks.length).toBe(3 + index);
+	}
+	expect(clicks.map(({ path, entry }) => [path, entry])).toEqual([
+		["/", "homepage_popup"],
+		["/", "plan_picker"],
+		["/", "homepage_pricing"],
+		["/pricing", "pricing_page"],
+		["/create", "create_pricing"],
+	]);
+	expect(new Set(clicks.map(({ id }) => id)).size).toBe(5);
+});
+
+test("Starter on the homepage opens a monthly checkout and keeps that choice through sign-in", async ({
+	page,
+	baseURL,
+}) => {
+	test.setTimeout(90_000);
+	await mockBilling(page, { registered: false });
+	const clicks = await captureStarterClicks(page, baseURL!);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto("/");
 	const offer = page.locator('[data-test="homepage-starter"]');
@@ -367,11 +445,14 @@ test("Starter on the homepage opens a monthly checkout and keeps that choice thr
 	await dialog.getByRole("button", { name: "Monthly", exact: true }).click();
 	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
 	await dialog.getByRole("button", { name: "Sign in to continue" }).click();
-	await expect(page).toHaveURL(/\/login\?redirectTo=/);
+	await expect(page).toHaveURL(/\/login\?redirectTo=/, { timeout: 20_000 });
 	const destination = new URL(page.url()).searchParams.get("redirectTo");
 	expect(destination).toBe("/pricing?plan=starter&interval=month");
+	expect(clicks).toHaveLength(0);
 	await page.unrouteAll({ behavior: "wait" });
 	await mockBilling(page);
+	await captureConsentedGrowthEvents(page);
+	const restoredClicks = await captureStarterClicks(page, baseURL!);
 	await page.goto(destination!);
 	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeEnabled();
@@ -385,6 +466,7 @@ test("Starter on the homepage opens a monthly checkout and keeps that choice thr
 		.toBe(0);
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({ ratio: 1 });
 	await page.screenshot({ path: test.info().outputPath("starter-checkout-mobile.png") });
+	expect(restoredClicks).toHaveLength(0);
 });
 
 for (const language of ["de", "fr", "es"] as const) {
@@ -413,8 +495,13 @@ for (const language of ["de", "fr", "es"] as const) {
 	});
 }
 
-test("Starter only submits a monthly request after an explicit payment click", async ({ page }) => {
+test("Starter only submits a monthly request after an explicit payment click", async ({
+	page,
+	baseURL,
+}) => {
 	await mockBilling(page);
+	await captureConsentedGrowthEvents(page);
+	const clicks = await captureStarterClicks(page, baseURL!);
 	const calls: unknown[] = [];
 	await page.route("**/api/rpc/payments/createCheckoutLink", async (route) => {
 		calls.push(route.request().postDataJSON().json);
@@ -438,6 +525,7 @@ test("Starter only submits a monthly request after an explicit payment click", a
 	});
 	await expect(dialog.getByRole("alert")).toBeVisible();
 	expect(calls).toEqual([expect.objectContaining({ planId: "starter", interval: "month" })]);
+	await expect.poll(() => clicks.map(({ entry }) => entry)).toEqual(["homepage_popup"]);
 });
 
 for (const status of ["pending", "subscribed"] as const) {

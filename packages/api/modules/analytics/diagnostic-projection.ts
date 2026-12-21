@@ -7,6 +7,8 @@ export function growthDiagnosticProjection(
 	event: GrowthAnalyticsEvent,
 ): Record<string, string | number | boolean> | null {
 	const properties = event.properties;
+	if (event.name === "starter_plan_clicked" && properties.starterEntry)
+		return { starterEntry: properties.starterEntry };
 	if (event.name === "photo_example_selected" && properties.photoExample)
 		return { example: properties.photoExample };
 	if (event.name === "result_version_selected" && properties.resultVersion)

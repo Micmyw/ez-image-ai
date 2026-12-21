@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { domain, site } from "../collect.mjs";
-import { collect, dimension, funnel, inventory, periods } from "./data.mjs";
+import { collect, dimension, funnel, inventory, periods, propertyDimensions } from "./data.mjs";
 import { refresh, render } from "./report.mjs";
 
 const now = new Date("2026-12-14T23:59:00Z");
@@ -123,6 +123,40 @@ await test("event absence, zero, raw metadata and invalid counts stay separate",
 	assert.throws(() => inventory({ period: "other", events: [] }, period));
 	assert.throws(() => inventory({ events: [row, row] }, period));
 	assert.throws(() => inventory({ events: [{ ...row, events: 1 }] }, period));
+});
+
+await test("Starter clicks retain unique visitors and counts by entry separately from examples", () => {
+	const period = "2026-12-13..2026-12-13";
+	const row = { name: "starter_plan_clicked", visitors: 3, events: 6 };
+	const clicked = inventory({ events: [row] }, period);
+	assert.deepEqual(clicked, { starter_plan_clicked: { visitors: 3, count: 6 } });
+	assert.deepEqual(propertyDimensions(clicked), ["starter_entry"]);
+	const zero = inventory({ events: [{ ...row, visitors: 0, events: 0 }] }, period);
+	assert.deepEqual(zero, { starter_plan_clicked: { visitors: 0, count: 0 } });
+	assert.deepEqual(propertyDimensions(zero), []);
+	assert.deepEqual(propertyDimensions({ photo_example_selected: { count: 2 } }), [
+		"example",
+		"entry",
+	]);
+	const keys = [
+		"homepage_popup",
+		"homepage_pricing",
+		"create_pricing",
+		"pricing_page",
+		"plan_picker",
+	];
+	const rows = [...keys, "homepage", "unknown"].map((key, i) => ({
+		key,
+		uv: 1,
+		events: i === 0 ? 3 : 1,
+	}));
+	assert.deepEqual(
+		dimension({ dim: "prop:starter_entry", rows }, "prop:starter_entry", catalog),
+		keys.map((key, i) => ({ key, visitors: 1, count: i === 0 ? 3 : 1 })),
+	);
+	assert.deepEqual(dimension({ dim: "prop:entry", rows }, "prop:entry", catalog), [
+		{ key: "homepage", visitors: 1, count: 1 },
+	]);
 });
 
 await test("each funnel preserves its own ordered base, side actions and source denominator", () => {
