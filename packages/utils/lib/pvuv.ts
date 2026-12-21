@@ -3,6 +3,15 @@ import { analyticsCookieValue, resolveAnalyticsPolicy } from "./analytics-policy
 export const PVUV_SITE = "rTVWLsSg";
 export const PVUV_ORIGIN = "https://ezimageai.com";
 
+export const STARTER_ENTRIES = [
+	"homepage_popup",
+	"homepage_pricing",
+	"create_pricing",
+	"pricing_page",
+	"plan_picker",
+] as const;
+export type StarterEntry = (typeof STARTER_ENTRIES)[number];
+
 export function pvuvVisitorId(cookie: string) {
 	const value = analyticsCookieValue(cookie, "_pv_id");
 	return value && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : undefined;

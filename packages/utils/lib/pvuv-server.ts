@@ -1,5 +1,4 @@
-import type { StarterEntry } from "./growth-analytics";
-import { PVUV_ORIGIN, PVUV_SITE } from "./pvuv";
+import { PVUV_ORIGIN, PVUV_SITE, type StarterEntry } from "./pvuv";
 
 type PvuvEvent = { key: string; timestamp: number } & (
 	| { name: "signup"; userId: string; visitorId?: string }

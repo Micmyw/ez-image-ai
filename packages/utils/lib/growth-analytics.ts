@@ -30,6 +30,7 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "./growth-analytics-cookie";
+import { STARTER_ENTRIES } from "./pvuv";
 
 export {
 	EZPIC_ANALYTICS_SESSION_COOKIE,
@@ -185,9 +186,7 @@ export const growthAnalyticsPropertiesSchema = z
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
 		resultVersion: z.enum(["print", "variation"]).optional(),
-		starterEntry: z
-			.enum(["homepage_popup", "homepage_pricing", "create_pricing", "pricing_page", "plan_picker"])
-			.optional(),
+		starterEntry: z.enum(STARTER_ENTRIES).optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),
 		homepageVariant: z.enum(HOMEPAGE_BIRTHDAY_VARIANTS).optional(),
 		experiment: z
@@ -303,7 +302,6 @@ export const growthAnalyticsEventSchema = z
 
 export type GrowthAnalyticsEventName = z.infer<typeof growthAnalyticsEventNameSchema>;
 export type GrowthAnalyticsProperties = z.infer<typeof growthAnalyticsPropertiesSchema>;
-export type StarterEntry = NonNullable<GrowthAnalyticsProperties["starterEntry"]>;
 export type GrowthAnalyticsEvent = z.infer<typeof growthAnalyticsEventSchema>;
 export type GrowthAnalyticsTrackResult = "blocked" | "duplicate" | "failed" | "rejected" | "sent";
 

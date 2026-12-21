@@ -1,5 +1,5 @@
-import type { StarterEntry } from "@repo/utils/lib/growth-analytics";
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
+import type { StarterEntry } from "@repo/utils/lib/pvuv";
 
 type ProductKind = "PLAN" | "CREDIT_PACK" | "IMAGE_PASS";
 type Stage = "purchase_clicked" | "checkout_requested" | "checkout_redirected" | "checkout_failed";
