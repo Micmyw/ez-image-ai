@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { domain, site } from "../collect.mjs";
 import { collect, dimension, funnel, inventory, periods, propertyDimensions } from "./data.mjs";
-import { refresh, render } from "./report.mjs";
+import { cachedReport, refresh, render } from "./report.mjs";
 
 const now = new Date("2026-12-14T23:59:00Z");
 const catalog = new Set(["/", "/create", "/docs/quick-start"]);
@@ -206,6 +206,93 @@ await test("the local HTML embeds only inert JSON and its own pinned script", as
 		),
 	);
 	assert.ok(html.includes("default-src 'none'"));
+});
+
+await test("a funnel outage leaves fresh Starter clicks available without fabricating conversions", async () => {
+	const attempts = new Set();
+	const call = async (name, args) => {
+		if (name === "list_sites")
+			return {
+				sites: [
+					{
+						site_id: site,
+						domains: [domain],
+						timezone: "UTC",
+						created_at: Date.parse("2026-12-12"),
+					},
+				],
+			};
+		const [start, end] = args.period.split("..");
+		if (name === "get_event_inventory")
+			return { events: [{ name: "starter_plan_clicked", visitors: 1, events: 2 }] };
+		if (name === "get_funnel") {
+			attempts.add(args.period);
+			throw new Error("private provider error");
+		}
+		if (name === "get_overview") return { period: { start, end }, uv: 1, pv: 2, sessions: 1 };
+		if (name === "get_timeseries") {
+			const points =
+				args.interval === "day"
+					? [start, end].map((from) => ({ from, to: from }))
+					: [{ label: "00:00" }];
+			return {
+				metric: "uv",
+				interval: args.interval,
+				points: points.map((p) => ({ ...p, status: "partial", pv: 2, value: 1 })),
+			};
+		}
+		assert.equal(name, "get_breakdown");
+		if (args.dimension === "page")
+			return { dim: "page", report: { state: "pending", retry_after_ms: 0 } };
+		return {
+			dim: args.dimension,
+			rows:
+				args.dimension === "prop:starter_entry"
+					? [{ key: "homepage_popup", uv: 1, events: 2 }]
+					: [],
+		};
+	};
+	const report = await collect(call, now, () => catalog);
+	assert.equal(attempts.size, 1);
+	assert.equal(report.ranges.length, 4);
+	for (const r of report.ranges) {
+		assert.equal(r.funnelsUnavailable, true);
+		assert.deepEqual(r.pending, ["page"]);
+		assert.equal(r.registrations, null);
+		assert.deepEqual(r.events.starter_plan_clicked, { visitors: 1, count: 2 });
+		assert.deepEqual(r.props.starter_entry, [{ key: "homepage_popup", visitors: 1, count: 2 }]);
+	}
+	assert.ok(!JSON.stringify(report).includes("private provider error"));
+});
+
+await test("repeated funnel outages preserve the previous complete snapshot", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "ezimageai-previous-"));
+	const file = join(dir, "EzImageAI-Report.html");
+	const backup = join(dir, "EzImageAI-Report.last-complete.html");
+	const save = (n, funnelsUnavailable) =>
+		refresh(
+			() => ({ n, ranges: [0, 1, 7, 30].map((days) => ({ days, funnelsUnavailable })) }),
+			dir,
+		);
+	try {
+		await save(1, false);
+		const full = await readFile(file, "utf8");
+		await save(2, true);
+		await save(3, true);
+		assert.equal((await cachedReport(dir)).n, 3);
+		assert.equal(await readFile(backup, "utf8"), full);
+		await save(4, false);
+		assert.equal((await cachedReport(dir)).n, 4);
+	} finally {
+		for (const name of [
+			file,
+			backup,
+			join(dir, "open-dashboard.cmd"),
+			join(dir, "refresh-report.cmd"),
+		])
+			await rm(name, { force: true });
+		await rmdir(dir);
+	}
 });
 
 await test("a failed refresh preserves the last successful HTML", async () => {

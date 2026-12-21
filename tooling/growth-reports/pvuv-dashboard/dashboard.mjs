@@ -53,7 +53,7 @@ export async function dashboard({
 			Number(req.headers["content-length"] ?? 0) !== 0
 		)
 			return send(403);
-		// All open tabs share one run and the saved file changes only after a complete read.
+		// All open tabs share one run. A funnel outage still permits fresh event counts.
 		if (!current) {
 			clearTimeout(idle);
 			let group = 0;

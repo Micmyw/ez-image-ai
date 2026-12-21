@@ -236,10 +236,11 @@ async function pool(items, work) {
 	return output;
 }
 
-async function collectRange(call, published, range) {
+async function collectRange(call, published, range, availability) {
 	const period = range.start + ".." + range.end;
 	const interval = range.days <= 1 ? "hour" : "day";
 	const read = (name, args = {}) => call(name, { period, ...args });
+	const pending = [];
 	async function breakdown(dim) {
 		for (let attempt = 0; attempt < 4; attempt++) {
 			const data = await read("get_breakdown", {
@@ -250,17 +251,27 @@ async function collectRange(call, published, range) {
 			if (data.report?.state !== "pending") return dimension(data, dim, published);
 			if (attempt < 3) await delay(Math.min(count(data.report.retry_after_ms ?? 5000), 8000));
 		}
-		throw new Error("PVUV report pending");
+		if (dim.startsWith("prop:")) throw new Error("PVUV event detail pending");
+		pending.push(dim);
+		return [];
 	}
 	async function path(a, b, split = false, side = []) {
+		if (!availability.funnels) return null;
 		const steps = [step(a), step(b), ...side.map((value) => ({ ...eventStep(value), side: true }))];
-		const data = await read("get_funnel", {
-			steps,
-			traffic: "clean",
-			mode: "ordered",
-			base: "all",
-			...(split && { breakdown: "source" }),
-		});
+		let data;
+		try {
+			data = await read("get_funnel", {
+				steps,
+				traffic: "clean",
+				mode: "ordered",
+				base: "all",
+				...(split && { breakdown: "source" }),
+			});
+		} catch {
+			// Stop issuing secondary queries during an outage. Keep event counts independent.
+			availability.funnels = false;
+			return null;
+		}
 		return funnel(data, a, b, split, side);
 	}
 	const tasks = {
@@ -317,7 +328,7 @@ async function collectRange(call, published, range) {
 		exits: exits.get(row.path) ?? null,
 		journey: detailsByPage[i] ?? null,
 	}));
-	return { ...range, ...summary, pages, props };
+	return { ...range, ...summary, pages, props, pending, funnelsUnavailable: !availability.funnels };
 }
 
 export async function collect(
@@ -338,9 +349,10 @@ export async function collect(
 	const published = new Set([...(await catalog())].map((p) => p.split("?")[0]));
 	check(published.has("/") && published.has("/create"));
 	const ranges = [];
+	const availability = { funnels: true };
 	for (const range of periods(now, created)) {
 		progress(range);
-		ranges.push(await collectRange(call, published, range));
+		ranges.push(await collectRange(call, published, range, availability));
 	}
 	return {
 		captured: now.toISOString(),

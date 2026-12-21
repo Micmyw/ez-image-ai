@@ -50,6 +50,8 @@ export async function render(data, interactive = false) {
 </html>`;
 }
 
+const incomplete = (range) => range.funnelsUnavailable || range.pending?.length;
+
 export async function refresh(load, output = dir) {
 	const data = await load();
 	const html = await render(data);
@@ -66,6 +68,13 @@ export async function refresh(load, output = dir) {
 				if (err.code !== "EEXIST") throw err;
 			});
 		}
+		if (data.ranges?.some(incomplete)) {
+			const previous = await cachedReport(output).catch((error) => {
+				if (error.code !== "ENOENT") throw error;
+			});
+			if (previous && !previous.ranges.some(incomplete))
+				await copyFile(join(output, file), join(output, "EzImageAI-Report.last-complete.html"));
+		}
 		await rename(temp, join(output, file));
 		return data;
 	} finally {
@@ -73,8 +82,8 @@ export async function refresh(load, output = dir) {
 	}
 }
 
-export async function cachedReport() {
-	const html = await readFile(join(dir, file), "utf8");
+export async function cachedReport(output = dir) {
+	const html = await readFile(join(output, file), "utf8");
 	const data = JSON.parse(
 		html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1],
 	);

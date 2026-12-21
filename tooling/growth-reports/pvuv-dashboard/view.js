@@ -223,7 +223,11 @@ async function refreshDashboard() {
 			$(".filters input").focus({ preventScroll: true });
 			$(".filters input").setSelectionRange(caret, caret);
 		}
-		notice("已更新 4 个时段，离线快照已保存。");
+		notice(
+			next.ranges.some((r) => r.funnelsUnavailable || r.pending?.length)
+				? "已更新访问和点击数据，部分明细暂时无法读取。"
+				: "已更新 4 个时段，离线快照已保存。",
+		);
 	} catch {
 		notice("未能完成刷新，仍显示原快照。请重新打开 open-dashboard.cmd 后重试。", true);
 	} finally {
@@ -246,6 +250,16 @@ if (live) {
 
 function navigation() {
 	const r = state.range;
+	const labelsByReport = {
+		page: "页面",
+		source: "来源",
+		entry_page: "入口页",
+		exit_page: "退出页",
+		device: "设备",
+		country: "国家或地区",
+		channel: "渠道",
+	};
+	const pending = (r.pending ?? []).map((key) => labelsByReport[key]).join("、");
 	const historical = new Date().toISOString().slice(0, 10) !== report.captured.slice(0, 10);
 	const labels = [
 		historical ? "快照当天" : "今天",
@@ -254,7 +268,9 @@ function navigation() {
 		"近 30 天",
 	];
 	$("#controls").innerHTML = `<div><h1>访问与功能分析</h1>
-	<p>${icon("calendar")}${r.start}${r.start !== r.end ? " 至 " + r.end : ""} UTC${!r.days ? " · 当天未结束" : r.truncated ? " · 从 PVUV 建站日算起" : r.days > 1 ? " · 不含" + labels[0] : ""}</p></div>
+	<p>${icon("calendar")}${r.start}${r.start !== r.end ? " 至 " + r.end : ""} UTC${!r.days ? " · 当天未结束" : r.truncated ? " · 从 PVUV 建站日算起" : r.days > 1 ? " · 不含" + labels[0] : ""}</p>
+	${r.funnelsUnavailable ? '<p class="gold">部分转化漏斗暂时无法读取，点击次数和人数已独立统计。</p>' : ""}
+	${pending ? `<p class="gold">${esc(pending)}明细仍在生成，请稍后刷新。</p>` : ""}</div>
 	<div class="periods" role="group" aria-label="统计周期">${slots.map((d, i) => `<button data-days="${d}" aria-pressed="${r.days === d}">${labels[i]}</button>`).join("")}</div>`;
 	$("#tabs").innerHTML = tabs
 		.map(
@@ -266,7 +282,7 @@ function navigation() {
 
 function summary(r) {
 	const { uv, pv, sessions, bounce, duration: ms, previous } = r.overview;
-	const { start, finish } = r.registrations;
+	const { start, finish } = r.registrations ?? {};
 	const metric = (name, value, note, key, color, delta) => `<div class="metric">
 		<div>${mark(key, color)}${name}</div>
 		<strong>${value}</strong>${delta != null ? `<span class="delta ${delta < 0 ? "peach" : "mint"}">${delta >= 0 ? "+" : ""}${pct(delta)}</span>` : ""}
@@ -274,7 +290,7 @@ function summary(r) {
 	return `<section class="metrics">
 		${metric("访客数 UV", fmt(uv), fmt(sessions) + " 次访问", "users", "gold", previous?.uv ? uv / previous.uv - 1 : null)}
 		${metric("浏览量 PV", fmt(pv), uv ? "人均浏览 " + (pv / uv).toFixed(2) + " 页" : "人均浏览 —", "eye", "cyan", previous?.pv ? pv / previous.pv - 1 : null)}
-		${metric("访问后注册率", pct(rate(finish, start)), `漏斗 ${fmt(start)} 人中 ${fmt(finish)} 人注册`, "user", "mint")}
+		${metric("访问后注册率", pct(rate(finish, start)), r.registrations ? `漏斗 ${fmt(start)} 人中 ${fmt(finish)} 人注册` : "漏斗暂不可用", "user", "mint")}
 		${metric("平均访问时长", duration(ms), "跳出率 " + pct(bounce), "clock", "violet")}
 	</section>`;
 }
@@ -341,6 +357,8 @@ function actionsTable(r) {
 
 function ranking(r, kind) {
 	const page = kind === "page";
+	if (r.pending?.includes(kind))
+		return `<section>${title(page ? "热门页面" : "主要来源")}${empty("明细仍在生成")}</section>`;
 	const list = sortedByUv(page ? r.pages : r.source).slice(0, 5);
 	return `<section>${title(page ? "热门页面" : "主要来源", all(page ? 1 : 3))}
 	<div class="rank small"><span>${page ? "页面" : "来源"}</span><span>访客</span><span>浏览</span></div>
@@ -396,6 +414,7 @@ function pageGroup(path) {
 }
 
 function pages(r) {
+	if (r.pending?.includes("page")) return empty("页面明细仍在生成，请稍后刷新。");
 	const unseen = report.catalog.filter((p) => !r.pages.some((row) => row.path === p));
 	return `<section class="large">${title("页面访问", `<span class="small" id="shown"></span>`)}
 	<div class="filters"><label>${icon("search")}<input type="search" placeholder="搜页面名称或路径" aria-label="搜页面名称或路径" value="${esc(state.search)}"></label>
@@ -455,6 +474,8 @@ function updatePages() {
 }
 
 function flow(label, stats, unseen = false) {
+	if (!stats)
+		return `<div class="flow"><div><b>${label}</b><span class="small">暂不可用</span></div></div>`;
 	const fraction = unseen ? null : rate(stats.finish, stats.start);
 	return `<div class="flow"><div><b>${label}</b><strong>${pct(fraction)}</strong></div>
 	<div class="meter"><i style="width:${(fraction ?? 0) * 100}%"></i></div>
@@ -516,7 +537,7 @@ function channelList(list, kind) {
 }
 
 function getSource(r, key) {
-	const find = (flow) => flow.sources.find((s) => s.key === key);
+	const find = (flow) => flow?.sources.find((s) => s.key === key);
 	const row = find(r.registrations);
 	const entry = r.source.find((s) => s.key === key);
 	return {
@@ -534,9 +555,12 @@ function getSource(r, key) {
 function sources(r) {
 	const names = [
 		...new Set(
-			[...r.source, ...r.registrations.sources, ...r.examples.sources, ...r.results.sources].map(
-				(p) => p.key,
-			),
+			[
+				...r.source,
+				...(r.registrations?.sources ?? []),
+				...(r.examples?.sources ?? []),
+				...(r.results?.sources ?? []),
+			].map((p) => p.key),
 		),
 	];
 	const list = sortRows(names.map((k) => getSource(r, k)));
@@ -550,7 +574,7 @@ function sources(r) {
 		["examples", "选用案例"],
 		["results", "看到结果"],
 	];
-	return `<section class="large">${title("流量来源", `<span class="small">${list.length} 个来源</span>`)}
+	return `<section class="large">${title("流量来源", r.pending?.includes("source") ? "明细仍在生成" : `<span class="small">${list.length} 个来源</span>`)}
 	<p class="tip">点来源看访问过的页面。注册、选用案例、看到结果分别统计访问之后的行为。注册率以该来源注册漏斗的起点人数为分母。少于 20 人时仅列出人数。</p>
 	${gridTable(
 		columns,
@@ -566,19 +590,19 @@ function sources(r) {
 		]),
 		true,
 	)}</section>
-	<section>${title("获客渠道")}${channelList(r.channel, "channel")}</section>`;
+	<section>${title("获客渠道")}${r.pending?.includes("channel") ? empty("明细仍在生成") : channelList(r.channel, "channel")}</section>`;
 }
 
 function audience(r) {
 	const o = r.overview;
-	return `<div class="grid visitor"><div class="stack"><section>${title("设备分布")}${channelList(r.device, "device")}</section>
+	return `<div class="grid visitor"><div class="stack"><section>${title("设备分布")}${r.pending?.includes("device") ? empty("明细仍在生成") : channelList(r.device, "device")}</section>
 	<section>${title("访问深度")}<div class="pairs">${pairs([
 		["访问次数", fmt(o.sessions)],
 		["每次访问浏览", o.sessions ? (o.pv / o.sessions).toFixed(2) + " 页" : "—"],
 		["平均访问时长", duration(o.duration)],
 		["跳出率", pct(o.bounce)],
 	])}</div><p class="tip">一个人可能多次访问或使用多台设备。设备和国家的访客数不能相加作为全站总数。</p></section></div>
-	<section>${title("访客来自哪里")}${channelList(r.country, "country")}</section></div>`;
+	<section>${title("访客来自哪里")}${r.pending?.includes("country") ? empty("明细仍在生成") : channelList(r.country, "country")}</section></div>`;
 }
 
 function pairs(values) {
@@ -614,7 +638,11 @@ function showPage(path) {
 			fmt(s.finish),
 		]),
 	)}`
-		: empty("只对访客数前 50 的页面查询来源和后续操作。");
+		: empty(
+				r.funnelsUnavailable
+					? "此页来源和后续操作暂不可用。"
+					: "只对访客数前 50 的页面查询来源和后续操作。",
+			);
 	show(
 		pageName(path),
 		path,
@@ -649,19 +677,23 @@ function showSource(key) {
 			["选用案例", fmt(s.examples)],
 			["看到结果", fmt(s.results)],
 		])}</div><h3>访问过哪些页面</h3>
-	<p class="tip">按各页的独立漏斗统计，同一人可能出现在多行。展示访客数前 50 页中能匹配到此来源的记录。</p>
-	${gridTable(
-		[
-			["", "页面"],
-			["", "漏斗人数"],
-			["", "随后注册"],
-		],
-		rows.map((p) => [
-			button("page", p.path, rowLabel(pageName(p.path), p.path)),
-			fmt(p.start),
-			fmt(p.finish),
-		]),
-	)}`,
+	<p class="tip">${r.funnelsUnavailable ? "部分页面漏斗暂不可用，明细可能不完整。" : "按各页的独立漏斗统计，同一人可能出现在多行。展示访客数前 50 页中能匹配到此来源的记录。"}</p>
+	${
+		!rows.length && r.funnelsUnavailable
+			? ""
+			: gridTable(
+					[
+						["", "页面"],
+						["", "漏斗人数"],
+						["", "随后注册"],
+					],
+					rows.map((p) => [
+						button("page", p.path, rowLabel(pageName(p.path), p.path)),
+						fmt(p.start),
+						fmt(p.finish),
+					]),
+				)
+	}`,
 	);
 }
 
@@ -682,7 +714,7 @@ function paint() {
 	navigation();
 	const render = [overview, pages, features, sources, audience][state.tab];
 	$("#content").innerHTML = render(state.range);
-	if (state.tab === 1) {
+	if (state.tab === 1 && !state.range.pending?.includes("page")) {
 		updatePages();
 		$(".filters input").oninput = (e) => {
 			state.search = e.target.value;
