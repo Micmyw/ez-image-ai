@@ -199,7 +199,16 @@ test("a verified account can earn in an excluded region without sharing its draf
 	await expect(earn).toBeInViewport();
 	await earn.click();
 	const dialog = page.getByRole("dialog", { name: "Earn credits" });
+	const details = dialog.locator("summary").filter({ hasText: "Reward details" });
+	await expect(dialog.getByText(/welcome bonus isn’t available/)).toBeHidden();
+	await expect(dialog.getByRole("button", { name: "Get my invite link" })).toBeInViewport({
+		ratio: 1,
+	});
+	await details.click();
 	await expect(dialog.getByText(/welcome bonus isn’t available/)).toBeVisible();
+	await expect(dialog.getByText(/within 7 days/)).toBeVisible();
+	await expect(dialog.getByText(/00:00 UTC/)).toBeVisible();
+	await details.click();
 	await expect(dialog.getByText("0 credits available")).toBeVisible();
 	await expect(dialog.getByRole("button", { name: "Claim 2 credits" })).toBeInViewport();
 	await expect(dialog.getByRole("button", { name: "Get my invite link" })).toBeEnabled();

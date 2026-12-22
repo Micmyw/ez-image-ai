@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef } from "react";
 
 import { DailyCheckInCard } from "./DailyCheckInCard";
+import { RewardGift } from "./RewardGift";
 
 import styles from "./rewards.module.css";
 
@@ -41,9 +42,10 @@ export function CreditRewardsDialog({
 				closeLabel={t("closePanel")}
 				overlayProps={{ className: "bg-black/70 backdrop-blur-sm" }}
 			>
-				<DialogTitle ref={heading} tabIndex={-1} className="pr-8 text-xl outline-none">
+				<DialogTitle ref={heading} tabIndex={-1} className={styles.heading}>
 					{t("dailyCheckIn.earn")}
 				</DialogTitle>
+				<RewardGift className={styles.gift} />
 				<DialogDescription className="sr-only">{t("dailyCheckIn.description")}</DialogDescription>
 				<DailyCheckInCard ownerId={ownerId} cost={cost} expanded />
 				{cost !== undefined && (

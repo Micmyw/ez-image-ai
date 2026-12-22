@@ -4,6 +4,7 @@ import { useSessionQuery } from "@auth/lib/api";
 import { imagePassBalanceQueryOptions } from "@media/lib/image-pass-query";
 import { IMAGE_PASS_PUBLIC_OFFER } from "@repo/config/client";
 import { isLocale } from "@repo/i18n";
+import { Logo } from "@repo/ui/components/logo";
 import { orpc } from "@shared/lib/orpc-query-utils";
 import {
 	captureCheckoutTrigger,
@@ -11,10 +12,16 @@ import {
 	getCurrentCheckoutAttribution,
 } from "@shared/lib/purchase-attribution";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ImageIcon, Loader2Icon } from "lucide-react";
+import {
+	ArrowLeftIcon,
+	ArrowRightIcon,
+	CheckIcon,
+	ChevronDownIcon,
+	Loader2Icon,
+} from "lucide-react";
 import { useTranslations, useLocale } from "next-intl";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useCheckoutStatePolling } from "../hooks/use-checkout-state-polling";
 import { useEditorContinuePath } from "../hooks/use-editor-continue-path";
@@ -29,10 +36,13 @@ import {
 } from "../lib/image-pass-checkout-context";
 import { imagePassOfferQueryOptions } from "../lib/image-pass-offer-query";
 
+import styles from "./ImagePassPurchase.module.css";
+
 export function ImagePassPurchase({
+	artwork,
 	intentId,
 	canceled = false,
-}: { intentId?: string; canceled?: boolean } = {}) {
+}: { artwork?: ReactNode; intentId?: string; canceled?: boolean } = {}) {
 	const t = useTranslations("imagePass");
 	const locale = useLocale();
 	const signupReturnPath =
@@ -193,10 +203,19 @@ export function ImagePassPurchase({
 		}
 	}
 	return (
-		<section
-			className="max-w-lg border-violet-300/20 p-5 text-white shadow-xl sm:p-8 mx-auto w-full rounded-3xl border bg-[#21182f]"
-			aria-labelledby="image-pass-title"
-		>
+		<section className={styles.pack} aria-labelledby="image-pass-title">
+			<div className={styles.header}>
+				<Logo decorative label="EzImageAI" className={styles.brand} />
+				<Link
+					prefetch={false}
+					href={continuePath}
+					data-testid="image-pass-editor-return"
+					className={styles.back}
+				>
+					<ArrowLeftIcon aria-hidden size={15} />
+					{t("back")}
+				</Link>
+			</div>
 			{ownerId && checkoutIntentId && (
 				<div
 					data-testid="image-pass-checkout-status"
@@ -238,31 +257,45 @@ export function ImagePassPurchase({
 					</div>
 				</div>
 			)}
-			<div className="gap-2 text-sm font-medium text-violet-200 flex items-center">
-				<ImageIcon className="size-5" aria-hidden />
-				{ownerId && checkoutIntentId ? t("newPack") : t("oneTime")}
-			</div>
-			<h1 id="image-pass-title" className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
-				{t("title", { units: offer.units })}
-			</h1>
-			<p className="mt-1 text-3xl font-semibold sm:text-4xl tabular-nums">
-				{offer.currency} {offer.amount}
-			</p>
-			<p className="mt-3 text-sm leading-5 text-[#d9cfea]">{t("bannerDetail")}</p>
-			{balance.data && (
-				<div
-					className="mt-3 gap-x-4 gap-y-1 text-sm text-violet-200 flex flex-wrap"
-					data-test="image-pass-balance"
-					aria-live="polite"
-				>
-					<span>{t("balance", { count: balance.data.available })}</span>
-					{balance.data.reserved > 0 && (
-						<span>{t("fundingReserved", { count: balance.data.reserved })}</span>
-					)}
+			{!(ownerId && checkoutIntentId) && (
+				<div className={styles.gallery} aria-hidden="true">
+					{artwork}
 				</div>
 			)}
+			<h1 id="image-pass-title" className={styles.title}>
+				{t("title", { units: offer.units })}
+			</h1>
+			<p className={styles.price}>
+				<span className="sr-only">
+					{offer.currency} {offer.amount}
+				</span>
+				<strong aria-hidden="true">
+					<span>$</span>
+					{offer.amount}
+				</strong>
+				<span className={styles.term}>
+					{ownerId && checkoutIntentId ? t("newPack") : t("oneTime")}
+				</span>
+			</p>
+			<ul className={styles.benefits}>
+				{(["packModels", "packFormats", "packOnce"] as const).map((key) => (
+					<li key={key}>
+						<CheckIcon size={15} strokeWidth={2.75} aria-hidden />
+						{t(key)}
+					</li>
+				))}
+			</ul>
+			{balance.data &&
+				(balance.data.available > 0 || balance.data.reserved > 0 || checkoutIntentId) && (
+					<div className={styles.balance} data-test="image-pass-balance" aria-live="polite">
+						<span>{t("balance", { count: balance.data.available })}</span>
+						{balance.data.reserved > 0 && (
+							<span>{t("fundingReserved", { count: balance.data.reserved })}</span>
+						)}
+					</div>
+				)}
 			{(!offerAvailable || session.isPending) && (
-				<p aria-live="polite" className="mt-3 text-sm text-[#d1c5df]">
+				<p aria-live="polite" className={styles.notice}>
 					{availability.isPending || session.isPending
 						? t("availabilityLoading")
 						: t("unavailable")}
@@ -275,7 +308,7 @@ export function ImagePassPurchase({
 					onClick={() => void buy()}
 					disabled={!offerAvailable || Boolean(payment.action)}
 					aria-busy={Boolean(payment.action?.key === "image-pass:paypal")}
-					className="mt-4 min-h-12 gap-2 px-4 py-2 text-sm font-semibold hover:bg-white focus-visible:outline-violet-200 inline-flex w-full items-center justify-center rounded-xl bg-[#f5efff] text-[#34246f] focus-visible:outline-2 focus-visible:outline-offset-4 disabled:opacity-60"
+					className={styles.cta}
 				>
 					{payment.action?.key === "image-pass:paypal" ? (
 						<>
@@ -292,9 +325,10 @@ export function ImagePassPurchase({
 					href={`/signup?redirectTo=${encodeURIComponent(signupReturnPath)}`}
 					data-testid="image-pass-sign-in"
 					onClick={() => trackCheckoutStage("purchase_clicked", "IMAGE_PASS")}
-					className="mt-4 min-h-12 bg-white px-4 py-2 hover:bg-violet-100 focus-visible:outline-violet-200 text-sm font-semibold inline-flex w-full items-center justify-center rounded-xl text-center text-[#34246f] focus-visible:outline-2 focus-visible:outline-offset-4"
+					className={styles.cta}
 				>
 					{t("signIn")}
+					<ArrowRightIcon size={18} aria-hidden />
 				</Link>
 			) : null}
 			{failed && (
@@ -302,17 +336,10 @@ export function ImagePassPurchase({
 					{t("checkoutError")}
 				</p>
 			)}
-			<Link
-				prefetch={false}
-				href={continuePath}
-				data-testid="image-pass-editor-return"
-				className="mt-1 min-h-11 text-sm text-violet-200 focus-visible:outline-violet-200 inline-flex w-full items-center justify-center underline underline-offset-4 focus-visible:outline-2"
-			>
-				{t("back")}
-			</Link>
-			<details className="mt-2 border-white/10 text-sm border-t text-[#d1c5df]">
-				<summary className="min-h-11 py-3 font-semibold text-violet-100 focus-visible:outline-violet-200 cursor-pointer focus-visible:outline-2">
+			<details className={styles.policy}>
+				<summary>
 					{t("fundingPolicyTitle")}
+					<ChevronDownIcon aria-hidden size={16} />
 				</summary>
 				<div className="space-y-3 pb-1 leading-6">
 					<p data-testid="image-pass-size-rule">{t("sizeRule")}</p>

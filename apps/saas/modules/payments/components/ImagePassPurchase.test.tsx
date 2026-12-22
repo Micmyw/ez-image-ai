@@ -287,6 +287,10 @@ describe("image pass checkout UI", () => {
 			expect(state.capture).not.toHaveBeenCalled();
 		},
 	);
+	it("keeps the new offer clear when there is no existing pass", () => {
+		state.passAvailable = 0;
+		expect(texts(render())).not.toContain("balance 0");
+	});
 	it("does not suggest in-progress passes when none are reserved", () => {
 		expect(texts(render())).not.toContain("fundingReserved");
 	});

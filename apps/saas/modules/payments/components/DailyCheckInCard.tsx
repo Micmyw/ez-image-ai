@@ -8,7 +8,6 @@ import {
 	CalendarCheckIcon,
 	CheckIcon,
 	ChevronDownIcon,
-	CoinsIcon,
 	GiftIcon,
 	Loader2Icon,
 	UsersIcon,
@@ -17,7 +16,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { rewardDays } from "../lib/rewards";
-import { InviteRewards } from "./InviteRewards";
+import { InviteRewards, RewardRules } from "./InviteRewards";
 
 import styles from "./rewards.module.css";
 
@@ -90,6 +89,24 @@ export function DailyCheckInCard({
 			minute: "2-digit",
 			timeZoneName: "short",
 		}).format(reset);
+	const earned =
+		claim.isSuccess &&
+		claim.variables.expectedOwnerId === ownerId &&
+		claim.data?.checkedIn &&
+		claim.data.day === status?.day &&
+		status?.checkedIn;
+	const details = (
+		<>
+			{resetTime && <p>{t("schedule", { time: resetTime })}</p>}
+			{available === 0n &&
+				(status?.loginAllowance === "excluded" || status?.loginAllowance === "unverified") && (
+					<p>{t(status.loginAllowance === "excluded" ? "excluded" : "unknown")}</p>
+				)}
+			{cost === undefined && available !== null && (
+				<p>{gap > 0 ? t("gap", { credits: gap }) : t("enough", { credits: target })}</p>
+			)}
+		</>
+	);
 	return (
 		<section
 			id={id}
@@ -100,16 +117,27 @@ export function DailyCheckInCard({
 			{status ? (
 				<>
 					{!compact && available !== null && (
-						<div className={styles.balance} aria-live="polite">
-							<strong>
-								<CoinsIcon size={20} aria-hidden />
+						<div
+							className={styles.balance}
+							aria-live="polite"
+							data-edit-ready={(cost !== undefined && gap === 0) || undefined}
+						>
+							<strong data-earned={earned || undefined}>
+								<span className={styles.coin} aria-hidden />
 								{t("balance", { credits: new Intl.NumberFormat(locale).format(available) })}
 							</strong>
-							<span>
-								{gap > 0
-									? t(cost === undefined ? "gap" : "editGap", { credits: gap })
-									: t(cost === undefined ? "enough" : "editEnough", { credits: target })}
-							</span>
+							{cost !== undefined && (
+								<p>
+									{gap > 0 ? t("editGap", { credits: gap }) : t("editEnough", { credits: target })}
+								</p>
+							)}
+							{earned && (
+								<span className={styles.burst} aria-hidden>
+									{Array.from({ length: status.rewardCredits }, (_, i) => (
+										<span key={i} className={styles.coin} />
+									))}
+								</span>
+							)}
 						</div>
 					)}
 					<div className={styles.daily}>
@@ -134,11 +162,9 @@ export function DailyCheckInCard({
 											<span>{today ? t("today") : t("day", { day })}</span>
 											<strong>
 												{claimed ? (
-													<CheckIcon size={18} aria-hidden />
-												) : credits === 4 ? (
-													<GiftIcon size={18} aria-hidden />
+													<CheckIcon size={20} strokeWidth={2.7} aria-hidden />
 												) : (
-													<CoinsIcon size={16} aria-hidden />
+													<span className={styles.coin} aria-hidden />
 												)}
 												+{credits}
 											</strong>
@@ -162,7 +188,7 @@ export function DailyCheckInCard({
 							) : claim.isPending ? (
 								<Loader2Icon className="motion-safe:animate-spin" size={18} aria-hidden />
 							) : (
-								<GiftIcon size={17} aria-hidden />
+								<GiftIcon size={18} aria-hidden />
 							)}
 							<span aria-live="polite">
 								{t(status.checkedIn ? "claimed" : "claim", { credits: status.rewardCredits })}
@@ -171,14 +197,6 @@ export function DailyCheckInCard({
 						{claim.isError && !status.checkedIn && !checkIn.isError && (
 							<p role="alert">{t("claimError")}</p>
 						)}
-						{!compact && resetTime && (
-							<p className={styles.rule}>{t("schedule", { time: resetTime })}</p>
-						)}
-						{!compact &&
-							available === 0n &&
-							(status.loginAllowance === "excluded" || status.loginAllowance === "unverified") && (
-								<p>{t(status.loginAllowance === "excluded" ? "excluded" : "unknown")}</p>
-							)}
 					</div>
 					{!compact && (
 						<>
@@ -194,7 +212,13 @@ export function DailyCheckInCard({
 									<ChevronDownIcon size={16} aria-hidden />
 								</button>
 							)}
-							{showInvites && <InviteRewards key={ownerId} ownerId={ownerId} />}
+							{showInvites ? (
+								<InviteRewards key={ownerId} ownerId={ownerId}>
+									{details}
+								</InviteRewards>
+							) : (
+								<RewardRules>{details}</RewardRules>
+							)}
 						</>
 					)}
 				</>

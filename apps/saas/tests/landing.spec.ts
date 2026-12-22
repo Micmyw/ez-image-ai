@@ -880,59 +880,121 @@ test("the homepage uses local models and makes one private check per selected ph
 	expect(catalogRequests).toBe(0);
 });
 
-test("a guest text prompt is saved before sign-in navigation", async ({ page }) => {
-	await page.route("**/login?**", (route) =>
-		route.fulfill({ contentType: "text/html", body: "<h1>Sign in</h1>" }),
-	);
-	await page.goto("/");
-	await expect(stage(page, "ready")).toBeVisible();
-	const prompt = "A blue ceramic vase in warm afternoon light";
-	await page.getByRole("textbox", { name: "Image prompt", exact: true }).fill(prompt);
-	await page.getByRole("button", { name: /sign in to generate/i }).click();
-	// Waiting for the navigation itself avoids re-entering the preview handler on the old page.
-	await page.waitForURL(/\/login\?redirectTo=/);
-	const draft = await page.evaluate(() =>
-		JSON.parse(window.sessionStorage.getItem("ezpic.editor-upgrade.v1") ?? "null"),
-	);
-	expect(draft).toMatchObject({
-		draft: {
-			productKey: "image-gpt-image-2",
-			input: { kind: "text-to-image", prompt, skuKey: "gpt-image-2-1k" },
-		},
-		sourceReady: false,
-	});
-});
-
-test("a guest text prompt stays editable when saving fails", async ({ page }) => {
-	await page.route("**/login?**", (route) =>
-		route.fulfill({ contentType: "text/html", body: "<h1>Sign in</h1>" }),
-	);
-	await page.goto("/");
-	await expect(stage(page, "ready")).toBeVisible();
-	await page.evaluate(() => {
-		// oxlint-disable-next-line typescript/unbound-method -- Restore this native method with its original receiver behavior.
-		const setItem = Storage.prototype.setItem;
-		Storage.prototype.setItem = function (key, value) {
-			if (key === "ezpic.editor-upgrade.v1") {
-				Storage.prototype.setItem = setItem;
-				throw new Error("Storage temporarily unavailable");
+for (const blocked of ["neither", "IndexedDB", "sessionStorage", "both"] as const) {
+	test(`a guest text prompt survives sign-in navigation (${blocked} blocked)`, async ({ page }) => {
+		await page.route("**/api/auth/get-session*", (route) => route.fulfill({ json: null }));
+		await page.goto("/");
+		await expect(stage(page, "ready")).toBeVisible();
+		const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
+		const text = "A blue ceramic vase in warm afternoon light";
+		await prompt.fill(text);
+		const restore = await page.evaluateHandle((failure) => {
+			// A separate checkout draft must neither supply nor receive the sign-in prompt.
+			sessionStorage.setItem("ezpic.editor-upgrade.v1", "independent-checkout");
+			const open = indexedDB.open.bind(indexedDB);
+			// oxlint-disable-next-line typescript/unbound-method -- Preserve the original Storage receiver.
+			const setItem = Storage.prototype.setItem;
+			if (failure === "IndexedDB" || failure === "both") {
+				indexedDB.open = (name, version) => {
+					if (name === "ezpic-auth-drafts") throw new DOMException("Blocked", "SecurityError");
+					return open(name, version);
+				};
 			}
-			setItem.call(this, key, value);
-		};
+			if (failure === "sessionStorage" || failure === "both") {
+				Storage.prototype.setItem = function (key, value) {
+					if (this === sessionStorage && key.startsWith("ezpic.auth-draft."))
+						throw new DOMException("Blocked", "QuotaExceededError");
+					setItem.call(this, key, value);
+				};
+			}
+			return () => {
+				indexedDB.open = open;
+				Storage.prototype.setItem = setItem;
+			};
+		}, blocked);
+		const submit = page.getByRole("button", { name: /sign in to generate/i });
+		await submit.click();
+		if (blocked === "both") {
+			const alert = page.locator('[data-test="landing-generator"]').getByRole("alert").filter({
+				hasText: "We couldn’t save this draft. Keep this tab open.",
+			});
+			await expect(alert).toBeVisible();
+			await expect(page).toHaveURL("/");
+			await expect(stage(page, "ready")).toBeVisible();
+			await expect(prompt).toHaveValue(text);
+			await expect(prompt).toBeEditable();
+			await expect(submit).toBeEnabled();
+			await expect(alert.getByRole("button", { name: "Copy prompt" })).toBeEnabled();
+			await expect(alert.getByRole("link", { name: "Sign in (new tab)" })).toHaveAttribute(
+				"href",
+				"/login?redirectTo=%2Fcreate",
+			);
+			await restore.evaluate((enable) => enable());
+			await alert.getByRole("button", { name: "Try again" }).click();
+		}
+
+		await page.waitForURL(/\/login\?redirectTo=/);
+		const login = new URL(page.url());
+		const destination = new URL(login.searchParams.get("redirectTo")!, login);
+		expect(destination.origin).toBe(login.origin);
+		expect(destination.pathname).toBe("/create");
+		expect(destination.searchParams.get("resume")).toBe("text");
+		expect(destination.searchParams.get("model")).toBe("image-gpt-image-2");
+		expect(destination.searchParams.getAll("authDraft")).toHaveLength(1);
+		const id = destination.searchParams.get("authDraft")!;
+		expect(id).toMatch(/^[a-f0-9-]{36}$/);
+		expect([...destination.searchParams.keys()].sort()).toEqual(["authDraft", "model", "resume"]);
+		const preview = page.locator('[data-auth-draft="saved"]');
+		await expect(preview).toContainText(text);
+		await expect(preview.getByRole("link")).toHaveAttribute("href", `/?authDraft=${id}`);
+		const stored = await page.evaluate(
+			async ({ id, fallback }) => {
+				const session = sessionStorage.getItem("ezpic.auth-draft.text.v1");
+				const state = {
+					checkout: sessionStorage.getItem("ezpic.editor-upgrade.v1"),
+					pointer: sessionStorage.getItem("ezpic.auth-draft.v1"),
+					session,
+				};
+				if (fallback) return { ...state, draft: JSON.parse(session ?? "null") };
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open("ezpic-auth-drafts");
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+				try {
+					const draft = await new Promise<unknown>((resolve, reject) => {
+						const request = db.transaction("drafts").objectStore("drafts").get(id);
+						request.onsuccess = () => resolve(request.result);
+						request.onerror = () => reject(request.error);
+					});
+					return { ...state, draft };
+				} finally {
+					db.close();
+				}
+			},
+			{ id, fallback: blocked === "IndexedDB" },
+		);
+		expect(stored.checkout).toBe("independent-checkout");
+		expect(stored.pointer).toBe(blocked === "sessionStorage" ? null : id);
+		if (blocked !== "IndexedDB") expect(stored.session).toBeNull();
+		expect(stored.draft).toMatchObject({
+			id,
+			file: null,
+			originPath: "/",
+			sourceOwnerId: null,
+			boundOwnerId: null,
+			values: {
+				productKey: "image-gpt-image-2",
+				prompt: text,
+				sourceAssetId: "",
+				skuKey: "gpt-image-2-1k",
+			},
+		});
+		await preview.getByRole("link").click();
+		await expect(prompt).toHaveValue(text);
+		await expect(prompt).toBeEditable();
 	});
-	const prompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
-	await prompt.fill("A paper city at sunrise");
-	const submit = page.getByRole("button", { name: /sign in to generate/i });
-	await submit.click();
-	await expect(
-		page.getByText("This browser couldn't save your draft.", { exact: false }),
-	).toBeVisible();
-	await expect(stage(page, "ready")).toBeVisible();
-	await expect(prompt).toHaveValue("A paper city at sunrise");
-	await expect(submit).toBeEnabled();
-	await submit.click();
-	await expect(page).toHaveURL(/\/login\?redirectTo=/);
-});
+}
 
 test("the landing generator reports capability checking before it becomes ready", async ({
 	page,

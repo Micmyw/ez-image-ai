@@ -230,9 +230,17 @@ for (const reason of ["EXISTING_TRIAL", "REGION_EXCLUDED"] as const) {
 		if (reason === "EXISTING_TRIAL") {
 			await expect(page.locator("#guest-result-region img")).toBeVisible();
 		} else {
+			const guest = page.locator('[data-test="landing-guest-trial"]');
 			await expect(
-				page.getByText(/free trials are not available in your current region/i),
+				guest.getByText(
+					"Guest trials aren’t offered here. Sign in and verify your account to earn credits through check-ins and invitations.",
+				),
 			).toBeVisible();
+			await expect(guest.getByRole("button", { name: "Sign in", exact: true })).toBeEnabled();
+			await expect(
+				guest.getByRole("button", { name: "Create account", exact: true }),
+			).toBeEnabled();
+			await expect(page.locator("#guest-result-region img")).toHaveCount(0);
 		}
 		expect(events).toEqual(["submit", "eligibility"]);
 		expect(fixture.uploads).toHaveLength(1);
