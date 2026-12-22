@@ -14,6 +14,22 @@ vi.mock("@repo/ui/components/dialog", () => ({
 vi.mock("@repo/ui/components/button", () => ({
 	Button: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
 }));
+vi.mock("./StarterOfferLink", () => ({
+	StarterOfferLink: ({
+		requiredCredits,
+		disabled,
+	}: {
+		requiredCredits: number;
+		disabled: boolean;
+	}) => (
+		<button type="button" disabled={disabled}>
+			Starter monthly · {requiredCredits} credits per edit
+		</button>
+	),
+}));
+vi.mock("./SelectedImagePassOffer", () => ({
+	SelectedImagePassOffer: () => <button type="button">Image Pass</button>,
+}));
 vi.mock("next-intl", () => ({
 	useTranslations: () => (key: string, values?: Record<string, number | string>) =>
 		({
@@ -35,6 +51,26 @@ vi.mock("next-intl", () => ({
 import { EditorUpgradeDialog } from "./EditorUpgradeDialog";
 
 describe("EditorUpgradeDialog", () => {
+	it("offers Starter once at the current cost while retaining Image Pass and all-plan navigation", () => {
+		const markup = renderToStaticMarkup(
+			<EditorUpgradeDialog
+				open
+				onOpenChange={vi.fn()}
+				onContinue={vi.fn()}
+				onImagePass={vi.fn()}
+				onStarter={() => true}
+				requiredCredits={17}
+			/>,
+		);
+		expect(markup.match(/Starter/g)).toHaveLength(1);
+		expect(markup).toContain("Starter monthly · 17 credits per edit");
+		expect(markup).toContain("Image Pass");
+		expect(markup).not.toContain("700 credits/mo");
+		expect(markup.indexOf("Starter monthly")).toBeLessThan(markup.indexOf("Image Pass"));
+		expect(markup).toContain("Choose a plan");
+		expect(markup).toContain("Keep editing");
+	});
+
 	it("offers the implemented paid plans while promising to keep editor context", () => {
 		const markup = renderToStaticMarkup(
 			<EditorUpgradeDialog

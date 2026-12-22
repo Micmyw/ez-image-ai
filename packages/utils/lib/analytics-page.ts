@@ -4,6 +4,7 @@ import {
 	collectFirstTouchAttribution,
 	sanitizeAttributionPath,
 } from "./acquisition-attribution-core";
+import type { StarterEntry } from "./pvuv";
 
 const publicPaths = new Set([
 	"/",
@@ -40,8 +41,34 @@ const authenticationPaths = new Set([
 	"/auth/reset-password",
 ]);
 
+// Some public editor pages are outside the pageview tracker. Keep this extension
+// specific to the editor offer and its inline plan picker, with no arbitrary slug or query.
+const starterEditorPaths = new Set([
+	"/",
+	"/create",
+	"/image-to-image",
+	"/photo-to-coloring-page",
+	"/ai-gif-generator",
+	"/ai-svg-generator",
+	"/christmas-wallpaper",
+	"/gpt-image-2-6-flare",
+	"/gpt-image-2-6-sunburst",
+	"/minimax-h3-image",
+	"/nano-banana-3",
+	"/seedream-5-5",
+]);
+
 /** Extra first-party diagnostic paths do not enable vendor analytics or expose query values. */
-export function growthAnalyticsPath(url: URL): string | null {
+export function growthAnalyticsPath(url: URL, starterEntry?: StarterEntry): string | null {
+	if (starterEntry) {
+		const path = publicAnalyticsPath(url);
+		if (starterEntry === "editor_offer" || starterEntry === "plan_picker") {
+			const editorPath = url.pathname.replace(/\/$/, "") || "/";
+			if (starterEditorPaths.has(editorPath)) return editorPath;
+			if (starterEntry === "editor_offer" && !path?.match(/^\/(blog|models)\//)) return null;
+		}
+		return path;
+	}
 	return (
 		publicAnalyticsPath(url) ??
 		(authenticationPaths.has(url.pathname) || url.pathname === PORTRAIT_PACK_PATH
@@ -54,7 +81,11 @@ export function isAuthenticationAnalyticsPath(path: string | null): boolean {
 	return Boolean(path && authenticationPaths.has(path));
 }
 
-export function sanitizeGrowthAnalyticsPath(value: string, origin: string): string | null {
+export function sanitizeGrowthAnalyticsPath(
+	value: string,
+	origin: string,
+	starterEntry?: StarterEntry,
+): string | null {
 	try {
 		if (
 			value.includes("\\") ||
@@ -63,7 +94,7 @@ export function sanitizeGrowthAnalyticsPath(value: string, origin: string): stri
 			return null;
 		const url = new URL(value, origin);
 		if (url.origin !== new URL(origin).origin || url.username || url.password) return null;
-		return growthAnalyticsPath(url);
+		return growthAnalyticsPath(url, starterEntry);
 	} catch {
 		return null;
 	}

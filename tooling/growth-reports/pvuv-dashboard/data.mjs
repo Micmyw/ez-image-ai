@@ -1,15 +1,17 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import { shiftDate } from "../../gsc/src/config.mjs";
-import { clean, domain, publishedPages, site } from "../collect.mjs";
+import { clean, domain, publishedPages, site, starterEvents } from "../collect.mjs";
 
-const events = [
-	"photo_example_selected",
-	"image_result_visible",
-	"result_version_selected",
-	"starter_plan_clicked",
-	"signup",
-	"purchase",
+const imageEvents = ["photo_example_selected", "image_result_visible", "result_version_selected"];
+const events = [...imageEvents, ...starterEvents, "signup", "purchase"];
+const starterEntries = [
+	"homepage_popup",
+	"editor_offer",
+	"homepage_pricing",
+	"create_pricing",
+	"pricing_page",
+	"plan_picker",
 ];
 const properties = {
 	example: {
@@ -18,10 +20,8 @@ const properties = {
 	},
 	entry: { event: "photo_example_selected", values: ["homepage", "image_to_image"] },
 	version: { event: "result_version_selected", values: ["variation", "print"] },
-	starter_entry: {
-		event: "starter_plan_clicked",
-		values: ["homepage_popup", "homepage_pricing", "create_pricing", "pricing_page", "plan_picker"],
-	},
+	starter_entry: { event: "starter_plan_clicked", values: starterEntries },
+	starter_view_entry: { event: "starter_plan_viewed", values: starterEntries },
 };
 const day = (date) => date.toISOString().slice(0, 10);
 const pageStep = (value) => ({ type: "page", value });
@@ -315,8 +315,9 @@ async function collectRange(call, published, range, availability) {
 	);
 	const entries = new Map(entry_page.map((r) => [r.path, r.visits]));
 	const exits = new Map(exit_page.map((r) => [r.path, r.visits]));
-	const actions = events.filter(
-		(name) => name !== "signup" && name !== "purchase" && data.events[name]?.count,
+	// PVUV allows four side steps per page. Starter totals are independent of these funnels.
+	const actions = [...imageEvents, "starter_plan_clicked"].filter(
+		(name) => data.events[name]?.count,
 	);
 	page.sort((a, b) => b.uv - a.uv || b.pv - a.pv);
 	// Limit secondary queries as the public catalog grows. Never turn missing detail into zero.

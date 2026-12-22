@@ -159,7 +159,14 @@
 			"language": "Idioma",
 			"creditsLabel": "{credits} créditos disponibles. Añadir créditos",
 			"creditsUnavailable": "Créditos no disponibles. Ver paquetes de créditos",
-			"starterTerms": "Se renueva cada mes hasta que canceles. Los créditos sin usar caducan cada mes."
+			"starterTerms": "Se renueva cada mes hasta que canceles. Los créditos sin usar caducan cada mes.",
+			"starterMonthlyPrice": "Starter · pago mensual de {price}",
+			"reviewStarter": "Revisa tu plan",
+			"comparePlans": "Comparar planes",
+			"monthlyAlternative": "¿Prefieres pagar al mes? {credits} créditos con",
+			"editorExample": "{count, plural, one {# edición} other {# ediciones}} con tus ajustes · {cost, plural, one {# crédito} other {# créditos}} por edición",
+			"starterExample": "Equivale a {count} ediciones con GPT Image 2 en 1K. El consumo varía según los ajustes.",
+			"atCurrentSettings": "{credits} créditos al mes · {count, plural, one {# edición} other {# ediciones}} con tus ajustes"
 		},
 		"buyCredits": "Comprar créditos",
 		"resultGuide": {

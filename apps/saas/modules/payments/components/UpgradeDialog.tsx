@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, CrownIcon, LockKeyholeIcon } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
 import type { UpgradeSelection } from "../lib/upgrade-selection";
@@ -27,7 +27,11 @@ export function UpgradeDialog({
 	const t = useTranslations();
 	const locale = useLocale();
 	const payment = usePaymentAction();
+	const title = useRef<HTMLHeadingElement>(null);
 	const [view, setView] = useState(selection.view ?? "plans");
+	const [reviewStarter, setReviewStarter] = useState(
+		selection.planId === "starter" && selection.interval === "month",
+	);
 	// Mount only the requested tab. After switching, retain both checkout
 	// attempts so returning to a failed payment keeps its original key.
 	const [visitedBoth, setVisitedBoth] = useState(false);
@@ -41,6 +45,7 @@ export function UpgradeDialog({
 	const { activePlan, activeSubscriptions, hasBlockingSubscription } = createPurchasesHelper(
 		purchases.data ?? [],
 	);
+	const reviewing = view === "plans" && reviewStarter && !hasBlockingSubscription;
 	const benefits =
 		view === "plans"
 			? (["allImageModels", "privateAssets", "editHistory", "aspectRatios"] as const).map((key) =>
@@ -60,6 +65,8 @@ export function UpgradeDialog({
 			}}
 		>
 			<DialogContent
+				initialFocus={reviewing ? title : undefined}
+				data-starter-review={reviewing ? "" : undefined}
 				className="studio-theme studio-upgrade-dialog border-white/15 p-0 shadow-2xl overflow-hidden bg-[#17121e] text-[#f6f2fb]"
 				overlayProps={{ className: "bg-black/70 backdrop-blur-sm" }}
 				closeDisabled={Boolean(payment.action)}
@@ -90,13 +97,18 @@ export function UpgradeDialog({
 						</div>
 					</aside>
 					<div className="studio-upgrade-main min-w-0 min-h-0 p-5 pt-8 sm:p-8 flex flex-col">
-						<DialogTitle className="pr-5 text-xl sm:text-2xl leading-tight shrink-0">
-							{t("pricing.upgrade.title")}
+						<DialogTitle
+							ref={title}
+							className="pr-8 text-xl sm:text-2xl leading-tight shrink-0 outline-none"
+							tabIndex={-1}
+						>
+							{t(reviewing ? "pricing.upgrade.reviewStarter" : "pricing.upgrade.title")}
 						</DialogTitle>
 						<DialogDescription className="studio-upgrade-description mt-2 leading-6 shrink-0 text-[#b8adbf]">
-							{t("pricing.upgrade.description")}
+							{t(reviewing ? "pricing.upgrade.secureHint" : "pricing.upgrade.description")}
 						</DialogDescription>
 						<fieldset
+							hidden={reviewing}
 							className="my-3 gap-4 border-white/10 flex shrink-0 border-b"
 							aria-label={t("pricing.upgrade.purchaseType")}
 						>
@@ -143,6 +155,8 @@ export function UpgradeDialog({
 							{(view === "plans" || visitedBoth) && (
 								<PricingTable
 									compact
+									reviewStarter={reviewing}
+									onReviewStarter={setReviewStarter}
 									active={view === "plans"}
 									initialSelection={selection}
 									userId={registered ? user?.id : undefined}

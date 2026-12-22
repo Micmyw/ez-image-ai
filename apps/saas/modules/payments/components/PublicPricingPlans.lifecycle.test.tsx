@@ -43,6 +43,7 @@ vi.mock("../hooks/use-payment-action", () => ({
 	usePaymentAction: () => ({ action: null }),
 }));
 vi.mock("./upgrade-context", () => ({ useUpgrade: () => null }));
+vi.mock("../hooks/use-starter-exposure", () => ({ useStarterExposure: () => undefined }));
 // This fixture invokes the component directly to inspect checkout mount lifetime.
 // The real consent and experiment hooks run in conversion-experiments-regression.mjs.
 vi.mock("@shared/hooks/use-growth-experiment", () => ({

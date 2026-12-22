@@ -13,6 +13,15 @@ const clean = [{ dim: "verdict", op: "is", value: "clean" }];
 
 export { clean, domain, mcp as pvuvClient, publishedPages, site };
 
+export const starterEvents = [
+	"starter_plan_viewed",
+	"starter_plan_clicked",
+	"starter_sign_in_requested",
+	"starter_checkout_requested",
+	"starter_checkout_redirected",
+	"starter_checkout_failed",
+];
+
 function check(condition) {
 	if (!condition) throw new Error("Invalid source response");
 }
@@ -85,7 +94,7 @@ export async function pvuvEventInventory(read, today) {
 	}
 	const rows = payload.events ?? payload.rows;
 	check(Array.isArray(rows) && rows.every((r) => typeof r?.name === "string"));
-	const events = ["signup", "purchase", "starter_plan_clicked"].flatMap((event) => {
+	const events = ["signup", "purchase", ...starterEvents].flatMap((event) => {
 		const candidates = rows.filter((r) => r.name === event);
 		check(candidates.length <= 1);
 		const row = candidates[0];

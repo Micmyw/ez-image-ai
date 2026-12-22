@@ -28,7 +28,7 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "@repo/utils/lib/growth-analytics-cookie";
-import { pvuvVisitorId } from "@repo/utils/lib/pvuv";
+import { isStarterEventName, pvuvVisitorId } from "@repo/utils/lib/pvuv";
 import { reportPvuvEvent } from "@repo/utils/lib/pvuv-server";
 import { z } from "zod";
 
@@ -86,8 +86,11 @@ export const ingestGrowthEvent = publicProcedure
 		const agent = context.headers.get("user-agent") ?? "";
 		if (/bot|spider|crawler|headless/i.test(agent)) return { accepted: false };
 
-		const path = input.path ? sanitizeGrowthAnalyticsPath(input.path, origin) : null;
 		const { observations } = input;
+		const starterEntry =
+			observations.length === 1 ? observations[0]?.event.properties.starterEntry : undefined;
+		const path = input.path ? sanitizeGrowthAnalyticsPath(input.path, origin, starterEntry) : null;
+		if (starterEntry && !path) return { accepted: false };
 		// A decoded result and its view event may arrive in either order.
 		// Never allow a group to fan out into multiple vendor reports.
 		let report = observations.length === 1 ? observations[0] : undefined;
@@ -123,10 +126,7 @@ export const ingestGrowthEvent = publicProcedure
 			if (entry === "pricing_page" && path !== "/pricing") return { accepted: false };
 			if ((entry === "homepage_popup" || entry === "homepage_pricing") && path !== "/")
 				return { accepted: false };
-			if (
-				(event.name === "page_viewed" || entry === "plan_picker") &&
-				(!path || !publicAnalyticsPath(new URL(path, origin)))
-			)
+			if (event.name === "page_viewed" && (!path || !publicAnalyticsPath(new URL(path, origin))))
 				return { accepted: false };
 		}
 		const firstTouch = sanitizeFirstTouchAttribution(input.firstTouch, origin);
@@ -177,13 +177,22 @@ export const ingestGrowthEvent = publicProcedure
 				...identity,
 				key: `result-visible:${taskHash}`,
 			});
-		} else if (event.name === "starter_plan_clicked" && event.properties.starterEntry) {
-			await reportPvuvEvent({
-				...identity,
-				name: event.name,
-				key: id,
-				props: { starter_entry: event.properties.starterEntry },
-			});
+		} else if (isStarterEventName(event.name) && starterEntry) {
+			// PVUV aggregates each property across event names. Keep click totals independent.
+			const observation = { ...identity, key: id };
+			if (event.name === "starter_plan_clicked")
+				await reportPvuvEvent({
+					...observation,
+					name: event.name,
+					props: { starter_entry: starterEntry },
+				});
+			else if (event.name === "starter_plan_viewed")
+				await reportPvuvEvent({
+					...observation,
+					name: event.name,
+					props: { starter_view_entry: starterEntry },
+				});
+			else await reportPvuvEvent({ ...observation, name: event.name });
 		} else if (example) {
 			await reportPvuvEvent({
 				...identity,

@@ -5,6 +5,10 @@ export type UpgradeSelection = {
 	planId: PaidPlanId;
 	interval: "month" | "year";
 	view?: "plans" | "credit-packs";
+	/** Display-only editor estimate. Never read from a link or forwarded to checkout. */
+	creditsPerEdit?: number;
+	/** Only an explicit dismissal can discard an inline editor checkout snapshot. */
+	onDismiss?: () => void;
 };
 
 export const defaultUpgradeSelection: UpgradeSelection = { planId: "ultimate", interval: "year" };

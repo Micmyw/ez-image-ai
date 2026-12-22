@@ -1070,8 +1070,8 @@
 			"compare": "Zum Vergleichen ziehen",
 			"starter": {
 				"title": "{credits} Credits · {price}/Monat",
-				"detail": "Reicht für {count} Bearbeitungen mit GPT Image 2 in 1K. Monatliche Verlängerung, jederzeit kündbar.",
-				"action": "Starter ansehen"
+				"detail": "{count} Bearbeitungen mit GPT Image 2 in 1K. Jederzeit kündbar.",
+				"action": "Zum Starter-Tarif"
 			}
 		}
 	},

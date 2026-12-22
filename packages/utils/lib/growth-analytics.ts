@@ -30,7 +30,7 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "./growth-analytics-cookie";
-import { STARTER_ENTRIES } from "./pvuv";
+import { isStarterEventName, STARTER_ENTRIES, STARTER_EVENT_NAMES } from "./pvuv";
 
 export {
 	EZPIC_ANALYTICS_SESSION_COOKIE,
@@ -51,7 +51,7 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"page_viewed",
 	"identity_observed",
 	"purchase_clicked",
-	"starter_plan_clicked",
+	...STARTER_EVENT_NAMES,
 	"checkout_requested",
 	"checkout_redirected",
 	"checkout_failed",
@@ -269,8 +269,11 @@ export const growthAnalyticsEventSchema = z
 	})
 	.strict()
 	.refine(({ name, properties }) =>
-		name === "starter_plan_clicked"
+		isStarterEventName(name)
 			? Boolean(properties.starterEntry) &&
+				(name === "starter_plan_clicked" ||
+					name === "starter_plan_viewed" ||
+					properties.starterEntry === "plan_picker") &&
 				Object.keys(properties).every(
 					(key) =>
 						key === "starterEntry" ||
@@ -597,7 +600,13 @@ export function createBrowserGrowthAnalyticsDispatcher(runtime: {
 					? growthContentAttributionSchema.parse(snapshot.context)
 					: undefined
 				: runtime.attribution?.read();
-			const anonymousSessionHash = await runtime.resolveAnonymousSessionHash?.();
+			// Start the keepalive request before the browser leaves for checkout.
+			const departingSession =
+				event.name === "starter_checkout_redirected"
+					? readGrowthAnalyticsSessionHash(runtime.getCookie())
+					: undefined;
+			const anonymousSessionHash =
+				departingSession ?? (await runtime.resolveAnonymousSessionHash?.());
 			const taskKey = taskKeyForGrowthEvent(event.name, options);
 			const taskHash =
 				anonymousSessionHash && taskKey

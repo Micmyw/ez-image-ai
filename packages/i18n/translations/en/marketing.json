@@ -1070,8 +1070,8 @@
 			"compare": "Drag to compare",
 			"starter": {
 				"title": "{credits} credits · {price}/month",
-				"detail": "Enough for {count} GPT Image 2 edits at 1K. Renews monthly. Cancel anytime.",
-				"action": "See Starter"
+				"detail": "{count} GPT Image 2 edits at 1K. Cancel anytime.",
+				"action": "View Starter"
 			}
 		}
 	},

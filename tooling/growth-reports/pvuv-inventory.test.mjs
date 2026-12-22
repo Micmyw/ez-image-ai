@@ -38,6 +38,28 @@ await test("Inventory exports only safe aggregates for selected events", async (
 	});
 });
 
+await test("Starter exposure and checkout diagnostics export only independent event totals", async () => {
+	const names = [
+		"starter_plan_viewed",
+		"starter_plan_clicked",
+		"starter_sign_in_requested",
+		"starter_checkout_requested",
+		"starter_checkout_redirected",
+		"starter_checkout_failed",
+	];
+	const events = names.map((name, i) => ({
+		name,
+		events: 2 * i,
+		visitors: i,
+		properties: { raw: "private" },
+	}));
+	const result = await pvuvEventInventory(async () => ({ events: events.toReversed() }), day);
+	assert.deepEqual(
+		result.events,
+		names.map((event, i) => ({ event, count: 2 * i, visitors: i, server: null })),
+	);
+});
+
 await test("An absent event row, wrong period, and invalid evidence remain distinct", async () => {
 	assert.deepEqual((await pvuvEventInventory(async () => ({ events: [] }), day)).events, []);
 	await assert.rejects(

@@ -159,7 +159,14 @@
 			"language": "Langue",
 			"creditsLabel": "{credits} crédits disponibles. Ajouter des crédits",
 			"creditsUnavailable": "Crédits indisponibles. Voir les packs de crédits",
-			"starterTerms": "Renouvellement mensuel jusqu’à résiliation. Les crédits inutilisés expirent chaque mois."
+			"starterTerms": "Renouvellement mensuel jusqu’à résiliation. Les crédits inutilisés expirent chaque mois.",
+			"starterMonthlyPrice": "Starter · {price} par mois",
+			"reviewStarter": "Votre abonnement",
+			"comparePlans": "Comparer les forfaits",
+			"monthlyAlternative": "Vous préférez payer au mois ? {credits} crédits avec",
+			"editorExample": "{count, plural, one {# retouche} other {# retouches}} avec vos réglages · {cost, plural, one {# crédit} other {# crédits}} par retouche",
+			"starterExample": "Soit {count} retouches avec GPT Image 2 en 1K. Le coût varie selon les réglages.",
+			"atCurrentSettings": "{credits} crédits par mois · {count, plural, one {# retouche} other {# retouches}} avec vos réglages"
 		},
 		"buyCredits": "Acheter des crédits",
 		"resultGuide": {

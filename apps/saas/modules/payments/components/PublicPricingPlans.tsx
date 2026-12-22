@@ -27,6 +27,7 @@ import Link from "next/link";
 import { type ComponentType, type ReactNode, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
+import { useStarterExposure } from "../hooks/use-starter-exposure";
 import {
 	calculateAnnualBillingPrice,
 	calculateAnnualPlanPricing,
@@ -83,6 +84,9 @@ export function PublicPricingPlans({
 	const [creditPacksOpened, setCreditPacksOpened] = useState(initialView === "credit-packs");
 	const openUpgrade = useUpgrade();
 	const payment = usePaymentAction();
+	const exposure = useStarterExposure(starterEntry, active && !payment.action);
+	const starter = getPlanEntitlement("starter");
+	const monthlyStarter = starter.prices.find((price) => price.interval === "month");
 	const PlanHeading = headingLevel === 2 ? "h2" : "h3";
 	const plans = PAID_PLAN_IDS.map((planId) => ({
 		planId,
@@ -214,6 +218,43 @@ export function PublicPricingPlans({
 					</fieldset>
 				</div>
 
+				{view === "year" && monthlyStarter && (
+					<a
+						ref={exposure}
+						data-test="starter-monthly-shortcut"
+						href={upgradeHref({ planId: "starter", interval: "month" }, locale)}
+						aria-disabled={Boolean(payment.action)}
+						onClick={(event) => {
+							if (payment.action) {
+								event.preventDefault();
+								return;
+							}
+							trackStarterClick(starterEntry, event.currentTarget);
+							experiment.trackClick();
+							if (
+								openUpgrade &&
+								!event.metaKey &&
+								!event.ctrlKey &&
+								!event.shiftKey &&
+								!event.altKey
+							) {
+								event.preventDefault();
+								openUpgrade({ planId: "starter", interval: "month" });
+							}
+						}}
+						className="mt-5 gap-x-3 gap-y-1 px-4 py-3 text-sm flex flex-wrap items-center justify-center rounded-2xl border border-[#bba2ff]/25 bg-[#aa85fa]/10 text-center text-[#d8cdea] transition hover:bg-[#aa85fa]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d6c6ff] aria-disabled:opacity-50"
+					>
+						<span>
+							{t("pricing.upgrade.monthlyAlternative", { credits: starter.monthlyCredits })}
+						</span>
+						<strong className="gap-2 text-white inline-flex items-center">
+							{t("pricing.products.starter.title")} ·{" "}
+							{formatCurrency(locale, monthlyStarter.amount, monthlyStarter.currency)}/
+							{t("pricing.month", { count: 1 })}
+							<ArrowRightIcon className="size-4" aria-hidden />
+						</strong>
+					</a>
+				)}
 				<div
 					id={subscriptionId}
 					hidden={showingCreditPacks}
@@ -336,6 +377,7 @@ export function PublicPricingPlans({
 									</div>
 
 									<Link
+										ref={planId === "starter" ? exposure : undefined}
 										prefetch={false}
 										href={upgradeHref(
 											{ planId, interval: showAnnualPrice ? "year" : "month" },
@@ -347,7 +389,8 @@ export function PublicPricingPlans({
 												event.preventDefault();
 												return;
 											}
-											if (planId === "starter" && view === "month") trackStarterClick(starterEntry);
+											if (planId === "starter" && view === "month")
+												trackStarterClick(starterEntry, event.currentTarget);
 											experiment.trackClick();
 											setView(view);
 											if (

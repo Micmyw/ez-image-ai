@@ -34,6 +34,7 @@ export function UpgradeProvider({ children }: { children: ReactNode }) {
 				<UpgradeDialog
 					selection={selection}
 					onClose={() => {
+						selection.onDismiss?.();
 						clearCheckoutTrigger();
 						setSelection(null);
 					}}

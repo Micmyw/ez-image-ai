@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import pg from "pg";
 
 import { assertLocalMediaE2E } from "../../../tooling/e2e/src/guard";
+import { captureConsentedGrowthEvents, captureStarterEvents } from "./growth-events";
 
 const localEnvironment = assertLocalMediaE2E();
 const pool = new pg.Pool({ connectionString: localEnvironment.databaseUrl });
@@ -171,3 +172,73 @@ for (const width of [1440, 390]) {
 		expect(businessRequests).toEqual([]);
 	});
 }
+
+test("subscription upgrade for Starter in the mobile editor preserves the draft and the current cost without starting a purchase", async ({
+	page,
+	baseURL,
+}) => {
+	test.setTimeout(90_000);
+	await page.setViewportSize({ width: 360, height: 640 });
+
+	await captureConsentedGrowthEvents(page);
+	const { clicks, views, actions } = await captureStarterEvents(page, baseURL!);
+	await page.route("**/api/rpc/payments/getImagePassOffer**", (route) =>
+		route.fulfill({ json: { json: { available: true } } }),
+	);
+	await page.route("**/api/rpc/payments/getProviderAvailability**", (route) =>
+		route.fulfill({
+			json: { json: { providers: [{ name: "waffo", capabilities: { checkout: true } }] } },
+		}),
+	);
+	const submissions: string[] = [];
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (
+			/\/(createCheckoutLink|createCreditPackCheckout|createGeneration|submitGeneration|submit)$/.test(
+				path,
+			)
+		)
+			submissions.push(path);
+	});
+	await page.goto("/create");
+	const editor = page.locator('[data-test="registered-generator"]');
+	await expect(editor).toHaveAttribute("data-editor-ready", "true", { timeout: 30000 });
+	const prompt = editor.locator("textarea");
+	const text = "Paint the lake at sunrise in soft watercolors";
+	await prompt.fill(text);
+	await page.locator('[data-test="editor-output-settings-trigger"]').click();
+	await page
+		.locator('[data-test="editor-output-settings-panel"]')
+		.getByRole("button", { name: "2K", exact: true })
+		.click();
+	await page.keyboard.press("Escape");
+	const upgrade = editor.locator('[data-test="editor-model-upgrade"]');
+	await expect(upgrade).toContainText("11 credits");
+	await upgrade.click();
+	const offer = page.locator('[data-test="editor-starter"]');
+	await expect(offer).toContainText("22 edits at your current settings");
+	const choices = page.getByRole("dialog", { name: "Unlock more image models" });
+	await expect(choices.getByText("One-time purchase", { exact: true })).toBeVisible();
+	await expect(choices.getByRole("button", { name: "Keep editing" })).toBeInViewport({ ratio: 1 });
+	await expect(offer).toBeInViewport({ ratio: 1 });
+	await expect.poll(() => views).toContain("editor_offer");
+	await page.screenshot({ path: test.info().outputPath("starter-editor.png") });
+	await offer.click();
+
+	const dialog = page.getByRole("dialog").filter({ has: page.locator('[data-plan-id="starter"]') });
+	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
+	await expect(dialog).toContainText("22 edits at your current settings · 11 credits each");
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({ ratio: 1 });
+	await expect
+		.poll(() => clicks)
+		.toEqual([expect.objectContaining({ path: "/create", entry: "editor_offer" })]);
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(prompt).toHaveValue(text);
+	await expect(page).toHaveURL(/\/create(?:\?|$)/);
+	await expect(upgrade).toContainText("11 credits");
+	expect(await page.evaluate(() => sessionStorage.getItem("ezpic.editor-upgrade.v1"))).toBeNull();
+	expect(views.filter((entry) => entry === "editor_offer")).toHaveLength(1);
+	expect(actions).toEqual([]);
+	expect(submissions).toEqual([]);
+});

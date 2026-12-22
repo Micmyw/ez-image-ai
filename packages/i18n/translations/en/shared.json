@@ -159,7 +159,14 @@
 			"language": "Language",
 			"creditsLabel": "{credits} credits available. Add credits",
 			"creditsUnavailable": "Credits unavailable. View credit packs",
-			"starterTerms": "Renews monthly until canceled. Unused credits expire each month."
+			"starterTerms": "Renews monthly until canceled. Unused credits expire each month.",
+			"starterMonthlyPrice": "Starter · {price} billed monthly",
+			"reviewStarter": "Review your plan",
+			"comparePlans": "Compare plans",
+			"monthlyAlternative": "Prefer monthly billing? {credits} credits with",
+			"editorExample": "{count, plural, one {# edit} other {# edits}} at your current settings · {cost, plural, one {# credit} other {# credits}} each",
+			"starterExample": "That’s {count} GPT Image 2 edits at 1K. Other settings use different amounts.",
+			"atCurrentSettings": "{credits} credits a month · {count, plural, one {# edit} other {# edits}} at your current settings"
 		},
 		"buyCredits": "Buy credits",
 		"resultGuide": {

@@ -159,7 +159,14 @@
 			"language": "Sprache",
 			"creditsLabel": "{credits} Credits verfügbar. Credits hinzufügen",
 			"creditsUnavailable": "Credits nicht verfügbar. Credit-Pakete ansehen",
-			"starterTerms": "Monatliche Verlängerung bis zur Kündigung. Ungenutzte Credits verfallen monatlich."
+			"starterTerms": "Monatliche Verlängerung bis zur Kündigung. Ungenutzte Credits verfallen monatlich.",
+			"starterMonthlyPrice": "Starter · monatlich {price}",
+			"reviewStarter": "Dein Tarif im Überblick",
+			"comparePlans": "Tarife vergleichen",
+			"monthlyAlternative": "Lieber monatlich zahlen? {credits} Credits mit",
+			"editorExample": "{count, plural, one {# Bearbeitung} other {# Bearbeitungen}} mit deinen Einstellungen · je {cost, plural, one {# Credit} other {# Credits}}",
+			"starterExample": "Das reicht für {count} Bearbeitungen mit GPT Image 2 in 1K. Je nach Einstellung variiert der Verbrauch.",
+			"atCurrentSettings": "{credits} Credits im Monat · {count, plural, one {# Bearbeitung} other {# Bearbeitungen}} mit deinen Einstellungen"
 		},
 		"buyCredits": "Credits kaufen",
 		"resultGuide": {

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { domain, site } from "../collect.mjs";
 import { collect, dimension, funnel, inventory, periods, propertyDimensions } from "./data.mjs";
@@ -125,12 +126,18 @@ await test("event absence, zero, raw metadata and invalid counts stay separate",
 	assert.throws(() => inventory({ events: [{ ...row, events: 1 }] }, period));
 });
 
-await test("Starter clicks retain unique visitors and counts by entry separately from examples", () => {
+await test("Starter views and clicks have separate entry keys independent of examples", () => {
 	const period = "2026-12-13..2026-12-13";
 	const row = { name: "starter_plan_clicked", visitors: 3, events: 6 };
 	const clicked = inventory({ events: [row] }, period);
 	assert.deepEqual(clicked, { starter_plan_clicked: { visitors: 3, count: 6 } });
 	assert.deepEqual(propertyDimensions(clicked), ["starter_entry"]);
+	const viewed = inventory({ events: [{ ...row, name: "starter_plan_viewed" }] }, period);
+	assert.deepEqual(propertyDimensions(viewed), ["starter_view_entry"]);
+	assert.deepEqual(propertyDimensions({ ...viewed, ...clicked }), [
+		"starter_entry",
+		"starter_view_entry",
+	]);
 	const zero = inventory({ events: [{ ...row, visitors: 0, events: 0 }] }, period);
 	assert.deepEqual(zero, { starter_plan_clicked: { visitors: 0, count: 0 } });
 	assert.deepEqual(propertyDimensions(zero), []);
@@ -140,6 +147,7 @@ await test("Starter clicks retain unique visitors and counts by entry separately
 	]);
 	const keys = [
 		"homepage_popup",
+		"editor_offer",
 		"homepage_pricing",
 		"create_pricing",
 		"pricing_page",
@@ -150,10 +158,12 @@ await test("Starter clicks retain unique visitors and counts by entry separately
 		uv: 1,
 		events: i === 0 ? 3 : 1,
 	}));
-	assert.deepEqual(
-		dimension({ dim: "prop:starter_entry", rows }, "prop:starter_entry", catalog),
-		keys.map((key, i) => ({ key, visitors: 1, count: i === 0 ? 3 : 1 })),
-	);
+	for (const dim of ["prop:starter_entry", "prop:starter_view_entry"]) {
+		assert.deepEqual(
+			dimension({ dim, rows }, dim, catalog),
+			keys.map((key, i) => ({ key, visitors: 1, count: i === 0 ? 3 : 1 })),
+		);
+	}
 	assert.deepEqual(dimension({ dim: "prop:entry", rows }, "prop:entry", catalog), [
 		{ key: "homepage", visitors: 1, count: 1 },
 	]);
@@ -208,9 +218,52 @@ await test("the local HTML embeds only inert JSON and its own pinned script", as
 	assert.ok(html.includes("default-src 'none'"));
 });
 
-await test("a funnel outage leaves fresh Starter clicks available without fabricating conversions", async () => {
-	const attempts = new Set();
-	const call = async (name, args) => {
+await test("Starter details distinguish missing entries, clicks, redirects and site-wide payments", async () => {
+	async function details(events, props) {
+		const range = { events, props, overview: {}, pages: [], source: [] };
+		const html = await render({ captured: now.toISOString(), ranges: [range] });
+		const data = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1];
+		const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+		const document = {
+			body: { dataset: {} },
+			addEventListener() {},
+			querySelector: (s) => (s === "#chart" ? null : { textContent: data }),
+		};
+		return runInNewContext(script + "\nfeatures(state.range)", { document, window: document });
+	}
+	const clicks = { starter_plan_clicked: { visitors: 2, count: 4 } };
+	const props = { starter_entry: [{ key: "homepage_popup", visitors: 2, count: 4 }] };
+	const old = await details(clicks, props);
+	assert.match(old, /首页推荐<\/td><td>—<\/td><td>.*2 人.*4 次/);
+	assert.ok(old.includes("展示 Starter 月付</span><b>—</b><b>—</b>"));
+	const current = await details(
+		{
+			...clicks,
+			starter_plan_viewed: { visitors: 5, count: 12 },
+			starter_sign_in_requested: { visitors: 2, count: 2 },
+			starter_checkout_requested: { visitors: 1, count: 3 },
+			starter_checkout_redirected: { visitors: 1, count: 2 },
+			starter_checkout_failed: { visitors: 0, count: 0 },
+			purchase: { visitors: 10, count: 11 },
+		},
+		{ ...props, starter_view_entry: [{ key: "editor_offer", visitors: 5, count: 12 }] },
+	);
+	for (const [label, visitors, count] of [
+		["展示 Starter 月付", 5, 12],
+		["点击 Starter 月付", 2, 4],
+		["请求登录", 2, 2],
+		["请求结账", 1, 3],
+		["发起收银台跳转", 1, 2],
+		["结账请求失败", 0, 0],
+		["全站完成付款", 10, 11],
+	])
+		assert.ok(current.includes(`${label}</span><b>${visitors}</b><b>${count}</b>`));
+	assert.match(current, /编辑器推荐<\/td><td>.*5 人.*12 次.*<\/td><td>—<\/td>/);
+	assert.doesNotMatch(current, /%/);
+});
+
+function reportSource({ funnel, page }) {
+	return async (name, args) => {
 		if (name === "list_sites")
 			return {
 				sites: [
@@ -224,11 +277,20 @@ await test("a funnel outage leaves fresh Starter clicks available without fabric
 			};
 		const [start, end] = args.period.split("..");
 		if (name === "get_event_inventory")
-			return { events: [{ name: "starter_plan_clicked", visitors: 1, events: 2 }] };
-		if (name === "get_funnel") {
-			attempts.add(args.period);
-			throw new Error("private provider error");
-		}
+			return {
+				events: [
+					"starter_plan_viewed",
+					"starter_plan_clicked",
+					"starter_sign_in_requested",
+					"starter_checkout_requested",
+					"starter_checkout_redirected",
+					"starter_checkout_failed",
+					"photo_example_selected",
+					"image_result_visible",
+					"result_version_selected",
+				].map((name) => ({ name, visitors: 1, events: 2 })),
+			};
+		if (name === "get_funnel") return funnel(args);
 		if (name === "get_overview") return { period: { start, end }, uv: 1, pv: 2, sessions: 1 };
 		if (name === "get_timeseries") {
 			const points =
@@ -242,16 +304,46 @@ await test("a funnel outage leaves fresh Starter clicks available without fabric
 			};
 		}
 		assert.equal(name, "get_breakdown");
-		if (args.dimension === "page")
-			return { dim: "page", report: { state: "pending", retry_after_ms: 0 } };
-		return {
-			dim: args.dimension,
-			rows:
-				args.dimension === "prop:starter_entry"
-					? [{ key: "homepage_popup", uv: 1, events: 2 }]
-					: [],
-		};
+		const dim = args.dimension;
+		if (dim === "page") return { dim, ...page };
+		if (dim === "prop:starter_entry")
+			return { dim, rows: [{ key: "homepage_popup", uv: 1, events: 2 }] };
+		if (dim === "prop:starter_view_entry")
+			return { dim, rows: [{ key: "editor_offer", uv: 1, events: 2 }] };
+		return { dim, rows: [] };
 	};
+}
+
+await test("Starter events do not expand page funnels beyond the four supported side steps", async () => {
+	const call = reportSource({
+		page: { rows: [{ path: "/", uv: 1, pv: 2, sessions: 1, hostname: domain }] },
+		funnel: ({ steps }) => ({
+			options: { traffic: "clean", base: "all", mode: "ordered", window_days: null },
+			steps: steps.slice(0, 2).map((step) => ({ ...step, visitors: 1 })),
+			side_steps: steps.slice(2).map((step) => ({ ...step, visitors: 1 })),
+			breakdown: { dim: "source", rows: [] },
+		}),
+	});
+	const report = await collect(call, now, () => catalog);
+	for (const r of report.ranges) {
+		assert.deepEqual(r.pages[0].journey.actions, {
+			photo_example_selected: 1,
+			image_result_visible: 1,
+			result_version_selected: 1,
+			starter_plan_clicked: 1,
+		});
+	}
+});
+
+await test("a funnel outage leaves fresh Starter events available without fabricating conversions", async () => {
+	const attempts = new Set();
+	const call = reportSource({
+		page: { report: { state: "pending", retry_after_ms: 0 } },
+		funnel: ({ period }) => {
+			attempts.add(period);
+			throw new Error("private provider error");
+		},
+	});
 	const report = await collect(call, now, () => catalog);
 	assert.equal(attempts.size, 1);
 	assert.equal(report.ranges.length, 4);
@@ -260,7 +352,17 @@ await test("a funnel outage leaves fresh Starter clicks available without fabric
 		assert.deepEqual(r.pending, ["page"]);
 		assert.equal(r.registrations, null);
 		assert.deepEqual(r.events.starter_plan_clicked, { visitors: 1, count: 2 });
+		assert.deepEqual(r.events.starter_plan_viewed, { visitors: 1, count: 2 });
+		for (const name of [
+			"starter_sign_in_requested",
+			"starter_checkout_requested",
+			"starter_checkout_redirected",
+			"starter_checkout_failed",
+		]) {
+			assert.deepEqual(r.events[name], { visitors: 1, count: 2 });
+		}
 		assert.deepEqual(r.props.starter_entry, [{ key: "homepage_popup", visitors: 1, count: 2 }]);
+		assert.deepEqual(r.props.starter_view_entry, [{ key: "editor_offer", visitors: 1, count: 2 }]);
 	}
 	assert.ok(!JSON.stringify(report).includes("private provider error"));
 });

@@ -1,13 +1,14 @@
 import { GENERATION_JOURNEY_OBSERVED } from "@repo/config/generation-journey";
 import { PORTRAIT_PACK_OBSERVED } from "@repo/config/portrait-packs";
 import type { GrowthAnalyticsEvent } from "@repo/utils/lib/growth-analytics";
+import { isStarterEventName } from "@repo/utils/lib/pvuv";
 
 /** Project only validated scalar diagnostics; never persist the inbound properties object. */
 export function growthDiagnosticProjection(
 	event: GrowthAnalyticsEvent,
 ): Record<string, string | number | boolean> | null {
 	const properties = event.properties;
-	if (event.name === "starter_plan_clicked" && properties.starterEntry)
+	if (isStarterEventName(event.name) && properties.starterEntry)
 		return { starterEntry: properties.starterEntry };
 	if (event.name === "photo_example_selected" && properties.photoExample)
 		return { example: properties.photoExample };

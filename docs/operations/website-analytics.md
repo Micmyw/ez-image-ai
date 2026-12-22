@@ -27,9 +27,28 @@ A nonmodal banner appears only where a choice is required. The global Privacy se
 
 ## PVUV
 
-For the USD 9.90 monthly Starter plan with 250 credits, read `starter_plan_clicked` in the event inventory for total clicks and unique visitors. Break down `prop:starter_entry` by `homepage_popup` (offer in the homepage showcase), `homepage_pricing` (homepage pricing card), `create_pricing` (Create pricing card), `pricing_page` (pricing page card) and `plan_picker` (explicit Starter selection in the public upgrade dialog). One visitor can click in several places. Use the event total for unique visitors across entries.
+### Starter plan
 
-The site sends one event per deliberate activation, including a click on an already selected Starter option. Showing the offer, restoring a choice after sign-in, switching billing periods and continuing to checkout add no Starter clicks. Only newly recorded, consented public observations from non-internal visitors are forwarded. PVUV needs a valid visitor or account ID. The only custom property is the entry. Payment and revenue remain separate.
+For the USD 9.90 monthly Starter plan with 250 credits, read event totals and unique visitors separately. PVUV groups a property across event names, so views and clicks use distinct keys.
+
+| Event                         | Meaning                                                                                   | PVUV breakdown            |
+| ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------- |
+| `starter_plan_viewed`         | The offer was visible in the browser.                                                     | `prop:starter_view_entry` |
+| `starter_plan_clicked`        | A visitor deliberately activated the offer, including an already selected Starter option. | `prop:starter_entry`      |
+| `starter_sign_in_requested`   | The visitor chose to continue through sign-in with Starter selected.                      | None                      |
+| `starter_checkout_requested`  | The browser requested checkout with Starter selected.                                     | None                      |
+| `starter_checkout_redirected` | The browser initiated navigation to checkout.                                             | None                      |
+| `starter_checkout_failed`     | The browser reported a failure while starting checkout.                                   | None                      |
+
+The two breakdowns use `homepage_popup` (homepage showcase), `homepage_pricing`, `create_pricing`, `pricing_page`, `editor_offer` (image editor) and `plan_picker` (upgrade dialog). One visitor may appear in multiple entries. Use the event total for unique visitors across entries.
+
+Each mounted offer counts at most one view. The browser looks for a foreground page, at least half of the offer in the viewport and an unobstructed center for one second. A faster click also records a view. Repeat clicks can outnumber views. Compare unique visitors for the same entry and time window, starting when both events are available. Historical click records contain no exposure count.
+
+Showing an offer, restoring a choice after sign-in, switching billing periods and continuing to checkout add no Starter clicks. The four actions in the picker record `starterEntry=plan_picker` in first-party diagnostics and send no custom properties to PVUV. They describe the selection at the time of the action, including after a plan change. They cannot establish the original offer, a completed sign-in, the checkout page loading or an actual charge.
+
+Only newly recorded, consented public observations from non-internal visitors are forwarded. PVUV needs a valid visitor or account ID. Extra public image tool paths are allowlisted only for the editor offer and its inline plan picker. The site discards query values and sends no page path, plan data, error details or order identifiers in these events to PVUV. Check verified production receipts for Starter payments. The general `purchase` event also includes other products and renewals.
+
+### Service and settlement events
 
 The EzPic PVUV site has public ID `rTVWLsSg`. On the canonical website its tracker loads after analytics permission. It measures public pageviews, engagement and Web Vitals and identifies signed-in customers by opaque account ID. The browser filters both SDK transports, including beacon delivery on page exit. Only public page events, sanitized campaign values, referring origins and numeric measurements are forwarded.
 

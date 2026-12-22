@@ -1,9 +1,16 @@
-import { PVUV_ORIGIN, PVUV_SITE, type StarterEntry } from "./pvuv";
+import { PVUV_ORIGIN, PVUV_SITE, type StarterActionName, type StarterEntry } from "./pvuv";
 
 type PvuvEvent = { key: string; timestamp: number } & (
 	| { name: "signup"; userId: string; visitorId?: string }
 	| { name: "purchase"; userId: string; revenue: number; currency: string }
 	| { name: "image_result_visible"; userId?: string; visitorId?: string }
+	| { name: StarterActionName; userId?: string; visitorId?: string }
+	| {
+			name: "starter_plan_viewed";
+			userId?: string;
+			visitorId?: string;
+			props: { starter_view_entry: StarterEntry };
+	  }
 	| {
 			name: "starter_plan_clicked";
 			userId?: string;

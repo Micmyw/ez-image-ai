@@ -274,16 +274,22 @@ export function ImageEditorWorkspace({
 	}, [claimedDraft, claimedDraftEventKey, initialDraft]);
 
 	useEffect(() => {
-		if (searchParams.has("authDraft")) return;
-		if (searchParams.get("upgrade") !== "complete" && searchParams.get("resume") !== "text") return;
-		const restored = readEditorUpgradeDraft(
-			window.sessionStorage,
-			Date.now(),
-			user?.id && toolPrompt?.returnPath
-				? { ownerId: user.id, returnPath: toolPrompt.returnPath }
-				: undefined,
-		);
-		if (!restored) return;
+		if (searchParams.has("authDraft") || !user?.id || user.isAnonymous) return;
+		const upgrade = searchParams.get("upgrade") === "complete";
+		if (!upgrade && searchParams.get("resume") !== "text") return;
+		// The guest sign-in handoff contains text only. It cannot consume an account checkout.
+		let restored: ReturnType<typeof readEditorUpgradeDraft>;
+		try {
+			restored = readEditorUpgradeDraft(
+				window.sessionStorage,
+				Date.now(),
+				upgrade ? { ownerId: user.id, returnPath: toolPrompt?.returnPath } : undefined,
+			);
+		} catch {
+			setStorageUnavailable(true);
+			return;
+		}
+		if (!restored || (!upgrade && restored.draft.input.kind !== "text-to-image")) return;
 		setWorkspace((current) => ({
 			...current,
 			parentJobId: restored.parentJobId,
@@ -295,8 +301,7 @@ export function ImageEditorWorkspace({
 		setFreshProductKey(undefined);
 		setSourceReady(restored.sourceReady);
 		setUpgradeRestored(
-			searchParams.get("upgrade") === "complete" &&
-				canConfirmEditorUpgrade(restored.draft.productKey, allowedProductKeys),
+			upgrade && canConfirmEditorUpgrade(restored.draft.productKey, allowedProductKeys),
 		);
 		const returnUrl = new URL(window.location.href);
 		returnUrl.searchParams.delete("upgrade");
@@ -309,6 +314,7 @@ export function ImageEditorWorkspace({
 		searchParams,
 		isEffectEditor,
 		user?.id,
+		user?.isAnonymous,
 		toolPrompt?.returnPath,
 	]);
 

@@ -14,6 +14,9 @@ import { ToolPromptProvider } from "../lib/tool-prompt-context";
 const mocks = vi.hoisted(() => ({
 	useGeneration: vi.fn(),
 	modelOptions: vi.fn(),
+	openStarter: vi.fn<(input: { onSelect: () => boolean }) => void>(),
+	upgrade: vi.fn(),
+	push: vi.fn(),
 	missingModel: null as string | null,
 }));
 const navigation = vi.hoisted(() => ({ pathname: "/create", search: "" }));
@@ -31,7 +34,9 @@ vi.mock("./ImageModelSelector", async (importOriginal) => {
 	};
 });
 
-vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock("@payments/components/upgrade-context", () => ({ useUpgrade: () => mocks.upgrade }));
+vi.mock("@shared/lib/purchase-attribution", () => ({ captureCheckoutTrigger: vi.fn() }));
 vi.mock("next/navigation", () => ({
 	useSearchParams: () => new URLSearchParams(navigation.search),
 	usePathname: () => navigation.pathname,
@@ -41,7 +46,19 @@ vi.mock("@payments/components/EditorUpgradeDialog", () => ({
 		open ? <span>Localized upgrade dialog</span> : null,
 }));
 vi.mock("@payments/components/SelectedImagePassOffer", () => ({
-	SelectedImagePassOffer: () => null,
+	SelectedImagePassOffer: () => <span data-test="available-image-pass" />,
+}));
+vi.mock("@payments/components/StarterOfferLink", () => ({
+	StarterOfferLink: ({
+		requiredCredits,
+		onSelect,
+	}: {
+		requiredCredits: number;
+		onSelect: () => boolean;
+	}) => {
+		mocks.openStarter({ onSelect });
+		return <button type="button">Starter monthly at {requiredCredits} credits per edit</button>;
+	},
 }));
 
 vi.mock("@repo/ui/components/alert", () => ({
@@ -82,6 +99,7 @@ vi.mock("@repo/ui/components/popover", () => ({
 	PopoverTrigger: ({ render }: { render: React.ReactNode }) => render,
 }));
 vi.mock("next-intl", () => ({
+	useLocale: () => "en",
 	useTranslations: () => (key: string, values?: Record<string, unknown>) =>
 		({
 			product: "Localized image model",
@@ -441,6 +459,9 @@ describe("GenerationForm product copy", () => {
 	beforeEach(() => {
 		navigation.pathname = "/create";
 		navigation.search = "";
+		mocks.openStarter.mockClear();
+		mocks.upgrade.mockClear();
+		mocks.push.mockClear();
 		mocks.missingModel = null;
 		mocks.useGeneration.mockReturnValue(generationState());
 	});
@@ -854,6 +875,137 @@ describe("GenerationForm product copy", () => {
 			);
 		},
 	);
+
+	describe("Starter on a registered credit shortfall", () => {
+		const draft = {
+			productKey: "image-gpt-image-2",
+			input: {
+				kind: "text-to-image",
+				prompt: "A blue porcelain bowl",
+				skuKey: "gpt-image-2-1k",
+				aspectRatio: "1:1",
+			},
+		} as const;
+		const renderDraft = (props: Partial<React.ComponentProps<typeof GenerationForm>> = {}) =>
+			renderToStaticMarkup(
+				<GenerationForm
+					onCreated={vi.fn()}
+					allowedProductKeys={resolveEditorAllowedProductKeys(undefined, undefined)}
+					allowedImageSkuKeys={resolveEditorAllowedImageSkuKeys(undefined, undefined)}
+					initialDraft={draft}
+					{...props}
+				/>,
+			);
+		const shortfall = () => {
+			const state = generationState({
+				available: 0,
+				availableSkuKeys: [],
+				subscriptionFreeSkuKeys: [],
+			});
+			state.creditAccount.data.spendableCredits = "3";
+			mocks.useGeneration.mockReturnValue(state);
+			return state;
+		};
+
+		it.each([false, true])(
+			"opens one inline review after saving the draft without leaving the editor (server error: %s)",
+			(error) => {
+				const state = shortfall();
+				if (error) state.createGeneration.error = new Error("INSUFFICIENT_CREDITS");
+				const markup = renderDraft();
+				expect(markup).toContain("5 credits needed");
+				expect(markup).toContain("3 credits available");
+				expect(markup).toContain("Starter monthly at 5 credits per edit");
+				expect(markup).toContain('data-test="available-image-pass"');
+				expect(mocks.openStarter).toHaveBeenCalledTimes(1);
+				expect(mocks.push).not.toHaveBeenCalled();
+				const select = mocks.openStarter.mock.lastCall![0].onSelect;
+				const snapshots = new Map<string, string>();
+				const setItem = vi.fn((key: string, value: string) => snapshots.set(key, value));
+				vi.stubGlobal("window", {
+					sessionStorage: {
+						setItem,
+						getItem: (key: string) => snapshots.get(key) ?? null,
+						removeItem: (key: string) => snapshots.delete(key),
+					},
+				});
+				try {
+					expect(select()).toBe(true);
+					expect(setItem).toHaveBeenCalledWith(
+						"ezpic.editor-upgrade.v1",
+						expect.stringContaining(draft.input.prompt),
+					);
+					expect(mocks.push).not.toHaveBeenCalled();
+					expect(mocks.upgrade).toHaveBeenCalledExactlyOnceWith({
+						planId: "starter",
+						interval: "month",
+						creditsPerEdit: 5,
+						onDismiss: expect.any(Function),
+					});
+					expect(setItem.mock.invocationCallOrder[0]).toBeLessThan(
+						mocks.upgrade.mock.invocationCallOrder[0]!,
+					);
+					expect(state.createGeneration.mutateAsync).not.toHaveBeenCalled();
+					expect(JSON.parse(snapshots.get("ezpic.editor-upgrade.v1")!).ownerId).toBe("form-owner");
+					mocks.upgrade.mock.lastCall![0].onDismiss();
+					expect(snapshots.size).toBe(0);
+				} finally {
+					vi.unstubAllGlobals();
+				}
+			},
+		);
+
+		it.each(["access", "write"])("stays in the editor on storage %s failure", (failure) => {
+			shortfall();
+			renderDraft();
+			vi.stubGlobal("window", {
+				get sessionStorage() {
+					if (failure === "access") throw new Error("access denied");
+					return {
+						setItem() {
+							throw new Error("storage full");
+						},
+					};
+				},
+			});
+			try {
+				expect(mocks.openStarter.mock.lastCall![0].onSelect()).toBe(false);
+				expect(mocks.upgrade).not.toHaveBeenCalled();
+				expect(mocks.push).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("does not sell when the owner can already pay, the balance is uncertain, or the action is blocked", () => {
+			const funded = shortfall();
+			funded.creditAccount.data.spendableCredits = "5";
+			renderDraft();
+			const owned = shortfall();
+			owned.creditAccount.data.imagePass = {
+				available: 1,
+				availableSkuKeys: ["gpt-image-2-1k"],
+				subscriptionFreeSkuKeys: ["gpt-image-2-1k"],
+			};
+			renderDraft();
+			Object.assign(shortfall().creditAccount, { isError: true });
+			renderDraft();
+			Object.assign(shortfall().creditAccount, { isFetching: true });
+			renderDraft();
+			shortfall().creditAccount.data.creditDebt = "1";
+			renderDraft();
+			shortfall().createGeneration.isPending = true;
+			renderDraft();
+			shortfall().createGeneration.error = new Error("PROVIDER_UNAVAILABLE");
+			renderDraft();
+			shortfall();
+			renderDraft({ initialDraft: undefined });
+			renderDraft({ initialDraft: { ...draft, submitted: true } });
+			renderDraft({ requireReference: true });
+			renderDraft({ workspaceDraftPath: "/photo-to-figurine" });
+			expect(mocks.openStarter).not.toHaveBeenCalled();
+		});
+	});
 
 	it("shows the credit shortfall and a funding action for a subscribed owner", () => {
 		const state = generationState();

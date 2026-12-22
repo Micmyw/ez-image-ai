@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { CREDIT_PACK_KEYS } from "@repo/config/client";
 
-import { captureConsentedGrowthEvents } from "./growth-events";
+import { captureConsentedGrowthEvents, captureStarterEvents } from "./growth-events";
 import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const pendingCheckoutFixture = {
@@ -345,26 +345,16 @@ test("credit-pack payment locks every pack and restores retry after failure", as
 	await expect(dialog.getByRole("alert")).toBeVisible();
 });
 
-async function captureStarterClicks(page: Page, baseURL: string) {
-	const clicks: { path: string; entry: string; id: string }[] = [];
-	const origin = new URL(baseURL).origin;
-	await page.route(
-		(url) => url.origin !== origin,
-		(route) => route.abort(),
+async function expectFocusedStarter(page: Page) {
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.locator('[data-plan-id="starter"]')).toBeVisible();
+	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
+	await expect(dialog.locator('[data-test="starter-compare"]')).toBeVisible();
+	await expect(dialog.getByRole("button", { name: "Yearly", exact: true })).toBeHidden();
+	await expect(dialog.locator('input[value="creator"]')).toBeHidden();
+	await expect(dialog).toContainText(
+		"Renews monthly until canceled. Unused credits expire each month.",
 	);
-	await page.route("**/api/analytics/policy", (route) =>
-		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
-	);
-	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
-	await page.route("**/api/analytics/events", (route) => {
-		const { path, observations } = route.request().postDataJSON();
-		for (const { id, event } of observations) {
-			if (event.name === "starter_plan_clicked")
-				clicks.push({ path, entry: event.properties.starterEntry, id });
-		}
-		return route.fulfill({ json: { accepted: true } });
-	});
-	return clicks;
 }
 
 test("Starter records each explicit click once with its entry and ignores automatic selections", async ({
@@ -374,18 +364,22 @@ test("Starter records each explicit click once with its entry and ignores automa
 	test.setTimeout(90_000);
 	await mockBilling(page, { registered: false });
 	await captureConsentedGrowthEvents(page);
-	const clicks = await captureStarterClicks(page, baseURL!);
+	const { clicks, views, actions } = await captureStarterEvents(page, baseURL!);
 	await page.goto("/");
 	const offer = page.locator('[data-test="homepage-starter"]');
-	await expect(offer).toBeVisible();
+	await expect(offer).toBeInViewport({ ratio: 0.5 });
+	await expect.poll(() => views).toEqual(["homepage_popup"]);
 	expect(clicks).toHaveLength(0);
 	await offer.click();
 	const dialog = page.getByRole("dialog");
 	const starter = dialog.locator('input[value="starter"]');
-	await expect(starter).toBeChecked();
+	await expectFocusedStarter(page);
 	await expect.poll(() => clicks.length).toBe(1);
+	expect(views).toEqual(["homepage_popup"]);
+	await dialog.locator('[data-test="starter-compare"]').click();
 	await dialog.getByRole("button", { name: "Yearly", exact: true }).click();
 	await expect(starter).toHaveCount(0);
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toHaveCount(0);
 	await dialog.getByRole("button", { name: "Monthly", exact: true }).click();
 	await expect(starter).toBeChecked();
 	expect(clicks).toHaveLength(1);
@@ -407,7 +401,7 @@ test("Starter records each explicit click once with its entry and ignores automa
 			.locator('#public-subscription-pricing [data-plan-id="starter"]')
 			.getByRole("link")
 			.click();
-		await expect(starter).toBeChecked();
+		await expectFocusedStarter(page);
 		await expect.poll(() => clicks.length).toBe(3 + index);
 	}
 	expect(clicks.map(({ path, entry }) => [path, entry])).toEqual([
@@ -418,6 +412,84 @@ test("Starter records each explicit click once with its entry and ignores automa
 		["/create", "create_pricing"],
 	]);
 	expect(new Set(clicks.map(({ id }) => id)).size).toBe(5);
+	expect(views.filter((entry) => entry === "homepage_popup")).toHaveLength(1);
+	expect(actions).toEqual([]);
+});
+
+test("Starter counts a quick guest click as one view, one click and one sign-in request", async ({
+	page,
+	baseURL,
+}) => {
+	test.setTimeout(60_000);
+	await mockBilling(page, { registered: false });
+	await captureConsentedGrowthEvents(page);
+	const { clicks, views, actions } = await captureStarterEvents(page, baseURL!);
+	await page.goto("/");
+	await page.locator('[data-test="homepage-starter"]').click();
+	await expectFocusedStarter(page);
+	await page.getByRole("dialog").getByRole("button", { name: "Sign in to continue" }).click();
+	await expect(page).toHaveURL(/\/login\?redirectTo=/, { timeout: 20_000 });
+	await expect.poll(() => actions).toEqual([["starter_sign_in_requested", "plan_picker"]]);
+	expect(views).toEqual(["homepage_popup"]);
+	expect(clicks.map(({ entry }) => entry)).toEqual(["homepage_popup"]);
+});
+
+test("Starter monthly shortcuts in yearly pricing and the plan picker wait for explicit payment", async ({
+	page,
+	baseURL,
+}) => {
+	test.setTimeout(60_000);
+	await mockBilling(page);
+	await captureConsentedGrowthEvents(page);
+	const { clicks, actions } = await captureStarterEvents(page, baseURL!);
+	const calls: unknown[] = [];
+	const destination = new URL("/__e2e__/starter-checkout", baseURL).href;
+	await page.route("**/api/rpc/payments/createCheckoutLink", async (route) => {
+		calls.push(route.request().postDataJSON().json);
+		await route.fulfill({ json: { json: { checkoutLink: destination } } });
+	});
+	await page.route(destination, (route) =>
+		route.fulfill({ contentType: "text/html", body: "<h1>Mock Starter checkout</h1>" }),
+	);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/pricing");
+	await page.locator('[data-test="public-pricing-interval-year"]').click();
+	await expect(page.locator('#public-subscription-pricing [data-plan-id="starter"]')).toHaveCount(
+		0,
+	);
+	const shortcut = page.locator('[data-test="starter-monthly-shortcut"]');
+	await expect(shortcut).toContainText("$9.90");
+	await shortcut.click();
+	await expectFocusedStarter(page);
+	await expect.poll(() => clicks.map(({ entry }) => entry)).toEqual(["pricing_page"]);
+	await page.keyboard.press("Escape");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toBeHidden();
+
+	await page.getByRole("banner").locator('[data-test="header-upgrade"]').click();
+	await expect(dialog.locator('input[value="ultimate"]')).toBeChecked();
+	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText(
+		"Ultimate$294.00/year",
+	);
+	await dialog.locator('[data-test="starter-picker-shortcut"]').click();
+	await expectFocusedStarter(page);
+	await expect
+		.poll(() => clicks.map(({ entry }) => entry))
+		.toEqual(["pricing_page", "plan_picker"]);
+	const checkout = dialog.locator('[data-test="subscription-checkout"]');
+	await expect(checkout).toBeEnabled();
+	expect(calls).toEqual([]);
+	expect(actions).toEqual([]);
+	await checkout.click();
+	await expect(page.getByRole("heading", { name: "Mock Starter checkout" })).toBeVisible();
+	expect(calls).toEqual([expect.objectContaining({ planId: "starter", interval: "month" })]);
+	await expect
+		.poll(() => actions)
+		.toEqual([
+			["starter_checkout_requested", "plan_picker"],
+			["starter_checkout_redirected", "plan_picker"],
+		]);
+	expect(clicks).toHaveLength(2);
 });
 
 test("Starter on the homepage opens a monthly checkout and keeps that choice through sign-in", async ({
@@ -426,37 +498,33 @@ test("Starter on the homepage opens a monthly checkout and keeps that choice thr
 }) => {
 	test.setTimeout(90_000);
 	await mockBilling(page, { registered: false });
-	const clicks = await captureStarterClicks(page, baseURL!);
-	await page.setViewportSize({ width: 390, height: 844 });
+	const denied = await captureStarterEvents(page, baseURL!);
+	await page.setViewportSize({ width: 360, height: 640 });
 	await page.goto("/");
 	const offer = page.locator('[data-test="homepage-starter"]');
 	await expect(offer).toBeInViewport({ ratio: 1 });
 	await expect(offer).toContainText("250 credits · $9.90/month");
-	await expect(offer).toContainText("50 GPT Image 2");
+	await expect(offer).toContainText("50 GPT Image 2 edits at 1K");
+	await expect(offer).toContainText("Cancel anytime");
 	await expect(offer).toHaveAttribute("href", "/pricing?plan=starter&interval=month");
 	await page.screenshot({ path: test.info().outputPath("starter-mobile.png") });
 	await offer.click();
 	const dialog = page.getByRole("dialog");
-	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
-	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
-	await dialog.getByRole("button", { name: "Yearly", exact: true }).click();
-	await expect(dialog.locator('input[value="starter"]')).toHaveCount(0);
-	await expect(dialog.locator('[data-test="subscription-checkout"]')).toHaveCount(0);
-	await dialog.getByRole("button", { name: "Monthly", exact: true }).click();
-	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expectFocusedStarter(page);
+	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({ ratio: 1 });
+	await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 	await dialog.getByRole("button", { name: "Sign in to continue" }).click();
 	await expect(page).toHaveURL(/\/login\?redirectTo=/, { timeout: 20_000 });
 	const destination = new URL(page.url()).searchParams.get("redirectTo");
 	expect(destination).toBe("/pricing?plan=starter&interval=month");
-	expect(clicks).toHaveLength(0);
+	expect(denied).toEqual({ clicks: [], views: [], actions: [] });
 	await page.unrouteAll({ behavior: "wait" });
 	await mockBilling(page);
 	await captureConsentedGrowthEvents(page);
-	const restoredClicks = await captureStarterClicks(page, baseURL!);
+	const restored = await captureStarterEvents(page, baseURL!);
 	await page.goto(destination!);
-	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expectFocusedStarter(page);
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeEnabled();
-	await expect(dialog).toContainText("Unused credits expire each month.");
 	await expect
 		.poll(() =>
 			dialog.evaluate(
@@ -466,8 +534,15 @@ test("Starter on the homepage opens a monthly checkout and keeps that choice thr
 		.toBe(0);
 	await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({ ratio: 1 });
 	await page.screenshot({ path: test.info().outputPath("starter-checkout-mobile.png") });
-	expect(restoredClicks).toHaveLength(0);
+	expect(restored.clicks).toHaveLength(0);
+	expect(restored.actions).toEqual([]);
 });
+
+const starterTerms = {
+	de: "Ungenutzte Credits verfallen monatlich.",
+	fr: "Les crédits inutilisés expirent chaque mois.",
+	es: "Los créditos sin usar caducan cada mes.",
+};
 
 for (const language of ["de", "fr", "es"] as const) {
 	test("Starter retains the local price and language for " + language, async ({ page }) => {
@@ -487,8 +562,10 @@ for (const language of ["de", "fr", "es"] as const) {
 		await page.screenshot({ path: test.info().outputPath("starter-" + language + ".png") });
 		await offer.click();
 		const dialog = page.getByRole("dialog");
-		await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+		await expect(dialog.locator('[data-plan-id="starter"]')).toBeVisible();
 		await expect(dialog.locator('[data-test="checkout-selection"]')).toContainText("9,90");
+		await expect(dialog).toContainText(starterTerms[language]);
+		await expect(dialog.locator('[data-test="starter-compare"]')).toBeVisible();
 		await expect(dialog.locator('[data-test="subscription-checkout"]')).toBeInViewport({
 			ratio: 1,
 		});
@@ -501,7 +578,7 @@ test("Starter only submits a monthly request after an explicit payment click", a
 }) => {
 	await mockBilling(page);
 	await captureConsentedGrowthEvents(page);
-	const clicks = await captureStarterClicks(page, baseURL!);
+	const { clicks, actions } = await captureStarterEvents(page, baseURL!);
 	const calls: unknown[] = [];
 	await page.route("**/api/rpc/payments/createCheckoutLink", async (route) => {
 		calls.push(route.request().postDataJSON().json);
@@ -516,7 +593,7 @@ test("Starter only submits a monthly request after an explicit payment click", a
 	const dialog = page.getByRole("dialog");
 	const checkout = dialog.locator('[data-test="subscription-checkout"]');
 	await expect(checkout).toBeEnabled();
-	await expect(dialog.locator('input[value="starter"]')).toBeChecked();
+	await expect(dialog.locator('[data-plan-id="starter"]')).toBeVisible();
 	await expect(dialog.locator('[data-test="checkout-selection"]')).toHaveText("Starter$9.90/month");
 	expect(calls).toEqual([]);
 	await checkout.evaluate((button: HTMLButtonElement) => {
@@ -526,6 +603,12 @@ test("Starter only submits a monthly request after an explicit payment click", a
 	await expect(dialog.getByRole("alert")).toBeVisible();
 	expect(calls).toEqual([expect.objectContaining({ planId: "starter", interval: "month" })]);
 	await expect.poll(() => clicks.map(({ entry }) => entry)).toEqual(["homepage_popup"]);
+	await expect
+		.poll(() => actions)
+		.toEqual([
+			["starter_checkout_requested", "plan_picker"],
+			["starter_checkout_failed", "plan_picker"],
+		]);
 });
 
 for (const status of ["pending", "subscribed"] as const) {
@@ -633,6 +716,23 @@ test("failed checkout unlocks retry and reuses the same idempotency key", async 
 	await expect.poll(() => keys.length).toBe(2);
 	expect(keys[0]).toBeTruthy();
 	expect(keys[1]).toBe(keys[0]);
+});
+
+test("Starter never presents another pending order as the selected monthly plan", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 360, height: 640 });
+	await mockBilling(page, { pending: true });
+	await page.goto("/pricing?plan=starter&interval=month");
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByRole("button", { name: "Resume checkout" })).toBeVisible();
+	await expect(dialog).toContainText("Pro · Yearly · PayPal");
+	await expect(dialog).not.toContainText("250 credits");
+	await expect(
+		dialog.locator(
+			'[data-plan-id="starter"], [data-test="subscription-checkout"], [data-provider-selector]',
+		),
+	).toHaveCount(0);
 });
 
 test("unfinished checkout is resumed in place and blocks a second subscription", async ({

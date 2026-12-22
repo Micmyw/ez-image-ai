@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./PendingSubscriptionCheckout", () => ({ PendingSubscriptionCheckout: () => null }));
+vi.mock("../hooks/use-starter-exposure", () => ({ useStarterExposure: () => undefined }));
 vi.mock("./SubscriptionCompensation", () => ({ SubscriptionCompensationBanner: () => null }));
 
 const testState = vi.hoisted(() => ({
@@ -283,6 +284,21 @@ describe("PricingTable", () => {
 		expect(markup).toMatch(/<input(?=[^>]*value="starter")(?=[^>]*checked)/);
 		expect(markup).toContain("$9.90/pricing.month");
 		expect(testState.availabilityInputs).toEqual([initialSelection]);
+	});
+
+	it("shows the editor estimate in the review without changing the provider lookup", () => {
+		const markup = renderToStaticMarkup(
+			<PricingTable
+				userId="user-1"
+				compact
+				reviewStarter
+				initialSelection={{ planId: "starter", interval: "month", creditsPerEdit: 20 }}
+			/>,
+		);
+		expect(markup).toContain("pricing.upgrade.editorExample");
+		expect(markup).not.toContain("pricing.upgrade.starterExample");
+		expect(markup).not.toContain('value="ultimate"');
+		expect(testState.availabilityInputs).toEqual([{ planId: "starter", interval: "month" }]);
 	});
 
 	it("never substitutes an annual plan when Starter is selected", () => {

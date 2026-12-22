@@ -3,13 +3,19 @@
 import { useSessionQuery } from "@auth/lib/api";
 import { usePlanData } from "@payments/hooks/plan-data";
 import { usePaymentAction } from "@payments/hooks/use-payment-action";
+import { useStarterExposure } from "@payments/hooks/use-starter-exposure";
 import {
 	calculateAnnualBillingPrice,
 	calculateAnnualPlanPricing,
 } from "@payments/lib/annual-plan-pricing";
 import { upgradeHref, type UpgradeSelection } from "@payments/lib/upgrade-selection";
 import type { PlanId } from "@payments/types";
-import { getPlanEntitlement, isPaidPlanId, PAID_PLAN_IDS } from "@repo/config/client";
+import {
+	getPlanEntitlement,
+	IMAGE_SKU_CREDIT_COSTS,
+	isPaidPlanId,
+	PAID_PLAN_IDS,
+} from "@repo/config/client";
 import { config as paymentsConfig } from "@repo/payments/config";
 import { cn } from "@repo/ui";
 import { Button } from "@repo/ui/components/button";
@@ -24,12 +30,18 @@ import {
 	getCurrentCheckoutAttribution,
 } from "@shared/lib/purchase-attribution";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowRightIcon, BadgePercentIcon, CheckIcon, StarIcon } from "lucide-react";
+import {
+	ArrowRightIcon,
+	BadgePercentIcon,
+	CheckIcon,
+	ChevronRightIcon,
+	StarIcon,
+} from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import { bindVideoEffectPaymentReturn } from "../../video-effects/lib/payment-return";
-import { trackCheckoutStage, trackStarterClick } from "../lib/conversion";
+import { trackCheckoutStage, trackStarterAction, trackStarterClick } from "../lib/conversion";
 import {
 	createCheckoutAttemptController,
 	filterSubscriptionCheckoutProviders,
@@ -46,6 +58,8 @@ import {
 import { SubscriptionCompensationBanner } from "./SubscriptionCompensation";
 
 const plans = paymentsConfig.plans;
+const starterPlan = getPlanEntitlement("starter");
+const monthlyStarter = starterPlan.prices.find((price) => price.interval === "month");
 
 export function PricingTable({
 	active = true,
@@ -56,6 +70,8 @@ export function PricingTable({
 	subscriptionBlocked = false,
 	subscriptionBlockers = [],
 	compact = false,
+	reviewStarter = false,
+	onReviewStarter,
 	initialSelection,
 	accountLoading = false,
 }: {
@@ -67,6 +83,8 @@ export function PricingTable({
 	subscriptionBlocked?: boolean;
 	subscriptionBlockers?: SubscriptionCheckoutBlocker[];
 	compact?: boolean;
+	reviewStarter?: boolean;
+	onReviewStarter?: (review: boolean) => void;
 	initialSelection?: UpgradeSelection;
 	accountLoading?: boolean;
 	returnTo?: string;
@@ -78,7 +96,7 @@ export function PricingTable({
 	const locale = useLocale();
 	const payment = usePaymentAction();
 	const planList = useRef<HTMLDivElement>(null);
-	const selectedCard = useRef<HTMLLabelElement>(null);
+	const selectedInput = useRef<HTMLInputElement>(null);
 	const loading = payment.action?.key.startsWith("plan:")
 		? payment.action.key.split(":")[1]
 		: false;
@@ -137,7 +155,7 @@ export function PricingTable({
 	}, [scope]);
 	useEffect(() => {
 		const list = planList.current;
-		const card = selectedCard.current;
+		const card = selectedInput.current?.closest("label");
 		if (!compact || !list || !card) return;
 		const revealSelection = () => {
 			if (!list.clientHeight) return;
@@ -154,13 +172,25 @@ export function PricingTable({
 		resize.observe(list);
 		resize.observe(card);
 		return () => resize.disconnect();
-	}, [compact, selectedPlan, interval, hasSubscription]);
+	}, [compact, selectedPlan, interval, hasSubscription, reviewStarter]);
 	const pending = useQuery({
 		...orpc.payments.getPendingSubscriptionCheckout.queryOptions({ input: {} }),
 		queryKey: ["pending-subscription-checkout", ownerId],
 		enabled: active && authenticated && Boolean(ownerId) && !hasSubscription,
 	});
 	const hasPendingCheckout = authenticated && Boolean(pending.data);
+	const exposure = useStarterExposure(
+		"plan_picker",
+		active && !hasPendingCheckout && !reviewStarter && !payment.action,
+	);
+	const focusChoice = useRef(false);
+	const compare = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		if (!focusChoice.current) return;
+		focusChoice.current = false;
+		const next = reviewStarter ? compare.current : selectedInput.current;
+		next?.focus({ preventScroll: true });
+	}, [reviewStarter]);
 	const previousPendingId = useRef<string | null>(null);
 	useEffect(() => {
 		if (pending.data) previousPendingId.current = pending.data.id;
@@ -187,9 +217,11 @@ export function PricingTable({
 		provider: SubscriptionCheckoutProvider | null,
 	) => {
 		if (hasSubscription || checkoutBlocked || inflight.current) return;
+		const starter = planId === "starter" && interval === "month";
 		trackCheckoutStage("purchase_clicked", "PLAN");
 		captureCheckoutTrigger();
 		if (!(userId || organizationId)) {
+			if (starter) trackStarterAction("starter_sign_in_requested");
 			router.push(
 				`/login?redirectTo=${encodeURIComponent(upgradeHref({ planId, interval }, locale))}`,
 			);
@@ -222,6 +254,7 @@ export function PricingTable({
 			const attribution = await getCurrentCheckoutAttribution();
 			if (!isCurrent()) return;
 			trackCheckoutStage("checkout_requested", "PLAN");
+			if (starter) trackStarterAction("starter_checkout_requested");
 			const { checkoutLink, checkoutIntentId } = await createCheckoutLinkMutation.mutateAsync({
 				provider,
 				planId,
@@ -237,10 +270,12 @@ export function PricingTable({
 			bindVideoEffectPaymentReturn(ownerId ?? undefined, checkoutIntentId, originatingPath);
 			payment.redirecting();
 			trackCheckoutStage("checkout_redirected", "PLAN");
+			if (starter) trackStarterAction("starter_checkout_redirected");
 			window.location.href = checkoutLink;
 		} catch (error) {
-			trackCheckoutStage("checkout_failed", "PLAN", error);
 			if (!isCurrent()) return;
+			trackCheckoutStage("checkout_failed", "PLAN", error);
+			if (starter) trackStarterAction("starter_checkout_failed");
 			const conflict = error instanceof Error && "code" in error && error.code === "CONFLICT";
 			if (conflict)
 				setCheckoutConflict(
@@ -281,103 +316,189 @@ export function PricingTable({
 		const selectedPrice = getPlanEntitlement(selectedPlan).prices.find(
 			(price) => price.interval === interval,
 		);
+		const focused = reviewStarter && selectedPlan === "starter" && interval === "month";
+		const editorCost = initialSelection?.creditsPerEdit;
+		if (focused && hasPendingCheckout) {
+			// The outstanding order can be for a different plan or interval.
+			return (
+				<div className={cn("studio-upgrade-picker", className)} data-test="upgrade-plan-picker">
+					<PendingSubscriptionCheckout compact />
+				</div>
+			);
+		}
 		return (
 			<div className={cn("studio-upgrade-picker", className)} data-test="upgrade-plan-picker">
 				{ownerId && !organizationId && !hasSubscription && (
 					<SubscriptionCompensationBanner ownerId={ownerId} />
 				)}
-				<fieldset
-					disabled={Boolean(payment.action)}
-					className="mb-3 border-white/10 bg-white/5 p-1 flex shrink-0 rounded-full border"
-				>
-					<legend className="sr-only">{t("pricing.upgrade.billingPeriod")}</legend>
-					{(["month", "year"] as const).map((value) => (
+				{focused ? (
+					<div className="starter-review-summary" data-plan-id={selectedPlan}>
+						<div className="starter-review-copy">
+							<strong>
+								{t("pricing.monthlyCredits", { credits: starterPlan.monthlyCredits })}
+							</strong>
+							<p>
+								{editorCost &&
+								Number.isSafeInteger(editorCost) &&
+								editorCost > 0 &&
+								editorCost <= starterPlan.monthlyCredits
+									? t("pricing.upgrade.editorExample", {
+											count: Math.floor(starterPlan.monthlyCredits / editorCost),
+											cost: editorCost,
+										})
+									: t("pricing.upgrade.starterExample", {
+											count: Math.floor(
+												starterPlan.monthlyCredits / IMAGE_SKU_CREDIT_COSTS["gpt-image-2-1k"],
+											),
+										})}
+							</p>
+						</div>
 						<button
-							key={value}
+							ref={compare}
 							type="button"
-							aria-pressed={interval === value}
-							onClick={() => setInterval(value)}
-							className={cn(
-								"min-h-10 px-4 text-sm font-semibold flex-1 rounded-full transition disabled:cursor-wait",
-								interval === value ? "bg-[#e7ddff] text-[#291d3d]" : "text-[#b8adbf]",
-							)}
+							data-test="starter-compare"
+							disabled={Boolean(payment.action)}
+							onClick={() => {
+								focusChoice.current = true;
+								onReviewStarter?.(false);
+							}}
 						>
-							{t(value === "month" ? "pricing.monthly" : "pricing.yearly")}
+							{t("pricing.upgrade.comparePlans")}
+							<ChevronRightIcon className="size-4" aria-hidden />
 						</button>
-					))}
-				</fieldset>
-				<div ref={planList} className="studio-upgrade-plan-list" data-test="upgrade-plan-list">
-					<fieldset disabled={Boolean(payment.action)} className="gap-3 grid">
-						<legend className="sr-only">{t("pricing.choosePlan")}</legend>
-						{PAID_PLAN_IDS.map((planId) => {
-							const plan = getPlanEntitlement(planId);
-							const price = plan.prices.find((entry) => entry.interval === interval);
-							if (!price) return null;
-							const annual = interval === "year" ? calculateAnnualBillingPrice(plan.prices) : null;
-							const savings = interval === "year" ? calculateAnnualPlanPricing(plan.prices) : null;
-							return (
-								<label
-									key={planId}
-									ref={selectedPlan === planId ? selectedCard : undefined}
+					</div>
+				) : (
+					<>
+						<fieldset
+							disabled={Boolean(payment.action)}
+							className="mb-3 border-white/10 bg-white/5 p-1 flex shrink-0 rounded-full border"
+						>
+							<legend className="sr-only">{t("pricing.upgrade.billingPeriod")}</legend>
+							{(["month", "year"] as const).map((value) => (
+								<button
+									key={value}
+									type="button"
+									aria-pressed={interval === value}
+									onClick={() => setInterval(value)}
 									className={cn(
-										"studio-upgrade-plan-option min-h-28 gap-3 p-4 relative cursor-pointer items-center rounded-2xl border transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#c6b1ff]",
-										selectedPlan === planId
-											? "border-[#b79cff] bg-[#b79cff]/10"
-											: "border-white/10 bg-white/[0.025] hover:border-white/25",
-										payment.action && "cursor-wait opacity-70",
+										"min-h-10 px-4 text-sm font-semibold flex-1 rounded-full transition disabled:cursor-wait",
+										interval === value ? "bg-[#e7ddff] text-[#291d3d]" : "text-[#b8adbf]",
 									)}
 								>
-									<input
-										type="radio"
-										name="upgrade-plan"
-										value={planId}
-										checked={selectedPlan === planId}
-										onClick={() => {
-											if (planId === "starter" && interval === "month" && !payment.action)
-												trackStarterClick("plan_picker");
-										}}
-										onChange={() => setSelectedPlan(planId)}
-										className="size-5 shrink-0 accent-[#b79cff]"
-									/>
-									<span className="min-w-0 flex-1">
-										<span className="text-lg font-semibold text-white block">
-											{t(`pricing.products.${planId}.title`)}
-										</span>
-										<span className="mt-1 text-xs block text-[#c8b5f8]">
-											{t("pricing.monthlyCredits", { credits: plan.monthlyCredits })}
-										</span>
-									</span>
-									<span className="studio-upgrade-plan-price shrink-0 text-right">
-										<span className="text-2xl font-semibold text-white">
-											{format.number(annual?.monthlyEquivalent ?? price.amount, {
-												style: "currency",
-												currency: price.currency,
-												maximumFractionDigits: 2,
-											})}
-										</span>
-										<span className="text-xs text-[#b8adbf]">
-											/{t("pricing.month", { count: 1 })}
-										</span>
-										{annual && (
-											<span className="mt-1 text-xs block text-[#b8adbf]">
-												{t("pricing.annualTotal", {
-													total: format.number(annual.total, {
+									{t(value === "month" ? "pricing.monthly" : "pricing.yearly")}
+								</button>
+							))}
+						</fieldset>
+						{interval === "year" &&
+							selectedPlan !== "starter" &&
+							!hasPendingCheckout &&
+							monthlyStarter &&
+							onReviewStarter && (
+								<button
+									type="button"
+									ref={exposure}
+									className="starter-picker-shortcut"
+									data-test="starter-picker-shortcut"
+									disabled={checkoutBlocked}
+									onClick={(event) => {
+										trackStarterClick("plan_picker", event.currentTarget);
+										setInterval("month");
+										setSelectedPlan("starter");
+										focusChoice.current = true;
+										onReviewStarter(true);
+									}}
+								>
+									{t("pricing.upgrade.starterMonthlyPrice", {
+										price: format.number(monthlyStarter.amount, {
+											style: "currency",
+											currency: monthlyStarter.currency,
+										}),
+									})}
+									<ArrowRightIcon className="size-4" aria-hidden />
+								</button>
+							)}
+						<div ref={planList} className="studio-upgrade-plan-list" data-test="upgrade-plan-list">
+							<fieldset disabled={Boolean(payment.action)} className="gap-3 grid">
+								<legend className="sr-only">{t("pricing.choosePlan")}</legend>
+								{PAID_PLAN_IDS.map((planId) => {
+									const plan = getPlanEntitlement(planId);
+									const price = plan.prices.find((entry) => entry.interval === interval);
+									if (!price) return null;
+									const annual =
+										interval === "year" ? calculateAnnualBillingPrice(plan.prices) : null;
+									const savings =
+										interval === "year" ? calculateAnnualPlanPricing(plan.prices) : null;
+									return (
+										<label
+											key={planId}
+											ref={planId === "starter" ? exposure : undefined}
+											className={cn(
+												"studio-upgrade-plan-option min-h-28 gap-3 p-4 relative cursor-pointer items-center rounded-2xl border transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#c6b1ff]",
+												selectedPlan === planId
+													? "border-[#b79cff] bg-[#b79cff]/10"
+													: "border-white/10 bg-white/[0.025] hover:border-white/25",
+												payment.action && "cursor-wait opacity-70",
+											)}
+										>
+											<input
+												ref={selectedPlan === planId ? selectedInput : undefined}
+												type="radio"
+												name="upgrade-plan"
+												value={planId}
+												checked={selectedPlan === planId}
+												onClick={(event) => {
+													if (planId === "starter" && interval === "month" && !payment.action)
+														trackStarterClick(
+															"plan_picker",
+															event.currentTarget.closest("label") ?? event.currentTarget,
+														);
+												}}
+												onChange={() => setSelectedPlan(planId)}
+												className="size-5 shrink-0 accent-[#b79cff]"
+											/>
+											<span className="min-w-0 flex-1">
+												<span className="text-lg font-semibold text-white block">
+													{t(`pricing.products.${planId}.title`)}
+												</span>
+												<span className="mt-1 text-xs block text-[#c8b5f8]">
+													{t("pricing.monthlyCredits", { credits: plan.monthlyCredits })}
+												</span>
+											</span>
+											<span className="studio-upgrade-plan-price shrink-0 text-right">
+												<span className="text-2xl font-semibold text-white">
+													{format.number(annual?.monthlyEquivalent ?? price.amount, {
 														style: "currency",
-														currency: annual.currency,
-														maximumFractionDigits: 0,
-													}),
-												})}
-												{savings && (
-													<span className="ml-2 text-[#c8b5f8]">−{savings.savingsPercent}%</span>
+														currency: price.currency,
+														maximumFractionDigits: 2,
+													})}
+												</span>
+												<span className="text-xs text-[#b8adbf]">
+													/{t("pricing.month", { count: 1 })}
+												</span>
+												{annual && (
+													<span className="mt-1 text-xs block text-[#b8adbf]">
+														{t("pricing.annualTotal", {
+															total: format.number(annual.total, {
+																style: "currency",
+																currency: annual.currency,
+																maximumFractionDigits: 0,
+															}),
+														})}
+														{savings && (
+															<span className="ml-2 text-[#c8b5f8]">
+																−{savings.savingsPercent}%
+															</span>
+														)}
+													</span>
 												)}
 											</span>
-										)}
-									</span>
-								</label>
-							);
-						})}
-					</fieldset>
-				</div>
+										</label>
+									);
+								})}
+							</fieldset>
+						</div>
+					</>
+				)}
 				<div className="studio-checkout-footer">
 					{notices}
 					{!hasPendingCheckout && !selectedPrice && (

@@ -1070,7 +1070,7 @@
 			"compare": "Glissez pour comparer",
 			"starter": {
 				"title": "{credits} crédits · {price}/mois",
-				"detail": "Soit {count} retouches avec GPT Image 2 en 1K. Renouvellement mensuel, résiliable à tout moment.",
+				"detail": "{count} retouches avec GPT Image 2 en 1K. Résiliez à tout moment.",
 				"action": "Voir Starter"
 			}
 		}

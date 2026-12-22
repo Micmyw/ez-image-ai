@@ -1,6 +1,7 @@
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call, type InferRouterInputs } from "@orpc/server";
 import { growthExperimentVariant } from "@repo/config/growth-experiments";
+import { growthAnalyticsPath, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), record: vi.fn(), report: vi.fn() }));
@@ -233,39 +234,133 @@ describe("consented first-party ingestion", () => {
 		["create_pricing", "/create?mode=video", "/create"],
 		["pricing_page", "/pricing?plan=starter&interval=month", "/pricing"],
 		["plan_picker", "/create?job=private", "/create"],
+		["editor_offer", "/create?job=private", "/create"],
+		["editor_offer", "/blog/portrait?prompt=private", "/blog/portrait"],
+		["editor_offer", "/models/gpt-image-2?job=private", "/models/gpt-image-2"],
+		["editor_offer", "/gpt-image-2-6-flare?job=private", "/gpt-image-2-6-flare"],
 	])(
-		"reports a single recorded Starter click from %s with only its entry",
+		"keeps Starter clicks and views separate from %s on %s",
 		async (starterEntry, path, safePath) => {
-			const name = "starter_plan_clicked";
 			const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
 			const headers = {
 				cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}`,
 			};
-			const body = {
+			for (const [name, property] of [
+				["starter_plan_clicked", "starter_entry"],
+				["starter_plan_viewed", "starter_view_entry"],
+			] as const) {
+				const body = {
+					id: crypto.randomUUID(),
+					path,
+					event: { name, properties: { anonymousSessionHash: hash, starterEntry } },
+				};
+				mocks.report.mockClear();
+				mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [body.id] });
+				expect(await invoke(body, headers)).toEqual({ accepted: true });
+				expect(mocks.record).toHaveBeenCalledWith(
+					expect.objectContaining({
+						path: safePath,
+						observations: [expect.objectContaining({ name, diagnostics: { starterEntry } })],
+					}),
+				);
+				mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
+				await invoke(body, headers);
+				expect(mocks.report).toHaveBeenCalledOnce();
+				expect(mocks.report).toHaveBeenCalledWith({
+					name,
+					visitorId,
+					userId: undefined,
+					key: body.id,
+					timestamp: expect.any(Number),
+					props: { [property]: starterEntry },
+				});
+			}
+		},
+	);
+
+	it.each([
+		"starter_sign_in_requested",
+		"starter_checkout_requested",
+		"starter_checkout_redirected",
+		"starter_checkout_failed",
+	])(
+		"accepts only plan-picker observations for %s and sends no click or view properties",
+		async (name) => {
+			const body = (properties: Record<string, unknown>) => ({
 				...input,
-				path,
-				event: { name, properties: { anonymousSessionHash: hash, starterEntry } },
-			};
-			expect(await invoke(body, headers)).toEqual({ accepted: true });
-			expect(mocks.record).toHaveBeenCalledWith(
+				path: "/pricing?plan=starter&returnTo=private",
+				event: { name, properties: { anonymousSessionHash: hash, ...properties } },
+			});
+			const valid = body({ starterEntry: "plan_picker" });
+			for (const extra of [
+				{},
+				{ starterEntry: "homepage_popup" },
+				{ starterEntry: "editor_offer" },
+				{ starterEntry: "plan_picker", productKind: "PLAN" },
+				{ starterEntry: "plan_picker", plan: "starter" },
+				{ starterEntry: "plan_picker", errorCategory: "network" },
+				{ starterEntry: "plan_picker", providerUrl: "private" },
+			])
+				await expect(invoke(body(extra))).rejects.toThrow();
+			for (const path of [
+				"/auth/login",
+				"/admin",
+				"/history/private",
+				"/portrait-packs",
+				"/nano-banana-3/private",
+			])
+				expect(await invoke({ ...valid, path })).toEqual({ accepted: false });
+			await invoke(valid, { "sec-gpc": "1" });
+			expect(mocks.record).not.toHaveBeenCalled();
+			mocks.session.mockResolvedValueOnce({ user: { id: "staff", role: "admin" }, session: {} });
+			await invoke(valid);
+			mocks.session.mockResolvedValueOnce({
+				user: { id: "customer" },
+				session: { impersonatedBy: "staff" },
+			});
+			await invoke(valid);
+			mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
+			await invoke(valid);
+			expect(mocks.report).not.toHaveBeenCalled();
+			await invoke(valid);
+			expect(mocks.record).toHaveBeenLastCalledWith(
 				expect.objectContaining({
-					path: safePath,
-					observations: [expect.objectContaining({ name, diagnostics: { starterEntry } })],
+					path: "/pricing",
+					observations: [
+						expect.objectContaining({ name, diagnostics: { starterEntry: "plan_picker" } }),
+					],
 				}),
 			);
-			mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
-			await invoke(body, headers);
 			expect(mocks.report).toHaveBeenCalledOnce();
 			expect(mocks.report).toHaveBeenCalledWith({
 				name,
-				visitorId,
-				userId: undefined,
+				userId: "customer",
+				visitorId: undefined,
 				key: input.id,
 				timestamp: expect.any(Number),
-				props: { starter_entry: starterEntry },
+			});
+			expect(await invoke({ ...valid, path: "/nano-banana-3?job=private" })).toEqual({
+				accepted: true,
 			});
 		},
 	);
+
+	it.each([
+		"/ai-gif-generator",
+		"/ai-svg-generator",
+		"/christmas-wallpaper",
+		"/gpt-image-2-6-flare",
+		"/gpt-image-2-6-sunburst",
+		"/minimax-h3-image",
+		"/nano-banana-3",
+		"/seedream-5-5",
+	])("keeps %s scoped to editor offers and inline checkout and drops query values", (path) => {
+		const url = new URL(`https://ezimageai.com${path}?job=private`);
+		expect(growthAnalyticsPath(url, "editor_offer")).toBe(path);
+		expect(growthAnalyticsPath(url, "plan_picker")).toBe(path);
+		expect(growthAnalyticsPath(url)).toBeNull();
+		expect(publicAnalyticsPath(url)).toBeNull();
+	});
 
 	it("rejects invalid Starter entries and skips private, unconsented and internal clicks", async () => {
 		const click = (starterEntry?: string, path = "/pricing", name = "starter_plan_clicked") => ({
@@ -276,6 +371,8 @@ describe("consented first-party ingestion", () => {
 		for (const invalid of [
 			click(),
 			click("other"),
+			click(undefined, "/", "starter_plan_viewed"),
+			click("unreviewed", "/", "starter_plan_viewed"),
 			click("pricing_page", "/pricing", "purchase_clicked"),
 		])
 			await expect(invoke(invalid)).rejects.toThrow();
@@ -286,6 +383,15 @@ describe("consented first-party ingestion", () => {
 			click("pricing_page", "/"),
 			click("plan_picker", "/auth/login"),
 			click("plan_picker", "/admin"),
+			click("editor_offer", "/pricing"),
+			click("editor_offer", "/photo-to-figurine"),
+			click("editor_offer", "/gta-6-wallpaper"),
+			click("editor_offer", "/gta-loading-screen-generator"),
+			click("editor_offer", "/auth/login"),
+			click("editor_offer", "/nano-banana-3/private"),
+			click("editor_offer", "https://other.invalid/create"),
+			click("editor_offer", "/history/job", "starter_plan_viewed"),
+			click("homepage_popup", "/create", "starter_plan_viewed"),
 		])
 			expect(await invoke(invalid)).toEqual({ accepted: false });
 		const body = click("pricing_page");

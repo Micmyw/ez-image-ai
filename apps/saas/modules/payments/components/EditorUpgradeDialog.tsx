@@ -11,10 +11,12 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@repo/ui/components/dialog";
+import { cn } from "@repo/ui/lib";
 import { SparklesIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { SelectedImagePassOffer } from "./SelectedImagePassOffer";
+import { StarterOfferLink } from "./StarterOfferLink";
 
 export function EditorUpgradeDialog({
 	open,
@@ -26,6 +28,8 @@ export function EditorUpgradeDialog({
 	skuKey,
 	outputFormat,
 	onImagePass,
+	onStarter,
+	requiredCredits,
 	busy = false,
 }: {
 	open: boolean;
@@ -37,9 +41,14 @@ export function EditorUpgradeDialog({
 	skuKey?: string;
 	outputFormat?: string;
 	onImagePass?: () => void;
+	onStarter?: () => boolean;
+	requiredCredits?: number;
 	busy?: boolean;
 }) {
 	const t = useTranslations("media.upgradeDialog");
+	const create = useTranslations("media.create");
+	const studio = useTranslations("studio");
+	const directStarter = onStarter && requiredCredits !== undefined;
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -48,8 +57,13 @@ export function EditorUpgradeDialog({
 					className: "z-[90] bg-black/55 backdrop-blur-[2px]",
 					"data-test": "editor-upgrade-backdrop",
 				}}
-				className="studio-theme gap-5 border-white/10 p-6 shadow-2xl z-[91] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[#201827] text-[#f2ecfa]"
-				style={{ width: "calc(100vw - 2rem)", maxWidth: "36rem" }}
+				closeLabel={studio("closePanel")}
+				className={cn(
+					"studio-theme gap-5 border-white/10 p-6 shadow-2xl z-[91] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[#201827] text-[#f2ecfa]",
+					directStarter &&
+						"gap-3 p-5 sm:p-6 [&>button:last-child]:size-11 [&>button:last-child]:top-1 [&>button:last-child]:right-1 [&>button:last-child]:grid [&>button:last-child]:place-items-center",
+				)}
+				style={{ width: "calc(100vw - 2rem)", maxWidth: directStarter ? "30rem" : "36rem" }}
 			>
 				<DialogHeader className="space-y-3 text-left">
 					<span className="size-10 bg-white/5 text-violet-200 grid place-items-center rounded-xl">
@@ -59,13 +73,29 @@ export function EditorUpgradeDialog({
 							<SparklesIcon className="size-5" aria-hidden />
 						)}
 					</span>
-					<DialogTitle>{t("title")}</DialogTitle>
+					<DialogTitle className="leading-tight">{t("title")}</DialogTitle>
 					<DialogDescription className="leading-6 text-[#bfb3cd]">
-						{modelLabel ? t("modelDescription", { model: modelLabel }) : t("description")}
+						{directStarter && modelLabel ? (
+							<>
+								{modelLabel} · {create("requiredCredits", { credits: requiredCredits })}
+							</>
+						) : modelLabel ? (
+							t("modelDescription", { model: modelLabel })
+						) : (
+							t("description")
+						)}
 					</DialogDescription>
 				</DialogHeader>
+				{open && directStarter && (
+					<StarterOfferLink
+						requiredCredits={requiredCredits}
+						onSelect={onStarter}
+						disabled={busy}
+					/>
+				)}
 				{open && onImagePass && (
 					<SelectedImagePassOffer
+						compact={Boolean(directStarter)}
 						productKey={modelProductKey}
 						skuKey={skuKey}
 						outputFormat={outputFormat}
@@ -73,20 +103,24 @@ export function EditorUpgradeDialog({
 						disabled={busy}
 					/>
 				)}
-				<ul className="gap-2 text-sm grid grid-cols-2">
-					{PAID_PLAN_IDS.map((plan) => {
-						const values = planValues(plan);
-						return (
-							<li key={plan} className="border-white/10 bg-white/[0.035] p-3 rounded-xl border">
-								<p className="font-semibold text-violet-200">{t(`planNames.${plan}`)}</p>
-								<p className="mt-2 text-lg font-semibold sm:text-base tabular-nums">
-									{t("monthlyCredits", values)}
-								</p>
-								<p className="mt-1 text-xs leading-5 text-[#bfb3cd]">{t("planDetails", values)}</p>
-							</li>
-						);
-					})}
-				</ul>
+				{!directStarter && (
+					<ul className="gap-2 text-sm grid grid-cols-2">
+						{PAID_PLAN_IDS.map((plan) => {
+							const values = planValues(plan);
+							return (
+								<li key={plan} className="border-white/10 bg-white/[0.035] p-3 rounded-xl border">
+									<p className="font-semibold text-violet-200">{t(`planNames.${plan}`)}</p>
+									<p className="mt-2 text-lg font-semibold sm:text-base tabular-nums">
+										{t("monthlyCredits", values)}
+									</p>
+									<p className="mt-1 text-xs leading-5 text-[#bfb3cd]">
+										{t("planDetails", values)}
+									</p>
+								</li>
+							);
+						})}
+					</ul>
+				)}
 				<p className="text-xs leading-5 text-[#bfb3cd]">{t("description")}</p>
 				{storageUnavailable && (
 					<p className="text-sm text-destructive" role="alert">
@@ -94,10 +128,21 @@ export function EditorUpgradeDialog({
 					</p>
 				)}
 				<DialogFooter className="gap-2 sm:space-x-0">
-					<Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+					<Button
+						type="button"
+						className="min-h-11"
+						variant="ghost"
+						onClick={() => onOpenChange(false)}
+					>
 						{t("cancel")}
 					</Button>
-					<Button type="button" variant="primary" onClick={onContinue} disabled={busy}>
+					<Button
+						type="button"
+						className="min-h-11"
+						variant={directStarter ? "secondary" : "primary"}
+						onClick={onContinue}
+						disabled={busy}
+					>
 						{t("continue")}
 					</Button>
 				</DialogFooter>

@@ -1070,7 +1070,7 @@
 			"compare": "Desliza para comparar",
 			"starter": {
 				"title": "{credits} créditos · {price}/mes",
-				"detail": "Equivale a {count} ediciones con GPT Image 2 en 1K. Se renueva cada mes. Cancela cuando quieras.",
+				"detail": "{count} ediciones con GPT Image 2 en 1K. Cancela cuando quieras.",
 				"action": "Ver Starter"
 			}
 		}

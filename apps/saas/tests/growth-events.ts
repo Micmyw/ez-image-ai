@@ -27,3 +27,29 @@ export async function captureConsentedGrowthEvents(page: Page): Promise<Captured
 	});
 	return events;
 }
+
+export async function captureStarterEvents(page: Page, baseURL: string) {
+	const clicks: { path: string; entry: string; id: string }[] = [];
+	const views: string[] = [];
+	const actions: [string, string][] = [];
+	const origin = new URL(baseURL).origin;
+	await page.route(
+		(url) => url.origin !== origin,
+		(route) => route.abort(),
+	);
+	await page.route("**/api/analytics/policy", (route) =>
+		route.fulfill({ json: { requiresOptIn: true, privacySignal: false } }),
+	);
+	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
+	await page.route("**/api/analytics/events", (route) => {
+		const { path, observations } = route.request().postDataJSON();
+		for (const { id, event } of observations) {
+			const entry = event.properties.starterEntry;
+			if (event.name === "starter_plan_clicked") clicks.push({ path, entry, id });
+			else if (event.name === "starter_plan_viewed") views.push(entry);
+			else if (event.name.startsWith("starter_")) actions.push([event.name, entry]);
+		}
+		return route.fulfill({ json: { accepted: true } });
+	});
+	return { clicks, views, actions };
+}

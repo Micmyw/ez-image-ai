@@ -76,17 +76,27 @@ const groups = {
 	desktop: "电脑",
 	tablet: "平板",
 };
-const featureActions = [
+const imageActions = [
 	["photo_example_selected", "选用照片案例", "picture", "gold"],
 	["image_result_visible", "看到图片结果", "eye", "cyan"],
 	["result_version_selected", "选择结果版本", "layers", "violet"],
-	["starter_plan_clicked", "点击 Starter 月付", "click", "gold"],
 ];
-const actions = [
-	...featureActions,
+const starterView = ["starter_plan_viewed", "展示 Starter 月付", "eye", "cyan"];
+const starterClick = ["starter_plan_clicked", "点击 Starter 月付", "click", "gold"];
+const starterActions = [
+	starterView,
+	starterClick,
+	["starter_sign_in_requested", "请求登录", "user", "violet"],
+	["starter_checkout_requested", "请求结账", "card", "gold"],
+	["starter_checkout_redirected", "发起收银台跳转", "arrow", "mint"],
+	["starter_checkout_failed", "结账请求失败", "info", "peach"],
+];
+const accountActions = [
 	["signup", "完成注册", "user", "mint"],
-	["purchase", "完成付款", "card", "peach"],
+	["purchase", "全站完成付款", "card", "peach"],
 ];
+const featureActions = [...imageActions, starterClick];
+const overviewActions = [...imageActions, starterView, starterClick, ...accountActions];
 const propLabels = {
 	watercolor: "水彩",
 	portrait_lighting: "人像打光",
@@ -95,7 +105,10 @@ const propLabels = {
 	image_to_image: "图生图",
 	print: "打印版",
 	variation: "变体",
-	homepage_popup: "首页弹窗",
+};
+const starterEntries = {
+	homepage_popup: "首页推荐",
+	editor_offer: "编辑器推荐",
 	homepage_pricing: "首页价格区",
 	create_pricing: "创作页价格区",
 	pricing_page: "定价页",
@@ -345,7 +358,7 @@ function draw() {
 	select(points.length - 1);
 }
 
-function actionsTable(r) {
+function actionsTable(r, actions) {
 	return `<div class="action-list"><div class="action-row small"><span>操作</span><span>人数</span><span>次数</span></div>
 	${actions
 		.map(([key, name, symbol, color]) => {
@@ -377,7 +390,7 @@ function ranking(r, kind) {
 function overview(r) {
 	return (
 		summary(r) +
-		`<div class="grid main-grid">${trend()}<section>${title("功能使用", all(2, "查看明细"))}${actionsTable(r)}
+		`<div class="grid main-grid">${trend()}<section>${title("功能使用", all(2, "查看明细"))}${actionsTable(r, overviewActions)}
 	<p class="tip">按操作去重。${r.events.purchase ? "付款以账单为准。" : "未收到付款事件，实际收款请查账单。"}</p></section></div>
 	<div class="grid">${ranking(r, "page")}${ranking(r, "source")}</div>`
 	);
@@ -482,16 +495,37 @@ function flow(label, stats, unseen = false) {
 	<div class="small">${unseen ? "本期未收到付款事件" : fmt(stats.start) + " 人中，" + fmt(stats.finish) + " 人完成下一步"}${stats.start > 0 && stats.start < 20 ? " · 样本少" : ""}</div></div>`;
 }
 
+function starterDetails(r) {
+	const totals = (p) => (p ? rowLabel(fmt(p.visitors) + " 人", fmt(p.count) + " 次") : "—");
+	const entries = Object.entries(starterEntries).flatMap(([key, label]) => {
+		const viewed = r.props?.starter_view_entry?.find((p) => p.key === key);
+		const clicked = r.props?.starter_entry?.find((p) => p.key === key);
+		if (!viewed && !clicked) return [];
+		return [[label, totals(viewed), totals(clicked)]];
+	});
+	return `<div class="grid">
+	<section>${title("Starter 月付展示与结账")}${actionsTable(r, starterActions)}
+	<p class="tip">每行单独去重，无法据此判断同一人完成了哪些步骤。跳转只表示已发起前往收银台的操作，实际付款请查账单。</p></section>
+	<section>${title("Starter 月付入口")}${gridTable(
+		[
+			["", "入口"],
+			["", "展示"],
+			["", "点击"],
+		],
+		entries,
+	)}<p class="tip">套餐出现在屏幕上计为展示，主动选择套餐计为点击。访客可能使用多个入口，各入口人数不能相加。破折号表示缺少记录。</p></section></div>`;
+}
+
 function features(r) {
 	const props = Object.entries({
 		example: "选用的案例",
 		entry: "案例入口",
 		version: "选用的版本",
 	}).flatMap(([k, label]) =>
-		(r.props[k] ?? []).map((p) => [label, propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
+		(r.props?.[k] ?? []).map((p) => [label, propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
 	);
-	return `<div class="grid"><div class="stack">
-	<section>${title("功能使用明细")}${actionsTable(r)}
+	return `${starterDetails(r)}<div class="grid"><div class="stack">
+	<section>${title("功能使用明细")}${actionsTable(r, [...imageActions, ...accountActions])}
 	<p class="tip">同一个人可操作多次。看到结果代表预览已显示，不能据此统计生成任务总量。</p></section>
 	<section>${title("案例和版本偏好")}${gridTable(
 		[
@@ -502,23 +536,14 @@ function features(r) {
 		],
 		props,
 	)}<p class="tip">同一次点击可同时按案例和入口统计，不能相加。</p></section></div>
-	<div class="stack">
-	<section>${title("Starter 月付点击入口")}${gridTable(
-		[
-			["", "入口"],
-			["", "人数"],
-			["", "次数"],
-		],
-		(r.props.starter_entry ?? []).map((p) => [propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
-	)}<p class="tip">只统计主动点击。一个人可能点击多个入口，去重人数请看功能使用明细。</p></section>
 	<section>${title("同一访客的后续操作")}
 	<p class="tip">每行独立计算，两步都要在所选时段内依次发生。</p>
 	${flow("首页 → 创作工作台", r.workspace)}
 	${flow("访问页面 → 注册", r.registrations)}
 	${flow("选用案例 → 看到图片结果", r.exampleResult)}
 	${flow("看到图片结果 → 选择版本", r.versions)}
-	${flow("注册 → 付款", r.payment, !r.events.purchase)}
-	<p class="tip">未收到付款事件时，实际收款请查账单。跨出统计时段的后续操作不计入本次漏斗。</p></section></div></div>
+	${flow("注册 → 全站付款", r.payment, !r.events.purchase)}
+	<p class="tip">付款统计包含全站商品。跨出统计时段的后续操作不计入本次漏斗。</p></section></div>
 	<section>${title("还有哪些操作看不到？")}<p class="note">首页和创作工作台共用图片与视频入口。仅靠页面访问无法区分两种模式。当前 PVUV 数据也无法单独统计上传、点击生成、具体模型、失败原因和下载人数。</p></section>`;
 }
 

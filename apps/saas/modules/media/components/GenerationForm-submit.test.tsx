@@ -70,6 +70,7 @@ const state = vi.hoisted(() => ({
 	push: vi.fn(),
 }));
 vi.mock("@media/lib/tool-composer-context", () => ({ useToolComposer: () => state.toolComposer }));
+vi.mock("@payments/components/upgrade-context", () => ({ useUpgrade: () => null }));
 vi.mock("react", async (importOriginal) => ({
 	...(await importOriginal<typeof import("react")>()),
 	useRef: (value: unknown) => (state.slots[state.cursor++] ??= { current: value }),
@@ -99,7 +100,10 @@ vi.mock("react", async (importOriginal) => ({
 vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ loaded: state.loaded, user: { id: state.ownerId } }),
 }));
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("next-intl", () => ({
+	useLocale: () => "en",
+	useTranslations: () => (key: string) => key,
+}));
 vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock("@shared/lib/purchase-attribution", () => ({ captureCheckoutTrigger: vi.fn() }));
 vi.mock("@shared/hooks/generation-analytics", () => ({
@@ -913,7 +917,9 @@ describe("GenerationForm submission callbacks", () => {
 		expect(state.push).toHaveBeenCalledWith(
 			"/pricing?returnTo=%2Fblog%2Fsheru-bhai-ai-photo%3Fpreset%3Dwith-sheru%26upgrade%3Dcomplete",
 		);
-		expect(readEditorUpgradeDraft(window.sessionStorage)).toMatchObject({
+		expect(
+			readEditorUpgradeDraft(window.sessionStorage, Date.now(), { ownerId: state.ownerId }),
+		).toMatchObject({
 			draft: {
 				productKey: "image-nano-banana-2",
 				input: { sourceAssetId: "owned-photo", prompt: "My custom lion selfie" },

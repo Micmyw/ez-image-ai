@@ -3,12 +3,13 @@
 import { useSession } from "@auth/hooks/use-session";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useToolComposer } from "@media/lib/tool-composer-context";
-import { imageToolReturnHref } from "@media/lib/tool-return-path";
+import { imageToolReturnHref, scopedImageToolPath } from "@media/lib/tool-return-path";
 import { CreditBalanceSummary } from "@payments/components/CreditBalanceSummary";
 import { EditorUpgradeDialog } from "@payments/components/EditorUpgradeDialog";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import { SelectedImagePassOffer } from "@payments/components/SelectedImagePassOffer";
-import { createChoosePlanPath, writeEditorUpgradeDraft } from "@payments/lib/editor-upgrade";
+import { useUpgrade } from "@payments/components/upgrade-context";
+import { createChoosePlanPath, stageEditorUpgradeDraft } from "@payments/lib/editor-upgrade";
 import {
 	clearPaidTemplatePurchase,
 	readPaidTemplatePurchase,
@@ -35,7 +36,7 @@ import {
 } from "@shared/lib/generation-journey";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { captureCheckoutTrigger } from "@shared/lib/purchase-attribution";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
 	type Ref,
 	useCallback,
@@ -230,6 +231,8 @@ export function GenerationForm({
 			effectPreset?.inputRequirement === "required" ||
 			(initialDraft?.input.kind === "image-to-image" && !initialDraft.input.sourceAssetId));
 	const effects = useTranslations("effects.editor");
+	const locale = useLocale();
+	const openUpgrade = useUpgrade();
 	const t = useTranslations("media.create");
 	const pass = useTranslations("imagePass");
 	const [ownedFunding, setOwnedFunding] = useState<{
@@ -965,7 +968,17 @@ export function GenerationForm({
 		beginNewAction();
 	}
 
-	const saveDraftForPurchase = useCallback((): boolean => {
+	const saveDraftForPurchase = useCallback(() => {
+		if (!ownerId || currentOwner.current !== ownerId) return null;
+		let storage: Storage;
+		try {
+			storage = window.sessionStorage;
+		} catch {
+			// A browser can deny access before the draft writer gets to setItem.
+			setUpgradeStorageUnavailable(true);
+			setUpgradeOpen(true);
+			return null;
+		}
 		const current = form.getValues();
 		const currentProduct = products.find((candidate) => candidate.key === current.productKey);
 		const currentCell = getImageSpecCell(currentProduct?.skuMatrix, current.skuKey);
@@ -975,8 +988,8 @@ export function GenerationForm({
 			frameCount: current.frameCount,
 			frameDurationMs: current.frameDurationMs,
 		});
-		const saved = writeEditorUpgradeDraft(
-			window.sessionStorage,
+		const saved = stageEditorUpgradeDraft(
+			storage,
 			{
 				draft: {
 					productKey: current.productKey,
@@ -994,9 +1007,7 @@ export function GenerationForm({
 				sourceReady: sourceReady === true,
 			},
 			Date.now(),
-			ownerId && toolPrompt?.returnPath
-				? { ownerId, returnPath: toolPrompt.returnPath }
-				: undefined,
+			{ ownerId, returnPath: toolPrompt?.returnPath },
 		);
 		if (!saved) {
 			setUpgradeStorageUnavailable(true);
@@ -1042,19 +1053,48 @@ export function GenerationForm({
 		return true;
 	}, [ownerId, form, temporaryReference, parentJobId, workspaceDraftPath, router]);
 
-	const continueToUpgrade = useCallback(() => {
-		if (sourcePendingRef.current || submittingRef.current) return false;
-		if (!saveDraftForPurchase()) return false;
-		void saasGrowthFunnel.upgradePromptViewed(values.productKey);
-		captureCheckoutTrigger();
-		router.push(
-			createChoosePlanPath(
-				effectEditor?.getReturnPath("upgrade") ??
-					imageToolReturnHref(toolPrompt, { upgrade: "complete" }),
-			),
-		);
-		return true;
-	}, [saveDraftForPurchase, values.productKey, router, effectEditor, toolPrompt]);
+	const continueToPlans = useCallback(
+		(starter: boolean) => {
+			if (sourcePendingRef.current || submittingRef.current) return false;
+			if (starter && !activeRef.current) return false;
+			const onDismiss = saveDraftForPurchase();
+			if (!onDismiss) return false;
+			if (starter && openUpgrade) {
+				// Keep this workspace mounted. Dismissing the review must not reset the user's image.
+				setUpgradeOpen(false);
+				openUpgrade({
+					planId: "starter",
+					interval: "month",
+					creditsPerEdit: displayedCredits,
+					onDismiss,
+				});
+				return true;
+			}
+			if (!starter) void saasGrowthFunnel.upgradePromptViewed(values.productKey);
+			captureCheckoutTrigger();
+			router.push(
+				createChoosePlanPath(
+					effectEditor?.getReturnPath("upgrade") ??
+						imageToolReturnHref(toolPrompt, { upgrade: "complete" }),
+					starter ? { planId: "starter", interval: "month" } : undefined,
+					locale,
+				),
+			);
+			return true;
+		},
+		[
+			saveDraftForPurchase,
+			values.productKey,
+			router,
+			effectEditor,
+			toolPrompt,
+			locale,
+			openUpgrade,
+			displayedCredits,
+		],
+	);
+	const continueToUpgrade = useCallback(() => continueToPlans(false), [continueToPlans]);
+	const continueToStarter = useCallback(() => continueToPlans(true), [continueToPlans]);
 
 	async function confirmGeneration(
 		click: GenerationClick,
@@ -1249,6 +1289,40 @@ export function GenerationForm({
 		paidCreditBalance,
 		paidCreditsInsufficient,
 	]);
+
+	// Only use a settled balance for recommendations. Generation still checks funds on the server.
+	const canOfferStarter = Boolean(
+		active &&
+		ready &&
+		ownerId &&
+		!paidTemplate &&
+		// A subscription returns to /create, which cannot read a tool-private draft.
+		!scopedImageToolPath(workspaceDraftPath) &&
+		!passSelected &&
+		!passAccessUnknown &&
+		!ownedPassCanFund &&
+		!balanceFailed &&
+		!generation.creditAccount.isFetching &&
+		balance?.creditDebt === "0" &&
+		!sourcePending &&
+		!waiting &&
+		!duplicateWarning &&
+		!generation.createGeneration.isPending &&
+		!upgradeStorageUnavailable &&
+		!modelNavigation.unavailable &&
+		!effectSelectionUnavailable &&
+		!screenRatioUnavailable &&
+		selectedCell &&
+		(!error || errorKey === "insufficientCredits"),
+	);
+	const showShortfallOffer = Boolean(
+		canOfferStarter &&
+		!upgradeOpen &&
+		!upgradeRequired &&
+		input &&
+		paidCreditsInsufficient &&
+		(!submitted || errorKey === "insufficientCredits"),
+	);
 
 	return (
 		<form
@@ -1625,9 +1699,17 @@ export function GenerationForm({
 					{t("modelMenu.upgradeNotice", { model: product.label })}
 				</output>
 			)}
+			{showShortfallOffer && product && !error && (
+				<CreditBalanceSummary
+					requiredCredits={displayedCredits ?? product.credits}
+					availableCredits={paidCreditBalance}
+					onStarter={continueToStarter}
+				/>
+			)}
 			{!paidTemplate &&
 				!ownedPassCanFund &&
 				(upgradeRequired ||
+					showShortfallOffer ||
 					(values.sourceAssetId && balanceNeedsPass) ||
 					errorKey === "insufficientCredits" ||
 					errorKey === "insufficientImagePasses") && (
@@ -1693,6 +1775,7 @@ export function GenerationForm({
 								requiredCredits={displayedCredits ?? product.credits}
 								availableCredits={paidCreditBalance}
 								onUpgrade={continueToUpgrade}
+								onStarter={showShortfallOffer ? continueToStarter : undefined}
 							/>
 						)}
 					</AlertDescription>
@@ -1713,6 +1796,8 @@ export function GenerationForm({
 					skuKey={values.skuKey}
 					outputFormat={controlValues.outputFormat}
 					onImagePass={continueToImagePass}
+					requiredCredits={displayedCredits}
+					onStarter={canOfferStarter && upgradeRequired ? continueToStarter : undefined}
 					open={upgradeOpen && active}
 					busy={sourcePending || generation.createGeneration.isPending}
 					onOpenChange={(open) => {

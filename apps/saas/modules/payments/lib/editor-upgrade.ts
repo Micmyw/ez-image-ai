@@ -27,6 +27,7 @@ import {
 } from "../../media/lib/tool-return-path";
 import { sanitizeVideoEffectReturnPath } from "../../video-effects/lib/paths";
 import type { PlanId } from "../types";
+import { upgradeHref, type UpgradeSelection } from "./upgrade-selection";
 
 export const EDITOR_UPGRADE_STORAGE_KEY = "ezpic.editor-upgrade.v1";
 
@@ -37,6 +38,8 @@ const storedEditorUpgradeDraftSchema = z
 	.object({
 		version: z.literal(1),
 		savedAt: z.number().int().nonnegative(),
+		// A null owner marks the guest text handoff. Unmarked legacy drafts have no proven owner.
+		ownerId: z.string().min(1).max(128).nullable(),
 		draft: z
 			.object({
 				productKey: z.enum(EZPIC_PRODUCT_KEYS),
@@ -74,10 +77,10 @@ export interface EditorUpgradeDraft {
 	sourceReady: boolean;
 }
 
-export type EditorUpgradeScope = { ownerId: string; returnPath: PublicImageToolPath };
+export type EditorUpgradeScope = { ownerId: string; returnPath?: PublicImageToolPath };
 
 function upgradeStorageKey(scope?: EditorUpgradeScope): string {
-	return scope && scopedImageToolPath(scope.returnPath)
+	return scope?.returnPath && scopedImageToolPath(scope.returnPath)
 		? `${EDITOR_UPGRADE_STORAGE_KEY}:${scope.ownerId}:${scope.returnPath}`
 		: EDITOR_UPGRADE_STORAGE_KEY;
 }
@@ -88,13 +91,26 @@ interface BrowserStorage {
 	setItem(key: string, value: string): unknown;
 }
 
+function parseStoredDraft(serialized: string) {
+	if (serialized.length > MAXIMUM_STORED_DRAFT_BYTES) return null;
+	try {
+		return storedEditorUpgradeDraftSchema.safeParse(JSON.parse(serialized)).data ?? null;
+	} catch {
+		return null;
+	}
+}
+
 export function clearScopedEditorUpgradeDraftsForOwner(
-	storage: Pick<BrowserStorage, "removeItem">,
+	storage: Pick<BrowserStorage, "getItem" | "removeItem">,
 	ownerId: string,
 ): void {
 	for (const returnPath of SCOPED_IMAGE_TOOL_PATHS) {
 		storage.removeItem(upgradeStorageKey({ ownerId, returnPath }));
 	}
+	const serialized = storage.getItem(EDITOR_UPGRADE_STORAGE_KEY);
+	if (serialized === null) return;
+	const saved = parseStoredDraft(serialized);
+	if (!saved || saved.ownerId === ownerId) storage.removeItem(EDITOR_UPGRADE_STORAGE_KEY);
 }
 
 export function sanitizeEditorReturnPath(value: string | null | undefined): string {
@@ -123,9 +139,13 @@ export function sanitizeEditorReturnPath(value: string | null | undefined): stri
 	return /^\/history\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname) ? url.pathname : "/create";
 }
 
-export function createChoosePlanPath(returnTo: string): string {
+export function createChoosePlanPath(
+	returnTo: string,
+	selection?: UpgradeSelection,
+	locale?: string,
+): string {
 	const query = new URLSearchParams({ returnTo: sanitizeEditorReturnPath(returnTo) });
-	return `/pricing?${query.toString()}`;
+	return selection ? `${upgradeHref(selection, locale)}&${query}` : `/pricing?${query}`;
 }
 
 export function checkoutReturnDestination(
@@ -166,22 +186,40 @@ export function writeEditorUpgradeDraft(
 	now = Date.now(),
 	scope?: EditorUpgradeScope,
 ): boolean {
+	return stageEditorUpgradeDraft(storage, draft, now, scope) !== null;
+}
+
+/** Return a dismissal callback bound to this exact snapshot, never a newer checkout. */
+export function stageEditorUpgradeDraft(
+	storage: BrowserStorage,
+	draft: EditorUpgradeDraft,
+	now: number,
+	scope?: EditorUpgradeScope,
+): (() => void) | null {
 	const parsed = storedEditorUpgradeDraftSchema.safeParse({
 		version: 1,
 		savedAt: now,
 		...draft,
+		ownerId: scope?.ownerId ?? null,
 	});
-	if (!parsed.success) return false;
+	if (!parsed.success) return null;
 	const normalizedDraft = normalizeStoredEditorDraft(parsed.data.draft);
-	if (!normalizedDraft) return false;
+	if (!normalizedDraft) return null;
 	const serialized = JSON.stringify({ ...parsed.data, draft: normalizedDraft });
-	if (serialized.length > MAXIMUM_STORED_DRAFT_BYTES) return false;
+	if (serialized.length > MAXIMUM_STORED_DRAFT_BYTES) return null;
+	const key = upgradeStorageKey(scope);
 	try {
-		storage.setItem(upgradeStorageKey(scope), serialized);
-		return true;
+		storage.setItem(key, serialized);
 	} catch {
-		return false;
+		return null;
 	}
+	return () => {
+		try {
+			if (storage.getItem(key) === serialized) storage.removeItem(key);
+		} catch {
+			// The mounted editor remains usable if the browser revokes storage access.
+		}
+	};
 }
 
 export function readEditorUpgradeDraft(
@@ -189,28 +227,22 @@ export function readEditorUpgradeDraft(
 	now = Date.now(),
 	scope?: EditorUpgradeScope,
 ): EditorUpgradeDraft | null {
-	let serialized: string | null = null;
 	try {
 		const key = upgradeStorageKey(scope);
-		serialized = storage.getItem(key);
-		if (serialized !== null) storage.removeItem(key);
-	} catch {
-		return null;
-	}
-	if (!serialized || serialized.length > MAXIMUM_STORED_DRAFT_BYTES) return null;
-	try {
-		const parsed = storedEditorUpgradeDraftSchema.safeParse(JSON.parse(serialized));
-		if (!parsed.success || now - parsed.data.savedAt > EDITOR_UPGRADE_TTL_MS) return null;
-		if (parsed.data.savedAt > now + 5 * 60_000) return null;
-		const draft = normalizeStoredEditorDraft(parsed.data.draft);
+		const serialized = storage.getItem(key);
+		if (serialized === null) return null;
+		const saved = parseStoredDraft(serialized);
+		if (saved && saved.ownerId !== (scope?.ownerId ?? null)) return null;
+		storage.removeItem(key);
+		if (!saved || now - saved.savedAt > EDITOR_UPGRADE_TTL_MS) return null;
+		if (saved.savedAt > now + 5 * 60_000) return null;
+		const draft = normalizeStoredEditorDraft(saved.draft);
 		if (!draft) return null;
 		return {
 			draft,
-			parentJobId: parsed.data.parentJobId,
-			sourceReady: parsed.data.sourceReady,
-			...(parsed.data.temporaryReference
-				? { temporaryReference: parsed.data.temporaryReference }
-				: {}),
+			parentJobId: saved.parentJobId,
+			sourceReady: saved.sourceReady,
+			...(saved.temporaryReference ? { temporaryReference: saved.temporaryReference } : {}),
 		};
 	} catch {
 		return null;

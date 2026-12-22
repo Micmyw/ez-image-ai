@@ -479,8 +479,16 @@
 	padding: 12px 16px;
 	border: 1px solid #bca4ff52;
 	border-radius: 14px;
-	background: linear-gradient(108deg, #362556, #231d35 84%);
+	background: linear-gradient(108deg, #332646, #241e33 84%);
 	color: #fff;
+	text-decoration: none;
+	transition:
+		border-color 150ms,
+		background-color 150ms;
+}
+.homepage-starter:focus-visible {
+	outline: 2px solid #e5d5ff;
+	outline-offset: 3px;
 }
 .homepage-starter:is(:hover, :focus-visible) {
 	border-color: #d6bfff;
@@ -511,11 +519,16 @@
 	font-weight: 650;
 	font-size: 14px;
 	color: #e5d5ff;
+	border-radius: 10px;
+	box-shadow: inset 0 0 0 1px #dac9ff54;
+	background: #bfa5ff1a;
+	padding: 10px 14px;
+	justify-content: center;
 }
 @media (max-width: 670px) {
 	.homepage-starter {
 		display: grid;
-		grid-template-columns: 1fr auto;
+		grid-template-columns: minmax(0, 1fr) auto;
 		gap: 4px 8px;
 		margin-top: 10px;
 		padding: 11px 12px;
@@ -527,7 +540,8 @@
 		display: contents;
 	}
 	.homepage-starter-copy strong {
-		font-size: 16px;
+		font-size: 14px;
+		letter-spacing: -0.025em;
 	}
 	.homepage-starter-copy > span {
 		grid-row: 2;
@@ -535,6 +549,25 @@
 	}
 	.homepage-starter-action {
 		font-size: 12px;
+		padding: 8px;
+		gap: 3px;
+	}
+}
+@media (max-width: 390px) {
+	.homepage-starter {
+		grid-template-columns: 1fr;
+		padding: 12px;
+		gap: 5px;
+	}
+	.homepage-starter-copy strong {
+		font-size: 16px;
+	}
+	.homepage-starter-action {
+		padding: 2px 0 0;
+		background: none;
+		box-shadow: none;
+		font-size: 13px;
+		justify-content: space-between;
 	}
 }
 .homepage-showcase-description {
@@ -730,6 +763,7 @@
 @media (prefers-reduced-motion: reduce) {
 	.homepage-showcase,
 	.homepage-showcase::backdrop,
+	.homepage-starter,
 	.homepage-showcase-cta {
 		animation: none !important;
 		transition: none;

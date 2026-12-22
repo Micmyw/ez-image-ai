@@ -9,8 +9,27 @@ export const STARTER_ENTRIES = [
 	"create_pricing",
 	"pricing_page",
 	"plan_picker",
+	"editor_offer",
 ] as const;
 export type StarterEntry = (typeof STARTER_ENTRIES)[number];
+
+export const STARTER_ACTION_NAMES = [
+	"starter_sign_in_requested",
+	"starter_checkout_requested",
+	"starter_checkout_redirected",
+	"starter_checkout_failed",
+] as const;
+export type StarterActionName = (typeof STARTER_ACTION_NAMES)[number];
+export const STARTER_EVENT_NAMES = [
+	"starter_plan_viewed",
+	"starter_plan_clicked",
+	...STARTER_ACTION_NAMES,
+] as const;
+export type StarterEventName = (typeof STARTER_EVENT_NAMES)[number];
+
+export function isStarterEventName(name: string): name is StarterEventName {
+	return STARTER_EVENT_NAMES.some((event) => event === name);
+}
 
 export function pvuvVisitorId(cookie: string) {
 	const value = analyticsCookieValue(cookie, "_pv_id");

@@ -6,9 +6,11 @@ import {
 	checkoutReturnDestination,
 	clearScopedEditorUpgradeDraftsForOwner,
 	createChoosePlanPath,
+	EDITOR_UPGRADE_STORAGE_KEY,
 	readEditorUpgradeDraft,
 	sanitizeEditorReturnPath,
 	shouldRedirectFromChoosePlan,
+	stageEditorUpgradeDraft,
 	writeEditorUpgradeDraft,
 } from "./editor-upgrade";
 
@@ -38,6 +40,62 @@ const draft = {
 };
 
 describe("editor upgrade navigation", () => {
+	it("restores an ordinary checkout only for its owner, without consuming it on a mismatch", () => {
+		const store = memoryStorage();
+		const owner = { ownerId: "owner-a" };
+		expect(writeEditorUpgradeDraft(store, draft, 1000, owner)).toBe(true);
+		expect(readEditorUpgradeDraft(store, 2000, { ownerId: "owner-b" })).toBeNull();
+		expect(readEditorUpgradeDraft(store, 2000)).toBeNull();
+		clearScopedEditorUpgradeDraftsForOwner(store, "owner-b");
+		expect(readEditorUpgradeDraft(store, 2000, owner)).toEqual(draft);
+		expect(readEditorUpgradeDraft(store, 2000, owner)).toBeNull();
+		expect(writeEditorUpgradeDraft(store, draft, 3000, owner)).toBe(true);
+		clearScopedEditorUpgradeDraftsForOwner(store, owner.ownerId);
+		expect(store.values.size).toBe(0);
+	});
+
+	it("keeps the guest text handoff separate from account checkout returns", () => {
+		const store = memoryStorage();
+		const textDraft = {
+			draft: {
+				productKey: draft.draft.productKey,
+				input: {
+					kind: "text-to-image" as const,
+					prompt: "A quiet park",
+					skuKey: draft.draft.input.skuKey,
+					aspectRatio: draft.draft.input.aspectRatio,
+				},
+			},
+			parentJobId: null,
+			sourceReady: false,
+		};
+		expect(writeEditorUpgradeDraft(store, textDraft, 1000)).toBe(true);
+		expect(readEditorUpgradeDraft(store, 2000, { ownerId: "owner-a" })).toBeNull();
+		expect(readEditorUpgradeDraft(store, 2000)).toEqual(textDraft);
+	});
+
+	it("discards unmarked legacy snapshots instead of guessing the previous owner", () => {
+		const store = memoryStorage();
+		store.setItem(
+			EDITOR_UPGRADE_STORAGE_KEY,
+			JSON.stringify({ version: 1, savedAt: 1000, ...draft }),
+		);
+		expect(readEditorUpgradeDraft(store, 2000, { ownerId: "owner-a" })).toBeNull();
+		expect(store.values.size).toBe(0);
+	});
+
+	it("an inline dismissal removes only the matching snapshot and never a newer draft", () => {
+		const store = memoryStorage();
+		const owner = { ownerId: "owner-a" };
+		const dismiss = stageEditorUpgradeDraft(store, draft, 1000, owner);
+		const newer = stageEditorUpgradeDraft(store, draft, 1001, owner);
+		expect(dismiss).toBeTypeOf("function");
+		dismiss!();
+		expect(store.values.size).toBe(1);
+		newer!();
+		expect(store.values.size).toBe(0);
+	});
+
 	it("clears only the current owner's scoped tool upgrade drafts on logout", () => {
 		const store = memoryStorage();
 		const paths = [
@@ -179,6 +237,19 @@ describe("editor upgrade navigation", () => {
 			expect(value).not.toContain(draft.draft.input.sourceAssetId);
 			expect(value).not.toContain(draft.parentJobId);
 		}
+	});
+
+	it("preselects Starter monthly without allowing the return path to override billing", () => {
+		const selection = { planId: "starter", interval: "month" } as const;
+		expect(createChoosePlanPath("/create?upgrade=complete", selection)).toBe(
+			"/pricing?plan=starter&interval=month&returnTo=%2Fcreate%3Fupgrade%3Dcomplete",
+		);
+		expect(createChoosePlanPath("/create?interval=year&prompt=private", selection)).toBe(
+			"/pricing?plan=starter&interval=month&returnTo=%2Fcreate",
+		);
+		expect(createChoosePlanPath("/create?upgrade=complete", selection, "de")).toBe(
+			"/pricing?plan=starter&interval=month&lang=de&returnTo=%2Fcreate%3Fupgrade%3Dcomplete",
+		);
 	});
 
 	it("builds an Ultimate checkout return without exposing editor state", () => {

@@ -128,7 +128,7 @@ export async function sendFirstPartyGrowthEvent(event: GrowthAnalyticsEvent): Pr
 	if (!hasGrowthAnalyticsConsent(cookie)) return;
 	const sessionHash = readGrowthAnalyticsSessionHash(cookie);
 	if (!sessionHash || sessionHash !== event.properties.anonymousSessionHash) return;
-	const path = growthAnalyticsPath(new URL(window.location.href));
+	const path = growthAnalyticsPath(new URL(window.location.href), event.properties.starterEntry);
 	const entry = { id: crypto.randomUUID(), event };
 	if (!isImageObservation(event) || document.visibilityState === "hidden")
 		return send({ path, firstTouch: readAttribution(cookie), observations: [entry] });
