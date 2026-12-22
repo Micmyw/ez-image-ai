@@ -158,7 +158,7 @@ export function authDraftIdFromReturnPath(value: string | null | undefined): str
 
 function draftScope(safePath: string) {
 	// Onboarding may reorder the query and login may change the interface language.
-	// Model, mode, preset, example and the editor path still identify the same draft.
+	// Sort only at comparison time. Repeated values keep their order and saved URLs stay intact.
 	const url = new URL(safePath, LOCAL_ORIGIN);
 	url.searchParams.delete("lang");
 	url.searchParams.sort();

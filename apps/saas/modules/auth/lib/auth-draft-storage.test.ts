@@ -281,6 +281,54 @@ describe("local authentication draft capsules", () => {
 		).toMatchObject({ file: input.file, values: input.values });
 		expect(f.records.size).toBe(1);
 	});
+	it("ignores query key order and locale while preserving route, repeated values and owner scope", async () => {
+		const f = fixture();
+		const legacyPath = "/create?mode=image&model=image-nano-banana-2-lite&lang=fr";
+		await f.store.save({ ...input, returnPath: legacyPath });
+		expect(f.records.get(id)?.returnPath).toBe(legacyPath);
+		expect(
+			await f.store.restore({
+				id,
+				ownerId: "member",
+				returnPath:
+					"/create?lang=fr&authDraft=" +
+					id +
+					"&model=image-nano-banana-2-lite&mode=image&utm_source=test",
+			}),
+		).toMatchObject({ file: input.file, values: input.values });
+		expect(
+			await f.store.restore({
+				id,
+				ownerId: "member",
+				returnPath: "/create?lang=de&model=image-nano-banana-2-lite&mode=image",
+			}),
+		).toMatchObject({ file: input.file, values: input.values });
+		for (const returnPath of [
+			"/create?lang=fr&model=image-nano-banana-2-lite&mode=video",
+			"/create?lang=fr&model=image-nano-banana-2-lite&mode=image&mode=image",
+			"/image-to-image?lang=fr&model=image-nano-banana-2-lite&mode=image",
+			"//outside.invalid/create?lang=fr&model=image-nano-banana-2-lite&mode=image",
+		])
+			expect(await f.store.restore({ id, ownerId: "member", returnPath })).toBeNull();
+		expect(await f.store.restore({ id, ownerId: "other", returnPath: legacyPath })).toBeNull();
+		expect(await f.store.restore({ id, ownerId: "member", returnPath: "/" })).not.toBeNull();
+		const duplicatePath =
+			"/create?model=image-nano-banana-2-lite&mode=image&model=image-gpt-image-2";
+		const next = await f.store.save({ ...input, returnPath: duplicatePath });
+		expect(
+			await f.store.read({
+				id: next!.id,
+				returnPath: "/create?mode=image&model=image-nano-banana-2-lite&model=image-gpt-image-2",
+			}),
+		).not.toBeNull();
+		expect(
+			await f.store.read({
+				id: next!.id,
+				returnPath: "/create?mode=image&model=image-gpt-image-2&model=image-nano-banana-2-lite",
+			}),
+		).toBeNull();
+	});
+
 	it("deduplicates repeated and concurrent save clicks for the same File and exact settings", async () => {
 		const f = fixture();
 		const [a, b] = await Promise.all([f.store.save(input), f.store.save({ ...input })]);
