@@ -375,6 +375,7 @@ function assertNarrowGitleaksFixtureIgnores(value) {
 		.map((line) => line.trim())
 		.filter((line) => line && !line.startsWith("#"));
 	const reviewedTestFixtures = new Set([
+		"5a4112968d09f32c424f9e7242a17a826f234239:packages/api/handler-startup.test.ts:generic-api-key:269",
 		"1304da5c4bfe88fac4da603cfe2f0bc9c0467a51:packages/config/provider-diagnostics.test.ts:jwt:48",
 		"da3ca2e3ea7b254b94654ff56550fdd23aa53663:packages/jobs/src/orchestration/image-phase-event.test.ts:generic-api-key:7",
 		"986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/guest-admission-boundary.integration.test.ts:generic-api-key:144",
