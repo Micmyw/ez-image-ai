@@ -131,6 +131,15 @@ export function safeAuthDraftReturnPath(value: string): string | null {
 	}
 }
 
+// Onboarding serializes allowlisted fields in its own order. Compare only
+// already-sanitized paths, preserving the order of duplicate values for each key.
+// Do not change persisted path validation: existing capsules use the original order.
+function comparableAuthDraftPath(path: string): string {
+	const url = new URL(path, LOCAL_ORIGIN);
+	url.searchParams.sort();
+	return url.pathname + url.search;
+}
+
 export function applyAuthDraftToDestination(destination: URL, id: string): void {
 	if (!authDraftId(id)) return;
 	destination.searchParams.set("authDraft", id);
@@ -217,7 +226,10 @@ export function createAuthDraftStorage(dependencies: {
 					record.originPath.split("?")[0] === FIGURINE_PATH;
 				if (
 					!requested ||
-					(!sameTool && ![record.returnPath, record.originPath].includes(requested))
+					(!sameTool &&
+						![record.returnPath, record.originPath].some(
+							(path) => comparableAuthDraftPath(path) === comparableAuthDraftPath(requested),
+						))
 				)
 					return null;
 			}
