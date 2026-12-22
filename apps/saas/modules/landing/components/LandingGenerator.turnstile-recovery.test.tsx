@@ -982,10 +982,11 @@ describe("LandingGenerator verification feedback", () => {
 			harness.modelSelector,
 			"onChange",
 		)(product.key);
+		const assign = vi.fn();
 		vi.stubGlobal("window", {
 			sessionStorage: { setItem: vi.fn(), getItem: () => null, removeItem: vi.fn() },
 			location: {
-				assign: vi.fn(),
+				assign,
 				origin: "https://app.ezpic.test",
 				href: "https://app.ezpic.test/",
 				pathname: "/",
@@ -1001,6 +1002,11 @@ describe("LandingGenerator verification feedback", () => {
 		expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("handoff");
 		resolveCapability(withProducts(product.key));
 		await Promise.resolve();
+		expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("handoff");
+		// The form starts the sign-in handoff asynchronously. Keep the browser and
+		// this workspace alive until draft persistence and navigation have finished.
+		await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+		expect(assign).toHaveBeenCalledWith(expect.stringMatching(/^\/login\?redirectTo=/));
 		expect(findElement(renderWorkspace(false), "output")?.props["data-stage"]).toBe("handoff");
 	});
 
