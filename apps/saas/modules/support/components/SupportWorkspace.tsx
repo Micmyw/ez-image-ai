@@ -121,11 +121,13 @@ function SupportWorkspaceContent({
 	const [page, setPage] = useState(1);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [feedbackTopic, setFeedbackTopic] = useState<FeedbackTopic | undefined>();
+	const pendingReceipt = useRef<string | null>(null);
+	const receiptPanel = useRef<HTMLDivElement>(null);
 	useEffect(() => {
-		if (typeof window !== "undefined")
-			setFeedbackTopic(
-				normalizeFeedbackTopic(new URL(window.location.href).searchParams.get("feedbackTopic")),
-			);
+		if (typeof window === "undefined") return;
+		const url = new URL(window.location.href);
+		setFeedbackTopic(normalizeFeedbackTopic(url.searchParams.get("feedbackTopic")));
+		pendingReceipt.current = new URLSearchParams(url.hash.slice(1)).get("feedback");
 	}, []);
 	const organizationId = organizationScope ? activeOrganization?.id : undefined;
 	const scope = JSON.stringify([ownerId, organizationId ?? null]);
@@ -161,6 +163,27 @@ function SupportWorkspaceContent({
 			retry: false,
 		}),
 	);
+	useEffect(() => {
+		// A fragment can only select a ticket already present in this owner's personal inbox.
+		const id = pendingReceipt.current;
+		if (!id) return;
+		if (organizationId || page !== 1 || (selected && selected !== id)) {
+			pendingReceipt.current = null;
+			return;
+		}
+		if (
+			!tickets.data?.items.some(
+				(item) => item.id === id && item.createdByUserId === ownerId && !item.organizationId,
+			)
+		)
+			return;
+		if (!selected) setSelected(id);
+		else if (detail.data?.id === id) {
+			pendingReceipt.current = null;
+			receiptPanel.current?.focus({ preventScroll: true });
+			receiptPanel.current?.scrollIntoView({ block: "start" });
+		}
+	}, [tickets.data, ownerId, organizationId, page, selected, detail.data?.id]);
 	const publishConfirmedTicket = async (ticket: TicketDetail) => {
 		const isCurrent = () =>
 			mounted.current &&
@@ -349,7 +372,9 @@ function SupportWorkspaceContent({
 					)}
 					{detail.data && (
 						<>
-							<TicketMessages ticket={detail.data} />
+							<div tabIndex={-1} ref={receiptPanel} className="scroll-mt-24">
+								<TicketMessages ticket={detail.data} />
+							</div>
 							<CustomerReply
 								key={detail.data.id}
 								ticketId={detail.data.id}

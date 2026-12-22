@@ -32,6 +32,7 @@ export function serializeSupportTicket<T extends { createdAt: Date; updatedAt: D
 function serializeDetail(ticket: Ticket) {
 	return supportTicketDetailSchema.parse({
 		...serializeSupportTicket(ticket),
+		...(ticket.feedbackEmail ? { feedbackEmail: ticket.feedbackEmail } : {}),
 		messages: ticket.messages.map((message) => ({
 			...message,
 			createdAt: message.createdAt.toISOString(),
@@ -44,10 +45,10 @@ async function notifyTicket(
 	event: "ticket.created" | "ticket.customer_replied" | "ticket.admin_replied",
 ) {
 	const message = ticket.messages.find((item) => item.id === messageId);
-	if (message)
+	if (message && ticket.createdByUserId)
 		await notifyAdminTicketEvent({
 			event,
-			ticket,
+			ticket: { id: ticket.id, subject: ticket.subject, createdByUserId: ticket.createdByUserId },
 			messageId: message.id,
 			body: message.body,
 			createdAt: message.createdAt.toISOString(),

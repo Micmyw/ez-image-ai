@@ -2098,8 +2098,8 @@ model AdminBotReceipt {
 
 model SupportTicket {
   id                 String                 @id @default(cuid())
-  createdByUserId    String
-  createdByUser      User                   @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+  createdByUserId    String?
+  createdByUser      User?                  @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
   organizationId    String?
   organization      Organization?          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   subject            String
@@ -2108,6 +2108,10 @@ model SupportTicket {
   createdAt          DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime               @updatedAt @db.Timestamptz(3)
   messages           SupportTicketMessage[]
+  /// Only for direct feedback. Guests have neither an account nor an organization.
+  feedbackKey        String?                @unique
+  /// Voluntary, unverified contact information. Never grants access or identifies an account.
+  feedbackEmail      String?
 
   @@unique([createdByUserId, requestKey])
   @@index([createdByUserId, updatedAt])

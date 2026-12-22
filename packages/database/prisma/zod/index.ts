@@ -498,7 +498,7 @@ export type AdminBotReceiptScalarFieldEnum = z.infer<typeof AdminBotReceiptScala
 
 // File: SupportTicketScalarFieldEnum.schema.ts
 
-export const SupportTicketScalarFieldEnumSchema = z.enum(['id', 'createdByUserId', 'organizationId', 'subject', 'status', 'requestKey', 'createdAt', 'updatedAt'])
+export const SupportTicketScalarFieldEnumSchema = z.enum(['id', 'createdByUserId', 'organizationId', 'subject', 'status', 'requestKey', 'createdAt', 'updatedAt', 'feedbackKey', 'feedbackEmail'])
 
 export type SupportTicketScalarFieldEnum = z.infer<typeof SupportTicketScalarFieldEnumSchema>;
 
@@ -2426,13 +2426,15 @@ export type AdminBotReceiptType = z.infer<typeof AdminBotReceiptSchema>;
 
 export const SupportTicketSchema = z.object({
   id: z.string(),
-  createdByUserId: z.string(),
+  createdByUserId: z.string().nullish(),
   organizationId: z.string().nullish(),
   subject: z.string(),
   status: z.string().default("OPEN"),
   requestKey: z.string(),
   createdAt: z.date(),
   updatedAt: z.date(),
+  feedbackKey: z.string().nullish(),
+  feedbackEmail: z.string().nullish(),
 });
 
 export type SupportTicketType = z.infer<typeof SupportTicketSchema>;

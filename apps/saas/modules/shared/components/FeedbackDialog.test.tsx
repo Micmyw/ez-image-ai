@@ -51,7 +51,7 @@ describe("customer feedback", () => {
 		},
 	);
 	it.each(Object.entries(locales))(
-		"renders a user-controlled email draft in %s",
+		"offers direct submission before the optional email draft in %s",
 		async (locale, messages) => {
 			const projected = await loadFeedbackMessages(locale);
 			expect(projected).toEqual(messages.feedback);
@@ -78,6 +78,10 @@ describe("customer feedback", () => {
 				</NextIntlClientProvider>,
 			);
 			expect(markup).toContain(messages.feedback.title);
+			expect(markup).toContain('type="submit"');
+			expect(markup).toContain(messages.feedback.submit);
+			expect(markup.indexOf('type="submit"')).toBeLessThan(markup.indexOf("mailto:"));
+			expect(markup).not.toContain("/settings/support");
 			expect(markup).toContain(messages.feedback.rewardPolicy);
 			expect(markup).toContain(messages.feedback.privacy);
 			expect(markup).toContain(messages.feedback.screenshots);
@@ -136,7 +140,7 @@ describe("customer feedback", () => {
 	);
 	it("keeps the gift entry accessible and static before interaction", () => {
 		const markup = renderToStaticMarkup(
-			<NextIntlClientProvider locale="en" messages={en}>
+			<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 				<FeedbackButton supportEmail="help@configured.test" />
 			</NextIntlClientProvider>,
 		);
@@ -152,7 +156,7 @@ describe("customer feedback", () => {
 	it("does not invent a destination when support is not configured", () => {
 		expect(
 			renderToStaticMarkup(
-				<NextIntlClientProvider locale="en" messages={en}>
+				<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 					<FeedbackButton />
 				</NextIntlClientProvider>,
 			),

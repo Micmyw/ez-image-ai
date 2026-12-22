@@ -1158,7 +1158,10 @@
 				"reply": "Kundenantwort",
 				"replyHint": "Ihre Antwort ist für den Kunden sichtbar und kann eine konfigurierte Mitteilung auslösen.",
 				"sendReply": "Antwort senden",
-				"updateStatus": "Status aktualisieren"
+				"updateStatus": "Status aktualisieren",
+				"guest": "Gast",
+				"contact": "Unbestätigte Kontaktadresse",
+				"guestHint": "Gäste können hier keine Antworten lesen. Prüfe die Kontaktadresse vor Auskünften oder Prämien."
 			}
 		},
 		"conversion": {

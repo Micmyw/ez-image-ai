@@ -1,6 +1,12 @@
-import { and, asc, count, desc, eq, gt, isNull, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNull, sql, type SQL } from "drizzle-orm";
 
 import type { AdminScope } from "../../shared/admin-scope";
+import {
+	feedbackTicketData,
+	guestFeedbackWindow,
+	type FeedbackTicketInput,
+	type TicketInput,
+} from "../../shared/support-feedback";
 import { db } from "../client";
 import { member, supportTicket, supportTicketMessage } from "../schema/postgres";
 
@@ -12,7 +18,7 @@ export interface SupportListInput {
 	status?: SupportTicketStatus;
 }
 
-type SupportClient = Pick<typeof db, "query" | "select" | "insert" | "update">;
+type SupportClient = Pick<typeof db, "query" | "select" | "insert" | "update" | "execute">;
 type SupportDatabase = Pick<typeof db, "transaction">;
 
 export class SupportError extends Error {
@@ -53,13 +59,18 @@ const messageColumns = {
 	createdAt: true,
 } as const;
 
-function isSerializationConflict(error: unknown): boolean {
+function isSerializationConflict(error: unknown, retryUnique = false): boolean {
 	const seen = new Set<unknown>();
 	let current = error;
 	while (current && typeof current === "object" && !seen.has(current)) {
 		seen.add(current);
 		const details = current as { code?: string; cause?: unknown };
-		if (details.code === "40001" || details.code === "40P01") return true;
+		if (
+			details.code === "40001" ||
+			details.code === "40P01" ||
+			(retryUnique && details.code === "23505")
+		)
+			return true;
 		current = details.cause;
 	}
 	return false;
@@ -68,12 +79,13 @@ function isSerializationConflict(error: unknown): boolean {
 async function runSerializable<T>(
 	client: SupportDatabase,
 	operation: (tx: SupportClient) => Promise<T>,
+	retryUnique = false,
 ): Promise<T> {
 	for (let attempt = 1; attempt <= 4; attempt += 1) {
 		try {
 			return await client.transaction(operation, { isolationLevel: "serializable" });
 		} catch (error) {
-			if (!isSerializationConflict(error) || attempt === 4) throw error;
+			if (!isSerializationConflict(error, retryUnique) || attempt === 4) throw error;
 		}
 	}
 	throw new Error("Serializable transaction retry limit exceeded");
@@ -140,7 +152,7 @@ export async function listCustomerSupportTicketRows(
 async function readTicket(where: SQL | undefined, client: SupportClient) {
 	const ticket = await client.query.supportTicket.findFirst({
 		where,
-		columns: ticketColumns,
+		columns: { ...ticketColumns, feedbackEmail: true },
 		with: {
 			messages: {
 				columns: messageColumns,
@@ -178,52 +190,99 @@ export async function createCustomerSupportTicket(
 	input: { subject: string; body: string; organizationId?: string; requestKey: string },
 	client: SupportDatabase = db,
 ) {
-	return runSerializable(client, async (tx) => {
-		await assertMembership(tx, userId, input.organizationId);
-		const previous = await tx.query.supportTicket.findFirst({
-			where: and(
-				eq(supportTicket.createdByUserId, userId),
-				eq(supportTicket.requestKey, input.requestKey),
-			),
-			with: { messages: { orderBy: [asc(supportTicketMessage.createdAt)], limit: 1 } },
-		});
-		if (previous) {
-			if (
-				previous.subject !== input.subject ||
-				previous.organizationId !== (input.organizationId ?? null) ||
-				previous.messages[0]?.body !== input.body
-			)
-				throw new SupportError("CONFLICT");
-			return { ticket: await readTicket(eq(supportTicket.id, previous.id), tx), created: false };
-		}
-		const [recent] = await tx
-			.select({ count: count() })
-			.from(supportTicket)
-			.where(
-				and(
-					eq(supportTicket.createdByUserId, userId),
-					gt(supportTicket.createdAt, new Date(Date.now() - 30_000)),
-				),
-			);
-		if (recent?.count) throw new SupportError("RATE_LIMITED");
-		const [ticket] = await tx
-			.insert(supportTicket)
-			.values({
-				createdByUserId: userId,
-				organizationId: input.organizationId ?? null,
-				subject: input.subject,
-				requestKey: input.requestKey,
-			})
-			.returning({ id: supportTicket.id });
-		await tx.insert(supportTicketMessage).values({
-			ticketId: ticket!.id,
-			authorType: "CUSTOMER",
-			authorId: userId,
+	return createTicket(
+		userId,
+		{
+			subject: input.subject,
 			body: input.body,
-			requestKey: `initial:${input.requestKey}`,
-		});
-		return { ticket: await readTicket(eq(supportTicket.id, ticket!.id), tx), created: true };
-	});
+			requestKey: input.requestKey,
+			organizationId: input.organizationId,
+		},
+		client,
+	);
+}
+
+export function createFeedbackTicket(input: FeedbackTicketInput, client: SupportDatabase = db) {
+	return createTicket(input.userId, feedbackTicketData(input), client);
+}
+
+function createTicket(userId: string | null, input: TicketInput, client: SupportDatabase) {
+	return runSerializable(
+		client,
+		async (tx) => {
+			if (!userId && !(input.feedbackKey && input.guestHash)) throw new SupportError("FORBIDDEN");
+			if (userId) await assertMembership(tx, userId, input.organizationId);
+			const previous = await tx.query.supportTicket.findFirst({
+				where: input.feedbackKey
+					? eq(supportTicket.feedbackKey, input.feedbackKey)
+					: and(
+							eq(supportTicket.createdByUserId, userId!),
+							eq(supportTicket.requestKey, input.requestKey),
+						),
+				with: {
+					messages: {
+						where: eq(supportTicketMessage.requestKey, `initial:${input.requestKey}`),
+						limit: 1,
+					},
+				},
+			});
+			if (previous) {
+				if (
+					previous.createdByUserId !== userId ||
+					previous.feedbackEmail !== (input.feedbackEmail ?? null) ||
+					previous.subject !== input.subject ||
+					previous.organizationId !== (input.organizationId ?? null) ||
+					previous.messages[0]?.body !== input.body
+				)
+					throw new SupportError("CONFLICT");
+				return { ticket: await readTicket(eq(supportTicket.id, previous.id), tx), created: false };
+			}
+			if (!userId) {
+				const { action, subjectHash, windowStart, windowEnd, limit } = guestFeedbackWindow(
+					input.guestHash!,
+				);
+				const bucket = await tx.execute<{ count: string }>(sql`
+				INSERT INTO rate_limit_bucket (id,action,"subjectHash","windowStart","windowEnd",count,"updatedAt")
+				VALUES (gen_random_uuid()::text,${action},${subjectHash},${windowStart.toISOString()},${windowEnd.toISOString()},1,now())
+				ON CONFLICT (action,"subjectHash","windowStart") DO UPDATE
+				SET count=rate_limit_bucket.count+1,"updatedAt"=now() RETURNING count
+			`);
+				if (!bucket.rows[0] || BigInt(bucket.rows[0].count) > limit)
+					throw new SupportError("RATE_LIMITED");
+			} else {
+				const [recent] = await tx
+					.select({ count: count() })
+					.from(supportTicket)
+					.where(
+						and(
+							eq(supportTicket.createdByUserId, userId),
+							gt(supportTicket.createdAt, new Date(Date.now() - 30_000)),
+						),
+					);
+				if (recent?.count) throw new SupportError("RATE_LIMITED");
+			}
+			const [ticket] = await tx
+				.insert(supportTicket)
+				.values({
+					createdByUserId: userId,
+					organizationId: input.organizationId ?? null,
+					subject: input.subject,
+					requestKey: input.requestKey,
+					feedbackKey: input.feedbackKey,
+					feedbackEmail: input.feedbackEmail,
+				})
+				.returning({ id: supportTicket.id });
+			await tx.insert(supportTicketMessage).values({
+				ticketId: ticket!.id,
+				authorType: "CUSTOMER",
+				authorId: userId ?? "guest",
+				body: input.body,
+				requestKey: `initial:${input.requestKey}`,
+			});
+			return { ticket: await readTicket(eq(supportTicket.id, ticket!.id), tx), created: true };
+		},
+		Boolean(input.feedbackKey),
+	);
 }
 
 async function appendMessage(
@@ -300,7 +359,8 @@ export async function replyAdminSupportTicketRow(
 	client: SupportDatabase = db,
 ) {
 	return runSerializable(client, async (tx) => {
-		await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		const ticket = await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		if (!ticket.createdByUserId) throw new SupportError("FORBIDDEN");
 		return appendMessage(tx, input.ticketId, input, {
 			authorType: actor.kind === "service" ? "SERVICE" : "ADMIN",
 			authorId: actor.id,
@@ -314,7 +374,9 @@ export async function updateAdminSupportTicketStatusRow(
 	client: SupportDatabase = db,
 ) {
 	return runSerializable(client, async (tx) => {
-		await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		const existing = await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		if (!existing.createdByUserId && input.status === "AWAITING_CUSTOMER")
+			throw new SupportError("FORBIDDEN");
 		const changed = await tx
 			.update(supportTicket)
 			.set({ status: input.status, updatedAt: new Date() })

@@ -1,5 +1,5 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PrismaClient } from "#prisma-runtime-client";
 
@@ -11,6 +11,7 @@ import {
 } from "./admin-bots";
 import {
 	createCustomerSupportTicket,
+	createFeedbackTicket,
 	getAdminSupportTicketRow,
 	getCustomerSupportTicketRow,
 	listAdminSupportTicketRows,
@@ -50,6 +51,115 @@ async function createUser(label: string) {
 	return id;
 }
 describe("durable support threads on isolated PostgreSQL", () => {
+	it("keeps guest feedback in platform support only and deduplicates even concurrent retries", async () => {
+		const other = await createUser("unrelated");
+		const input = {
+			userId: null,
+			requestKey: crypto.randomUUID(),
+			subject: "[Feedback: upload] Bug report",
+			body: "Upload freezes",
+			email: other + "@example.invalid",
+			guestHash: crypto.randomUUID(),
+		};
+		const results = await Promise.all(
+			Array.from({ length: 4 }, () => createFeedbackTicket(input, client)),
+		);
+		expect(results.filter((r) => r.created)).toHaveLength(1);
+		const id = results[0]!.ticket.id;
+		expect(results.every((r) => r.ticket.id === id)).toBe(true);
+		const ticket = await getAdminSupportTicketRow({ kind: "platform" }, id, client);
+		expect(ticket).toMatchObject({
+			createdByUserId: null,
+			organizationId: null,
+			feedbackEmail: input.email,
+			messages: [{ body: input.body }],
+		});
+		await expect(getCustomerSupportTicketRow(other, id, client)).rejects.toThrow(
+			"SUPPORT_NOT_FOUND",
+		);
+		await expect(
+			getAdminSupportTicketRow({ kind: "user", userId: other }, id, client),
+		).rejects.toThrow("SUPPORT_NOT_FOUND");
+		await expect(
+			getAdminSupportTicketRow({ kind: "organization", organizationId: "org" }, id, client),
+		).rejects.toThrow("SUPPORT_NOT_FOUND");
+		await expect(
+			replyAdminSupportTicketRow(
+				{ kind: "platform" },
+				{ ticketId: id, body: "reply", requestKey: "no-reply" },
+				{ kind: "user", id: other },
+				client,
+			),
+		).rejects.toThrow("SUPPORT_FORBIDDEN");
+		await expect(
+			updateAdminSupportTicketStatusRow(
+				{ kind: "platform" },
+				{ ticketId: id, status: "AWAITING_CUSTOMER", expectedUpdatedAt: ticket.updatedAt },
+				client,
+			),
+		).rejects.toThrow("SUPPORT_FORBIDDEN");
+		for (const changes of [
+			{ body: "Changed" },
+			{ email: null },
+			{ userId: other, guestHash: null },
+		]) {
+			await expect(createFeedbackTicket({ ...input, ...changes }, client)).rejects.toThrow(
+				"SUPPORT_CONFLICT",
+			);
+		}
+		await expect(
+			updateAdminSupportTicketStatusRow(
+				{ kind: "platform" },
+				{ ticketId: id, status: "CLOSED", expectedUpdatedAt: ticket.updatedAt },
+				client,
+			),
+		).resolves.toMatchObject({ status: "CLOSED" });
+	});
+	it("limits new guest entries while allowing the same confirmation to be recovered", async ({
+		onTestFinished,
+	}) => {
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		onTestFinished(() => clock.mockRestore());
+		const input = {
+			userId: null,
+			requestKey: crypto.randomUUID(),
+			subject: "Suggestion",
+			body: "More tools",
+			email: null,
+			guestHash: crypto.randomUUID(),
+		};
+		await createFeedbackTicket(input, client);
+		for (let i = 0; i < 2; i++)
+			await createFeedbackTicket({ ...input, requestKey: crypto.randomUUID() }, client);
+		await expect(
+			createFeedbackTicket({ ...input, requestKey: crypto.randomUUID() }, client),
+		).rejects.toThrow("SUPPORT_RATE_LIMITED");
+		expect((await createFeedbackTicket(input, client)).created).toBe(false);
+		clock.mockReturnValue(now + 10 * 60_000);
+		expect(
+			(await createFeedbackTicket({ ...input, requestKey: crypto.randomUUID() }, client)).created,
+		).toBe(true);
+	});
+	it("makes signed-in feedback a personal ticket with the existing limit and reply flow", async () => {
+		const userId = await createUser("member");
+		const input = {
+			userId,
+			requestKey: crypto.randomUUID(),
+			subject: "Suggestion",
+			body: "Please add more sizes",
+			email: null,
+			guestHash: null,
+		};
+		const { ticket } = await createFeedbackTicket(input, client);
+		expect((await getCustomerSupportTicketRow(userId, ticket.id, client)).messages[0]?.body).toBe(
+			input.body,
+		);
+		await expect(
+			createCustomerSupportTicket(userId, { ...input, requestKey: crypto.randomUUID() }, client),
+		).rejects.toThrow("SUPPORT_RATE_LIMITED");
+		expect((await createFeedbackTicket(input, client)).created).toBe(false);
+	});
 	it("replays concurrent identical creates once, conflicts changed input, and enforces owner scope", async () => {
 		const owner = await createUser("owner");
 		const other = await createUser("other");

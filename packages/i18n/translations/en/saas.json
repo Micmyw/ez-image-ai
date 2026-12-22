@@ -1158,7 +1158,10 @@
 				"reply": "Reply to customer",
 				"replyHint": "Your reply is visible to the customer and may trigger the configured notification.",
 				"sendReply": "Send reply",
-				"updateStatus": "Update status"
+				"updateStatus": "Update status",
+				"guest": "Guest",
+				"contact": "Unverified contact email",
+				"guestHint": "Guests cannot read replies here. Verify any contact address before discussing the account or awarding credits."
 			}
 		},
 		"conversion": {

@@ -1084,9 +1084,10 @@ export const supportTicket = mysqlTable(
 		id: varchar("id", { length: 255 })
 			.$defaultFn(() => cuid())
 			.primaryKey(),
-		createdByUserId: varchar("createdByUserId", { length: 255 })
-			.notNull()
-			.references(() => user.id, { onDelete: "cascade", onUpdate: "cascade" }),
+		createdByUserId: varchar("createdByUserId", { length: 255 }).references(() => user.id, {
+			onDelete: "cascade",
+			onUpdate: "cascade",
+		}),
 		organizationId: varchar("organizationId", { length: 255 }).references(() => organization.id, {
 			onDelete: "cascade",
 			onUpdate: "cascade",
@@ -1100,6 +1101,8 @@ export const supportTicket = mysqlTable(
 		updatedAt: timestamp("updatedAt", { fsp: 3 })
 			.$onUpdate(() => new Date())
 			.notNull(),
+		feedbackKey: varchar("feedbackKey", { length: 255 }).unique(),
+		feedbackEmail: varchar("feedbackEmail", { length: 255 }),
 	},
 	(table) => [
 		uniqueIndex("support_ticket_createdByUserId_requestKey_key").on(

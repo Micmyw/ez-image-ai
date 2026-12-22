@@ -1158,7 +1158,10 @@
 				"reply": "Répondre au client",
 				"replyHint": "Votre réponse est visible par le client et peut déclencher la notification configurée.",
 				"sendReply": "Envoyer la réponse",
-				"updateStatus": "Mettre à jour le statut"
+				"updateStatus": "Mettre à jour le statut",
+				"guest": "Visiteur",
+				"contact": "E-mail de contact non vérifié",
+				"guestHint": "Les visiteurs ne peuvent pas lire les réponses ici. Vérifiez l’adresse avant toute discussion du compte ou attribution de crédits."
 			}
 		},
 		"conversion": {

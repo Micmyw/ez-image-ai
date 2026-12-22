@@ -2,7 +2,8 @@ import { ORPCError } from "@orpc/server";
 import { SupportError } from "@repo/database";
 import { z } from "zod";
 
-import { protectedProcedure } from "../../orpc/procedures";
+import { protectedProcedure, publicProcedure } from "../../orpc/procedures";
+import { submitFeedback } from "./procedures/submit-feedback";
 import {
 	createCustomerTicket,
 	getCustomerTicket,
@@ -10,6 +11,8 @@ import {
 	replyCustomerTicket,
 } from "./service";
 import {
+	feedbackInputSchema,
+	feedbackReceiptSchema,
 	supportListInputSchema,
 	supportListResultSchema,
 	supportReplyInputSchema,
@@ -19,7 +22,7 @@ import {
 	supportWriteResultSchema,
 } from "./types";
 
-const procedure = protectedProcedure.use(async ({ context, next }) => {
+const supportMiddleware = publicProcedure.middleware(async ({ context, next }) => {
 	context.responseHeaders?.set("Cache-Control", "private, no-store");
 	context.responseHeaders?.set("X-Robots-Tag", "noindex, nofollow");
 	try {
@@ -35,7 +38,22 @@ const procedure = protectedProcedure.use(async ({ context, next }) => {
 	}
 });
 
+const procedure = protectedProcedure.use(supportMiddleware);
+
 export const supportRouter = {
+	feedback: publicProcedure
+		.use(supportMiddleware)
+		.route({
+			method: "POST",
+			path: "/support/feedback",
+			tags: ["Support"],
+			summary: "Send feedback",
+			description:
+				"Accepts same-origin feedback and returns a receipt without granting ticket access.",
+		})
+		.input(feedbackInputSchema)
+		.output(feedbackReceiptSchema)
+		.handler(submitFeedback),
 	list: procedure
 		.route({
 			method: "GET",

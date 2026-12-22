@@ -1,5 +1,11 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
+import {
+	feedbackFieldsSchema,
+	feedbackReceiptSchema,
+	type feedbackInputSchema,
+} from "@repo/api/modules/support/types";
 import { isLocale, type Locale } from "@repo/i18n/config";
 import { Button } from "@repo/ui/components/button";
 import {
@@ -9,8 +15,11 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@repo/ui/components/dialog";
+import { CircleCheckIcon, SendIcon, MailIcon } from "lucide-react";
 import { NextIntlClientProvider, useLocale, useMessages, useTranslations } from "next-intl";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, useRef } from "react";
+import { useForm } from "react-hook-form";
+import type { z } from "zod";
 
 import {
 	buildFeedbackMailto,
@@ -22,6 +31,7 @@ import {
 	type FeedbackTopic,
 } from "../lib/feedback";
 import { trackGenerationJourney } from "../lib/generation-journey";
+import { orpcClient } from "../lib/orpc-client";
 
 import "./feedback.css";
 
@@ -135,11 +145,26 @@ function FeedbackDialogContent({
 }: FeedbackDialogProps) {
 	const t = useTranslations("feedback");
 	const id = useId();
-	const [kind, setKind] = useState<FeedbackKind>(initialKind);
-	const [topic, setTopic] = useState<FeedbackTopic | undefined>(initialTopic);
-	const [accountEmail, setAccountEmail] = useState("");
-	const [description, setDescription] = useState("");
+	const form = useForm<z.infer<typeof feedbackFieldsSchema>>({
+		resolver: zodResolver(feedbackFieldsSchema),
+		defaultValues: { kind: initialKind, topic: initialTopic, description: "" },
+	});
+	const {
+		register,
+		watch,
+		formState: { errors },
+	} = form;
+	const { kind, topic, accountEmail = "", description } = watch();
 	const [copyStatus, setCopyStatus] = useState<"copied" | "copyFailed" | null>(null);
+	const [pending, setPending] = useState(false);
+	const [receipt, setReceipt] = useState<z.infer<typeof feedbackReceiptSchema> | null>(null);
+	const [failure, setFailure] = useState<
+		"rateLimited" | "failed" | "uncertain" | "conflict" | null
+	>(null);
+	const request = useRef<z.infer<typeof feedbackInputSchema> | null>(null);
+	const busy = useRef(false);
+	const popup = useRef<HTMLDivElement>(null);
+	const done = useRef<HTMLButtonElement>(null);
 	const draft = buildFeedbackMailto(
 		supportEmail,
 		{ kind, accountEmail, description, topic },
@@ -150,117 +175,275 @@ function FeedbackDialogContent({
 			description: t("description"),
 		},
 	);
+	// Mobile keyboards may shrink the visual viewport without changing CSS vh.
+	useEffect(() => {
+		if (!open) return;
+		const viewport = window.visualViewport;
+		if (!viewport) return;
+		const resize = () => {
+			const panel = popup.current;
+			if (!panel) return;
+			panel.style.setProperty("--feedback-height", `${viewport.height}px`);
+			panel.style.setProperty("--feedback-center", `${viewport.offsetTop + viewport.height / 2}px`);
+		};
+		resize();
+		viewport.addEventListener("resize", resize);
+		viewport.addEventListener("scroll", resize);
+		return () => {
+			viewport.removeEventListener("resize", resize);
+			viewport.removeEventListener("scroll", resize);
+		};
+	}, [open]);
+	useEffect(() => {
+		if (receipt) done.current?.focus();
+	}, [receipt]);
+
+	const changeOpen = (next: boolean) => {
+		if (busy.current) return;
+		if (!next) {
+			setCopyStatus(null);
+			if (receipt) setReceipt(null);
+		}
+		onOpenChange(next);
+	};
+	const submit = form.handleSubmit(async (fields) => {
+		if (busy.current || receipt) return;
+		busy.current = true;
+		setPending(true);
+		setFailure(null);
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), 20000);
+		try {
+			// Keep the original request after a timeout or a lost acknowledgement.
+			request.current ??= { ...fields, requestKey: crypto.randomUUID() };
+			const result = feedbackReceiptSchema.parse(
+				await orpcClient.support.feedback(request.current, { signal: controller.signal }),
+			);
+			request.current = null;
+			form.reset();
+			setReceipt(result);
+			void trackGenerationJourney({
+				stage: "feedback_submitted_observed",
+				...(fields.topic ? { feedbackTopic: fields.topic } : {}),
+			});
+		} catch (error) {
+			const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+			if (code === "TOO_MANY_REQUESTS" || code === "BAD_REQUEST" || code === "FORBIDDEN") {
+				request.current = null;
+				setFailure(code === "TOO_MANY_REQUESTS" ? "rateLimited" : "failed");
+			} else {
+				setFailure(code === "CONFLICT" ? "conflict" : "uncertain");
+			}
+		} finally {
+			clearTimeout(timeout);
+			busy.current = false;
+			setPending(false);
+		}
+	});
+	const locked = pending || failure === "uncertain" || failure === "conflict";
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
+		<Dialog open={open} onOpenChange={changeOpen}>
 			<DialogContent
+				ref={popup}
+				closeDisabled={pending}
 				closeLabel={t("close")}
 				overlayProps={{ className: "feedback-backdrop z-[90] bg-black/55 backdrop-blur-[2px]" }}
-				className="feedback-dialog studio-theme gap-4 border-white/10 p-5 z-[91] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[#201827] text-[#f2ecfa]"
-				style={{ width: "calc(100vw - 2rem)", maxWidth: "34rem" }}
+				className="feedback-dialog feedback-panel studio-theme z-[91]"
 			>
-				<DialogHeader className="pr-7">
-					<DialogTitle>{t("title")}</DialogTitle>
-					<DialogDescription className="feedback-muted">{t("rewardPolicy")}</DialogDescription>
-				</DialogHeader>
-				<p className="feedback-muted">{t("noAutomaticReward")}</p>
-				<label className="feedback-field" htmlFor={`${id}-topic`}>
-					{t("topic")}
-					<select
-						id={`${id}-topic`}
-						value={topic ?? ""}
-						onChange={(event) => setTopic(normalizeFeedbackTopic(event.target.value))}
-					>
-						<option value="">{t("topicOptional")}</option>
-						{FEEDBACK_TOPICS.map((value) => (
-							<option key={value} value={value}>
-								{t(`topics.${value}`)}
-							</option>
-						))}
-					</select>
-				</label>
-				<label className="feedback-field" htmlFor={`${id}-kind`}>
-					{t("kind")}
-					<select
-						id={`${id}-kind`}
-						value={kind}
-						onChange={(event) => setKind(event.target.value === "bug" ? "bug" : "idea")}
-					>
-						<option value="idea">{t("idea")}</option>
-						<option value="bug">{t("bug")}</option>
-					</select>
-				</label>
-				<label className="feedback-field" htmlFor={`${id}-email`}>
-					{t("accountEmail")}
-					<input
-						id={`${id}-email`}
-						type="email"
-						autoComplete="off"
-						maxLength={254}
-						value={accountEmail}
-						onChange={(event) => setAccountEmail(event.target.value)}
-						placeholder={t("emailPlaceholder")}
-					/>
-				</label>
-				<label className="feedback-field" htmlFor={`${id}-description`}>
-					{t("description")}
-					<textarea
-						id={`${id}-description`}
-						rows={4}
-						maxLength={1500}
-						value={description}
-						onChange={(event) => setDescription(event.target.value)}
-						placeholder={t("descriptionPlaceholder")}
-					/>
-				</label>
-				<p className="feedback-muted">{t("screenshots")}</p>
-				<p className="feedback-muted">{t("privacy")}</p>
-				<details className="feedback-preview">
-					<summary>{t("preview")}</summary>
-					<p>
-						{t("recipient")}: {supportEmail}
-					</p>
-					<p>{feedbackTicketSubject(kind === "bug" ? t("subjectBug") : t("subjectIdea"), topic)}</p>
-					<pre>
-						{t("accountEmail")}: {accountEmail.trim()}
-						{"\n\n"}
-						{t("description")}:{"\n"}
-						{description}
-					</pre>
-				</details>
-				<a
-					href={draft}
-					className="feedback-email-action"
-					onClick={() =>
-						void trackGenerationJourney({
-							stage: "feedback_email_opened",
-							...(topic ? { feedbackTopic: topic } : {}),
-						})
-					}
-				>
-					{t("openEmail")}
-				</a>
-				<p className="feedback-muted">{t("emailObservation")}</p>
-				<a
-					href={`/settings/support${topic ? `?feedbackTopic=${topic}` : ""}`}
-					className="underline"
-				>
-					{t("supportInbox")}
-				</a>
-				<div className="feedback-copy">
-					<span className="feedback-address">{supportEmail}</span>
-					<button
-						type="button"
-						onClick={async () => {
-							const copied = await copyFeedbackEmail(supportEmail, navigator.clipboard);
-							setCopyStatus(copied ? "copied" : "copyFailed");
+				{receipt ? (
+					<div className="feedback-receipt" aria-live="polite">
+						<CircleCheckIcon aria-hidden="true" size={40} />
+						<DialogTitle>{t("sent")}</DialogTitle>
+						<DialogDescription>{t("thanks")}</DialogDescription>
+						<p>
+							{t("reference")} <code>{receipt.ticketId}</code>
+						</p>
+						{receipt.hasInbox && (
+							<a href={`/settings/support#feedback=${encodeURIComponent(receipt.ticketId)}`}>
+								{t("supportInbox")}
+							</a>
+						)}
+						<button
+							ref={done}
+							type="button"
+							className="feedback-submit"
+							onClick={() => changeOpen(false)}
+						>
+							{t("done")}
+						</button>
+					</div>
+				) : (
+					<form
+						className="feedback-form"
+						onSubmit={(event) => {
+							event.stopPropagation();
+							void submit(event);
 						}}
+						noValidate
 					>
-						{t("copy")}
-					</button>
-				</div>
-				<output className="feedback-muted">
-					{copyStatus ? t(copyStatus) : t("emailFallback")}
-				</output>
+						<DialogHeader className="feedback-heading">
+							<DialogTitle>{t("title")}</DialogTitle>
+							<DialogDescription>
+								{t("rewardPolicy")} {t("noAutomaticReward")}
+							</DialogDescription>
+						</DialogHeader>
+						<div className="feedback-body">
+							<div className="feedback-field">
+								<div className="feedback-field-title">
+									<label htmlFor={id + "-description"}>{t("description")}</label>
+									<span>{description.length} / 1500</span>
+								</div>
+								<textarea
+									id={id + "-description"}
+									rows={4}
+									maxLength={1500}
+									required
+									readOnly={locked}
+									placeholder={t("descriptionPlaceholder")}
+									aria-invalid={!!errors.description}
+									aria-describedby={errors.description ? id + "-required" : id + "-privacy"}
+									{...register("description")}
+								/>
+								{errors.description && (
+									<p role="alert" id={id + "-required"}>
+										{t("required")}
+									</p>
+								)}
+								<p id={id + "-privacy"} className="feedback-muted">
+									{t("privacy")}
+								</p>
+							</div>
+							<div className="feedback-options">
+								<div className="feedback-field">
+									<label htmlFor={id + "-kind"}>{t("kind")}</label>
+									<select id={id + "-kind"} disabled={locked} {...register("kind")}>
+										<option value="idea">{t("idea")}</option>
+										<option value="bug">{t("bug")}</option>
+									</select>
+								</div>
+								<div className="feedback-field">
+									<label htmlFor={id + "-topic"}>{t("topic")}</label>
+									<select
+										id={id + "-topic"}
+										disabled={locked}
+										{...register("topic", { setValueAs: normalizeFeedbackTopic })}
+									>
+										<option value="">{t("topicOptional")}</option>
+										{FEEDBACK_TOPICS.map((value) => (
+											<option key={value} value={value}>
+												{t(`topics.${value}`)}
+											</option>
+										))}
+									</select>
+								</div>
+							</div>
+							<div className="feedback-field">
+								<label htmlFor={id + "-email"}>{t("accountEmail")}</label>
+								<input
+									id={id + "-email"}
+									type="email"
+									autoComplete="email"
+									maxLength={254}
+									readOnly={locked}
+									placeholder={t("emailPlaceholder")}
+									aria-invalid={!!errors.accountEmail}
+									aria-describedby={errors.accountEmail ? id + "-invalid" : undefined}
+									{...register("accountEmail", {
+										setValueAs: (value: string | undefined) => value?.trim() || undefined,
+									})}
+								/>
+								{errors.accountEmail && (
+									<p role="alert" id={id + "-invalid"}>
+										{t("invalidEmail")}
+									</p>
+								)}
+							</div>
+							<details className="feedback-preview">
+								<summary>{t("preview")}</summary>
+								<p>
+									{t("recipient")} <span className="feedback-address">{supportEmail}</span>
+								</p>
+								<p>
+									{feedbackTicketSubject(
+										kind === "bug" ? t("subjectBug") : t("subjectIdea"),
+										topic,
+									)}
+								</p>
+								<pre>
+									{t("accountEmail")} {accountEmail.trim()}
+									{"\n\n"}
+									{t("description")}
+									{"\n"}
+									{description}
+								</pre>
+								<p>
+									{t("emailObservation")} {t("screenshots")}
+								</p>
+								<p>{t("emailFallback")}</p>
+							</details>
+						</div>
+						<div className="feedback-actions">
+							{failure && <p role="alert">{t(failure)}</p>}
+							{failure === "conflict" ? (
+								<button
+									type="button"
+									className="feedback-submit"
+									onClick={() => {
+										request.current = null;
+										setFailure(null);
+										form.reset();
+									}}
+								>
+									{t("startOver")}
+								</button>
+							) : (
+								<button
+									type="submit"
+									className="feedback-submit"
+									disabled={pending}
+									aria-busy={pending}
+								>
+									{!pending && <SendIcon aria-hidden="true" size={17} />}
+									{t(pending ? "sending" : failure === "uncertain" ? "retry" : "submit")}
+								</button>
+							)}
+							<div className="feedback-fallback">
+								<a
+									href={draft}
+									className="feedback-email-action"
+									onClick={(event) => {
+										if (pending) {
+											event.preventDefault();
+											return;
+										}
+										void trackGenerationJourney({
+											stage: "feedback_email_opened",
+											...(topic ? { feedbackTopic: topic } : {}),
+										});
+									}}
+								>
+									<MailIcon aria-hidden="true" size={16} />
+									{t("openEmail")}
+								</a>
+								<button
+									type="button"
+									onClick={async () => {
+										const copied = await copyFeedbackEmail(supportEmail, navigator.clipboard);
+										setCopyStatus(copied ? "copied" : "copyFailed");
+									}}
+								>
+									{t("copy")}
+								</button>
+							</div>
+							{copyStatus && (
+								<output className="feedback-muted block">
+									<span className="feedback-address block">{supportEmail}</span>
+									{t(copyStatus)}
+								</output>
+							)}
+						</div>
+					</form>
+				)}
 			</DialogContent>
 		</Dialog>
 	);

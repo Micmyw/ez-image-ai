@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as bots from "./queries/admin-bots";
 import {
 	createCustomerSupportTicket,
+	createFeedbackTicket,
 	getAdminSupportTicketRow,
 	getCustomerSupportTicketRow,
 	listAdminSupportTicketRows,
@@ -36,6 +37,7 @@ function ticketRow(organizationId: string | null = null) {
 		"OPEN",
 		isoInstant,
 		isoInstant,
+		null,
 		[],
 	];
 }
@@ -50,6 +52,8 @@ function fullTicketRow(subject = ticketInput.subject) {
 		ticketInput.requestKey,
 		isoInstant,
 		isoInstant,
+		null,
+		null,
 		[
 			[
 				"message-1",
@@ -224,6 +228,38 @@ describe("Drizzle support ownership and transaction contracts", () => {
 		);
 		expect(test.calls.at(-1)!.sql).toBe("rollback");
 		expect(test.calls.some((call) => /^insert/i.test(call.sql))).toBe(false);
+	});
+
+	it("recovers guest feedback by receipt without charging the guest limit again", async () => {
+		const key = crypto.randomUUID();
+		const previous = fullTicketRow();
+		previous[1] = null;
+		previous[5] = `feedback/${key}`;
+		previous[8] = key;
+		const guest = ticketRow();
+		guest[1] = null;
+		const test = driver([[previous], [guest]]);
+		const result = await createFeedbackTicket(
+			{ ...ticketInput, requestKey: key, userId: null, guestHash: "guest-hash", email: null },
+			test.db,
+		);
+		expect(result).toMatchObject({
+			created: false,
+			ticket: { id: "ticket-1", createdByUserId: null },
+		});
+		expect(test.calls[1]!.sql).toContain('"feedbackKey" =');
+		expect(test.calls[1]!.params).toContain(`initial:feedback/${key}`);
+		expect(test.calls.some((call) => /insert|rate_limit_bucket/i.test(call.sql))).toBe(false);
+	});
+
+	it("does not write an undeliverable reply on a guest ticket", async () => {
+		const guest = ticketRow();
+		guest[1] = null;
+		const test = driver([[guest]]);
+		await expect(
+			replyAdminSupportTicketRow(platform, replyInput, { kind: "user", id: "admin-1" }, test.db),
+		).rejects.toThrow("SUPPORT_FORBIDDEN");
+		expect(test.calls.at(-1)!.sql).toBe("rollback");
 	});
 
 	it("creates the ticket and initial customer message in one serializable transaction", async () => {

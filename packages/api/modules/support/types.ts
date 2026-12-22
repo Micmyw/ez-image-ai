@@ -1,4 +1,26 @@
+import { JOURNEY_FEEDBACK_TOPICS } from "@repo/config/client";
 import { z } from "zod";
+
+export const feedbackFieldsSchema = z
+	.object({
+		kind: z.enum(["idea", "bug"]),
+		topic: z.enum(JOURNEY_FEEDBACK_TOPICS).optional(),
+		description: z
+			.string()
+			.max(1500)
+			.trim()
+			.min(1)
+			.refine((value) => !value.includes("\0")),
+		accountEmail: z.email().max(254).optional(),
+	})
+	.strict();
+export const feedbackInputSchema = feedbackFieldsSchema.extend({ requestKey: z.uuid() });
+export const feedbackReceiptSchema = z
+	.object({
+		ticketId: z.string().min(1),
+		hasInbox: z.boolean(),
+	})
+	.strict();
 
 export const supportTicketStatusSchema = z.enum(["OPEN", "AWAITING_CUSTOMER", "CLOSED"]);
 export const supportRequestKeySchema = z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/);
@@ -21,7 +43,7 @@ export const supportTicketSchema = z.object({
 	id: z.string(),
 	subject: z.string(),
 	status: supportTicketStatusSchema,
-	createdByUserId: z.string(),
+	createdByUserId: z.string().nullable(),
 	organizationId: z.string().nullable(),
 	createdAt: z.string().datetime(),
 	updatedAt: z.string().datetime(),
@@ -33,6 +55,7 @@ export const supportMessageSchema = z.object({
 	createdAt: z.string().datetime(),
 });
 export const supportTicketDetailSchema = supportTicketSchema.extend({
+	feedbackEmail: z.string().nullable().optional(),
 	messages: z.array(supportMessageSchema),
 });
 export const supportListResultSchema = z.object({

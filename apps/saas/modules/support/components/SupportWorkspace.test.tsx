@@ -213,9 +213,36 @@ afterEach(() => {
 	cleanup();
 	state.client.clear();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 });
 
 describe("support confirmation and scope", () => {
+	it.each([
+		["owner-a", null, true],
+		["owner-b", null, false],
+		[null, null, false],
+		["owner-a", "org-a", false],
+	] as const)(
+		"only opens a receipt in the current personal inbox (%s, %s)",
+		(createdByUserId, organizationId, allowed) => {
+			vi.stubGlobal("window", {
+				location: { href: "https://example.test/settings/support#feedback=ticket-a" },
+			});
+			renderWorkspace();
+			const list = state.queries[0]!.queryKey;
+			state.client.setQueryData(list, { items: [ticket({ createdByUserId, organizationId })] });
+			renderWorkspace();
+			renderWorkspace();
+			expect(state.queries.at(-1)?.enabled).toBe(allowed);
+			if (allowed)
+				expect(state.queries.at(-1)?.queryKey).toContainEqual({
+					ownerId: "owner-a",
+					organizationId: null,
+					ticketId: "ticket-a",
+				});
+		},
+	);
+
 	it("shows the confirmed ticket without waiting for a list refresh or detail GET", async () => {
 		vi.spyOn(state.client, "invalidateQueries").mockReturnValue(new Promise(() => {}));
 		await createForm().props.onSubmit(input);

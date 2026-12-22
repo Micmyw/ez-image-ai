@@ -132,7 +132,7 @@ export function SupportAdminPanel() {
 												</p>
 											</td>
 											<td className="max-w-52 p-3 break-all">
-												{ticket.createdByUserId}
+												{ticket.createdByUserId ?? t("guest")}
 												{ticket.organizationId && (
 													<p className="text-xs">{ticket.organizationId}</p>
 												)}
@@ -154,6 +154,14 @@ export function SupportAdminPanel() {
 					<CapabilityLoading loading={detail.isPending} />
 					{detail.data && (
 						<>
+							{detail.data.feedbackEmail && (
+								<p className="text-sm break-all">
+									{t("contact")} · {detail.data.feedbackEmail}
+								</p>
+							)}
+							{!detail.data.createdByUserId && (
+								<p className="text-sm text-muted-foreground">{t("guestHint")}</p>
+							)}
 							<TicketMessages ticket={detail.data} />
 							{canWrite && (
 								<AdminTicketActions
@@ -189,46 +197,50 @@ function AdminTicketActions({ ticket, refresh }: { ticket: Detail; refresh: () =
 	const locked = reply.locked || statusWrite.locked;
 	return (
 		<div className="space-y-5">
-			<form
-				className="space-y-3"
-				onSubmit={form.handleSubmit(async (input) => {
-					if (await reply.submit(input)) {
-						form.reset();
-						await refresh();
-					}
-				})}
-			>
-				<label className="space-y-1 text-sm block">
-					<span>{t("reply")}</span>
-					<Textarea
-						required
-						rows={5}
-						maxLength={5000}
-						disabled={locked}
-						{...form.register("body")}
-					/>
-				</label>
-				<p className="text-sm text-muted-foreground">{t("replyHint")}</p>
-				{form.formState.errors.body && (
-					<p role="alert" className="text-sm text-destructive">
-						{common("invalid")}
-					</p>
-				)}
-				<CapabilityError error={reply.error} uncertain={reply.uncertain} />
-				<Button type="submit" disabled={locked}>
-					{reply.isPending ? common("saving") : t("sendReply")}
-				</Button>
-			</form>
+			{ticket.createdByUserId && (
+				<form
+					className="space-y-3"
+					onSubmit={form.handleSubmit(async (input) => {
+						if (await reply.submit(input)) {
+							form.reset();
+							await refresh();
+						}
+					})}
+				>
+					<label className="space-y-1 text-sm block">
+						<span>{t("reply")}</span>
+						<Textarea
+							required
+							rows={5}
+							maxLength={5000}
+							disabled={locked}
+							{...form.register("body")}
+						/>
+					</label>
+					<p className="text-sm text-muted-foreground">{t("replyHint")}</p>
+					{form.formState.errors.body && (
+						<p role="alert" className="text-sm text-destructive">
+							{common("invalid")}
+						</p>
+					)}
+					<CapabilityError error={reply.error} uncertain={reply.uncertain} />
+					<Button type="submit" disabled={locked}>
+						{reply.isPending ? common("saving") : t("sendReply")}
+					</Button>
+				</form>
+			)}
 			<div className="gap-3 flex flex-wrap items-end">
 				<CapabilitySelect
 					label={t("status")}
 					value={status}
 					disabled={locked}
 					onChange={setStatus}
-					options={(["OPEN", "AWAITING_CUSTOMER", "CLOSED"] as const).map((value) => ({
-						value,
-						label: customer(`statuses.${value}`),
-					}))}
+					options={(["OPEN", "AWAITING_CUSTOMER", "CLOSED"] as const)
+						.filter((value) => ticket.createdByUserId || value !== "AWAITING_CUSTOMER")
+						.map((value) => ({
+							value,
+							label: customer(`statuses.${value}`),
+						}))}
 				/>
 				<Button
 					variant="outline"

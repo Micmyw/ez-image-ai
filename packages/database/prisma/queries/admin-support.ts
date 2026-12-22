@@ -1,4 +1,10 @@
 import type { AdminScope } from "../../shared/admin-scope";
+import {
+	feedbackTicketData,
+	guestFeedbackWindow,
+	type FeedbackTicketInput,
+	type TicketInput,
+} from "../../shared/support-feedback";
 import { db } from "../client";
 import type { Prisma, PrismaClient } from "../generated/client";
 import { isDatabaseUniqueConflict, runSerializable } from "./media/types";
@@ -124,6 +130,7 @@ async function readTicket(where: Prisma.SupportTicketWhereInput, client: Prisma.
 		where,
 		select: {
 			...ticketSelect,
+			feedbackEmail: true,
 			messages: { select: messageSelect, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
 		},
 	});
@@ -154,16 +161,38 @@ export async function createCustomerSupportTicket(
 	input: { subject: string; body: string; organizationId?: string; requestKey: string },
 	client: PrismaClient = db,
 ) {
+	return createTicket(
+		userId,
+		{
+			subject: input.subject,
+			body: input.body,
+			requestKey: input.requestKey,
+			organizationId: input.organizationId,
+		},
+		client,
+	);
+}
+
+export function createFeedbackTicket(input: FeedbackTicketInput, client: PrismaClient = db) {
+	return createTicket(input.userId, feedbackTicketData(input), client);
+}
+
+function createTicket(userId: string | null, input: TicketInput, client: PrismaClient) {
 	return supportMutation(client, async (tx) => {
-		await assertMembership(tx, userId, input.organizationId);
+		if (!userId && !(input.feedbackKey && input.guestHash)) throw new SupportError("FORBIDDEN");
+		if (userId) await assertMembership(tx, userId, input.organizationId);
 		const previous = await tx.supportTicket.findUnique({
-			where: {
-				createdByUserId_requestKey: { createdByUserId: userId, requestKey: input.requestKey },
-			},
-			include: { messages: { orderBy: { createdAt: "asc" }, take: 1 } },
+			where: input.feedbackKey
+				? { feedbackKey: input.feedbackKey }
+				: {
+						createdByUserId_requestKey: { createdByUserId: userId!, requestKey: input.requestKey },
+					},
+			include: { messages: { where: { requestKey: `initial:${input.requestKey}` }, take: 1 } },
 		});
 		if (previous) {
 			if (
+				previous.createdByUserId !== userId ||
+				previous.feedbackEmail !== (input.feedbackEmail ?? null) ||
 				previous.subject !== input.subject ||
 				previous.organizationId !== (input.organizationId ?? null) ||
 				previous.messages[0]?.body !== input.body
@@ -171,8 +200,17 @@ export async function createCustomerSupportTicket(
 				throw new SupportError("CONFLICT");
 			return { ticket: await readTicket({ id: previous.id }, tx), created: false };
 		}
-		// Durable account-scoped rate limit, including across Worker isolates.
-		if (
+		if (!userId) {
+			// Only count new guest tickets. A retry after a lost response must still work.
+			const { limit, windowEnd, ...key } = guestFeedbackWindow(input.guestHash!);
+			const bucket = await tx.rateLimitBucket.upsert({
+				where: { action_subjectHash_windowStart: key },
+				create: { ...key, windowEnd, count: 1n },
+				update: { count: { increment: 1n } },
+				select: { count: true },
+			});
+			if (bucket.count > limit) throw new SupportError("RATE_LIMITED");
+		} else if (
 			await tx.supportTicket.count({
 				where: { createdByUserId: userId, createdAt: { gt: new Date(Date.now() - 30_000) } },
 			})
@@ -184,10 +222,12 @@ export async function createCustomerSupportTicket(
 				organizationId: input.organizationId ?? null,
 				subject: input.subject,
 				requestKey: input.requestKey,
+				feedbackKey: input.feedbackKey,
+				feedbackEmail: input.feedbackEmail,
 				messages: {
 					create: {
 						authorType: "CUSTOMER",
-						authorId: userId,
+						authorId: userId ?? "guest",
 						body: input.body,
 						requestKey: `initial:${input.requestKey}`,
 					},
@@ -264,7 +304,8 @@ export async function replyAdminSupportTicketRow(
 	client: PrismaClient = db,
 ) {
 	return supportMutation(client, async (tx) => {
-		await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		const ticket = await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		if (!ticket.createdByUserId) throw new SupportError("FORBIDDEN");
 		return appendMessage(tx, input.ticketId, input, {
 			authorType: actor.kind === "service" ? "SERVICE" : "ADMIN",
 			authorId: actor.id,
@@ -278,7 +319,9 @@ export async function updateAdminSupportTicketStatusRow(
 	client: PrismaClient = db,
 ) {
 	return runSerializable(client, async (tx) => {
-		await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		const existing = await getAdminSupportTicketRow(scope, input.ticketId, tx);
+		if (!existing.createdByUserId && input.status === "AWAITING_CUSTOMER")
+			throw new SupportError("FORBIDDEN");
 		const changed = await tx.supportTicket.updateMany({
 			where: {
 				AND: [supportScopeWhere(scope), { id: input.ticketId, updatedAt: input.expectedUpdatedAt }],

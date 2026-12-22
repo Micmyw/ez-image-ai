@@ -1135,9 +1135,10 @@ export const supportTicket = sqliteTable(
 		id: text("id")
 			.$defaultFn(() => cuid())
 			.primaryKey(),
-		createdByUserId: text("createdByUserId")
-			.notNull()
-			.references(() => user.id, { onDelete: "cascade", onUpdate: "cascade" }),
+		createdByUserId: text("createdByUserId").references(() => user.id, {
+			onDelete: "cascade",
+			onUpdate: "cascade",
+		}),
 		organizationId: text("organizationId").references(() => organization.id, {
 			onDelete: "cascade",
 			onUpdate: "cascade",
@@ -1151,6 +1152,8 @@ export const supportTicket = sqliteTable(
 		updatedAt: integer("updatedAt", { mode: "timestamp_ms" })
 			.$onUpdate(() => new Date())
 			.notNull(),
+		feedbackKey: text("feedbackKey").unique(),
+		feedbackEmail: text("feedbackEmail"),
 	},
 	(table) => [
 		uniqueIndex("support_ticket_createdByUserId_requestKey_key").on(
