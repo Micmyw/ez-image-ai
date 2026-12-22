@@ -128,6 +128,14 @@ async function setup(page: Page, state: Scenario) {
 			});
 		if (endpoint === "media/getCreditAccount")
 			return reply({ spendableCredits: "240", reservedCredits: "0" });
+		if (endpoint === "media/getDailyCheckIn")
+			return reply({
+				day: new Date().toISOString().slice(0, 10),
+				loginAllowance: "eligible",
+				checkedIn: false,
+				streakDays: 0,
+				rewardCredits: 2,
+			});
 		if (endpoint === "payments/listPurchases") return reply([]);
 		if (endpoint === "payments/getPendingSubscriptionCheckout") return reply(null);
 		if (
