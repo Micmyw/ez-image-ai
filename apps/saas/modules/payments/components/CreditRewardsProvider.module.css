@@ -1,0 +1,58 @@
+.header,
+.shortfall {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 7px;
+	min-height: 42px;
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		background-color 140ms,
+		color 140ms;
+}
+.header:focus-visible,
+.shortfall:focus-visible {
+	outline: 2px solid #dbcaff;
+	outline-offset: 3px;
+}
+.header {
+	min-width: 38px;
+	color: #ffda9c;
+	white-space: nowrap;
+	font-size: 12px;
+}
+.header:hover {
+	color: #fff3de;
+}
+.shortfall {
+	color: #decaff;
+	border: 1px solid #b89bff5c;
+	border-radius: 10px;
+	padding: 8px 12px;
+	background: #b191ff0c;
+}
+.shortfall:hover {
+	background: #b191ff1a;
+}
+@media (max-width: 379px) {
+	.header span {
+		display: none;
+	}
+}
+@media (max-width: 355px) {
+	.header {
+		min-width: 30px;
+	}
+}
+
+.header:disabled {
+	cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+	.header,
+	.shortfall {
+		transition: none;
+	}
+}

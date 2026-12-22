@@ -3,7 +3,7 @@
 import { SubscriptionCompensationDialog } from "@payments/components/SubscriptionCompensation";
 import { Button } from "@repo/ui/components/button";
 import { useQuery } from "@tanstack/react-query";
-import { XIcon } from "lucide-react";
+import { FolderOpenIcon, XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { type RefObject, useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -307,7 +307,14 @@ export function ImageSourcePanel({
 						variant="ghost"
 						render={(props) => <Link {...props} prefetch={false} href="/assets" />}
 					>
-						{presentation === "composer" ? composer("fromAssets") : t("chooseLibrary")}
+						{presentation === "composer" ? (
+							<>
+								<FolderOpenIcon className="size-3.5 shrink-0" aria-hidden />
+								{composer("fromAssets")}
+							</>
+						) : (
+							t("chooseLibrary")
+						)}
 					</Button>
 				)}
 			</div>

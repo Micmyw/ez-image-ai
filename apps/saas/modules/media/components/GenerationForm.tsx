@@ -1544,6 +1544,9 @@ export function GenerationForm({
 		paidCreditsInsufficient &&
 		(!submitted || errorKey === "insufficientCredits"),
 	);
+	const shortfallError = Boolean(
+		error && errorKey === "insufficientCredits" && product && !safetyOutcome,
+	);
 	const imagePassOffer = !paidTemplate &&
 		!ownedPassCanFund &&
 		(upgradeRequired ||
@@ -2025,7 +2028,7 @@ export function GenerationForm({
 					onStarter={continueToStarter}
 				/>
 			)}
-			{(!showShortfallOffer || !!error) && imagePassOffer}
+			{!shortfallError && (!showShortfallOffer || !!error) && imagePassOffer}
 			<div className="image-edit-composer-meta composer-meta">
 				<details className="mt-3 text-xs text-muted-foreground">
 					<summary className="py-2 cursor-pointer">
@@ -2088,6 +2091,7 @@ export function GenerationForm({
 										/>
 									) : undefined
 								}
+								oneTimeAction={imagePassOffer}
 								onUpgrade={continueToUpgrade}
 								onStarter={showShortfallOffer ? continueToStarter : undefined}
 							/>

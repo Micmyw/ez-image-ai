@@ -833,6 +833,12 @@ test.describe("creator workspace through real oRPC, database, storage, and local
 					.poll(() => preview.evaluate((image) => (image as HTMLImageElement).naturalWidth))
 					.toBeGreaterThan(0);
 				const localUrl = await preview.getAttribute("src");
+				const [photoBox, promptBox] = await Promise.all([
+					page.locator(".composer-reference-image").boundingBox(),
+					page.locator("#generation-prompt").boundingBox(),
+				]);
+				expect(Math.abs(photoBox!.y - promptBox!.y)).toBeLessThan(1);
+				expect(Math.abs(photoBox!.height - promptBox!.height)).toBeLessThan(1);
 				await review.click();
 				const cancel = page.getByRole("button", { name: "Cancel edit", exact: true });
 				await expect(cancel).toBeVisible();

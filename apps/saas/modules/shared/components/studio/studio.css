@@ -362,6 +362,23 @@ body:has(.studio-shell[data-workspace="true"]),
 	cursor: wait;
 	opacity: 0.55;
 }
+/* With a sidebar the page name is already visible in its active item. */
+@media (min-width: 1201px) and (max-width: 1440px) {
+	.studio-shell[data-workspace="true"] {
+		.studio-topbar {
+			gap: 16px;
+			padding-inline: 22px;
+		}
+		.studio-header-identity {
+			display: none;
+		}
+		.studio-toplinks,
+		.studio-header-account,
+		.studio-purchase-actions {
+			gap: 12px;
+		}
+	}
+}
 @media (max-width: 1200px) {
 	.studio-shell {
 		--studio-topbar-height: 64px;

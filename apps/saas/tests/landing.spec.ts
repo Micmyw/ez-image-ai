@@ -812,6 +812,48 @@ test("the production homepage excludes account tools, charts, and documentation 
 	await page.screenshot({ path: testInfo.outputPath("documentation-desktop.png") });
 });
 
+test("the reference and prompt fields stay aligned before and after choosing a photo", async ({
+	page,
+}) => {
+	await page.route("**/api/media/guest-capability", (route) =>
+		route.fulfill({
+			json: {
+				version: "v1",
+				enabled: false,
+				reason: "GUEST_ENVIRONMENT_DISABLED",
+				disabledProducts: [],
+			},
+		}),
+	);
+	await page.route("**/api/media/guest-drafts/**", (route) => route.abort());
+	test.setTimeout(60_000);
+	for (const path of ["/", "/create"]) {
+		await page.goto(path, { waitUntil: "domcontentloaded" });
+		const prompt = page.locator("#landing-edit-prompt");
+		const upload = page.locator('[data-test="landing-source-panel"] [data-reference-upload]');
+		await expect(page.locator("#landing-source-image")).toHaveAttribute("data-ready", /.*/);
+		await prompt.click();
+		await expect(prompt).toBeFocused();
+		const check = async () => {
+			for (const width of [320, 390, 1280]) {
+				await page.setViewportSize({ width, height: 844 });
+				await expect(upload).toBeVisible();
+				const left = await upload.boundingBox();
+				const right = await prompt.boundingBox();
+				expect(left!.x + left!.width).toBeLessThan(right!.x);
+				expect(Math.abs(left!.y - right!.y)).toBeLessThan(1);
+				expect(Math.abs(left!.height - right!.height)).toBeLessThan(1);
+			}
+		};
+		await check();
+		await prompt.fill("Sunlit mountains. ".repeat(45));
+		await page.locator("#landing-source-image").setInputFiles(pngFile("align.png"));
+		await expect(upload.locator("img")).toBeVisible();
+		await check();
+		expect(await prompt.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+	}
+});
+
 test("the homepage uses local models and makes one private check per selected photo", async ({
 	page,
 }) => {

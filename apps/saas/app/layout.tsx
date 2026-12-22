@@ -1,7 +1,6 @@
 import { isCredentialFreePublicDocument } from "@auth/lib/auth-cookie";
 import { config } from "@config";
 import type { UnifiedAppMessages } from "@repo/i18n";
-import { Toaster } from "@repo/ui/components/toast";
 import { cn } from "@repo/ui/lib";
 import { ApiClientProvider } from "@shared/components/ApiClientProvider";
 import { ClientProviders } from "@shared/components/ClientProviders";
@@ -287,7 +286,6 @@ export default async function RootLayout({ children }: PropsWithChildren) {
 											<PrivacySettings />
 										</div>
 										<ConsentBanner />
-										<Toaster position="top-right" />
 									</ClientProviders>
 								</ApiClientProvider>
 							</ThemeProvider>

@@ -1,0 +1,200 @@
+.summary {
+	--offer-icon: 30px;
+	margin-top: 8px;
+	min-width: 0;
+	color: #f5f2fb;
+	text-align: start;
+	overflow-wrap: anywhere;
+	container-type: inline-size;
+}
+
+.header,
+.actions,
+.amounts {
+	display: flex;
+	align-items: center;
+	gap: 4px 10px;
+}
+
+.header {
+	justify-content: space-between;
+	padding-block: 2px 8px;
+}
+
+.balance {
+	min-width: 0;
+	font-size: 13px;
+	line-height: 1.35;
+	font-variant-numeric: tabular-nums;
+	text-wrap: balance;
+}
+
+.balance strong {
+	font-weight: 600;
+}
+
+.amounts {
+	flex-wrap: wrap;
+	font-size: 12px;
+}
+
+.progress {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+	max-width: 138px;
+	color: #c7bed5;
+	font-size: 11px;
+	line-height: 1.15;
+	white-space: nowrap;
+}
+
+.track {
+	flex: 1;
+	height: 3px;
+	background: #ffffff20;
+	border-radius: 3px;
+}
+
+.track > span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: #c8afff;
+}
+
+.actions {
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	flex-shrink: 0;
+	max-width: 48%;
+}
+
+.actions:empty {
+	display: none;
+}
+
+.actions button {
+	min-width: 0;
+	max-width: 100%;
+	min-height: 44px;
+	height: auto;
+	line-height: 1.35;
+	text-wrap: balance;
+}
+
+.actions [data-test="editor-rewards"] {
+	gap: 6px;
+	padding: 6px 10px;
+	border: none;
+	border-radius: 10px;
+	background: #c4a6ff12;
+	color: #deceff;
+}
+
+.actions [data-test="editor-rewards"] > svg {
+	flex-shrink: 0;
+}
+
+/* Both offers independently disappear after their availability checks. */
+.offer:not(:has(button)) {
+	display: none;
+}
+
+.offer {
+	position: relative;
+	border-top: 1px solid #ece4ff17;
+}
+
+.offer [data-test="selected-image-pass-offer"] {
+	margin: 0;
+}
+
+.offer button {
+	width: 100%;
+	min-height: 52px;
+	height: auto;
+	padding: 8px 4px 8px calc(var(--offer-icon) + 12px);
+	gap: 6px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: #f5f2fb;
+	font-size: 13px;
+	line-height: 1.35;
+	white-space: normal;
+}
+
+.offer button > span > span {
+	margin-top: 2px;
+	color: #c1b8d0;
+	font-size: 12px;
+	line-height: 1.35;
+}
+
+.offer button > svg {
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	color: #c3b4dd;
+}
+
+.icon {
+	position: absolute;
+	left: 2px;
+	top: 50%;
+	transform: translateY(-50%);
+	pointer-events: none;
+	box-sizing: border-box;
+	width: var(--offer-icon);
+	height: var(--offer-icon);
+	padding: 6px;
+	color: #d1bcff;
+	background: #bb98ff1a;
+	border-radius: 9px;
+	stroke-width: 1.7;
+}
+
+.offer:has(button:disabled) .icon {
+	opacity: 0.5;
+}
+
+@media (hover: hover) {
+	.actions [data-test="editor-rewards"]:hover {
+		background: #c4a6ff24;
+	}
+
+	.offer button:enabled:hover {
+		background: #ffffff09;
+	}
+}
+
+@container (max-width: 340px) {
+	.offer {
+		--offer-icon: 26px;
+	}
+
+	.offer button {
+		padding-right: 0;
+		padding-left: calc(var(--offer-icon) + 10px);
+	}
+
+	.icon {
+		padding: 5px;
+	}
+
+	.actions [data-test="editor-rewards"] {
+		padding-inline: 7px;
+		font-size: 12px;
+	}
+
+	.header:has(.actions button + button) {
+		flex-wrap: wrap;
+	}
+
+	.actions:has(button + button) {
+		max-width: 100%;
+		justify-content: flex-start;
+	}
+}

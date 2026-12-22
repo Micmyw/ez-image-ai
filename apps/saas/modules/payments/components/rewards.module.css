@@ -1,5 +1,3 @@
-.header,
-.shortfall,
 .back,
 .card button {
 	display: inline-flex;
@@ -14,30 +12,11 @@
 		background-color 140ms,
 		color 140ms;
 }
-.header:focus-visible,
-.shortfall:focus-visible,
 .back:focus-visible,
 .card :is(input, button):focus-visible {
 	outline: 2px solid #dbcaff;
 	outline-offset: 3px;
 }
-.header {
-	min-width: 38px;
-	color: #ffda9c;
-	white-space: nowrap;
-	font-size: 12px;
-}
-.header:hover {
-	color: #fff3de;
-}
-.shortfall {
-	color: #decaff;
-	border: 1px solid #b89bff5c;
-	border-radius: 10px;
-	padding: 8px 12px;
-	background: #b191ff0c;
-}
-.shortfall:hover,
 .back:hover {
 	background: #b191ff1a;
 }
@@ -160,8 +139,7 @@
 .card [role="alert"] {
 	color: #ffb9b5;
 }
-.card button:disabled,
-.header:disabled {
+.card button:disabled {
 	cursor: default;
 }
 .balance {
@@ -488,11 +466,7 @@
 		gap: 11px;
 	}
 }
-@media (max-width: 379px) {
-	.header span {
-		display: none;
-	}
-}
+
 @media (max-width: 355px), (max-height: 610px) {
 	.dialog.dialog {
 		--edge: 15px;
@@ -547,11 +521,7 @@
 		min-height: 40px;
 	}
 }
-@media (max-width: 355px) {
-	.header {
-		min-width: 30px;
-	}
-}
+
 @media (prefers-reduced-motion: no-preference) {
 	.gift {
 		animation: unwrap 0.64s cubic-bezier(0.18, 0.88, 0.26, 1.25) both;
@@ -643,8 +613,6 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.header,
-	.shortfall,
 	.card button,
 	.back {
 		transition: none;

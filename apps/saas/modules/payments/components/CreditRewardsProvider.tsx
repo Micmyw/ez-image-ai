@@ -6,7 +6,7 @@ import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
-import styles from "./rewards.module.css";
+import styles from "./CreditRewardsProvider.module.css";
 
 type Request = { ownerId: string; cost?: number };
 const OpenRewards = createContext<((request: Request) => void) | null>(null);

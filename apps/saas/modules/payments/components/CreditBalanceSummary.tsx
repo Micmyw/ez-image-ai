@@ -1,8 +1,11 @@
 import { Button } from "@repo/ui/components/button";
+import { ImagesIcon, Layers3Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
 import { StarterOfferLink } from "./StarterOfferLink";
+
+import styles from "./CreditBalanceSummary.module.css";
 
 export function CreditBalanceSummary({
 	requiredCredits,
@@ -31,42 +34,62 @@ export function CreditBalanceSummary({
 			: 0;
 
 	return (
-		<div className="mt-3 space-y-2" data-test="credit-balance-summary">
-			<div className="gap-x-3 gap-y-1 flex flex-wrap items-center justify-between">
-				<div aria-live="polite" className="min-w-0 basis-40 flex-1 tabular-nums">
+		<div className={styles.summary} data-test="credit-balance-summary">
+			<div className={styles.header}>
+				<div aria-live="polite" aria-atomic="true" className={styles.balance}>
 					{shortfall > 0 && (
-						<p className="text-sm font-semibold" data-test="credit-shortfall">
-							{t("creditShortfall", { count: shortfall })}
-						</p>
+						<>
+							<strong data-test="credit-shortfall">
+								{t("creditShortfall", { count: shortfall })}
+							</strong>
+							<div className={styles.progress} aria-hidden="true">
+								<span className={styles.track}>
+									<span style={{ width: `${(available / requiredCredits) * 100}%` }} />
+								</span>
+								<span>
+									{available} / {requiredCredits}
+								</span>
+							</div>
+						</>
 					)}
-					<div className="gap-x-3 text-xs leading-5 flex flex-wrap">
-						<span>{t("requiredCredits", { credits: requiredCredits })}</span>
+					<div className={shortfall > 0 ? "sr-only" : styles.amounts}>
+						<span>{t("requiredCredits", { credits: requiredCredits })}</span>{" "}
 						{availableCredits !== undefined && (
 							<span>{t("availableCredits", { credits: availableCredits })}</span>
 						)}
 					</div>
 				</div>
-				{rewardAction}
-				{onUpgrade && (
-					<Button
-						type="button"
-						className="min-h-11"
-						size="sm"
-						variant="secondary"
-						onClick={onUpgrade}
-					>
-						{t("upgrade")}
-					</Button>
-				)}
+				<div className={styles.actions}>
+					{rewardAction}
+					{onUpgrade && (
+						<Button
+							type="button"
+							className="min-h-11"
+							size="sm"
+							variant="secondary"
+							onClick={onUpgrade}
+						>
+							{t("upgrade")}
+						</Button>
+					)}
+				</div>
 			</div>
-			{oneTimeAction}
+			{oneTimeAction && (
+				<div className={styles.offer}>
+					{oneTimeAction}
+					<ImagesIcon className={styles.icon} aria-hidden />
+				</div>
+			)}
 			{onStarter && (
-				<StarterOfferLink
-					compact
-					requiredCredits={requiredCredits}
-					onSelect={onStarter}
-					disabled={false}
-				/>
+				<div className={styles.offer}>
+					<StarterOfferLink
+						compact
+						requiredCredits={requiredCredits}
+						onSelect={onStarter}
+						disabled={false}
+					/>
+					<Layers3Icon className={styles.icon} aria-hidden />
+				</div>
 			)}
 		</div>
 	);

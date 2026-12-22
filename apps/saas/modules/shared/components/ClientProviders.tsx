@@ -1,13 +1,28 @@
 "use client";
 
+import { useSessionQuery } from "@auth/lib/api";
 import { ProgressProvider } from "@bprogress/next/app";
 import { CreditRewardsProvider } from "@payments/components/CreditRewardsProvider";
 import { UpgradeProvider } from "@payments/components/UpgradeProvider";
+import dynamic from "next/dynamic";
 import { Suspense, type PropsWithChildren, useEffect, useState } from "react";
 
 import { AggregateTrafficTracking } from "./AggregateTrafficTracking";
 import { ConversionTracking } from "./ConversionTracking";
 import { PurchaseAttribution } from "./PurchaseAttribution";
+
+// Toasts are emitted by account, organization and administrator controls only.
+const Toaster = dynamic(() => import("@repo/ui/components/toast").then((module) => module.Toaster));
+
+function AccountToaster() {
+	const user = useSessionQuery().data?.user;
+	// Account deletion clears the session before displaying its success message.
+	const [enabled, setEnabled] = useState(false);
+	useEffect(() => {
+		if (user && !user.isAnonymous) setEnabled(true);
+	}, [user]);
+	return enabled ? <Toaster position="top-right" /> : null;
+}
 
 export function ClientProviders({ children }: PropsWithChildren) {
 	return (
@@ -40,6 +55,7 @@ function SessionTracking() {
 					<ConversionTracking />
 				</Suspense>
 				<AggregateTrafficTracking />
+				<AccountToaster />
 			</>
 		)
 	);
