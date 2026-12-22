@@ -2024,7 +2024,8 @@ test("the landing tool stays usable at desktop and narrow mobile widths", async 
 			).toBeGreaterThan(20);
 		}
 		expect(sourceRect.x + sourceRect.width).toBeLessThanOrEqual(promptRect.x);
-		expect(Math.abs(sourceRect.y - ideasRect.y)).toBeLessThan(2);
+		expect(Math.abs(sourceRect.y - promptRect.y)).toBeLessThan(1);
+		expect(Math.abs(sourceRect.height - promptRect.height)).toBeLessThan(1);
 		expect(ideasRect.y + ideasRect.height).toBeLessThanOrEqual(promptRect.y);
 		expect(controls.y).toBeGreaterThan(
 			Math.max(sourceRect.y + sourceRect.height, promptRect.y + promptRect.height),

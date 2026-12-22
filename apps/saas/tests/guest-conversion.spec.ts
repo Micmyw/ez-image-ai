@@ -34,8 +34,18 @@ test("the first mobile pick and typed prompt survive delayed hydration exactly o
 		await page.goto(`/create?mode=image&model=${PRODUCT_KEY}`, { waitUntil: "commit" });
 		const panel = page.locator("[data-reference-upload]");
 		await expect(panel).toBeInViewport();
+		// While scripts are blocked the native input covers the visible button. Let
+		// Playwright check that its hit area is stable before taking coordinates.
+		const nativeInput = page.locator("#landing-source-image");
+		await nativeInput.click({ trial: true });
 		const box = await panel.boundingBox();
 		if (!box) throw new Error("UPLOAD_BUTTON_NOT_RENDERED");
+		expect(
+			await page.evaluate(
+				({ x, y, width, height }) => document.elementFromPoint(x + width / 2, y + height / 2)?.id,
+				box,
+			),
+		).toBe("landing-source-image");
 		const [chooser] = await Promise.all([
 			page.waitForEvent("filechooser", { timeout: 5000 }),
 			page.mouse.click(box.x + box.width / 2, box.y + box.height / 2),
