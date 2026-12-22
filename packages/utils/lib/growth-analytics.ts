@@ -31,7 +31,12 @@ import {
 	hasGrowthAnalyticsConsent,
 	readGrowthAnalyticsSessionHash,
 } from "./growth-analytics-cookie";
-import { isStarterEventName, STARTER_ENTRIES, STARTER_EVENT_NAMES } from "./pvuv";
+import {
+	isStarterEventName,
+	REFERENCE_LOOK_MODES,
+	STARTER_ENTRIES,
+	STARTER_EVENT_NAMES,
+} from "./pvuv";
 
 export {
 	EZPIC_ANALYTICS_SESSION_COOKIE,
@@ -188,7 +193,7 @@ export const growthAnalyticsPropertiesSchema = z
 		homepageIdea: z.enum(HOMEPAGE_IDEA_KEYS).optional(),
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
-		referenceMode: z.enum(["background", "style", "lighting"]).optional(),
+		referenceMode: z.enum(REFERENCE_LOOK_MODES).optional(),
 		resultVersion: z.enum(["print", "variation"]).optional(),
 		starterEntry: z.enum(STARTER_ENTRIES).optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),

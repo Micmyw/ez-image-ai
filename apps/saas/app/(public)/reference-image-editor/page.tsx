@@ -51,7 +51,7 @@ const questions = [
 	],
 ] as const;
 
-export async function generateMetadata({ searchParams }: PublicMetadataProps = {}) {
+export async function generateMetadata({ searchParams }: PublicMetadataProps) {
 	return createPublicPageMetadata({
 		path,
 		title,

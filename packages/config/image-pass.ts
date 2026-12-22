@@ -208,7 +208,7 @@ export function isImagePassBenefitPolicy(value: unknown): value is ImagePassBene
 		policy.eligibleOfferVersion === expected.eligibleOfferVersion &&
 		("additionalEligibleOfferVersion" in expected
 			? policy.additionalEligibleOfferVersion === expected.additionalEligibleOfferVersion
-			: !Object.hasOwn(policy, "additionalEligibleOfferVersion")) &&
+			: !Object.prototype.hasOwnProperty.call(policy, "additionalEligibleOfferVersion")) &&
 		policy.unitsPerSuccessfulOutput === expected.unitsPerSuccessfulOutput &&
 		Array.isArray(addedSkuKeys) &&
 		addedSkuKeys.length === expected.addedSkuKeys.length &&

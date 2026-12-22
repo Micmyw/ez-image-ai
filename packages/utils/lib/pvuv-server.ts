@@ -1,5 +1,10 @@
-import type { GrowthAnalyticsProperties } from "./growth-analytics";
-import { PVUV_ORIGIN, PVUV_SITE, type StarterActionName, type StarterEntry } from "./pvuv";
+import {
+	PVUV_ORIGIN,
+	PVUV_SITE,
+	type ReferenceLookMode,
+	type StarterActionName,
+	type StarterEntry,
+} from "./pvuv";
 
 type PvuvEvent = { key: string; timestamp: number } & (
 	| { name: "signup"; userId: string; visitorId?: string }
@@ -31,7 +36,7 @@ type PvuvEvent = { key: string; timestamp: number } & (
 			name: "reference_look_applied";
 			userId?: never;
 			visitorId: string;
-			props: { reference_mode: NonNullable<GrowthAnalyticsProperties["referenceMode"]> };
+			props: { reference_mode: ReferenceLookMode };
 	  }
 	| {
 			name: "result_version_selected";

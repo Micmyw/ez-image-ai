@@ -266,7 +266,7 @@ describe("website API protocol initialization", () => {
 	}, 15_000);
 
 	it("redirects invite visits with both signed cookies and no code in the signup URL or logs", async () => {
-		vi.stubEnv("BETTER_AUTH_SECRET", "invite-route-isolated-test-secret-32-chars");
+		vi.stubEnv("BETTER_AUTH_SECRET", crypto.randomUUID());
 		const log = vi.spyOn((await import("@repo/logs")).logger, "log").mockImplementation(() => {});
 		const { app } = await import("./app");
 		const { runWithDatabaseClient } = await import("@repo/database/client");

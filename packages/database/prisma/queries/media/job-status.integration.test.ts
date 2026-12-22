@@ -1342,24 +1342,28 @@ describe("single-statement job status equivalence", () => {
 			const job = await createStatusJob({ fundingSource: "IMAGE_PASS", creditsReserved: 0n });
 			const plan = await client.billingPlan.create({
 				data: {
-					provider: "test",
+					provider: "paypal",
+					productKind: "IMAGE_PASS",
 					providerPriceId: job.ownerId,
-					name: "status",
+					name: IMAGE_PASS_LEGACY_OFFER.offerKey,
 					creditsPerPeriod: 0n,
-					priceMicros: 0n,
+					priceMicros: 1_000_000n,
 					currency: "USD",
-					metadata: {},
+					metadata: { imagePassOfferSnapshot: IMAGE_PASS_LEGACY_OFFER },
 				},
 			});
 			const checkout = await client.paymentCheckoutIntent.create({
 				data: {
-					provider: "test",
+					provider: "paypal",
+					productKind: "IMAGE_PASS",
 					ownerType: "USER",
 					ownerId: job.ownerId,
 					submittedByUserId: job.ownerId,
 					billingPlanId: plan.id,
-					planKey: "test",
-					interval: "once",
+					planKey: IMAGE_PASS_LEGACY_OFFER.offerKey,
+					imagePassOfferSnapshot: IMAGE_PASS_LEGACY_OFFER,
+					status: "COMPLETED",
+					interval: "one-time",
 					idempotencyKey: job.ownerId,
 				},
 			});
@@ -1372,10 +1376,7 @@ describe("single-statement job status equivalence", () => {
 					providerPaymentId: job.ownerId,
 					paidAmountMicros: 1_000_000n,
 					currency: "USD",
-					offerSnapshot: {
-						...IMAGE_PASS_LEGACY_OFFER,
-						allowedSkuKeys: [...IMAGE_PASS_LEGACY_OFFER.allowedSkuKeys],
-					},
+					offerSnapshot: IMAGE_PASS_LEGACY_OFFER,
 					paidAt: new Date(),
 					units: { create: [1, 2, 3].map((ordinal) => ({ ordinal })) },
 				},

@@ -3,6 +3,9 @@ import { analyticsCookieValue, resolveAnalyticsPolicy } from "./analytics-policy
 export const PVUV_SITE = "rTVWLsSg";
 export const PVUV_ORIGIN = "https://ezimageai.com";
 
+export const REFERENCE_LOOK_MODES = ["background", "style", "lighting"] as const;
+export type ReferenceLookMode = (typeof REFERENCE_LOOK_MODES)[number];
+
 export const STARTER_ENTRIES = [
 	"homepage_popup",
 	"homepage_pricing",
