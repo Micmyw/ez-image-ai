@@ -63,3 +63,6 @@ db5ad9d42df21c023adf289a2d5083309b91401f:scripts/blog-ad-observation.mjs:generic
 986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/lib/guest-admission.test.ts:generic-api-key:664
 986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:412
 986c7433c992dbca019a3078aafae53298385358:packages/api/modules/media/procedures/create-generation.test.ts:generic-api-key:474
+
+# Synthetic vi.stubEnv value used only in the historical invite redirect test.
+5a4112968d09f32c424f9e7242a17a826f234239:packages/api/handler-startup.test.ts:generic-api-key:269
