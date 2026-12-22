@@ -192,6 +192,11 @@
 			"moderationRejected": "La revisión de contenido ha bloqueado este resultado y no puede mostrarse. Modifica la instrucción o la imagen de referencia. Consulta el resumen de créditos de esta tarea para ver el cobro.",
 			"failureHelp": "La edición no pudo terminar. Se devolvieron los créditos reservados correspondientes; ajusta la instrucción e inicia otra edición.",
 			"comparisonUnavailable": "La imagen de origen o el resultado aprobado ya no está disponible para comparar.",
+			"previewFailed": "No se pudo cargar la vista previa.",
+			"reloadPreview": "Recargar vista previa",
+			"statusFailed": "No se pudo cargar el estado actual",
+			"refreshStatus": "Actualizar estado",
+			"refreshExplanation": "Actualizar es gratis y no genera otra imagen.",
 			"downloadUnavailable": "La descarga privada no está disponible en este momento. Inténtalo de nuevo.",
 			"cancelUnavailable": "El estado cambió y la edición ya no puede cancelarse de forma segura.",
 			"stages": {

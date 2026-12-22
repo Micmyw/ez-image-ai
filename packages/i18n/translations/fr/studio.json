@@ -192,6 +192,11 @@
 			"moderationRejected": "La vérification du contenu a bloqué ce résultat, qui ne peut pas être affiché. Modifiez l’instruction ou l’image de référence. Consultez le récapitulatif des crédits de cette tâche pour connaître la facturation.",
 			"failureHelp": "La retouche n’a pas abouti. Les crédits réservés éligibles ont été restitués ; ajustez l’instruction et recommencez.",
 			"comparisonUnavailable": "L’image source ou le résultat approuvé n’est plus disponible pour la comparaison.",
+			"previewFailed": "Le chargement de l’aperçu a échoué.",
+			"reloadPreview": "Recharger l’aperçu",
+			"statusFailed": "Impossible de charger le statut actuel",
+			"refreshStatus": "Actualiser le statut",
+			"refreshExplanation": "L’actualisation est gratuite et ne lance pas de nouvelle génération.",
 			"downloadUnavailable": "Le téléchargement privé est indisponible pour le moment. Réessayez.",
 			"cancelUnavailable": "L’état a changé et la retouche ne peut plus être annulée en toute sécurité.",
 			"stages": {

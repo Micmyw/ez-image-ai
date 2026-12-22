@@ -192,6 +192,11 @@
 			"moderationRejected": "This result was blocked by the content-safety check and cannot be shown. Please change the instruction or reference image before trying again. See this job’s credit summary for the billing outcome.",
 			"failureHelp": "This edit could not finish. Any eligible reserved credits were returned; you can adjust the instruction and try a new edit.",
 			"comparisonUnavailable": "The private source or approved result is no longer available for comparison.",
+			"previewFailed": "The preview didn’t load.",
+			"reloadPreview": "Reload preview",
+			"statusFailed": "We couldn’t load the latest status",
+			"refreshStatus": "Refresh status",
+			"refreshExplanation": "Refreshing is free and won’t start a new generation.",
 			"downloadUnavailable": "The private download is unavailable right now. Please try again.",
 			"cancelUnavailable": "This edit changed state and can no longer be canceled safely.",
 			"stages": {

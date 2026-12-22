@@ -192,6 +192,11 @@
 			"moderationRejected": "Die Inhaltsprüfung hat dieses Ergebnis gesperrt. Es kann nicht angezeigt werden. Bitte ändere Anweisung oder Referenzbild. Die Abrechnung steht in der Credit-Übersicht dieses Auftrags.",
 			"failureHelp": "Die Bearbeitung konnte nicht abgeschlossen werden. Berechtigte reservierte Credits wurden zurückgegeben; passen Sie die Anweisung an und starten Sie neu.",
 			"comparisonUnavailable": "Quellbild oder freigegebenes Ergebnis ist für den Vergleich nicht mehr verfügbar.",
+			"previewFailed": "Die Vorschau konnte nicht geladen werden.",
+			"reloadPreview": "Vorschau neu laden",
+			"statusFailed": "Der aktuelle Status konnte nicht geladen werden",
+			"refreshStatus": "Status aktualisieren",
+			"refreshExplanation": "Das Aktualisieren ist kostenlos und startet keine neue Bilderstellung.",
 			"downloadUnavailable": "Der private Download ist momentan nicht verfügbar. Bitte versuche es erneut.",
 			"cancelUnavailable": "Der Status hat sich geändert; die Bearbeitung kann nicht mehr sicher abgebrochen werden.",
 			"stages": {
