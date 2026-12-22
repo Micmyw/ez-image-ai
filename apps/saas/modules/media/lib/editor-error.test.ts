@@ -1,8 +1,19 @@
+import { generationErrorCategory } from "@repo/utils/lib/generation-diagnostics";
 import { describe, expect, it } from "vitest";
 
 import { getEditorErrorKey, getModerationErrorReason } from "./editor-error";
 
 describe("getEditorErrorKey", () => {
+	it.each([
+		["CONTENT_NOT_ALLOWED", "content_rejected"],
+		["ASSET_CONTENT_NOT_ALLOWED", "content_rejected"],
+		["CONTENT_REVIEW_REQUIRED", "review_required"],
+		["SAFETY_CHECK_UNAVAILABLE", "safety_unavailable"],
+		["INSUFFICIENT_CREDITS", "insufficient_credits"],
+		["UNKNOWN_SAFETY_ERROR", "unknown"],
+	])("keeps %s separate in the generation report", (code, expected) => {
+		expect(generationErrorCategory(getEditorErrorKey({ data: { code } }))).toBe(expected);
+	});
 	it.each([
 		["INSUFFICIENT_CREDITS", "insufficientCredits"],
 		["IMAGE_PASS_INSUFFICIENT", "insufficientImagePasses"],

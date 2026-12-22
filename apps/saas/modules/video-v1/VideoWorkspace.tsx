@@ -3,7 +3,13 @@
 import { useSession } from "@auth/hooks/use-session";
 import { useGenerationMode, useGeneratorSignInDraft } from "@media/lib/generation-mode-context";
 import { videoJobUrl, validVideoJobId } from "@media/lib/generator-navigation";
-import { getVideoModel, isHappyWanVideo, validHappyWanFrame } from "@repo/config/video-models";
+import {
+	getVideoModel,
+	isHappyWanVideo,
+	validHappyWanFrame,
+	SEEDANCE_26_VIDEO_KEY,
+	validSeedance26Frame,
+} from "@repo/config/video-models";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 
@@ -39,7 +45,7 @@ import { VideoComposer } from "./VideoComposer";
 type VideoOperation = { epoch: number };
 
 type VideoTool = {
-	scope: "magi-2" | "happywan";
+	scope: "magi-2" | "happywan" | "seedance-2-6";
 	resolvingOwner: boolean;
 	locale: string;
 	initialDraft: VideoDraft;
@@ -366,15 +372,17 @@ export function useVideoWorkspace(
 	}
 	const uploading = upload.status === "uploading" || upload.status === "sealing";
 	const selectedModel = getVideoModel(draft.productKey)!;
-	// A frame sealed for another model may be outside HappyWan's dimensions.
+	// A frame sealed for another model may be outside the selected model's dimensions.
 	// Only new requests are affected. Never block recovery of a saved confirmation.
 	const invalidFrame = Boolean(
 		!confirmation &&
-		isHappyWanVideo(draft.productKey) &&
 		upload.assetId &&
 		upload.assetId === draft.inputAssetId &&
 		upload.dimensions &&
-		!validHappyWanFrame(upload.dimensions.width, upload.dimensions.height),
+		((isHappyWanVideo(draft.productKey) &&
+			!validHappyWanFrame(upload.dimensions.width, upload.dimensions.height)) ||
+			(draft.productKey === SEEDANCE_26_VIDEO_KEY &&
+				!validSeedance26Frame(upload.dimensions.width, upload.dimensions.height))),
 	);
 	const previewCredits =
 		registered && !catalog.isError ? videoSelectionCredits(draft, catalog.data) : null;

@@ -16,6 +16,27 @@ describe("moderated prompt length", () => {
 });
 
 describe("persisted source asset identifiers", () => {
+	it("keeps the ordered pair on image edits and requires two distinct private identifiers", () => {
+		const sourceAssetId = randomUUID();
+		const referenceAssetId = "cmty2q7jn0000psp796afssd6";
+		const edit = {
+			kind: "image-to-image",
+			prompt: "Keep the cup",
+			sourceAssetId,
+			referenceAssetId,
+		};
+		expect(mediaModelInputSchema.parse(edit)).toEqual(edit);
+		for (const invalid of [
+			{ ...edit, sourceAssetId: undefined },
+			{ ...edit, referenceAssetId: sourceAssetId },
+			{ ...edit, referenceAssetId: "" },
+			{ ...edit, referenceAssetId: "https://transfer.test/private.png" },
+			{ ...edit, referenceAsset: { transferUrl: "https://transfer.test/private.png" } },
+			{ kind: "text-to-image", prompt: "A book", referenceAssetId },
+		])
+			expect(mediaModelInputSchema.safeParse(invalid).success).toBe(false);
+	});
+
 	it.each([randomUUID(), "cmty2q7jn0000psp796afssd6", "asset_01J5ABCD1234EFGH5678JKLMNP"])(
 		"accepts upload, Prisma, and legacy asset identifier %s",
 		(sourceAssetId) => {

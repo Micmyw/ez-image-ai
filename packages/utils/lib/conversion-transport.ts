@@ -78,6 +78,9 @@ async function send(body: Envelope) {
 	const response = await fetch("/api/analytics/events", {
 		method: "POST",
 		credentials: "same-origin",
+		// Never attach the raw page URL (including private query values) to analytics.
+		// Keep the same-origin POST Origin header for the server's origin check.
+		referrer: "",
 		keepalive: true,
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(body),
@@ -130,6 +133,11 @@ export async function sendFirstPartyGrowthEvent(event: GrowthAnalyticsEvent): Pr
 	if (!sessionHash || sessionHash !== event.properties.anonymousSessionHash) return;
 	const path = growthAnalyticsPath(new URL(window.location.href), event.properties.starterEntry);
 	const entry = { id: crypto.randomUUID(), event };
+	// An applied local suggestion carries no previous landing, referrer or campaign.
+	if (event.name === "reference_look_applied") {
+		if (path !== "/reference-image-editor") return;
+		return send({ path, firstTouch: undefined, observations: [entry] });
+	}
 	if (!isImageObservation(event) || document.visibilityState === "hidden")
 		return send({ path, firstTouch: readAttribution(cookie), observations: [entry] });
 

@@ -29,7 +29,11 @@ import { useResultVisibility } from "../../hooks/use-result-visibility";
 import { isEditorProductKey, type EditorProductKey } from "../../lib/editor-recovery";
 import { requestPrivateDownload } from "../../lib/editor-result";
 import { isPublicImageSkuKey } from "../../lib/image-sku-selection";
-import { getJobPresentation, hasUnsettledJobCredits } from "../../lib/job-status";
+import {
+	getJobPresentation,
+	hasUnsettledJobCredits,
+	isJobAccessDenied,
+} from "../../lib/job-status";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
 import { imageToolReturnHref } from "../../lib/tool-return-path";
 import { GenerationDurationEstimate } from "../GenerationDurationEstimate";
@@ -82,7 +86,12 @@ export function EditorResultPanel({
 	}, [job.data, jobId]);
 
 	if (!jobId) return <EditorEmptyState />;
-	if (job.isError && !job.data) return <EditorUnavailableState />;
+	if (job.isError && !job.data) {
+		if (!job.isEnabled || isJobAccessDenied(job.error)) return <EditorUnavailableState />;
+		return (
+			<EditorUnavailableState refresh={() => void job.refetch()} refreshing={job.isFetching} />
+		);
+	}
 	if (!job.data) {
 		return (
 			<div className="min-h-80 p-8 rounded-2xl border" aria-busy="true">
@@ -135,6 +144,12 @@ export function EditorResultPanel({
 			(!toolPrompt.rasterOnly ||
 				(job.data.input.outputFormat !== "svg" && job.data.input.outputFormat !== "gif")));
 	const output = job.data.assets[0];
+	const hasPreview = presentation.stage === "ready" && Boolean(output);
+	const charges = job.data.failureCode !== PROVIDER_POLICY_REJECTED_BILLING_PENDING && (
+		<p className="mt-4 text-sm text-muted-foreground">
+			{job.data.fundingSource === "IMAGE_PASS" ? pass("fundingPolicy") : creditSummary(t, job.data)}
+		</p>
+	);
 	const reusableRasterOutput = Boolean(
 		output && ["image/png", "image/jpeg", "image/webp"].includes(output.mimeType),
 	);
@@ -160,9 +175,11 @@ export function EditorResultPanel({
 		>
 			<div className="gap-3 flex flex-wrap items-center justify-between">
 				<Badge status="info">{t(`stages.${presentation.stage}`)}</Badge>
-				<span className="text-xs text-muted-foreground">{job.data.id}</span>
+				{!hasPreview && (
+					<span className="text-xs break-all text-muted-foreground">{job.data.id}</span>
+				)}
 			</div>
-			<h2 className="mt-6 text-2xl font-medium">
+			<h2 className={hasPreview ? "mt-2 text-2xl font-medium" : "mt-6 text-2xl font-medium"}>
 				{job.data.input?.kind === "text-to-image" && presentation.stage === "ready"
 					? t("generatedReady")
 					: t(`headings.${presentation.stage}`)}
@@ -185,13 +202,7 @@ export function EditorResultPanel({
 					<p className="mt-2 text-sm text-right tabular-nums">{presentation.progress}%</p>
 				</div>
 			)}
-			{job.data.failureCode !== PROVIDER_POLICY_REJECTED_BILLING_PENDING && (
-				<p className="mt-5 p-3 text-sm rounded-xl bg-muted/40">
-					{job.data.fundingSource === "IMAGE_PASS"
-						? pass("fundingPolicy")
-						: creditSummary(t, job.data)}
-				</p>
-			)}
+			{!hasPreview && charges}
 			<ModerationNotice
 				job={job.data}
 				offerPortraitPack={offerPortraitPack}
@@ -211,7 +222,7 @@ export function EditorResultPanel({
 				/>
 			)}
 			{presentation.stage === "ready" && output && (
-				<div className="mt-6">
+				<div className="mt-3">
 					<InlineOutputPreview
 						key={`${jobId}:${output.id}:${output.contentVersion}`}
 						jobId={jobId}
@@ -234,12 +245,16 @@ export function EditorResultPanel({
 					<AlertDescription>{t("cancelUnavailable")}</AlertDescription>
 				</Alert>
 			)}
-			<div className="mt-6 gap-2 flex flex-wrap">
+			<div className="mt-4 gap-2 flex flex-wrap">
+				{presentation.stage === "ready" && output && (
+					<DownloadButton assetId={output.id} jobId={jobId!} productKey={productKey} />
+				)}
 				{["SUCCEEDED", "FINALIZING"].includes(job.data.status) &&
 					output &&
 					reusableRasterOutput && (
 						<Button
-							variant="primary"
+							variant="secondary"
+							className="min-h-11 h-auto"
 							data-test="continue-image-edit"
 							render={(props) => (
 								<a
@@ -279,9 +294,6 @@ export function EditorResultPanel({
 					<Button variant="secondary" loading={canceling} disabled={canceling} onClick={cancel}>
 						{t("cancel")}
 					</Button>
-				)}
-				{presentation.stage === "ready" && output && (
-					<DownloadButton assetId={output.id} jobId={jobId!} productKey={productKey} />
 				)}
 				{job.data.status === "SUCCEEDED" && output && onPhotoAction && input?.prompt && (
 					<Button
@@ -358,6 +370,7 @@ export function EditorResultPanel({
 					{t("details")}
 				</Button>
 			</div>
+			{hasPreview && charges}
 			{result.seen &&
 				presentation.stage === "ready" &&
 				output &&
@@ -380,12 +393,32 @@ function isImageAspectRatio(value: string | null | undefined): value is ImageAsp
 	return Boolean(value && IMAGE_ASPECT_RATIOS.includes(value as ImageAspectRatio));
 }
 
-function EditorUnavailableState({ detailsHref }: { detailsHref?: string }) {
+function EditorUnavailableState({
+	detailsHref,
+	refresh,
+	refreshing,
+}: {
+	detailsHref?: string;
+	refresh?: () => void;
+	refreshing?: boolean;
+}) {
 	const t = useTranslations("media.status");
 	return (
 		<section className="min-h-80 p-6 md:p-8 flex flex-col items-center justify-center rounded-2xl border border-dashed text-center">
-			<h2 className="font-medium text-xl">{t("unavailableTitle")}</h2>
-			<p className="mt-2 max-w-sm text-sm text-muted-foreground">{t("unavailableDescription")}</p>
+			<h2 className="font-medium text-xl">{t(refresh ? "statusFailed" : "unavailableTitle")}</h2>
+			<p className="mt-2 max-w-sm text-sm text-muted-foreground">
+				{t(refresh ? "refreshExplanation" : "unavailableDescription")}
+			</p>
+			{refresh && (
+				<Button
+					type="button"
+					className="mt-4 min-h-11 h-auto"
+					onClick={refresh}
+					loading={refreshing}
+				>
+					{t("refreshStatus")}
+				</Button>
+			)}
 			{detailsHref && (
 				<Button
 					className="mt-5"
@@ -448,7 +481,14 @@ function DownloadButton({
 	}
 	return (
 		<>
-			<Button variant="secondary" loading={downloading} disabled={downloading} onClick={download}>
+			<Button
+				type="button"
+				variant="primary"
+				className="min-h-11 h-auto"
+				loading={downloading}
+				disabled={downloading}
+				onClick={download}
+			>
 				{t("download")}
 			</Button>
 			{downloadError && (

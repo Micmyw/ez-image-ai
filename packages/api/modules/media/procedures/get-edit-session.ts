@@ -42,6 +42,7 @@ export const getEditSession = protectedProcedure
 					productKey: job.productKey,
 					prompt: selection?.prompt ?? "",
 					sourceAssetId: selection?.sourceAssetId ?? null,
+					...(selection?.referenceAssetId ? { referenceAssetId: selection.referenceAssetId } : {}),
 					skuKey: selection?.skuKey ?? null,
 					aspectRatio: selection?.aspectRatio ?? null,
 					credits: job.credits,

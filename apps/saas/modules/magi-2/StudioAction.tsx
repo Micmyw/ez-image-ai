@@ -41,7 +41,13 @@ export function StudioAction({
 	copy: () => void;
 	copied: boolean;
 	reading: boolean;
-	appearance?: { prefix: string; returnPath: string; styles: Record<string, string> };
+	appearance?: {
+		prefix: string;
+		returnPath: string;
+		styles: Record<string, string>;
+		autoLabel?: string;
+		compact?: boolean;
+	};
 }) {
 	const t = useTranslations("magi");
 	const locale = useLocale();
@@ -251,7 +257,7 @@ export function StudioAction({
 							</button>
 						</p>
 					) : (
-						<p>{t("priceDetail")}</p>
+						!appearance?.compact && <p>{t("priceDetail")}</p>
 					))
 				)}
 				{quote && !w.confirmation && <p>{v("priceChanged")}</p>}
@@ -290,7 +296,11 @@ export function StudioAction({
 				</button>
 				<h2 id={prefix + "-review"}>{v("reviewPrice")}</h2>
 				<strong>
-					{model} · {draft.duration} s · {draft.aspectRatio} · {draft.resolution}
+					{model} · {draft.duration} s ·{" "}
+					{draft.aspectRatio === "adaptive"
+						? (appearance?.autoLabel ?? draft.aspectRatio)
+						: draft.aspectRatio}{" "}
+					· {draft.resolution === "4k" ? "4K" : draft.resolution}
 				</strong>
 				<p>
 					{v(draft.inputAssetId ? "imageMode" : "textMode")} ·{" "}

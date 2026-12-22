@@ -3,6 +3,7 @@ import { parseEnv } from "node:util";
 import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
 import {
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 	resolveVideoModelPrice,
 	VIDEO_RETAIL_PRICE_VERSION,
 	VIDEO_SUPPLIER_PRICE_VERSION,
@@ -75,6 +76,30 @@ describe("production retail release preflight", () => {
 				VIDEO_V1_BUILD_RETAIL_PRICE_VERSION: "future-unapproved",
 			}),
 		).toThrow("VIDEO_BUILD_RETAIL_POLICY_REQUIRED");
+	});
+	it("packs Seedance 2.6 separately without enabling admission or displacing HappyWan", () => {
+		const input = {
+			CLOUDFLARE_PRODUCTION_ENV: "VIDEO_V1_ENABLED=false",
+			VIDEO_RUNTIME_CONFIG: JSON.stringify(policy),
+			HAPPYWAN_BUILD_PRICE_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+			SEEDANCE_26_BUILD_PRICE_VERSION: SEEDANCE_26_SUPPLIER_PRICE_VERSION,
+		};
+		const output = parseEnv(readCloudflareBuildEnvironment(input));
+		expect(output.VIDEO_V1_ENABLED).toBe("false");
+		expect(JSON.parse(output.VIDEO_RUNTIME_CONFIG!)).toEqual({
+			...policy,
+			HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+			SEEDANCE_26_PRICE_ACCEPTED_VERSION: SEEDANCE_26_SUPPLIER_PRICE_VERSION,
+		});
+		expect(withoutCloudflareBuildSecrets(input)).not.toHaveProperty(
+			"SEEDANCE_26_BUILD_PRICE_VERSION",
+		);
+		expect(() =>
+			readCloudflareBuildEnvironment({
+				...input,
+				SEEDANCE_26_BUILD_PRICE_VERSION: VIDEO_SUPPLIER_PRICE_VERSION,
+			}),
+		).toThrow("SEEDANCE_26_BUILD_PRICE_POLICY_REQUIRED");
 	});
 	it("adds the HappyWan tariff only after explicit approval without changing other prices or access", () => {
 		const prior = {

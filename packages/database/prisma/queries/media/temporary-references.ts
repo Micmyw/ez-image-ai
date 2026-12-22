@@ -226,6 +226,16 @@ export async function loadAdmissionAssets(ids: string[], ownerId: string, tx: Sq
         WHERE id=ANY(${ids}::text[]) AND "ownerType"='USER' AND "ownerId"=${ownerId}`;
 }
 
+export function loadApprovedPairAssets(
+	pair: { source: Prisma.Sql; reference: Prisma.Sql },
+	tx: SqlExecutor,
+) {
+	return tx.$queryRaw<Array<AdmissionAsset & Pick<MediaAsset, "width" | "height">>>`
+		SELECT ${admissionFields}, width, height FROM (
+			${pair.source} UNION ALL ${pair.reference}
+		) AS approved`;
+}
+
 async function fenceInitialTemporaryInput(
 	reference: TemporaryReference,
 	verification: Partial<TemporaryReferenceVerificationProfile>,

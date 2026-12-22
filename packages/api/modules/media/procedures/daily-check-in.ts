@@ -4,7 +4,7 @@ import {
 	claimDailyCheckIn as grantCheckIn,
 	getDailyCheckIn as readCheckIn,
 } from "@repo/database/media-daily-check-in";
-import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
+import { getRequestFreeEligibility } from "@repo/utils/free-eligibility";
 import { z } from "zod";
 
 import { protectedProcedure } from "../../../orpc/procedures";
@@ -13,6 +13,7 @@ const ownerInput = z.object({ expectedOwnerId: z.string().min(1) }).strict();
 const status = z
 	.object({
 		day: z.iso.date(),
+		loginAllowance: z.enum(["eligible", "excluded", "unverified"]),
 		checkedIn: z.boolean(),
 		streakDays: z.number().int().nonnegative(),
 		rewardCredits: z.union([z.literal(2), z.literal(4)]),
@@ -24,9 +25,15 @@ const checkInProcedure = protectedProcedure.use(({ context, next }) => {
 	return next();
 });
 
-function eligibleForCheckIn(ownerId: string, expectedOwnerId: string) {
+// An earned check-in is independent of both the regional welcome gift and guest trials.
+function eligibleForCheckIn(
+	user: { id: string; emailVerified: boolean; banned?: boolean | null },
+	impersonated: unknown,
+	expectedOwnerId: string,
+) {
+	const ownerId = user.id;
 	if (ownerId !== expectedOwnerId) throw new ORPCError("CONFLICT", { message: "Account changed" });
-	return canReceiveNewFreeAllowance();
+	return user.emailVerified === true && !user.banned && !impersonated;
 }
 
 export const getDailyCheckIn = checkInProcedure
@@ -39,9 +46,12 @@ export const getDailyCheckIn = checkInProcedure
 	})
 	.input(ownerInput)
 	.output(status)
-	.handler(({ context: { user }, input }) => {
-		if (!eligibleForCheckIn(user.id, input.expectedOwnerId)) return null;
-		return readCheckIn(user.id, getSnapshotReader());
+	.handler(async ({ context: { user, session }, input }) => {
+		if (!eligibleForCheckIn(user, session.impersonatedBy, input.expectedOwnerId)) return null;
+		return {
+			...(await readCheckIn(user.id, getSnapshotReader())),
+			loginAllowance: getRequestFreeEligibility().status,
+		};
 	});
 
 export const claimDailyCheckIn = checkInProcedure
@@ -55,9 +65,9 @@ export const claimDailyCheckIn = checkInProcedure
 	})
 	.input(ownerInput.extend({ day: z.iso.date() }))
 	.output(status)
-	.handler(async ({ context: { user }, input }) => {
-		if (!eligibleForCheckIn(user.id, input.expectedOwnerId)) return null;
+	.handler(async ({ context: { user, session }, input }) => {
+		if (!eligibleForCheckIn(user, session.impersonatedBy, input.expectedOwnerId)) return null;
 		const result = await grantCheckIn(user.id, input.day, db);
 		if (!result) throw new ORPCError("UNAUTHORIZED");
-		return result;
+		return { ...result, loginAllowance: getRequestFreeEligibility().status };
 	});

@@ -41,7 +41,12 @@ import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import { bindVideoEffectPaymentReturn } from "../../video-effects/lib/payment-return";
-import { trackCheckoutStage, trackStarterAction, trackStarterClick } from "../lib/conversion";
+import {
+	trackCheckoutStage,
+	trackPricingSelection,
+	trackStarterAction,
+	trackStarterClick,
+} from "../lib/conversion";
 import {
 	createCheckoutAttemptController,
 	filterSubscriptionCheckoutProviders,
@@ -101,6 +106,11 @@ export function PricingTable({
 		? payment.action.key.split(":")[1]
 		: false;
 	const [interval, setInterval] = useState<"month" | "year">(initialSelection?.interval ?? "year");
+	function chooseInterval(value: "month" | "year") {
+		if (payment.action || value === interval) return;
+		trackPricingSelection(value);
+		setInterval(value);
+	}
 	const [selectedPlan, setSelectedPlan] = useState<UpgradeSelection["planId"]>(
 		initialSelection?.planId ?? "ultimate",
 	);
@@ -379,7 +389,7 @@ export function PricingTable({
 									key={value}
 									type="button"
 									aria-pressed={interval === value}
-									onClick={() => setInterval(value)}
+									onClick={() => chooseInterval(value)}
 									className={cn(
 										"min-h-10 px-4 text-sm font-semibold flex-1 rounded-full transition disabled:cursor-wait",
 										interval === value ? "bg-[#e7ddff] text-[#291d3d]" : "text-[#b8adbf]",
@@ -447,11 +457,13 @@ export function PricingTable({
 												value={planId}
 												checked={selectedPlan === planId}
 												onClick={(event) => {
-													if (planId === "starter" && interval === "month" && !payment.action)
+													if (payment.action) return;
+													if (planId === "starter" && interval === "month")
 														trackStarterClick(
 															"plan_picker",
 															event.currentTarget.closest("label") ?? event.currentTarget,
 														);
+													else trackPricingSelection("plan", planId);
 												}}
 												onChange={() => setSelectedPlan(planId)}
 												className="size-5 shrink-0 accent-[#b79cff]"
@@ -599,7 +611,7 @@ export function PricingTable({
 				<div className="mb-6 flex justify-center">
 					<Tabs
 						value={interval}
-						onValueChange={(value) => setInterval(value as typeof interval)}
+						onValueChange={(value) => chooseInterval(value as typeof interval)}
 						data-test="price-table-interval-tabs"
 					>
 						<TabsList className="border-foreground/10">

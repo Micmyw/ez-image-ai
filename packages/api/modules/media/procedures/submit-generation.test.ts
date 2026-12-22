@@ -136,6 +136,65 @@ function deferred() {
 	return { promise, resolve, reject };
 }
 describe("combined generation admission", () => {
+	it("binds order, both asset identities and the second token to preparation and replay", async () => {
+		const { dependencies } = fixture();
+		const sourceAssetId = crypto.randomUUID();
+		const referenceAssetId = crypto.randomUUID();
+		const pair = {
+			kind: "image-to-image" as const,
+			prompt: "Keep the first subject",
+			skuKey: "nano-banana-2-lite-1k" as const,
+			aspectRatio: "auto" as const,
+			sourceAssetId,
+			referenceAssetId,
+		};
+		const request = submitGenerationInputSchema.parse({
+			...input,
+			input: pair,
+			temporaryReferenceToken: "source-token",
+			referenceTemporaryToken: "reference-token",
+		});
+		expect(
+			submitGenerationInputSchema.safeParse({ ...input, referenceTemporaryToken: "orphan" })
+				.success,
+		).toBe(false);
+		await prepareGenerationQuoteForUser(
+			"user",
+			{
+				...request,
+				preparation: {
+					idempotencyKey: input.idempotencyKey,
+					expectedCredits: input.expectedCredits,
+				},
+			},
+			dependencies,
+		);
+		for (const change of [
+			{ input: { ...pair, referenceAssetId: crypto.randomUUID() } },
+			{ input: { ...pair, sourceAssetId: referenceAssetId, referenceAssetId: sourceAssetId } },
+			{ referenceTemporaryToken: "different-token" },
+			{ referenceTemporaryToken: undefined },
+		]) {
+			await expect(
+				submitGenerationForUser("user", { ...request, ...change }, dependencies),
+			).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+		}
+		expect(dependencies.createJob).not.toHaveBeenCalled();
+		await expect(submitGenerationForUser("user", request, dependencies)).resolves.toMatchObject({
+			replayed: false,
+		});
+		await expect(submitGenerationForUser("user", request, dependencies)).resolves.toMatchObject({
+			replayed: true,
+		});
+		await expect(
+			submitGenerationForUser(
+				"user",
+				{ ...request, referenceTemporaryToken: "different-token" },
+				dependencies,
+			),
+		).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+		expect(dependencies.createJob).toHaveBeenCalledOnce();
+	});
 	it.each(["off", "unbound", "subscribed", "review", "approved", "queue"] as const)(
 		"returns progress without asset grants only on the original reservation (%s)",
 		async (mode) => {

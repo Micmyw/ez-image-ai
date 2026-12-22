@@ -1,0 +1,73 @@
+{
+	"retrievedAt": "2026-12-22",
+	"source": "Kie Market OpenAPI, POST jobs/createTask. Text or one opening still. Fixed duration from the duration description. Only fields used for these two modes.",
+	"contracts": [
+		{
+			"source": "market/bytedance/seedance-2-6.md",
+			"sha256": "3f3bd1a5178dceb2d32498d6bdd36c2744f2b379a757c2ac17dadb1d3e77be60",
+			"request": {
+				"type": "object",
+				"properties": {
+					"model": {
+						"type": "string",
+						"enum": ["bytedance/seedance-2-6"]
+					},
+					"callBackUrl": {
+						"type": "string",
+						"format": "uri"
+					},
+					"input": {
+						"type": "object",
+						"properties": {
+							"prompt": {
+								"type": "string",
+								"maxLength": 20480
+							},
+							"first_frame_url": {
+								"type": "string"
+							},
+							"generate_audio": {
+								"type": "boolean"
+							},
+							"resolution": {
+								"type": "string",
+								"enum": ["720p", "1080p", "4k"]
+							},
+							"aspect_ratio": {
+								"type": "string",
+								"enum": ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "adaptive"]
+							},
+							"duration": {
+								"type": "integer"
+							},
+							"output_format": {
+								"type": "string",
+								"enum": ["mp4", "mov"]
+							},
+							"web_search": {
+								"type": "boolean"
+							},
+							"nsfw_checker": {
+								"type": "boolean"
+							}
+						}
+					}
+				},
+				"required": ["model", "input"]
+			}
+		}
+	],
+	"durationEvidence": [
+		{
+			"source": "market/bytedance/seedance-2-6.md",
+			"providerModel": "bytedance/seedance-2-6",
+			"modes": ["text-to-video", "image-to-video"],
+			"providerMaxSeconds": 30,
+			"fixedSeconds": [
+				4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+				28, 29, 30
+			],
+			"integerStep": 1
+		}
+	]
+}

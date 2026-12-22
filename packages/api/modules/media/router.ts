@@ -45,6 +45,7 @@ import { getGuestAssetAccessUrl, getGuestJob } from "./procedures/get-guest-job"
 import { getImagePassBalance } from "./procedures/get-image-pass-balance";
 import { getJob } from "./procedures/get-job";
 import { getTemporaryReferenceStatus } from "./procedures/get-temporary-reference-status";
+import { createInviteLink, getInviteRewards } from "./procedures/invite-rewards";
 import { listAssets } from "./procedures/list-assets";
 import { listEditSessions } from "./procedures/list-edit-sessions";
 import { listJobs } from "./procedures/list-jobs";
@@ -98,6 +99,8 @@ export const mediaRouter = {
 	getCreditAccount,
 	getDailyCheckIn,
 	claimDailyCheckIn,
+	getInviteRewards,
+	createInviteLink,
 	adminMediaDiagnostics,
 	adminMediaHealth,
 	adminMediaTotals,

@@ -13,11 +13,13 @@ const starter = getPlanEntitlement("starter");
 const monthly = starter.prices.find((price) => price.interval === "month");
 
 export function StarterOfferLink({
+	compact = false,
 	requiredCredits,
 	onSelect,
 	disabled,
 }: {
 	requiredCredits: number;
+	compact?: boolean;
 	onSelect: () => boolean;
 	disabled: boolean;
 }) {
@@ -29,6 +31,7 @@ export function StarterOfferLink({
 		return null;
 	return (
 		<EditorOffer
+			compact={compact}
 			count={Math.floor(starter.monthlyCredits / requiredCredits)}
 			onSelect={onSelect}
 			disabled={disabled}
@@ -37,11 +40,13 @@ export function StarterOfferLink({
 }
 
 function EditorOffer({
+	compact,
 	count,
 	onSelect,
 	disabled,
 }: {
 	count: number;
+	compact: boolean;
 	onSelect: () => boolean;
 	disabled: boolean;
 }) {
@@ -63,7 +68,7 @@ function EditorOffer({
 				trackStarterClick("editor_offer", event.currentTarget);
 				onSelect();
 			}}
-			className="mt-3 gap-3 px-4 py-3 text-sm flex w-full items-center rounded-2xl border border-[#bfaaff]/35 bg-[#bfaaff]/10 text-left text-[#eee7ff] transition hover:border-[#cfbfff] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d6c6ff] disabled:opacity-50"
+			className="gap-2 px-3 py-2 text-sm leading-5 flex w-full items-center rounded-2xl border border-[#bfaaff]/35 bg-[#bfaaff]/10 text-left text-[#eee7ff] transition hover:border-[#cfbfff] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d6c6ff] disabled:opacity-50"
 		>
 			<span className="min-w-0 flex-1">
 				<strong className="font-semibold text-white block">
@@ -71,8 +76,11 @@ function EditorOffer({
 					{format.number(monthly.amount, { style: "currency", currency: monthly.currency })}/
 					{t("month", { count: 1 })}
 				</strong>
-				<span className="mt-1 text-xs leading-5 block text-[#d5cbe5]">
-					{t("upgrade.atCurrentSettings", { credits: starter.monthlyCredits, count })}
+				<span className="text-xs leading-5 block text-[#d5cbe5]">
+					{t(compact ? "upgrade.editorAllowance" : "upgrade.atCurrentSettings", {
+						credits: starter.monthlyCredits,
+						count,
+					})}
 				</span>
 			</span>
 			<ArrowRightIcon className="size-5 shrink-0" aria-hidden />

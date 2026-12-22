@@ -17,6 +17,7 @@ import {
 	createReplicateWebhookVerifier,
 	ReplicateProviderAdapter,
 	type CatalogRoute,
+	type MediaModelInput,
 	type MediaProviderAdapter,
 	type MediaProviderRegistry as ProviderRegistry,
 	type ModerationDecision,
@@ -26,6 +27,7 @@ import {
 	type ProviderOutput,
 	type ProviderTaskSnapshot,
 	type ProviderSubmission,
+	type ResolvedMediaAsset,
 	type RetrieveOnlyMediaProviderAdapter,
 	chooseCatalogRoute,
 	configuredProviderKeysFromEnvironment,
@@ -70,6 +72,10 @@ import {
 	type ProviderAttemptIdentity,
 } from "@repo/config/provider-terminal-evidence";
 import {
+	referencePairInputError,
+	supportsReferencePair,
+} from "@repo/config/reference-image-editor";
+import {
 	getGuestMediaConfig,
 	isEzPicProductEnvironmentEnabled,
 	maximumMediaStorageBytes,
@@ -112,7 +118,7 @@ import {
 	readImageSettlement,
 	readSettlementBindings,
 	writeImageSettlement,
-	readDispatchInput,
+	readDispatchInputs,
 	lockDispatchTrial,
 	consumeDispatchTrial,
 	initialImagePhaseOwner,
@@ -123,7 +129,6 @@ import {
 	prepareGenerationSubmissionInTransaction,
 	isGenerationSubmissionPreparationCurrentInTransaction,
 	recordAcceptedGeneration,
-	type GenerationSubmissionPreparation,
 } from "@repo/database";
 import {
 	claimOutputModerationGraceInTransaction,
@@ -259,7 +264,7 @@ import {
 	type OutboxCommitResult,
 	type UncertainSubmissionEvidence,
 } from "./contracts";
-import { createDispatchPreSendProofs } from "./dispatch-pre-send-proof";
+import { createDispatchPreSendProofs, type DispatchPreparation } from "./dispatch-pre-send-proof";
 import { generationPollingDelaySeconds } from "./generation-polling-policy";
 import type { StorageCleanupDependencies } from "./handlers/cleanup-storage-object";
 import {
@@ -490,7 +495,56 @@ export function createDatabaseGuestMediaExpiryDependencies(
 
 export const databaseGuestMediaExpiryDependencies = createDatabaseGuestMediaExpiryDependencies(db);
 
-type InspectedInput = { identity: string; width: number; height: number };
+type DispatchBindings = NonNullable<Awaited<ReturnType<typeof readDispatchInputs>>>;
+type InspectedInputs = {
+	identity: string;
+	dimensions: ReadonlyMap<number, { width: number; height: number }>;
+};
+
+// Keep the ordered identities in memory only. A read of one missing size must
+// never be combined with a different peer on the second claim.
+function dispatchInputIdentity(bindings: DispatchBindings) {
+	return JSON.stringify(
+		bindings.map(({ asset }) => [
+			asset.id,
+			asset.objectKey,
+			asset.checksum,
+			asset.storageEtag,
+			asset.storageVersionId,
+			asset.byteSize.toString(),
+			asset.mimeType,
+			asset.width,
+			asset.height,
+			asset.verificationGeneration,
+			asset.verificationAttemptCount,
+			asset.verificationProviderTaskId,
+		]),
+	);
+}
+
+function dispatchInputError(
+	{ asset, assetChecksum, now }: DispatchBindings[number],
+	environment: Record<string, string | undefined>,
+) {
+	if (
+		asset.status !== "READY" ||
+		(asset.deleteAfter && asset.deleteAfter <= now) ||
+		(!asset.deleteAfter && isTemporaryReferenceObjectKey(asset.objectKey))
+	)
+		return "Input asset is not ready";
+	if (!asset.checksum || assetChecksum !== asset.checksum)
+		return "Input asset checksum no longer matches job binding";
+	if (
+		!hasCurrentImageInputEvidence(asset, {
+			provider: imageModerationProviderForEnvironment(environment),
+			ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
+			policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
+			now,
+		})
+	)
+		return "Input asset moderation evidence is stale";
+	return null;
+}
 
 // Denials, deferrals and late evidence keep their full business transitions.
 // This signal can only restart a database transaction, never a provider call.
@@ -507,88 +561,90 @@ async function prepareDispatchInput(
 	tx: MediaMutation,
 	options: DispatchRuntimeOptions,
 	environment: Record<string, string | undefined>,
-	inspectedInput: InspectedInput | undefined,
+	inspected: InspectedInputs | undefined,
 ) {
-	const rawInput = job.inputSnapshot as unknown as ProviderExecutionInput & {
-		sourceAssetId?: string;
+	// selectDispatchRoute already validated the frozen input against its catalog.
+	const rawInput = job.inputSnapshot as unknown as MediaModelInput;
+	if (!("sourceAssetId" in rawInput)) {
+		if (job.unexpectedInputs || inspected) throw new Error("IMAGE_INPUT_IDENTITY_MISMATCH");
+		return { input: rawInput };
+	}
+	const { sourceAssetId, referenceAssetId, ...withoutIds } = rawInput as typeof rawInput & {
+		referenceAssetId?: string;
 	};
-	if (!rawInput.sourceAssetId) return { input: rawInput };
-	const binding = await readDispatchInput(job.id, rawInput.sourceAssetId, tx);
-	if (!binding) throw new Error("Input asset is not ready");
-	const { asset, now } = binding;
-	const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
-	const expired = temporary && (!asset.deleteAfter || asset.deleteAfter <= now);
-	const evidence = asset.moderationResults[0];
-	const historicalFailure =
-		evidence?.status === "BYPASSED" &&
-		evidence.verificationGeneration === asset.verificationGeneration &&
-		evidence.attemptNumber === asset.verificationAttemptCount &&
-		evidence.assetChecksum === asset.checksum &&
-		evidence.providerTaskId === asset.verificationProviderTaskId;
-	if (
-		historicalFailure ||
-		(temporary &&
-			(expired ||
-				asset.deletedAt ||
-				["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
-				(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
-	) {
-		await resolveJobsWaitingForMediaVerification(mediaModels(tx), {
-			assetId: asset.id,
-			verificationGeneration: asset.verificationGeneration,
-			approved: false,
-			failureCode: expired ? "TEMPORARY_REFERENCE_EXPIRED" : "ASSET_VERIFICATION_FAILED",
-		});
-		return null;
+	const ids = referenceAssetId ? [sourceAssetId, referenceAssetId] : [sourceAssetId];
+	const bindings = await readDispatchInputs(job.id, ids, tx);
+	if (!bindings) throw new Error("Input asset is not ready");
+
+	let pending = false;
+	for (const { asset, now } of bindings) {
+		const temporary = isTemporaryReferenceObjectKey(asset.objectKey);
+		const expired = temporary && (!asset.deleteAfter || asset.deleteAfter <= now);
+		const evidence = asset.moderationResults[0];
+		const historicalFailure =
+			evidence?.status === "BYPASSED" &&
+			evidence.verificationGeneration === asset.verificationGeneration &&
+			evidence.attemptNumber === asset.verificationAttemptCount &&
+			evidence.assetChecksum === asset.checksum &&
+			evidence.providerTaskId === asset.verificationProviderTaskId;
+		if (
+			historicalFailure ||
+			(temporary &&
+				(expired ||
+					asset.deletedAt ||
+					["QUARANTINED", "VERIFICATION_FAILED", "DELETED"].includes(asset.status) ||
+					(asset.status === "READY" && !isPermittedModerationEvidence(evidence))))
+		) {
+			await resolveJobsWaitingForMediaVerification(mediaModels(tx), {
+				assetId: asset.id,
+				verificationGeneration: asset.verificationGeneration,
+				approved: false,
+				failureCode: expired ? "TEMPORARY_REFERENCE_EXPIRED" : "ASSET_VERIFICATION_FAILED",
+			});
+			return null;
+		}
+		// Still check for a terminal rejection on the other input.
+		if (temporary && asset.status === "VERIFYING") pending = true;
 	}
-	// The durable verification event wakes this job when its reference is ready.
-	if (temporary && asset.status === "VERIFYING") return null;
-	if (asset.status !== "READY" || (asset.deleteAfter && asset.deleteAfter <= now)) {
-		throw new Error("Input asset is not ready");
-	}
-	if (!asset.checksum || binding.assetChecksum !== asset.checksum) {
-		throw new Error("Input asset checksum no longer matches job binding");
-	}
-	if (
-		!hasCurrentImageInputEvidence(asset, {
-			provider: imageModerationProviderForEnvironment(environment),
-			ruleVersion: MEDIA_VERIFICATION_RULE_VERSION,
-			policyVersion: MEDIA_VERIFICATION_POLICY_VERSION,
-			now,
-		})
-	) {
-		throw new Error("Input asset moderation evidence is stale");
-	}
+	if (pending) return null;
+
 	const contract = getImageProductSelectionContract(job.productKey);
-	if (
-		job.productKey === "image-seedream-5-5" &&
-		contract?.maximumInputBytes !== undefined &&
-		asset.byteSize > BigInt(contract.maximumInputBytes)
-	)
-		throw new Error("INPUT_TOO_LARGE");
-	if (
-		job.productKey === "image-seedream-5-5" &&
-		!["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType)
-	)
-		throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
-	let dimensions = { width: asset.width, height: asset.height };
-	if (
-		contract?.maximumInputPixels !== undefined &&
-		(dimensions.width == null || dimensions.height == null)
-	) {
-		const identity = JSON.stringify([
-			asset.id,
-			asset.objectKey,
-			asset.checksum,
-			asset.storageEtag,
-			asset.storageVersionId,
-			asset.byteSize.toString(),
-			asset.mimeType,
-		]);
-		if (inspectedInput) {
-			if (inspectedInput.identity !== identity) throw new Error("IMAGE_INPUT_IDENTITY_MISMATCH");
-			dimensions = inspectedInput;
-		} else {
+	const identity = dispatchInputIdentity(bindings);
+	if (inspected && inspected.identity !== identity)
+		throw new Error("IMAGE_INPUT_IDENTITY_MISMATCH");
+	const requests: Array<{
+		position: number;
+		request: Parameters<typeof inspectPrivateImageDimensions>[0];
+	}> = [];
+	const inputs = bindings.map((binding) => {
+		const { asset, position } = binding;
+		const error = dispatchInputError(binding, environment);
+		if (error) throw new Error(error);
+		const dimensions = inspected?.dimensions.get(position) ?? {
+			width: asset.width,
+			height: asset.height,
+		};
+		if (referenceAssetId) {
+			const invalid = referencePairInputError(job.productKey, {
+				byteSize: asset.byteSize,
+				mimeType: asset.mimeType,
+				...dimensions,
+			});
+			if (invalid) throw new Error(invalid);
+		}
+		if (job.productKey === "image-seedream-5-5") {
+			if (
+				contract?.maximumInputBytes !== undefined &&
+				asset.byteSize > BigInt(contract.maximumInputBytes)
+			)
+				throw new Error("INPUT_TOO_LARGE");
+			if (!["image/png", "image/jpeg", "image/webp"].includes(asset.mimeType))
+				throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
+		}
+		if (
+			contract?.maximumInputPixels !== undefined &&
+			(dimensions.width == null || dimensions.height == null)
+		) {
 			const contentType = asset.mimeType;
 			if (
 				contentType !== "image/png" &&
@@ -596,42 +652,56 @@ async function prepareDispatchInput(
 				contentType !== "image/webp"
 			)
 				throw new Error("IMAGE_INPUT_TYPE_UNSUPPORTED");
-			return {
-				inspectInput: {
-					identity,
-					request: {
-						bucket: "media" as const,
-						key: asset.objectKey,
-						contentType,
-						contentLength: Number(asset.byteSize),
-						...(asset.storageEtag ? { ifMatch: asset.storageEtag } : {}),
-						expectedSha256: asset.checksum,
-						maximumBytes: contract.maximumInputBytes!,
-					} satisfies Parameters<typeof inspectPrivateImageDimensions>[0],
+			requests.push({
+				position,
+				request: {
+					bucket: "media",
+					key: asset.objectKey,
+					contentType,
+					contentLength: Number(asset.byteSize),
+					...(asset.storageEtag ? { ifMatch: asset.storageEtag } : {}),
+					expectedSha256: binding.assetChecksum,
+					maximumBytes: contract.maximumInputBytes!,
 				},
-			};
+			});
 		}
-	}
-	const transferUrl = await (options.createSignedReadUrl ?? createSignedReadUrl)({
-		bucket: "media",
-		key: asset.objectKey,
-		expiresIn: 600,
+		return { asset, dimensions };
 	});
-	const { sourceAssetId: _, ...withoutId } = rawInput;
-	const input = {
-		...withoutId,
-		sourceAsset: {
-			assetId: asset.id,
-			transferUrl,
-			...(job.productKey === "image-nano-banana-3" ? { mimeType: asset.mimeType } : {}),
-			...(contract?.maximumInputPixels !== undefined
-				? { width: dimensions.width, height: dimensions.height }
-				: {}),
-		},
-	} as ProviderExecutionInput;
+	if (requests.length) return { inspectInputs: { identity, requests } };
 
+	// Sign neither until both owner-bound references have passed every check.
+	const signed = await Promise.all(
+		inputs.map(
+			async ({ asset, dimensions }): Promise<ResolvedMediaAsset> => ({
+				assetId: asset.id,
+				transferUrl: await (options.createSignedReadUrl ?? createSignedReadUrl)({
+					bucket: "media",
+					key: asset.objectKey,
+					expiresIn: 600,
+				}),
+				...(referenceAssetId
+					? { mimeType: asset.mimeType, byteSize: Number(asset.byteSize), ...dimensions }
+					: {
+							...(job.productKey === "image-nano-banana-3" ? { mimeType: asset.mimeType } : {}),
+							...(contract?.maximumInputPixels !== undefined ? dimensions : {}),
+						}),
+			}),
+		),
+	);
+	const [sourceAsset, referenceAsset] = signed;
+	if (
+		!sourceAsset?.transferUrl ||
+		(referenceAssetId &&
+			(!referenceAsset?.transferUrl || referenceAsset.transferUrl === sourceAsset.transferUrl))
+	)
+		throw new Error("Input asset is not ready");
+	const input: ProviderExecutionInput = {
+		...withoutIds,
+		sourceAsset,
+		...(referenceAsset ? { referenceAsset } : {}),
+	};
 	await options.afterInputAuthorization?.();
-	return { input };
+	return { input, pairIdentity: referenceAssetId ? identity : undefined };
 }
 
 export function createDatabaseDispatchStore(
@@ -647,8 +717,8 @@ export function createDatabaseDispatchStore(
 			if (environment.MEDIA_GENERATION_ENABLED !== "true") {
 				throw new DispatchAdmissionBlockedError();
 			}
-			let preparation: GenerationSubmissionPreparation | undefined;
-			let inspectedInput: InspectedInput | undefined;
+			let preparation: DispatchPreparation | undefined;
+			let inspectedInputs: InspectedInputs | undefined;
 			const claimOnce = () =>
 				runMediaMutation(database, async (tx) => {
 					// Serialize the same job only. Frozen routes are read after this lock;
@@ -736,9 +806,9 @@ export function createDatabaseDispatchStore(
 						});
 						return null;
 					}
-					const ready = await prepareDispatchInput(job, tx, options, environment, inspectedInput);
+					const ready = await prepareDispatchInput(job, tx, options, environment, inspectedInputs);
 					if (!ready) return null;
-					if (ready.inspectInput) return { inspectInput: ready.inspectInput };
+					if (ready.inspectInputs) return { inspectInputs: ready.inspectInputs };
 					const { input } = ready;
 					const now = new Date();
 					const attempt = existing ?? { id: crypto.randomUUID(), attemptNumber: 1 };
@@ -798,6 +868,7 @@ export function createDatabaseDispatchStore(
 						},
 						tx,
 					);
+					if (ready.pairIdentity) preparation.pairIdentity = ready.pairIdentity;
 					if (trial && guestConfig)
 						await consumeDispatchTrial(trial, job.id, guestConfig.riskBudgetMicros, tx);
 					return {
@@ -841,18 +912,18 @@ export function createDatabaseDispatchStore(
 					throw error;
 				});
 			let claim = await claimOnce();
-			if (claim && typeof claim === "object" && "inspectInput" in claim && claim.inspectInput) {
+			if (claim && typeof claim === "object" && "inspectInputs" in claim && claim.inspectInputs) {
 				// No attempt/fence is written until storage inspection completes outside
 				// the transaction. Re-read authorization and immutable identity afterwards.
-				inspectedInput = {
-					identity: claim.inspectInput.identity,
-					...(await (options.inspectPrivateImageDimensions ?? inspectPrivateImageDimensions)(
-						claim.inspectInput.request,
-					)),
-				};
+				const inspect = options.inspectPrivateImageDimensions ?? inspectPrivateImageDimensions;
+				// A private size read buffers the entire object. Keep one at a time.
+				const dimensions = new Map<number, { width: number; height: number }>();
+				for (const { position, request } of claim.inspectInputs.requests)
+					dimensions.set(position, await inspect(request));
+				inspectedInputs = { identity: claim.inspectInputs.identity, dimensions };
 				claim = await claimOnce();
 			}
-			if (claim && typeof claim === "object" && "inspectInput" in claim && claim.inspectInput)
+			if (claim && typeof claim === "object" && "inspectInputs" in claim && claim.inspectInputs)
 				throw new Error("IMAGE_INPUT_DIMENSIONS_MISSING");
 			if (claim === dispatchAdmissionBlocked) throw new DispatchAdmissionBlockedError();
 			if (claim && "attemptId" in claim) {
@@ -865,8 +936,28 @@ export function createDatabaseDispatchStore(
 		async consumeSubmissionPermit(claim) {
 			const prepared = preSendProofs.consume(claim);
 			if (!prepared) return false;
+			const { input } = claim;
+			const pair =
+				input.kind === "image-to-image" && input.referenceAsset
+					? [input.sourceAsset.assetId, input.referenceAsset.assetId]
+					: undefined;
+			if (Boolean(pair) !== Boolean(prepared.pairIdentity)) return false;
 			return runMediaMutation(database, (tx) =>
-				isGenerationSubmissionPreparationCurrentInTransaction(prepared, claim.phaseOwner, tx),
+				isGenerationSubmissionPreparationCurrentInTransaction(
+					prepared,
+					claim.phaseOwner,
+					tx,
+					pair
+						? async () => {
+								const bindings = await readDispatchInputs(prepared.jobId, pair, tx);
+								return (
+									!!bindings &&
+									prepared.pairIdentity === dispatchInputIdentity(bindings) &&
+									!bindings.some((binding) => dispatchInputError(binding, environment))
+								);
+							}
+						: undefined,
+				),
 			);
 		},
 		async recordSubmission(attemptId, submission, result, phaseOwner) {
@@ -6464,7 +6555,11 @@ function quotedExecutableRoutes(
 	| { kind: "UNAVAILABLE"; code: QuotedRouteUnavailableCode; diagnosticRoute?: CatalogRoute } {
 	const entry = getCatalogEntry(job.productKey as ProductModelKey);
 	if (!entry) return { kind: "UNAVAILABLE", code: "QUOTED_ROUTE_UNAVAILABLE" };
-	if (!isCatalogInputSupported(entry, job.inputSnapshot)) {
+	const pair = objectRecord(job.inputSnapshot)?.referenceAssetId !== undefined;
+	if (
+		!isCatalogInputSupported(entry, job.inputSnapshot) ||
+		(pair && !supportsReferencePair(job.productKey))
+	) {
 		return {
 			kind: "UNAVAILABLE",
 			code: "QUOTED_INPUT_UNSUPPORTED",
@@ -6490,6 +6585,7 @@ function quotedExecutableRoutes(
 		const routes = graph.allowedRoutes.filter(
 			(route) =>
 				route.provider !== "openrouter" &&
+				(!pair || (route.provider === "kie" && route.providerModelId !== KIE_LAYER_MODEL)) &&
 				enabledProviders.has(route.provider) &&
 				isStaticDispatchRoute(entry.mediaKind, route.provider, route.providerModelId),
 		);
@@ -6617,6 +6713,7 @@ function guestDispatchChecksPass(
 		config.promotionPeriod === trial.promotionPeriod &&
 		job.serviceClass === "GUEST_SLOW" &&
 		job.status === "DISPATCH_QUEUED" &&
+		objectRecord(job.inputSnapshot)?.referenceAssetId === undefined &&
 		isGuestTrialModel(job.productKey, objectRecord(job.inputSnapshot)?.skuKey) &&
 		job.guestTrialId === trial.id &&
 		job.ownerId === trial.ownerId &&

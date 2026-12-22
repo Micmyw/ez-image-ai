@@ -34,7 +34,7 @@ const plan = {
 	provider: "paypal",
 	providerPriceId: IMAGE_PASS_PAYPAL_SKU,
 	productKind: "IMAGE_PASS",
-	name: "image-pass-3",
+	name: "image-pass-5",
 	active: true,
 	priceMicros: IMAGE_PASS_AMOUNT_MICROS,
 	currency: "USD",

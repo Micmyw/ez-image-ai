@@ -166,6 +166,7 @@ describe("video full variable cost pricing", () => {
 			"video-kling-2-6-v1",
 			"video-kling-3",
 			"video-kling-3-turbo",
+			"video-seedance-2-6",
 			"video-seedance-2-5",
 			"video-seedance-2",
 			"video-seedance-2-mini",

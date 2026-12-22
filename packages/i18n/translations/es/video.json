@@ -1,5 +1,6 @@
 {
 	"videoV1": {
+		"seedance26Frame": "Para Seedance 2.6, cada lado debe medir entre 301 y 5999 píxeles. El lado largo debe medir menos de 2,5 veces el corto.",
 		"variant": "Variante del modelo",
 		"currentVariant": "Actual: {variant}",
 		"baseVariant": "Base: {variant}",

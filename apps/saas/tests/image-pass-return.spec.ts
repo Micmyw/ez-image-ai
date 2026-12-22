@@ -8,6 +8,7 @@ import {
 
 type CheckoutStatus = "PENDING" | "COMPLETED" | "REVIEW" | "EXPIRED" | "CANCELED";
 type PaymentMock = {
+	offer: { offerVersion: string; currency: "USD"; amount: string; units: 3 | 5 };
 	available: number;
 	reserved: number;
 	status: CheckoutStatus;
@@ -33,6 +34,7 @@ const test = base.extend<{ paymentMock: PaymentMock }>({
 		)
 			throw new Error("IMAGE_PASS_BROWSER_TEST_REQUIRES_LOOPBACK_HTTP");
 		const mock: PaymentMock = {
+			offer: { offerVersion: "2026-12-22.1", currency: "USD", amount: "2.99", units: 5 },
 			available: 0,
 			reserved: 0,
 			status: "PENDING",
@@ -98,7 +100,7 @@ const test = base.extend<{ paymentMock: PaymentMock }>({
 					json: {
 						json: {
 							status: mock.status,
-							offer: { offerVersion: "2026-11-04.1", currency: "USD", amount: "1.00", units: 3 },
+							offer: mock.offer,
 						},
 					},
 				});
@@ -142,6 +144,9 @@ const test = base.extend<{ paymentMock: PaymentMock }>({
 			await route.continue();
 		});
 		await use(mock);
+		// A restored editor can still be reading the balance at teardown. Drain the
+		// active interceptors before Playwright disposes their API responses.
+		await context.unrouteAll({ behavior: "wait" });
 		await testInfo.attach("payment-route-audit", {
 			body: JSON.stringify(mock, null, 2),
 			contentType: "application/json",
@@ -165,12 +170,19 @@ for (const viewport of [
 			page,
 			context,
 			paymentMock,
-		}) => {
+		}, testInfo) => {
 			await context.clearCookies();
 			await page.goto("/image-pass");
 			await expect(page).toHaveURL(/\/image-pass$/);
-			await expect(page.getByRole("heading", { name: "3 successful images" })).toBeVisible();
+			await expect(page.getByRole("heading", { name: "5 successful images" })).toBeVisible();
 			await expect(page.getByRole("link", { name: "Create an account or sign in" })).toBeVisible();
+			await expect(page).toHaveTitle(/5 images for USD 2.99/);
+			await expect(page.locator("main")).toContainText("No subscription required");
+			await expect(page.getByTestId("image-pass-sign-in")).toBeInViewport({ ratio: 1 });
+			await expect(page.getByTestId("image-pass-size-rule")).toBeHidden();
+			await page.screenshot({ path: testInfo.outputPath("image-pass-offer.png") });
+			await page.locator("main summary").click();
+			await expect(page.getByTestId("image-pass-size-rule")).toBeVisible();
 			await expect(page.getByTestId("image-pass-size-rule")).toContainText("4K");
 			await expect(page.getByTestId("image-pass-size-rule")).toContainText(
 				"New and previously purchased USD 2.99 packs cover GPT Image 2.6 Flare and Sunburst",
@@ -270,6 +282,7 @@ for (const viewport of [
 			await page.goto(canceledPath);
 			const status = page.getByTestId("image-pass-checkout-status");
 			await expect(status).toHaveAttribute("data-status", "PENDING");
+			await expect(status).toContainText("5 successful images · USD 2.99");
 			await expect
 				.poll(() => paymentMock.diagnostics)
 				.toContainEqual({ intentId: "mock", event: "return_canceled" });
@@ -307,6 +320,12 @@ for (const viewport of [
 			page,
 			paymentMock,
 		}) => {
+			paymentMock.offer = {
+				offerVersion: "2026-11-04.1",
+				currency: "USD",
+				amount: "1.00",
+				units: 3,
+			};
 			const legacyPath = "/image-pass-checkout-return?intentId=mock&token=mock";
 			await page.goto(legacyPath);
 			const status = page.getByTestId("image-pass-checkout-status");
@@ -314,6 +333,7 @@ for (const viewport of [
 			await expect(status).toHaveAttribute("data-status", "PENDING");
 			await expect(confirm).toBeVisible();
 			await expect(confirm).toHaveText("Confirm USD 1.00 payment");
+			await expect(status).toContainText("3 successful images · USD 1.00");
 			await expect
 				.poll(() => paymentMock.diagnostics)
 				.toContainEqual({ intentId: "mock", event: "return_unmarked" });
@@ -325,6 +345,10 @@ for (const viewport of [
 			await page.goto(`${legacyPath}&canceled=1&approved=1`);
 			await expect(page).toHaveURL(/\/image-pass\?canceled=1&intentId=mock$/);
 			await expect(status).toHaveAttribute("data-status", "PENDING");
+			await expect(status).toContainText("3 successful images · USD 1.00");
+			await expect(status).not.toContainText("5 successful images");
+			await expect(page).not.toHaveTitle(/5 images for USD 2.99/);
+			await expect(page.locator("main")).toContainText("New one-time purchase");
 			await expect(confirm).toHaveCount(0);
 			await expectNoHorizontalOverflow(page);
 			expect(paymentMock.checkouts).toBe(0);
@@ -348,6 +372,7 @@ for (const viewport of [
 				await page.locator('[data-test="image-pass-banner"] a[href="/image-pass"]').click();
 				const buy = page.getByTestId("image-pass-buy");
 				await expect(buy).toBeEnabled();
+				await expect(buy).toBeInViewport({ ratio: 1 });
 				await buy.click();
 				await expect(page).toHaveURL(/\/__e2e__\/paypal\/mock$/);
 				await expect(page.getByRole("heading", { name: "Mock PayPal checkout" })).toBeVisible();

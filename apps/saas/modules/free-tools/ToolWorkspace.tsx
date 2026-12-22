@@ -17,6 +17,7 @@ import type { ToolId } from "./catalog";
 import { Comparison } from "./Comparison";
 import { examplePath, examples } from "./examples";
 import { validateBatch } from "./files";
+import { targetLabel, targetPresets } from "./presets";
 import { ToolMark } from "./ToolMark";
 
 import styles from "./tools.module.css";
@@ -37,6 +38,13 @@ const nextEdit = {
 	blur: "Want to replace the entire background?",
 	heic: "Want to edit your new JPG with a prompt?",
 };
+
+const blurIntents = {
+	face: "Blur faces",
+	text: "Hide text",
+	background: "Soften background",
+} as const;
+type StartingPoint = number | keyof typeof blurIntents;
 
 function ToolHeading({ name }: { name: string }) {
 	const space = name.lastIndexOf(" ");
@@ -62,6 +70,7 @@ export function ToolWorkspace({
 	const [dragging, setDragging] = useState(false);
 	const [opening, setOpening] = useState(false);
 	const [problem, setProblem] = useState("");
+	const [start, setStart] = useState<StartingPoint | null>(null);
 	const picker = useRef<HTMLInputElement>(null);
 	const choose = useRef<HTMLButtonElement>(null);
 	const bench = useRef<HTMLDivElement>(null);
@@ -69,6 +78,8 @@ export function ToolWorkspace({
 	const wasEditing = useRef(false);
 	const request = useRef<AbortController | null>(null);
 	const example = examples[tool];
+	const choices: readonly StartingPoint[] =
+		tool === "blur" ? ["face", "text", "background"] : targetPresets[tool];
 
 	function select(incoming: File[]) {
 		if (!incoming.length) return;
@@ -200,6 +211,28 @@ export function ToolWorkspace({
 							</div>
 							<ToolHeading name={name} />
 							<p className={styles.subtitle}>{subtitle}</p>
+							<fieldset className={styles.startingPoints}>
+								<legend>
+									{tool === "blur"
+										? "Choose a starting tool"
+										: tool === "heic"
+											? "JPG size limit per photo"
+											: "Target size per image"}
+									<span> · Optional</span>
+								</legend>
+								<div>
+									{choices.map((value) => (
+										<button
+											key={value}
+											type="button"
+											aria-pressed={start === value}
+											onClick={() => setStart(start === value ? null : value)}
+										>
+											{typeof value === "number" ? targetLabel(value) : blurIntents[value]}
+										</button>
+									))}
+								</div>
+							</fieldset>
 							<div className={styles.importArea}>
 								<button
 									ref={choose}
@@ -231,7 +264,7 @@ export function ToolWorkspace({
 								before={examplePath(example.before)}
 								after={examplePath(example.after)}
 								left={example.left}
-								right={example.right}
+								right={start === null ? example.right : "Example"}
 								width={example.width}
 								height={example.height}
 								alt={example.alt}
@@ -249,15 +282,18 @@ export function ToolWorkspace({
 								<span className={styles.sampleInfo}>
 									{tool === "compress" ? (
 										<>
-											<TrendingDown size={18} /> 61% smaller
+											<TrendingDown size={18} />{" "}
+											{start === null ? "61% smaller" : "Sample · 160 KB"}
 										</>
 									) : tool === "blur" ? (
 										<>
-											<Aperture size={18} /> Ellipse · 65% blur
+											<Aperture size={18} />{" "}
+											{start === null ? "Ellipse · 65% blur" : "Sample · 65% blur"}
 										</>
 									) : (
 										<>
-											<FileImage size={18} /> JPG · 90% quality
+											<FileImage size={18} />{" "}
+											{start === null ? "JPG · 90% quality" : "Sample · 90% JPG"}
 										</>
 									)}
 								</span>
@@ -292,11 +328,17 @@ export function ToolWorkspace({
 						</span>
 					</div>
 					{tool === "blur" ? (
-						<BlurEditor file={files[0]!} demo={demo} onClear={() => change([])} />
+						<BlurEditor
+							file={files[0]!}
+							demo={demo}
+							initialIntent={typeof start === "string" ? start : undefined}
+							onClear={() => change([])}
+						/>
 					) : (
 						<BatchEditor
 							files={files}
 							tool={tool}
+							initialTargetKB={typeof start === "number" ? start : null}
 							onChange={change}
 							onAdd={() => picker.current?.click()}
 						/>

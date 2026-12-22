@@ -20,14 +20,19 @@ export interface ResolvedMediaAsset {
 	assetId: string;
 	transferUrl: string;
 	/** Inspection metadata from the checksum-bound private asset, never browser input. */
+	byteSize?: number;
 	width?: number | null;
 	height?: number | null;
 	mimeType?: string;
 }
 export type ProviderExecutionInput =
 	| Extract<MediaModelInput, { kind: "text-to-image" | "text-to-video" }>
-	| (Omit<Extract<MediaModelInput, { kind: "image-to-image" }>, "sourceAssetId"> & {
+	| (Omit<
+			Extract<MediaModelInput, { kind: "image-to-image" }>,
+			"sourceAssetId" | "referenceAssetId"
+	  > & {
 			sourceAsset: ResolvedMediaAsset;
+			referenceAsset?: ResolvedMediaAsset;
 	  })
 	| (Omit<Extract<MediaModelInput, { kind: "image-to-video" }>, "sourceAssetId"> & {
 			sourceAsset: ResolvedMediaAsset;

@@ -192,6 +192,40 @@ export function ConversionFunnelPanel() {
 						</table>
 					</div>
 					<p className="text-xs text-muted-foreground">{t("sourceBasis")}</p>
+					{Boolean(data.pricingActivity?.length) && (
+						<div className="overflow-x-auto">
+							<table className="text-sm w-full text-left">
+								<caption className="pb-2 font-medium text-left">
+									{t("pricingActivity.title")}
+								</caption>
+								<thead>
+									<tr className="border-b">
+										<th scope="col" className="p-2">
+											{t("pricingActivity.action")}
+										</th>
+										<th scope="col" className="p-2">
+											{t("browsers")}
+										</th>
+										<th scope="col" className="p-2">
+											{t("pricingActivity.events")}
+										</th>
+									</tr>
+								</thead>
+								<tbody>
+									{data.pricingActivity.map((row) => (
+										<tr className="border-b" key={row.action}>
+											<th scope="row" className="p-2 font-normal">
+												{t(`pricingActivity.${row.action}`)}
+											</th>
+											<td className="p-2">{row.browsers}</td>
+											<td className="p-2">{row.events}</td>
+										</tr>
+									))}
+								</tbody>
+							</table>
+							<p className="mt-2 text-xs text-muted-foreground">{t("pricingActivity.basis")}</p>
+						</div>
+					)}
 					<h3 className="font-medium">{t("checkoutTitle")}</h3>
 					<div className="overflow-x-auto">
 						<table className="text-sm w-full text-left">

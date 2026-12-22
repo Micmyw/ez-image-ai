@@ -81,7 +81,7 @@ export function getImageToolStarterPreset(tool: ImageToolPageKey) {
 const creditFaq = {
 	question: "How are generations charged?",
 	answer:
-		"Choose account credits or an eligible image pass, then check the cost before generating. The $2.99 pack includes 3 successful results, with no subscription required when paying with these passes. Credit-funded requests retain their account and subscription requirements. Each new generation or edit has its own quote.",
+		"Choose account credits or an eligible image pass, then check the cost before generating. The $2.99 pack includes 5 successful results, with no subscription required when paying with these passes. Credit-funded requests retain their account and subscription requirements. Each new generation or edit has its own quote.",
 };
 const imagePassFaq = {
 	question: "Does the $2.99 pack cover GPT Image 2.6, SVG and GIF?",

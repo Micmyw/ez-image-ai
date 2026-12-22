@@ -26,6 +26,8 @@ function register<Group extends keyof AppRouter>(group: Group) {
 const media = register("media");
 media("getDailyCheckIn", () => import("../modules/media/procedures/daily-check-in"));
 media("claimDailyCheckIn", () => import("../modules/media/procedures/daily-check-in"));
+media("getInviteRewards", () => import("../modules/media/procedures/invite-rewards"));
+media("createInviteLink", () => import("../modules/media/procedures/invite-rewards"));
 media("deleteAsset", () => import("../modules/media/procedures/delete-asset"));
 media(
 	"getAccountInputCopyStatus",

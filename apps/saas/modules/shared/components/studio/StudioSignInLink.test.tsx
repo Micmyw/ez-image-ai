@@ -32,6 +32,11 @@ describe("shared effect sign-in link", () => {
 		route.search = "mode=solo";
 		expect(render()).toContain("%3Fmode%3Dsolo");
 	});
+	it("keeps the English reference editor as the sign-in destination without copying its query", () => {
+		route.pathname = "/reference-image-editor";
+		route.search = "lang=fr&prompt=private";
+		expect(render()).toContain('href="/login?redirectTo=%2Freference-image-editor"');
+	});
 	it("keeps the template destination and page content in the prerender fallback", () => {
 		route.pathname = "/video-effects/hotel-lobby-ai";
 		route.suspend = true;

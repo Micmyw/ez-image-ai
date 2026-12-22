@@ -2,10 +2,16 @@ import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto
 import { Readable } from "node:stream";
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { HAPPYWAN_MODEL_CONTRACT_VERSION, type HappyWanVideoKey } from "@repo/config/video-models";
+import {
+	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
+	type HappyWanVideoKey,
+} from "@repo/config/video-models";
 import { createVideoAudioSafetyPolicy } from "@repo/config/video-output";
 import {
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 	resolveVideoModelPrice,
 } from "@repo/config/video-pricing.server";
 import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
@@ -330,7 +336,18 @@ const mockHttp: typeof fetch = async (input, init) => {
 			model: string;
 			input: { duration: string | number; sound?: boolean; audio?: boolean };
 		};
-		if (payload.model === "happywan/video" || payload.model === "happywan/video-prime") {
+		if (payload.model === "bytedance/seedance-2-6") {
+			expect(payload.input).toEqual({
+				prompt: "A peaceful lake landscape",
+				duration: 5,
+				resolution: "720p",
+				aspect_ratio: "16:9",
+				generate_audio: external.requestedSound,
+				output_format: "mp4",
+				web_search: false,
+				nsfw_checker: true,
+			});
+		} else if (payload.model === "happywan/video" || payload.model === "happywan/video-prime") {
 			expect(payload.input).toEqual({
 				prompt: "A peaceful lake landscape",
 				duration: 5,
@@ -509,7 +526,7 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 		sound: boolean,
 		provider: "seeapi" | "sightengine" = "seeapi",
 		historicalAudio?: "required" | "missing",
-		happyWan?: HappyWanVideoKey,
+		fixedModel?: HappyWanVideoKey | typeof SEEDANCE_26_VIDEO_KEY,
 	) {
 		const ownerId = `seeapi-flow-test-${crypto.randomUUID()}`;
 		owners.push(ownerId);
@@ -543,30 +560,35 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 			{ accountId: account.id, amount: 100n, referenceKey: grantReferenceKey },
 			client,
 		);
-		if (happyWan) {
-			// Prime requires more than the 100-credit subscription fixture. Use shared credits.
+		if (fixedModel) {
+			// Exercise shared credits above the 100-credit subscription fixture.
 			await createCreditGrant(
-				{ accountId: account.id, amount: 20n, referenceKey: "happywan-test:" + ownerId },
+				{
+					accountId: account.id,
+					amount: fixedModel === SEEDANCE_26_VIDEO_KEY ? 150n : 20n,
+					referenceKey: "fixed-video-test:" + ownerId,
+				},
 				client,
 			);
 		}
 		const request: VideoRequestInput = {
-			productKey: happyWan ?? "video-kling-2-6-v1",
+			productKey: fixedModel ?? "video-kling-2-6-v1",
 			mode: "text-to-video",
 			prompt: "A peaceful lake landscape",
 			duration: 5,
 			sound,
 			aspectRatio: "16:9",
-			resolution: happyWan ? "720p" : "default",
+			resolution: fixedModel ? "720p" : "default",
 		};
 		const visualSafetyProfile = createVideoVisualSafetyProfile(provider, request.duration);
-		const quotedPrice = happyWan
+		const quotedPrice = fixedModel
 			? applyVideoSharedFunding(
 					resolveVideoModelPrice(
 						request,
 						{
 							...env,
 							HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+							SEEDANCE_26_PRICE_ACCEPTED_VERSION: SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 							VIDEO_PRICE_BASIS: "isolated-workflow-test",
 							VIDEO_COST_VISUAL_POLICY_VERSION: visualSafetyProfile.policyVersion,
 							VIDEO_COST_TEXT_RULE_VERSION: createVideoTextSafetyProfile().ruleVersion,
@@ -692,7 +714,7 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 						visualSafetyProfile,
 						textSafetyProfile: createVideoTextSafetyProfile(),
 						audioSafetyPolicy: createVideoAudioSafetyPolicy(),
-						paidFundingPolicy: happyWan ? undefined : { minimumUsdMicrosPerCredit: 21_944n },
+						paidFundingPolicy: fixedModel ? undefined : { minimumUsdMicrosPerCredit: 21_944n },
 						limits: {
 							ownerConcurrency: 1,
 							globalConcurrency: 5,
@@ -739,6 +761,7 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 		});
 	}
 	it.each([
+		[SEEDANCE_26_VIDEO_KEY, "bytedance/seedance-2-6", 226n],
 		["video-happywan", "happywan/video", 82n],
 		["video-happywan-prime", "happywan/video-prime", 110n],
 	] as const)(
@@ -756,7 +779,10 @@ describe("SeeAPI visual actual-domain Mock flow", () => {
 				expect(job.videoExecution?.stage).toBe("READY");
 				expect(job.inputSnapshot).toMatchObject({
 					productKey,
-					modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+					modelContractVersion:
+						productKey === SEEDANCE_26_VIDEO_KEY
+							? SEEDANCE_26_MODEL_CONTRACT_VERSION
+							: HAPPYWAN_MODEL_CONTRACT_VERSION,
 				});
 				expect(job.attempts).toMatchObject([{ provider: "kie", providerModelId }]);
 				expect(job.reservation).toMatchObject({ status: "SETTLED", settledAmount: credits });

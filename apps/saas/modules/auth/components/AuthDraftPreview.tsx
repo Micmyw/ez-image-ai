@@ -25,8 +25,11 @@ export function AuthDraftPreview({ returnPath }: { returnPath: string }) {
 		let objectUrl: string | null = null;
 		setDraft(null);
 		setPreviewUrl(null);
+		const id = authDraftIdFromReturnPath(returnPath);
+		// A login without an explicit ID cannot resume an unrelated previous edit.
+		if (!id) return;
 		void readAuthDraft({
-			id: authDraftIdFromReturnPath(returnPath),
+			id,
 			ownerId: user?.isAnonymous ? null : user?.id,
 			returnPath,
 		}).then(async (saved) => {

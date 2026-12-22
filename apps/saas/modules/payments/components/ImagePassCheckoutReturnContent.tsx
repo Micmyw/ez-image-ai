@@ -151,6 +151,12 @@ export function ImagePassCheckoutReturnContent({
 			<h1 id="image-pass-return-title" className="text-2xl font-semibold">
 				{t("returnTitle")}
 			</h1>
+			{checkoutOffer && (
+				<p className="mt-2 text-sm">
+					{t("title", { units: checkoutOffer.units })} · {checkoutOffer.currency}{" "}
+					{checkoutOffer.amount}
+				</p>
+			)}
 			{!completed && !recover && approved && !canceled && providerOrderId && (
 				<Loader2Icon
 					className="mt-5 size-7 animate-spin text-violet-400 mx-auto"

@@ -116,6 +116,62 @@ function importedOutput(receipt: ReturnType<typeof imageResultFixture>) {
 }
 
 describe("getJob", () => {
+	it.each([false, true])(
+		"requires both original ordered, approved inputs to offer a retry (compact=%s)",
+		async (compact) => {
+			const first = { role: "INPUT", position: 0, asset: asset("asset_inputfirst123456789") };
+			const second = { role: "INPUT", position: 1, asset: asset("asset_inputsecond123456789") };
+			const failed = {
+				...baseJob,
+				status: "FAILED",
+				failureCode: "GENERATION_TIMEOUT",
+				inputSnapshot: {
+					...baseJob.inputSnapshot,
+					sourceAssetId: first.asset.id,
+					referenceAssetId: second.asset.id,
+				},
+				reservation: { status: "SETTLED", settledAmount: 0n, releasedAmount: 17n },
+			};
+			const poll = () =>
+				call(
+					getJob,
+					{ jobId: failed.id, ...(compact ? { knownInput: true as const } : {}) },
+					{ context: { headers: new Headers() } },
+				);
+			mocks.getStatus.mockResolvedValueOnce({ ...failed, assets: [first, second] });
+			const ready = await poll();
+			expect(ready.canRetry).toBe(true);
+			expect(ready.inputAssets.map(({ id }) => id)).toEqual([first.asset.id, second.asset.id]);
+			if (!compact) expect(ready.input?.referenceAssetId).toBe(second.asset.id);
+			for (const assets of [
+				[first],
+				[second],
+				[
+					{ ...first, asset: second.asset },
+					{ ...second, asset: first.asset },
+				],
+				[first, { ...second, asset: { ...second.asset, ownerId: "foreign" } }],
+				[first, { ...second, asset: { ...second.asset, moderationResults: [] } }],
+				[{ ...first, asset: { ...first.asset, deletedAt: new Date() } }, second],
+			]) {
+				mocks.getStatus.mockResolvedValueOnce({ ...failed, assets });
+				expect(await poll()).toMatchObject({
+					canRetry: false,
+					inputReferenceState: "UNAVAILABLE",
+					inputAssets: [],
+				});
+			}
+			mocks.getStatus.mockResolvedValueOnce({
+				...failed,
+				assets: [first, { ...second, asset: { ...second.asset, deleteAfter: new Date(0) } }],
+			});
+			expect(await poll()).toMatchObject({
+				canRetry: false,
+				inputReferenceState: "EXPIRED",
+				inputAssets: [],
+			});
+		},
+	);
 	it.each([
 		[false, false],
 		[false, true],

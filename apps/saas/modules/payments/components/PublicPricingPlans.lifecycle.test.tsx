@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("react", async (original) => ({
 	...(await original<typeof import("react")>()),
+	useEffect: () => undefined,
 	useState: (initial: unknown) => {
 		const index = state.cursor++;
 		if (!(index in state.slots)) state.slots[index] = initial;
@@ -43,6 +44,11 @@ vi.mock("../hooks/use-payment-action", () => ({
 	usePaymentAction: () => ({ action: null }),
 }));
 vi.mock("./upgrade-context", () => ({ useUpgrade: () => null }));
+vi.mock("../hooks/use-pricing-exposure", () => ({ usePricingExposure: () => undefined }));
+vi.mock("../lib/conversion", () => ({
+	trackPricingSelection: vi.fn(),
+	trackStarterClick: vi.fn(),
+}));
 vi.mock("../hooks/use-starter-exposure", () => ({ useStarterExposure: () => undefined }));
 // This fixture invokes the component directly to inspect checkout mount lifetime.
 // The real consent and experiment hooks run in conversion-experiments-regression.mjs.
@@ -54,6 +60,7 @@ vi.mock("@shared/hooks/use-growth-experiment", () => ({
 	}),
 }));
 
+import { trackPricingSelection } from "../lib/conversion";
 import { PublicPricingPlans } from "./PublicPricingPlans";
 
 function render(initialView: "month" | "year" | "credit-packs" = "year") {
@@ -73,11 +80,19 @@ function select(root: ReactNode, dataTest: string) {
 }
 
 beforeEach(() => {
+	vi.clearAllMocks();
 	state.cursor = 0;
 	state.slots = [];
 });
 
 describe("public credit-pack checkout mounting", () => {
+	it("records each tab change once, without counting a click on the active tab", () => {
+		select(render(), "public-pricing-interval-year");
+		select(render(), "public-pricing-interval-month");
+		select(render(), "public-pricing-credit-packs-tab");
+		select(render(), "public-pricing-credit-packs-tab");
+		expect(vi.mocked(trackPricingSelection).mock.calls).toEqual([["month"], ["credit-packs"]]);
+	});
 	it("shows localized placeholders while chunks load and keeps pricing tabs available", () => {
 		expect(state.fallbacks).toHaveLength(2);
 		const panel = renderToStaticMarkup(state.fallbacks[0]!());

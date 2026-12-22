@@ -209,14 +209,16 @@ describe("completeGuestLinkIntent", () => {
 			expect(claimedCookie).toContain("Max-Age=86400");
 		},
 	);
-	it("returns an owner-checked figurine draft to the tool without placing its query in the cookie path", async () => {
+	it.each([
+		["/photo-to-figurine?lang=de&look=guitar", "/photo-to-figurine"],
+		["/reference-image-editor", "/reference-image-editor"],
+	])("scopes the claimed draft cookie to the tool path for %s", async (returnTo, path) => {
 		vi.mocked(completeGuestLinkIntentTransaction).mockResolvedValue({
 			mode: "DRAFT",
 			draftId: "draft-1",
 			returnPath: "/try",
 		});
 		const responseHeaders = new Headers();
-		const returnTo = "/photo-to-figurine?lang=de&look=guitar";
 		await call(
 			completeGuestLinkIntent,
 			{},
@@ -231,9 +233,11 @@ describe("completeGuestLinkIntent", () => {
 		);
 		expect(
 			responseHeaders.getSetCookie().find((value) => value.startsWith("media_claimed_draft=")),
-		).toContain("Path=/photo-to-figurine;");
+		).toContain(`Path=${path};`);
 	});
 	it.each([
+		"/reference-image-editor?asset=private",
+		"/reference-image-editor/another",
 		"/photo-to-figurine?look=unknown",
 		"/photo-to-figurine?look=camera&look=guitar",
 		"/photo-to-figurine?look=guitar&asset=private",

@@ -71,6 +71,7 @@ vi.mock("react", async (importOriginal) => {
 			if (effect.toString().includes("authDraftRestored.current"))
 				harness.authRestoreEffect = effect;
 		},
+		useEffectEvent: <T,>(callback: T) => callback,
 		useMemo: <T,>(factory: () => T) => factory(),
 		useCallback: <T,>(callback: T) => callback,
 		useRef: <T,>(initial: T) => {
@@ -639,6 +640,38 @@ describe("LandingGenerator verification feedback", () => {
 		renderWorkspace(false);
 		harness.authRestoreEffect?.();
 		expect(harness.readAuthDraft).not.toHaveBeenCalled();
+	});
+	it("retries the same explicit draft when a cancelled login returns before storage is available", async () => {
+		const id = "10000000-0000-4000-8000-000000000001";
+		vi.stubGlobal("window", { location: { href: `https://app.ezpic.test/?authDraft=${id}` } });
+		harness.readAuthDraft.mockResolvedValueOnce(null).mockResolvedValueOnce({
+			id,
+			file: null,
+			values: {
+				productKey: product.key,
+				skuKey: "nano-banana-2-lite-1k",
+				prompt: "Restored after retry",
+				sourceAssetId: "",
+				aspectRatio: "auto",
+			},
+		});
+		renderWorkspace(false);
+		harness.authRestoreEffect?.();
+		await vi.waitFor(() =>
+			expect(visibleText(renderWorkspace(false))).toContain("draftRecovery.missing"),
+		);
+		const retry = findTextElement(renderWorkspace(false), "draftRecovery.retry");
+		if (typeof retry?.props.onClick !== "function") throw new Error("Missing restore action");
+		retry.props.onClick();
+		renderWorkspace(false);
+		harness.authRestoreEffect?.();
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
+				"Restored after retry",
+			),
+		);
+		expect(harness.readAuthDraft.mock.calls.map(([input]) => input.id)).toEqual([id, id]);
+		expect(visibleText(renderWorkspace(false))).not.toContain("draftRecovery.missing");
 	});
 	it("does not overwrite a new edit with a late authentication draft", async () => {
 		vi.stubGlobal("window", {
@@ -1268,6 +1301,114 @@ describe("LandingGenerator verification feedback", () => {
 		callback<(token: string) => void>(tree, Turnstile, "onToken")("token-two");
 		expect(visibleText(renderWorkspace())).toContain("errors.rateLimit");
 	});
+	it("saves the prompt for ordinary header sign-in and leaves empty edits alone", async () => {
+		const assign = vi.fn();
+		vi.stubGlobal("window", {
+			location: {
+				assign,
+				origin: "https://app.ezpic.test",
+				href: "https://app.ezpic.test/",
+				pathname: "/",
+				search: "",
+			},
+			history: { replaceState: vi.fn() },
+		});
+		callback<(key: string) => void>(
+			renderWorkspace(false),
+			harness.modelSelector,
+			"onChange",
+		)(product.key);
+		const edit = callback<(event: { target: { value: string } }) => void>(
+			renderWorkspace(false),
+			Textarea,
+			"onChange",
+		);
+		edit({ target: { value: "" } });
+		renderWorkspace(false);
+		expect(harness.toolSignIn.mock.calls.at(-1)![0]).toBeNull();
+		edit({ target: { value: "Keep my new prompt" } });
+		renderWorkspace(false);
+		harness.toolSignIn.mock.calls.at(-1)![0]();
+		await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+		expect(harness.saveAuthDraft).toHaveBeenCalledWith(
+			expect.objectContaining({
+				values: expect.objectContaining({ prompt: "Keep my new prompt" }),
+			}),
+		);
+		expect(assign.mock.calls[0]![0]).not.toContain("prompt");
+	});
+	it("lets text sign-in continue with a saved draft when session storage and history are blocked", async () => {
+		const assign = vi.fn();
+		vi.stubGlobal("window", {
+			location: {
+				assign,
+				origin: "https://app.ezpic.test",
+				href: "https://app.ezpic.test/",
+				pathname: "/",
+				search: "",
+			},
+			get sessionStorage() {
+				throw new Error("blocked storage");
+			},
+			history: {
+				replaceState: () => {
+					throw new Error("blocked history");
+				},
+			},
+		});
+		submitText();
+		await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+		const destination = new URL(assign.mock.calls[0]![0], "https://app.ezpic.test");
+		expect(destination.pathname).toBe("/login");
+		expect(destination.searchParams.get("redirectTo")).toBe(
+			"/create?resume=text&model=image-nano-banana-2-lite&authDraft=10000000-0000-4000-8000-000000000001",
+		);
+		expect(harness.saveAuthDraft).toHaveBeenCalledWith(
+			expect.objectContaining({
+				file: null,
+				values: expect.objectContaining({ prompt: "Preserve this guest edit" }),
+			}),
+		);
+	});
+	it("keeps an unsaved edit open and offers copy, safe new-tab sign-in and retry", async () => {
+		const assign = vi.fn();
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { clipboard: { writeText } });
+		vi.stubGlobal("window", {
+			location: {
+				assign,
+				origin: "https://app.ezpic.test",
+				href: "https://app.ezpic.test/",
+				pathname: "/",
+				search: "",
+			},
+			history: { replaceState: vi.fn() },
+		});
+		harness.saveAuthDraft.mockResolvedValueOnce(null);
+		submitText();
+		await vi.waitFor(() =>
+			expect(visibleText(renderWorkspace(false))).toContain("draftRecovery.unsaved"),
+		);
+		const failure = renderWorkspace(false);
+		expect(assign).not.toHaveBeenCalled();
+		expect(findElement(failure, Textarea)?.props.value).toBe("Preserve this guest edit");
+		expect(findTextElement(failure, "draftRecovery.newTab")?.props).toMatchObject({
+			href: "/login?redirectTo=%2Fcreate",
+			target: "_blank",
+			rel: "noopener noreferrer",
+		});
+		const copy = findTextElement(failure, "draftRecovery.copy");
+		if (typeof copy?.props.onClick !== "function") throw new Error("Missing copy prompt action");
+		await copy.props.onClick();
+		expect(writeText).toHaveBeenCalledWith("Preserve this guest edit");
+		expect(visibleText(renderWorkspace(false))).toContain("draftRecovery.copied");
+		const retry = findTextElement(failure, "draftRecovery.retry");
+		if (typeof retry?.props.onClick !== "function") throw new Error("Missing draft retry action");
+		retry.props.onClick();
+		await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+		expect(harness.saveAuthDraft).toHaveBeenCalledTimes(2);
+		expect(visibleText(renderWorkspace(false))).not.toContain("draftRecovery.unsaved");
+	});
 	it("saves the guest prompt and model before the upload-limit sign-in action redirects", async () => {
 		const values = new Map<string, string>();
 		const storage = {
@@ -1348,6 +1489,21 @@ function choosePhoto(tree: ReactNode, file?: File) {
 		"input",
 		"onChange",
 	)({ target: { files: file ? [file] : [], value: "" } });
+}
+
+function submitText() {
+	callback<(key: string) => void>(
+		renderWorkspace(false),
+		harness.modelSelector,
+		"onChange",
+	)(product.key);
+	callback<(event: { preventDefault: () => void }) => void>(
+		renderWorkspace(false),
+		"form",
+		"onSubmit",
+	)({
+		preventDefault: vi.fn(),
+	});
 }
 
 function removePhoto(tree: ReactNode) {

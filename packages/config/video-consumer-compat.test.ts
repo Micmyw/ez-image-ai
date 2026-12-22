@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	MAGI_VIDEO_KEY,
+	SEEDANCE_26_VIDEO_KEY,
 	isHappyWanVideo,
 	VIDEO_MODEL_CATALOG,
 	VIDEO_MODEL_CATALOG_VERSION,
@@ -50,6 +51,7 @@ describe("Veo activation after consumer compatibility", () => {
 							({ productKey }) =>
 								productKey !== "video-veo-3-1" &&
 								productKey !== MAGI_VIDEO_KEY &&
+								productKey !== SEEDANCE_26_VIDEO_KEY &&
 								!isHappyWanVideo(productKey),
 						),
 					),

@@ -51,7 +51,7 @@ Root checks: `pnpm format`, `pnpm format:check`, `pnpm lint`, `pnpm type-check`,
 
 ## Public routing
 
-`/seedance-2-6` is a localized example and prompt editor. Keep 2.6 out of generation, quoting and billing until its own contract is available. Only an explicit 2.5 action can write an ordinary owner-scoped video draft, preserving pending confirmations. Only the listed public HappyWan and Seedance MP4s use the website sample range handler. Private video playback retains its separate authorization. See `docs/product/seedance-2-6-2026-12-16.md`.
+`/seedance-2-6` uses the dedicated `video-seedance-2-6` Kie contract for text or one opening still. Use only output-duration pricing and its separate approval. Keep the dedicated owner-scoped drafts and confirmations isolated from ordinary video drafts and 2.5. Applying a sample changes the draft only. Only the listed public HappyWan and Seedance MP4s use the website sample range handler. Private video playback retains its separate authorization. See `docs/product/seedance-2-6-kie-2026-12-22.md`.
 
 The homepage and `/create` share a mounted Image / Video composer through the `mode=video` query. Keep image `job` and video `videoJob`, account-scoped drafts and pending confirmations separate. `/video` retains its authenticated boundary before redirecting into the shared composer. Mode switches must preserve in-flight work and close hidden portals; model/property changes invalidate only unsubmitted quotes.
 

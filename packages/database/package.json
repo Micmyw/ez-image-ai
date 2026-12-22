@@ -27,6 +27,7 @@
 		"./media-guest-bootstrap": "./prisma/queries/media/guest-bootstrap.ts",
 		"./media-editor": "./prisma/queries/media/editor.ts",
 		"./media-daily-check-in": "./prisma/queries/media/daily-check-in.ts",
+		"./media-invite-rewards": "./prisma/queries/media/invite-rewards.ts",
 		"./schema": "./prisma/zod/index.ts",
 		"./admin-access": "./prisma/queries/admin-access.ts",
 		"./admin-scope": "./shared/admin-scope.ts",

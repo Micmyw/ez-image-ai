@@ -44,14 +44,17 @@ vi.mock("../GenerationForm", () => ({
 	GenerationForm: ({
 		requireReference = false,
 		layout,
+		onSubmissionNotice,
 	}: {
 		requireReference?: boolean;
 		layout?: string;
+		onSubmissionNotice?: (heading: HTMLHeadingElement | null) => void;
 	}) => (
 		<div
 			data-testid="generation-form"
 			data-require-reference={requireReference}
 			data-layout={layout}
+			data-reveal-notice={Boolean(onSubmissionNotice)}
 		>
 			form
 		</div>
@@ -72,6 +75,16 @@ describe("ImageEditorWorkspace responsive composition", () => {
 		attribution.clearActive.mockClear();
 		attribution.commitEffects = [];
 		attribution.effect = null;
+	});
+	it("connects signed-in submission notices to the active editor", () => {
+		const markup = renderToStaticMarkup(
+			<ImageEditorWorkspace
+				allowedProductKeys={["image-nano-banana-2-lite"]}
+				restoreState="idle"
+				restoreNotice={null}
+			/>,
+		);
+		expect(markup).toContain('data-reveal-notice="true"');
 	});
 	it.each(["/create", "/image-to-image", "/models/gpt-image-2"])(
 		"clears active content on entering the ordinary registered editor at %s",
@@ -113,6 +126,7 @@ describe("ImageEditorWorkspace responsive composition", () => {
 	it.each([
 		["/", "default"],
 		["/image-to-image", "minimal"],
+		["/reference-image-editor", "minimal"],
 		["/create", "default"],
 	])("preserves the existing %s composer layout (%s)", (pathname, layout) => {
 		navigation.pathname = pathname;

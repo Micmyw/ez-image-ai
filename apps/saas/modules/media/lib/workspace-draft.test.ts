@@ -29,6 +29,59 @@ const draft: WorkspaceDraft = {
 };
 
 describe("workspace continuity across account and checkout navigation", () => {
+	it("persists a single pending login file only on the two-image editor", () => {
+		const store = storage();
+		const path = "/reference-image-editor";
+		const partial = {
+			...draft,
+			authDraftId: "10000000-0000-4000-8000-000000000001",
+			authDraftSlot: "secondary" as const,
+		};
+		expect(saveWorkspaceDraft(store, "owner", partial, 1000, path)).toBe(true);
+		expect(loadWorkspaceDraft(store, "owner", 2000, path)).toEqual(partial);
+		expect(saveWorkspaceDraft(store, "owner", partial, 1000, "/image-to-image")).toBe(false);
+		expect(
+			saveWorkspaceDraft(store, "owner", { ...partial, authDraftId: undefined }, 1000, path),
+		).toBe(false);
+	});
+	it("keeps the reference editor's primary image separate from image-to-image through checkout", () => {
+		const store = storage();
+		const path = "/reference-image-editor";
+		const saved = { ...draft, fundingSource: "IMAGE_PASS" as const };
+		saveWorkspaceDraft(store, "owner", draft, 1000, "/image-to-image");
+		expect(saveWorkspaceDraft(store, "owner", saved, 1001, path)).toBe(true);
+		expect(workspaceDraftReturnPath(store, "owner", 2000)).toBe(path + "?resume=workspace");
+		expect(loadWorkspaceDraft(store, "owner", 2000, path)).toEqual(saved);
+		expect(loadWorkspaceDraft(store, "other", 2000, path)).toBeNull();
+		clearScopedWorkspaceDraftsForOwner(store, "owner");
+		expect(loadWorkspaceDraft(store, "owner", 2000, path)).toBeNull();
+		expect(loadWorkspaceDraft(store, "owner", 2000, "/image-to-image")).toEqual(draft);
+	});
+	it("binds the second receipt to the right image and never restores it on a single-image route", () => {
+		const store = storage();
+		const path = "/reference-image-editor";
+		const secondaryReference = {
+			assetId: "10000000-0000-4000-8000-000000000003",
+			token: "second-receipt",
+			expiresAt: new Date(50000).toISOString(),
+		};
+		const saved = {
+			...draft,
+			values: { ...draft.values, referenceAssetId: secondaryReference.assetId },
+			secondaryReference,
+		};
+		expect(saveWorkspaceDraft(store, "owner", saved, 1000, "/image-to-image")).toBe(false);
+		expect(saveWorkspaceDraft(store, "owner", { ...saved, values: draft.values }, 1000, path)).toBe(
+			false,
+		);
+		expect(saveWorkspaceDraft(store, "owner", saved, 1000, path)).toBe(true);
+		expect(loadWorkspaceDraft(store, "owner", 2000, path)).toEqual(saved);
+		expect(loadWorkspaceDraft(store, "other", 2000, path)).toBeNull();
+		expect(loadWorkspaceDraft(store, "owner", 50000, path)).toEqual({
+			...draft,
+			values: { ...draft.values, referenceAssetId: "" },
+		});
+	});
 	it("keeps a shared public style draft separate from the customer's existing work", () => {
 		const store = storage();
 		const path = "/create?example=shared-watercolor";

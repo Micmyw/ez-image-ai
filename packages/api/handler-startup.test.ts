@@ -265,6 +265,28 @@ describe("website API protocol initialization", () => {
 		expect(probes.loadReferencePlugin).not.toHaveBeenCalled();
 	}, 15_000);
 
+	it("redirects invite visits with both signed cookies and no code in the signup URL or logs", async () => {
+		vi.stubEnv("BETTER_AUTH_SECRET", "invite-route-isolated-test-secret-32-chars");
+		const log = vi.spyOn((await import("@repo/logs")).logger, "log").mockImplementation(() => {});
+		const { app } = await import("./app");
+		const { runWithDatabaseClient } = await import("@repo/database/client");
+		const { readInviteIntent } = await import("@repo/auth/lib/invite-intent");
+		const code = "c".repeat(32);
+		const $queryRaw = vi.fn(async () => [{ active: true }]);
+		await runWithDatabaseClient({ $queryRaw } as never, async () => {
+			const response = await app.request(`/api/rewards/invite?code=${code}`);
+			expect(response.status).toBe(302);
+			expect(response.headers.get("location")).toBe("/signup?redirectTo=%2Fcreate");
+			const cookies = response.headers.getSetCookie();
+			expect(cookies).toHaveLength(2);
+			const cookie = cookies.map((item) => item.split(";")[0]).join("; ");
+			expect(readInviteIntent(new Headers({ cookie }))?.code).toBe(code);
+			expect(JSON.stringify(log.mock.calls)).not.toContain(code);
+		});
+		expect($queryRaw).toHaveBeenCalledOnce();
+		expect(probes.loadRouter).not.toHaveBeenCalled();
+	}, 15_000);
+
 	it("authenticates sidebar reads without initializing the whole application", async () => {
 		vi.spyOn((await import("@repo/logs")).logger, "error").mockImplementation(() => {});
 		const { editor } = await import("./editor");
@@ -280,13 +302,14 @@ describe("website API protocol initialization", () => {
 			() => rpc.payments.getPendingSubscriptionCheckout({}),
 			() => rpc.payments.getSubscriptionCompensation({}),
 			() => rpc.media.getDailyCheckIn({ expectedOwnerId: "owner" }),
+			() => rpc.media.getInviteRewards({ expectedOwnerId: "owner" }),
 			() => rpc.notifications.unreadCount({}),
 			() => rpc.videoV1.availability(),
 		])
 			await expect(read()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 		vi.stubEnv("BILLING_ENABLED", "false");
 		expect(await rpc.payments.getCreditPackProviderAvailability({})).toEqual({ providers: [] });
-		expect(probes.getSession).toHaveBeenCalledTimes(7);
+		expect(probes.getSession).toHaveBeenCalledTimes(8);
 		expect(probes.loadRouter).not.toHaveBeenCalled();
 		expect(probes.loadState).not.toHaveBeenCalled();
 		expect(probes.loadActions).not.toHaveBeenCalled();
@@ -351,6 +374,7 @@ describe("website API protocol initialization", () => {
 				rpc.media.getAssetAccessUrl({ assetId }),
 				rpc.media.deleteAsset({ assetId }),
 				rpc.media.claimDailyCheckIn({ expectedOwnerId: ownerId, day: "2026-12-01" }),
+				rpc.media.createInviteLink({ expectedOwnerId: ownerId }),
 				rpc.media.listJobs({}),
 			];
 			await Promise.all(
@@ -359,7 +383,7 @@ describe("website API protocol initialization", () => {
 		});
 		expect($queryRaw).toHaveBeenCalledOnce();
 		expect(probes.loadState.mock.calls).toEqual([["reference"], ["job"]]);
-		expect(probes.createRpc).toHaveBeenCalledTimes(15);
+		expect(probes.createRpc).toHaveBeenCalledTimes(16);
 		expect(probes.createOpenApi).not.toHaveBeenCalled();
 		expect(probes.loadRouter).not.toHaveBeenCalled();
 		expect(probes.loadUploads).not.toHaveBeenCalled();

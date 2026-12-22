@@ -5,11 +5,14 @@ import {
 	type ModerationDecision,
 } from "@repo/ai/media/moderation/types";
 import {
+	assertTemporaryReferenceUsable,
 	DEFAULT_PRODUCT_CONFIG,
 	EZPIC_PRODUCT_KEYS,
 	imageModerationProviderForEnvironment,
 	productModelKeySchema,
 	isEzPicProductKey,
+	temporaryReferenceSchema,
+	type TemporaryReference,
 } from "@repo/config";
 import { db } from "@repo/database/client";
 import { quoteEditContext } from "@repo/database/image-edit-context";
@@ -44,6 +47,7 @@ import {
 import { stableMediaErrorCode, toMediaOrpcError } from "../lib/errors";
 import { createFlowTiming } from "../lib/flow-timing";
 import { assertGenerationAllowed } from "../lib/generation-authorization";
+import { isReferencePair } from "../lib/public-generation-input";
 import { buildMediaQuote } from "../lib/quote";
 import { maximumMediaStorageBytes } from "../lib/storage-limits";
 import {
@@ -203,6 +207,15 @@ export async function retryGenerationForUser(
 			retrySourceInputSnapshot(source.quote.inputSnapshot),
 		);
 		const editContext = retryEditContextForSource(userId, source, normalizedInput);
+		const receipts = retryPairReceipts(
+			userId,
+			productKey,
+			normalizedInput,
+			source.assets,
+			editContext,
+			source.quote.inputSnapshot,
+			dependencies.now(),
+		);
 		const currentQuote = buildMediaQuote({
 			productKey,
 			input: normalizedInput,
@@ -225,6 +238,7 @@ export async function retryGenerationForUser(
 			sourceJobId: source.id,
 			productKey,
 			normalizedInput,
+			...receipts,
 			inputAssets: source.assets.map(({ assetId, assetChecksum }) => ({
 				assetId,
 				assetChecksum,
@@ -270,6 +284,15 @@ export async function retryGenerationForUser(
 		if (!EZPIC_PRODUCT_KEYS.some((candidate) => candidate === productKey)) {
 			throw new Error("PRICE_CHANGED");
 		}
+		const receipts = retryPairReceipts(
+			userId,
+			productKey,
+			normalizedInput,
+			operation.inputAssets,
+			operation.editContext,
+			operation,
+			dependencies.now(),
+		);
 		await dependencies.assertAllowed({
 			userId,
 			fundingSource,
@@ -279,6 +302,7 @@ export async function retryGenerationForUser(
 			credits: BigInt(operation.credits),
 			costMicros: BigInt(operation.costMicros),
 			input: normalizedInput,
+			...receipts,
 			catalogVersion: operation.catalogVersion,
 			pricingVersion: operation.pricingVersion,
 			enforceProspectiveDailyBudget: false,
@@ -293,7 +317,11 @@ export async function retryGenerationForUser(
 			pricingVersion: operation.pricingVersion,
 			credits: BigInt(operation.credits),
 			costMicros: BigInt(operation.costMicros),
-			inputSnapshot: retryQuoteInputSnapshot(normalizedInput, operation.editContext),
+			inputSnapshot: {
+				...normalizedInput,
+				...receipts,
+				...(operation.editContext ? { editContext: operation.editContext } : {}),
+			},
 			pricingSnapshot: operation.pricingSnapshot,
 			expiresAt: new Date(dependencies.now().getTime() + 10 * 60_000),
 		};
@@ -400,8 +428,11 @@ export async function retryGenerationForUser(
 function retrySourceInputSnapshot(inputSnapshot: unknown): unknown {
 	if (!isRecord(inputSnapshot)) return inputSnapshot;
 	const { editContext: _editContext, ...modelInput } = inputSnapshot;
-	// The original submission digest is quote metadata. Leave other unknown keys,
-	// including temporary-reference receipts, for the strict model schema to reject.
+	// A pair's private receipts are revalidated separately, never sent as model input.
+	if (modelInput.referenceAssetId !== undefined) {
+		delete modelInput.temporaryReference;
+		delete modelInput.referenceTemporary;
+	}
 	if (
 		typeof modelInput.submissionFingerprint === "string" &&
 		/^[a-f0-9]{64}$/.test(modelInput.submissionFingerprint)
@@ -457,11 +488,52 @@ function retryEditContextForSource(
 	};
 }
 
-function retryQuoteInputSnapshot(
+function retryPairReceipts(
+	userId: string,
+	productKey: string,
 	normalizedInput: ReturnType<typeof mediaModelInputSchema.parse>,
+	assets: { assetId: string; assetChecksum: string }[],
 	editContext: GenerationRetryEditContext | undefined,
-) {
-	return editContext ? { ...normalizedInput, editContext } : normalizedInput;
+	snapshot: unknown,
+	now: Date,
+): { temporaryReference?: TemporaryReference; referenceTemporary?: TemporaryReference } {
+	if (!isRecord(snapshot)) throw new Error("NOT_FOUND");
+	if (normalizedInput.kind !== "image-to-image" || normalizedInput.referenceAssetId === undefined) {
+		if (
+			assets.length > 1 ||
+			snapshot.temporaryReference !== undefined ||
+			snapshot.referenceTemporary !== undefined
+		)
+			throw new Error("NOT_FOUND");
+		return {};
+	}
+	if (
+		!isReferencePair(productKey, normalizedInput) ||
+		!editContext ||
+		(editContext.kind === "CHILD" ? editContext.sourceAssetId : editContext.rootAssetId) !==
+			normalizedInput.sourceAssetId ||
+		assets.length !== 2 ||
+		assets[0]?.assetId !== normalizedInput.sourceAssetId ||
+		assets[1]?.assetId !== normalizedInput.referenceAssetId
+	)
+		throw new Error("NOT_FOUND");
+	const read = (value: unknown, index: number) => {
+		const receipt = temporaryReferenceSchema.parse(value);
+		const asset = assets[index]!;
+		assertTemporaryReferenceUsable(receipt, userId, asset.assetId, now);
+		if (receipt.checksum !== asset.assetChecksum) throw new Error("ASSET_NOT_READY");
+		return receipt;
+	};
+	if (editContext.kind === "CHILD" && snapshot.temporaryReference !== undefined)
+		throw new Error("TEMPORARY_REFERENCE_INVALID");
+	return {
+		...(snapshot.temporaryReference === undefined
+			? {}
+			: { temporaryReference: read(snapshot.temporaryReference, 0) }),
+		...(snapshot.referenceTemporary === undefined
+			? {}
+			: { referenceTemporary: read(snapshot.referenceTemporary, 1) }),
+	};
 }
 
 function quoteImagePassBenefitPolicy(snapshot: unknown): unknown {

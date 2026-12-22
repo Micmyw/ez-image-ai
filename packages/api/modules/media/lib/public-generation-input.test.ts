@@ -6,6 +6,42 @@ import {
 } from "./public-generation-input";
 
 describe("isValidCurrentEzPicImageSelection", () => {
+	it("accepts ordered pairs only for supported image models and distinct asset IDs", () => {
+		const input = {
+			kind: "image-to-image",
+			prompt: "Keep the first subject and use the second palette",
+			sourceAssetId: "asset_abcdefghijklmnop",
+			referenceAssetId: "asset_zyxwvutsrqponmlk",
+			skuKey: "gpt-image-2-1k",
+			aspectRatio: "1:1",
+		};
+		expect(isValidCurrentEzPicImageSelection("image-gpt-image-2", input)).toBe(true);
+		expect(
+			isValidCurrentEzPicImageSelection("image-gpt-image-2", {
+				...input,
+				referenceAssetId: input.sourceAssetId,
+			}),
+		).toBe(false);
+		expect(
+			isValidCurrentEzPicImageSelection("image-nano-banana-pro", {
+				...input,
+				skuKey: "nano-banana-pro-1k",
+			}),
+		).toBe(false);
+		const projected = publicImageGenerationInput("image-gpt-image-2", {
+			...input,
+			temporaryReference: { private: true },
+			referenceTemporary: { private: true },
+		});
+		expect(projected).toMatchObject(input);
+		expect(JSON.stringify(projected)).not.toContain("private");
+		expect(
+			publicImageGenerationInput("image-gpt-image-2", {
+				...input,
+				referenceAssetId: "private-url",
+			}),
+		).toBeNull();
+	});
 	it("rejects the generic strength control that no current EzPic SKU declares", () => {
 		expect(
 			isValidCurrentEzPicImageSelection("image-gpt-image-2", {

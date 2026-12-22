@@ -18,6 +18,51 @@ const sourceAsset = {
 };
 
 describe("resolveEditorRecovery", () => {
+	it.each([
+		"ready",
+		"duplicate",
+		"mismatch",
+		"missing",
+		"invalid type",
+		"deleted",
+		"verifying",
+		"unsupported",
+	] as const)("checks each private input before restoring an existing pair (%s)", (scenario) => {
+		const secondary = {
+			...sourceAsset,
+			id: scenario === "duplicate" ? sourceAsset.id : "asset_01J5ABCD1234EFGH5678JKLMNQ",
+			status: scenario === "verifying" ? "VERIFYING" : "READY",
+			mimeType: scenario === "invalid type" ? "image/svg+xml" : "image/webp",
+			deletedAt: scenario === "deleted" ? new Date() : null,
+		};
+		const candidate = {
+			productKey: scenario === "unsupported" ? "image-nano-banana" : "image-minimax-h3",
+			input: {
+				kind: "image-to-image",
+				prompt: "Transfer only the lighting.",
+				sourceAssetId: sourceAsset.id,
+				referenceAssetId: secondary.id,
+				skuKey: scenario === "unsupported" ? "nano-banana-default" : "minimax-h3-1k",
+				aspectRatio: "1:1",
+			},
+		};
+		const result = resolveEditorRecovery({
+			requested: true,
+			candidate,
+			sourceAsset,
+			referencePair: {
+				ownerId: "owner",
+				referenceAsset:
+					scenario === "missing" ? null : scenario === "mismatch" ? sourceAsset : secondary,
+			},
+			allowedProductKeys: ["image-minimax-h3", "image-nano-banana"],
+		});
+		expect(result).toEqual(
+			scenario === "ready"
+				? { initialDraft: candidate, restoreState: "ready", notice: null }
+				: { initialDraft: null, restoreState: "error", notice: "unavailable" },
+		);
+	});
 	it("restores exact GIF options and rejects invalid persisted GIF input", () => {
 		const candidate = {
 			productKey: "image-gpt-image-2-6-flare",

@@ -58,9 +58,35 @@ model User {
   guestResultGrants        GuestResultAccessGrant[]     @relation("GuestGrantRegisteredUser")
   supportTickets           SupportTicket[]
   growthEvents             GrowthEvent[]
+  inviteRewardLink         InviteRewardLink?
 
   @@unique([email])
   @@map("user")
+}
+
+/// One public opaque code. Browser values are keyed digests, never raw cookies or IPs.
+model InviteRewardLink {
+  ownerId             String   @id
+  owner               User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  code                String   @unique
+  firstBrowserHash    String
+  previousBrowserHash String?
+  latestBrowserHash   String?
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+
+  @@map("invite_reward_link")
+}
+
+/// Registration and reward receipts must survive account deletion to prevent repeat issuance.
+model InviteRewardRegistration {
+  inviteeId   String   @id
+  inviterId   String
+  browserHash String   @unique
+  rewardSlot  Int?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([inviterId, rewardSlot])
+  @@map("invite_reward_registration")
 }
 
 /// Consented browser observations only; never billing or generation truth.

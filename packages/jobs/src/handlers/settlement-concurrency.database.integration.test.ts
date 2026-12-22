@@ -125,7 +125,7 @@ async function fixture(
 				provider: "paypal",
 				providerPriceId: ownerId,
 				productKind: "IMAGE_PASS",
-				name: "image-pass-3",
+				name: passOffer.offerKey,
 				creditsPerPeriod: 0n,
 				priceMicros: IMAGE_PASS_AMOUNT_MICROS,
 				currency: "USD",
@@ -140,7 +140,7 @@ async function fixture(
 				submittedByUserId: ownerId,
 				productKind: "IMAGE_PASS",
 				billingPlanId: plan.id,
-				planKey: "image-pass-3",
+				planKey: passOffer.offerKey,
 				interval: "one-time",
 				idempotencyKey: ownerId,
 				status: "COMPLETED",
@@ -158,7 +158,9 @@ async function fixture(
 				currency: "USD",
 				offerSnapshot: passOffer,
 				paidAt: new Date(),
-				units: { create: [1, 2, 3].map((ordinal) => ({ ordinal })) },
+				units: {
+					create: Array.from({ length: passOffer.units }, (_, index) => ({ ordinal: index + 1 })),
+				},
 			},
 		});
 		reservationId = (

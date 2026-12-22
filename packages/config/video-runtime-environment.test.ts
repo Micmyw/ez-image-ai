@@ -14,6 +14,7 @@ const policy = {
 	VIDEO_V1_ACCESS: "internal",
 	VIDEO_MODEL_CONTRACT_VERSION: "fixture-model-contract",
 	HAPPYWAN_PRICE_ACCEPTED_VERSION: "fixture-happywan-tariff",
+	SEEDANCE_26_PRICE_ACCEPTED_VERSION: "fixture-seedance-26-tariff",
 	VIDEO_V1_OUTPUT_ALLOWED_HOSTS: "cdn.example.test",
 	VIDEO_V1_UPLOAD_CORS_READY: "true",
 	VIDEO_COST_STORAGE_MICROS: "100",

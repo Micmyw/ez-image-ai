@@ -3,8 +3,13 @@
 import { useSession } from "@auth/hooks/use-session";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useToolComposer } from "@media/lib/tool-composer-context";
-import { imageToolReturnHref, scopedImageToolPath } from "@media/lib/tool-return-path";
+import {
+	imageToolReturnHref,
+	REFERENCE_EDITOR_PATH,
+	scopedImageToolPath,
+} from "@media/lib/tool-return-path";
 import { CreditBalanceSummary } from "@payments/components/CreditBalanceSummary";
+import { EarnCreditsButton } from "@payments/components/CreditRewardsProvider";
 import { EditorUpgradeDialog } from "@payments/components/EditorUpgradeDialog";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import { SelectedImagePassOffer } from "@payments/components/SelectedImagePassOffer";
@@ -23,6 +28,10 @@ import {
 	type ImageAspectRatio,
 	type ImageSkuKey,
 } from "@repo/config/client";
+import {
+	DEFAULT_REFERENCE_IMAGE_PRODUCT,
+	supportsReferencePair,
+} from "@repo/config/reference-image-editor";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
 import { textLengthBucket, generationErrorCategory } from "@repo/utils/lib/generation-diagnostics";
@@ -55,6 +64,7 @@ import {
 	hasEffectPresetChanges,
 	isEffectSelectionAvailable,
 } from "../../effects/lib/editor-selection";
+import { ReferencePair, appendReferenceExample } from "../../landing/components/ReferencePair";
 import {
 	listenForLandingPrompt,
 	type LandingPromptSelectedDetail,
@@ -124,6 +134,7 @@ export function GenerationForm({
 	photoActionRef,
 	onCreated,
 	onGenerationStart,
+	onSubmissionNotice,
 	onDraftChange,
 	onSourceChanged,
 	ready = true,
@@ -131,6 +142,8 @@ export function GenerationForm({
 	initialDraft,
 	initialTemporaryReference,
 	initialReferenceFile,
+	initialSecondaryReference,
+	initialSecondaryFile,
 	initialFundingSource,
 	workspaceDraftPath = "/create",
 	initialProductKey,
@@ -144,17 +157,21 @@ export function GenerationForm({
 	photoActionRef?: Ref<(detail: LandingPromptSelectedDetail) => boolean>;
 	onCreated: (jobId: string) => void;
 	onGenerationStart?: () => void;
+	onSubmissionNotice?: (heading: HTMLHeadingElement | null) => void;
 	onDraftChange?: (
 		values: GenerationFormValues,
 		reference?: TemporaryReferenceReceipt,
 		fundingSource?: ImageFundingSource,
 		submitted?: true,
+		secondaryReference?: TemporaryReferenceReceipt,
 	) => void;
 	initialTemporaryReference?: TemporaryReferenceReceipt;
 	initialReferenceFile?: File;
+	initialSecondaryReference?: TemporaryReferenceReceipt;
+	initialSecondaryFile?: File;
 	initialFundingSource?: ImageFundingSource;
 	workspaceDraftPath?: string;
-	onSourceChanged?: () => void;
+	onSourceChanged?: (slot: "primary" | "secondary") => void;
 	ready?: boolean;
 	jobId?: string | null;
 	initialDraft?: EditorWorkspaceState["initialDraft"];
@@ -175,6 +192,7 @@ export function GenerationForm({
 	const mounted = useRef(true);
 	const submittingRef = useRef<object | null>(null);
 	const photoPicker = useRef<PhotoPicker>(null);
+	const secondaryPicker = useRef<PhotoPicker>(null);
 	const [waiting, setWaiting] = useState<{
 		request: AbortSignal;
 		selection: string;
@@ -232,6 +250,11 @@ export function GenerationForm({
 			(initialDraft?.input.kind === "image-to-image" && !initialDraft.input.sourceAssetId));
 	const effects = useTranslations("effects.editor");
 	const locale = useLocale();
+	const showReferencePair =
+		workspaceDraftPath === REFERENCE_EDITOR_PATH &&
+		toolPrompt?.returnPath === REFERENCE_EDITOR_PATH;
+	const acceptsPhotoExamples = !paidTemplate && !effectEditor && (!toolPrompt || showReferencePair);
+	const [reviewLook, setReviewLook] = useState(false);
 	const openUpgrade = useUpgrade();
 	const t = useTranslations("media.create");
 	const pass = useTranslations("imagePass");
@@ -255,6 +278,18 @@ export function GenerationForm({
 			? initialTemporaryReference
 			: undefined,
 	);
+	const [secondaryReference, setSecondaryReference] = useState<
+		TemporaryReferenceReceipt | undefined
+	>(
+		showReferencePair && initialSecondaryReference?.assetId === initialDraft?.input.referenceAssetId
+			? initialSecondaryReference
+			: undefined,
+	);
+	const [secondaryFile, setSecondaryFile] = useState<File | null>(null);
+	const [sample, setSample] = useState<{ file: File; revision: number } | null>(null);
+	const [secondaryReady, setSecondaryReady] = useState(false);
+	const [secondaryUpload, setSecondaryUpload] = useState<PendingUpload>(null);
+	const secondaryPendingRef = useRef<PendingUpload>(null);
 	const generation = useGeneration({
 		parentJobId: !referenceSuspended && hasSource && !temporaryReference ? parentJobId : null,
 		ownerId,
@@ -263,6 +298,7 @@ export function GenerationForm({
 	const products = useMemo(
 		() =>
 			(ready ? imageCatalog.products : [])
+				.filter((product) => !showReferencePair || supportsReferencePair(product.key))
 				.map((product) =>
 					rasterOnly && product.skuMatrix
 						? { ...product, skuMatrix: constrainImageSpecMatrixToRaster(product.skuMatrix) }
@@ -322,11 +358,13 @@ export function GenerationForm({
 							}
 						: product,
 				),
-		[ready, t, requestedOutputFormat, paidTemplate, rasterOnly],
+		[ready, t, requestedOutputFormat, paidTemplate, rasterOnly, showReferencePair],
 	);
-	const [sourceReady, setSourceReady] = useState<boolean | null>(initialSourceReady);
+	const [sourceReady, setSourceReady] = useState<boolean | null>(
+		!showReferencePair && initialSourceReady,
+	);
 	const [sourceUpload, setSourceUpload] = useState<PendingUpload>(null);
-	const sourcePending = Boolean(sourceUpload);
+	const sourcePending = Boolean(sourceUpload || (showReferencePair && secondaryUpload));
 	const sourcePendingRef = useRef<PendingUpload>(null);
 	const [upgradeOpen, setUpgradeOpen] = useState(false);
 	const active = useGenerationMode()?.mode !== "video";
@@ -354,7 +392,7 @@ export function GenerationForm({
 	const [upgradeStorageUnavailable, setUpgradeStorageUnavailable] = useState(false);
 	const requestedModel = useRequestedImageModel();
 	const examplePrompt = useShowcasePrompt();
-	const resolvedInitialProductKey =
+	const preferredProductKey =
 		(paidTemplate &&
 		!isPaidTemplateSelection({
 			productKey: initialDraft?.productKey,
@@ -373,7 +411,13 @@ export function GenerationForm({
 		initialDraft?.productKey ??
 		(requestedModel && isEditorProductKey(requestedModel)
 			? requestedModel
-			: DEFAULT_EDITOR_PRODUCT_KEY);
+			: showReferencePair
+				? DEFAULT_REFERENCE_IMAGE_PRODUCT
+				: DEFAULT_EDITOR_PRODUCT_KEY);
+	const resolvedInitialProductKey =
+		showReferencePair && !supportsReferencePair(preferredProductKey)
+			? DEFAULT_REFERENCE_IMAGE_PRODUCT
+			: preferredProductKey;
 	const initialContract = getImageProductSelectionContract(resolvedInitialProductKey)!;
 	const initialDefaultSkuKey = paidTemplate
 		? (initialContract.cells.find((cell) =>
@@ -402,6 +446,9 @@ export function GenerationForm({
 				toolPrompt?.initialPrompt ??
 				examplePrompt,
 			sourceAssetId: initialDraft?.input.sourceAssetId ?? "",
+			...(showReferencePair
+				? { referenceAssetId: initialDraft?.input.referenceAssetId ?? "" }
+				: {}),
 			aspectRatio:
 				presetRatio ??
 				initialSelection?.aspectRatio ??
@@ -498,6 +545,14 @@ export function GenerationForm({
 		if (
 			!validSelection ||
 			sourcePending ||
+			(showReferencePair &&
+				(reviewLook ||
+					!sourceReady ||
+					!values.sourceAssetId ||
+					!values.referenceAssetId ||
+					!secondaryReady ||
+					values.sourceAssetId === values.referenceAssetId ||
+					!supportsReferencePair(values.productKey))) ||
 			(!referenceSuspended && Boolean(values.sourceAssetId) && !sourceReady) ||
 			(requireReference && !values.sourceAssetId)
 		) {
@@ -510,6 +565,7 @@ export function GenerationForm({
 				...(!referenceSuspended && values.sourceAssetId
 					? { sourceAssetId: values.sourceAssetId }
 					: {}),
+				...(showReferencePair ? { referenceAssetId: values.referenceAssetId } : {}),
 				skuKey: values.skuKey,
 				aspectRatio: values.aspectRatio,
 				...controlValues,
@@ -522,6 +578,11 @@ export function GenerationForm({
 		controlValues,
 		sourceReady,
 		sourcePending,
+		secondaryReady,
+		showReferencePair,
+		reviewLook,
+		values.referenceAssetId,
+		values.productKey,
 		requireReference,
 		referenceSuspended,
 		values.aspectRatio,
@@ -530,7 +591,9 @@ export function GenerationForm({
 		values.sourceAssetId,
 	]);
 	const error = generation.createGeneration.error;
-	const needsReferenceUpload = requireReference && !values.sourceAssetId && !sourcePending;
+	const needsMainPhoto = requireReference && !values.sourceAssetId && !sourceUpload;
+	const needsSecondPhoto = showReferencePair && !values.referenceAssetId && !secondaryUpload;
+	const needsReferenceUpload = needsMainPhoto || needsSecondPhoto;
 	const errorKey = getEditorErrorKey(error);
 	useGenerationAnalytics(
 		{
@@ -538,7 +601,9 @@ export function GenerationForm({
 			phase: error ? "blocked" : sourcePending ? "uploading" : "editing",
 			publicModel: values.productKey,
 			textLength: textLengthBucket(values.prompt.trim().length),
-			inputCount: !referenceSuspended && values.sourceAssetId ? 1 : 0,
+			inputCount:
+				Number(!referenceSuspended && Boolean(values.sourceAssetId)) +
+				Number(showReferencePair && Boolean(values.referenceAssetId)),
 			...(error ? { reason: generationErrorCategory(errorKey) } : {}),
 		},
 		active,
@@ -550,6 +615,7 @@ export function GenerationForm({
 	const uploading =
 		sourceUpload && sourceUpload !== "blocked" && !sourceUpload.aborted ? sourceUpload : null;
 	const canWaitForUpload = Boolean(
+		!showReferencePair &&
 		uploading &&
 		validSelection &&
 		!referenceSuspended &&
@@ -563,6 +629,33 @@ export function GenerationForm({
 		displayedCredits !== undefined &&
 		paidCreditBalance !== undefined &&
 		Number(paidCreditBalance) < Number(displayedCredits);
+	// A fresh balance may clear a previous shortage after earning credits.
+	// Reset only the settled error display. Keep the draft and submission identity.
+	const { reset: clearSubmissionError, submittedAt: lastSubmit } = generation.createGeneration;
+	const refreshedAfterSubmit = generation.creditAccount.dataUpdatedAt > lastSubmit;
+	useEffect(() => {
+		if (
+			errorKey === "insufficientCredits" &&
+			refreshedAfterSubmit &&
+			!upgradeRequired &&
+			!passSelected &&
+			displayedCredits !== undefined &&
+			paidCreditBalance !== undefined &&
+			!paidCreditsInsufficient &&
+			balance?.creditDebt === "0"
+		)
+			clearSubmissionError();
+	}, [
+		errorKey,
+		refreshedAfterSubmit,
+		upgradeRequired,
+		passSelected,
+		displayedCredits,
+		paidCreditBalance,
+		paidCreditsInsufficient,
+		balance?.creditDebt,
+		clearSubmissionError,
+	]);
 	const ownedPassCanFund =
 		passSkuAllowed &&
 		(passAvailable ?? 0) > 0 &&
@@ -580,6 +673,7 @@ export function GenerationForm({
 		fundingSource,
 		referenceSuspended,
 		temporaryReference?.token,
+		secondaryReference?.token,
 		parentJobId,
 	]);
 	const submittedKey = useRef(initialDraft?.submitted ? draftKey : null);
@@ -619,7 +713,14 @@ export function GenerationForm({
 		// One quiet-period preparation for a complete draft. No visible review stage,
 		// no reservation, and no repeated timer after it completes.
 		const timer = setTimeout(() => {
-			if (submittingRef.current || submittedKey.current === draftKey || !activeRef.current) return;
+			if (
+				submittingRef.current ||
+				submittedKey.current === draftKey ||
+				!activeRef.current ||
+				secondaryPendingRef.current ||
+				sourcePendingRef.current
+			)
+				return;
 			const current = preparationActions.current;
 			void current
 				.prepareGeneration?.({
@@ -629,6 +730,9 @@ export function GenerationForm({
 					expectedCredits: String(displayedCredits),
 					fundingSource,
 					temporaryReferenceToken: referenceSuspended ? undefined : temporaryReference?.token,
+					...(showReferencePair && secondaryReference
+						? { referenceTemporaryToken: secondaryReference.token }
+						: {}),
 				})
 				.catch(() => undefined);
 		}, 1_200);
@@ -651,6 +755,8 @@ export function GenerationForm({
 		values.productKey,
 		fundingSource,
 		temporaryReference?.token,
+		secondaryReference,
+		showReferencePair,
 		referenceSuspended,
 		draftKey,
 		submitted,
@@ -751,23 +857,77 @@ export function GenerationForm({
 
 	const updateSourceAsset = useCallback(
 		(sourceAssetId: string, reference?: TemporaryReferenceReceipt, request?: AbortSignal) => {
-			if (sourceAssetId === form.getValues("sourceAssetId")) return;
+			if (sourceAssetId === form.getValues().sourceAssetId) {
+				if (showReferencePair && !sourceAssetId) onSourceChanged?.("primary");
+				return;
+			}
 			setTemporaryReference(reference);
 			setSourceReady(reference ? null : false);
 			setHasSource(Boolean(sourceAssetId));
-			onSourceChanged?.();
+			onSourceChanged?.("primary");
 			form.setValue("sourceAssetId", sourceAssetId, {
 				shouldDirty: true,
 				shouldValidate: true,
 			});
-			if (reference && request && request === sourcePendingRef.current && !request.aborted) {
+			if (
+				!showReferencePair &&
+				reference &&
+				request &&
+				request === sourcePendingRef.current &&
+				!request.aborted
+			) {
 				// Only the active upload can complete its click. A retry has a new signal.
 				setWaiting((current) =>
 					current?.request === request ? { ...current, receipt: reference } : null,
 				);
 			} else beginNewAction();
 		},
-		[form, beginNewAction, onSourceChanged],
+		[form, beginNewAction, onSourceChanged, showReferencePair],
+	);
+	const updateSecondaryPending = useCallback(
+		(next: PendingUpload) => {
+			const previous = secondaryPendingRef.current;
+			if (previous === next) return;
+			secondaryPendingRef.current = next;
+			setSecondaryUpload(next);
+			if (next && previous !== "blocked") beginNewAction();
+		},
+		[beginNewAction],
+	);
+	const updateSecondaryAsset = useCallback(
+		(assetId: string, receipt?: TemporaryReferenceReceipt) => {
+			if (!showReferencePair) return;
+			if (assetId === form.getValues().referenceAssetId) {
+				if (!assetId) onSourceChanged?.("secondary");
+				return;
+			}
+			setSecondaryReference(receipt);
+			setSecondaryReady(false);
+			onSourceChanged?.("secondary");
+			form.setValue("referenceAssetId", assetId, { shouldDirty: true, shouldValidate: true });
+			beginNewAction();
+		},
+		[showReferencePair, form, beginNewAction, onSourceChanged],
+	);
+	const chooseSecondFile = useCallback(
+		(file: File) => {
+			if (!showReferencePair || !activeRef.current || !ready || submittingRef.current) return;
+			// Remount just the reference upload so a replacement cancels its previous request.
+			updateSecondaryPending("blocked");
+			updateSecondaryAsset("");
+			setSecondaryFile(null);
+			setSample((current) => ({ file, revision: (current?.revision ?? 0) + 1 }));
+		},
+		[showReferencePair, ready, updateSecondaryAsset, updateSecondaryPending],
+	);
+	const chooseMainSample = useCallback(
+		(file: File) => {
+			if (!showReferencePair || !activeRef.current || !ready || submittingRef.current) return;
+			if (sourcePendingRef.current || form.getValues().sourceAssetId || initialReferenceFile)
+				return;
+			photoPicker.current?.selectFile?.(file);
+		},
+		[showReferencePair, ready, form, initialReferenceFile],
 	);
 	useToolPromptBinding({
 		prompt: values.prompt,
@@ -798,16 +958,27 @@ export function GenerationForm({
 	const applyEditorPrompt = useCallback(
 		(detail: LandingPromptSelectedDetail) => {
 			if (presetOnly || typeof detail?.prompt !== "string" || !detail.prompt.trim()) return false;
-			if (
-				detail.photo &&
-				(!ready || paidTemplate || toolPrompt || effectEditor || submittingRef.current)
-			)
-				return false;
+			if (detail.photo && (!ready || !acceptsPhotoExamples || submittingRef.current)) return false;
+			const example = showReferencePair
+				? appendReferenceExample(
+						form.getValues("prompt"),
+						detail.prompt,
+						getImageProductSelectionContract(form.getValues("productKey"))?.maximumPromptLength ??
+							10000,
+					)
+				: detail.prompt.slice(0, 10000);
+			if (example === null) return false;
 			function applySelection() {
-				updatePrompt(detail.prompt.slice(0, 10000));
+				updatePrompt(example!);
 				const selection = detail.selection;
 				const parsed = selection && parseImageSelection(selection.productKey, selection);
-				if (selection && parsed && isEditorProductKey(selection.productKey) && !paidTemplate) {
+				if (
+					selection &&
+					parsed &&
+					isEditorProductKey(selection.productKey) &&
+					!paidTemplate &&
+					(!showReferencePair || supportsReferencePair(selection.productKey))
+				) {
 					form.setValue("productKey", selection.productKey, {
 						shouldDirty: true,
 						shouldValidate: true,
@@ -839,7 +1010,16 @@ export function GenerationForm({
 			}
 			return true;
 		},
-		[updatePrompt, form, paidTemplate, ready, toolPrompt, effectEditor, sourceReady, presetOnly],
+		[
+			updatePrompt,
+			form,
+			paidTemplate,
+			ready,
+			acceptsPhotoExamples,
+			sourceReady,
+			presetOnly,
+			showReferencePair,
+		],
 	);
 	useImperativeHandle(photoActionRef, () => applyEditorPrompt, [applyEditorPrompt]);
 
@@ -855,22 +1035,37 @@ export function GenerationForm({
 				updateSourceAsset(detail.assetId);
 			}
 		}
-		const stop = listenForLandingPrompt(
-			selectPrompt,
-			ready && active && !paidTemplate && !toolPrompt && !effectEditor,
-		);
+		const stop = listenForLandingPrompt(selectPrompt, ready && active && acceptsPhotoExamples);
 		window.addEventListener(STUDIO_ASSET_SELECTED_EVENT, selectAsset);
 		return () => {
 			stop();
 			window.removeEventListener(STUDIO_ASSET_SELECTED_EVENT, selectAsset);
 		};
-	}, [applyEditorPrompt, updateSourceAsset, ready, active, paidTemplate, toolPrompt, effectEditor]);
+	}, [applyEditorPrompt, updateSourceAsset, ready, active, acceptsPhotoExamples]);
 
 	useEffect(() => {
 		// form.watch() already renders the complete selection. Persist one coherent
 		// draft, including multi-field model changes, instead of every partial update.
-		onDraftChange?.(form.getValues(), temporaryReference, fundingSource, submitted || undefined);
-	}, [form, onDraftChange, temporaryReference, fundingSource, draftKey, submitted]);
+		const values = form.getValues();
+		if (showReferencePair)
+			onDraftChange?.(
+				values,
+				temporaryReference,
+				fundingSource,
+				submitted || undefined,
+				secondaryReference,
+			);
+		else onDraftChange?.(values, temporaryReference, fundingSource, submitted || undefined);
+	}, [
+		form,
+		onDraftChange,
+		temporaryReference,
+		secondaryReference,
+		showReferencePair,
+		fundingSource,
+		draftKey,
+		submitted,
+	]);
 
 	function replaceControlValues(cell: PublicImageSpecCell) {
 		const next = resolveImageSpecControlValues(cell, form.getValues());
@@ -997,6 +1192,9 @@ export function GenerationForm({
 						kind: current.sourceAssetId ? "image-to-image" : "text-to-image",
 						prompt: current.prompt,
 						...(current.sourceAssetId ? { sourceAssetId: current.sourceAssetId } : {}),
+						...(showReferencePair && current.referenceAssetId
+							? { referenceAssetId: current.referenceAssetId }
+							: {}),
 						skuKey: current.skuKey,
 						aspectRatio: current.aspectRatio,
 						...currentControls,
@@ -1004,6 +1202,7 @@ export function GenerationForm({
 				},
 				parentJobId: current.sourceAssetId && !temporaryReference ? (parentJobId ?? null) : null,
 				temporaryReference,
+				...(showReferencePair && secondaryReference ? { secondaryReference } : {}),
 				sourceReady: sourceReady === true,
 			},
 			Date.now(),
@@ -1018,6 +1217,8 @@ export function GenerationForm({
 		form,
 		products,
 		temporaryReference,
+		secondaryReference,
+		showReferencePair,
 		parentJobId,
 		sourceReady,
 		ownerId,
@@ -1025,7 +1226,13 @@ export function GenerationForm({
 	]);
 
 	const continueToImagePass = useCallback(() => {
-		if (!ownerId || sourcePendingRef.current || submittingRef.current) return false;
+		if (
+			!ownerId ||
+			sourcePendingRef.current ||
+			secondaryPendingRef.current ||
+			submittingRef.current
+		)
+			return false;
 		let saved = false;
 		try {
 			saved = saveWorkspaceDraft(
@@ -1035,6 +1242,7 @@ export function GenerationForm({
 					values: form.getValues(),
 					parentJobId: temporaryReference ? null : (parentJobId ?? null),
 					temporaryReference,
+					secondaryReference,
 					fundingSource: "IMAGE_PASS",
 				},
 				Date.now(),
@@ -1051,11 +1259,20 @@ export function GenerationForm({
 		captureCheckoutTrigger();
 		router.push("/image-pass");
 		return true;
-	}, [ownerId, form, temporaryReference, parentJobId, workspaceDraftPath, router]);
+	}, [
+		ownerId,
+		form,
+		temporaryReference,
+		secondaryReference,
+		parentJobId,
+		workspaceDraftPath,
+		router,
+	]);
 
 	const continueToPlans = useCallback(
 		(starter: boolean) => {
-			if (sourcePendingRef.current || submittingRef.current) return false;
+			if (sourcePendingRef.current || secondaryPendingRef.current || submittingRef.current)
+				return false;
 			if (starter && !activeRef.current) return false;
 			const onDismiss = saveDraftForPurchase();
 			if (!onDismiss) return false;
@@ -1110,6 +1327,7 @@ export function GenerationForm({
 			displayedCredits === undefined ||
 			(passSelected && !passReady) ||
 			sourcePendingRef.current ||
+			secondaryPendingRef.current ||
 			submittingRef.current
 		)
 			return;
@@ -1130,6 +1348,9 @@ export function GenerationForm({
 			expectedCredits: String(displayedCredits),
 			fundingSource,
 			temporaryReferenceToken: referenceSuspended ? undefined : temporaryReference?.token,
+			...(showReferencePair && secondaryReference
+				? { referenceTemporaryToken: secondaryReference.token }
+				: {}),
 			...(actionRef ? { journey: { actionRef } } : {}),
 		};
 		submittingRef.current = operation;
@@ -1323,6 +1544,77 @@ export function GenerationForm({
 		paidCreditsInsufficient &&
 		(!submitted || errorKey === "insufficientCredits"),
 	);
+	const imagePassOffer = !paidTemplate &&
+		!ownedPassCanFund &&
+		(upgradeRequired ||
+			showShortfallOffer ||
+			(values.sourceAssetId && balanceNeedsPass) ||
+			errorKey === "insufficientCredits" ||
+			errorKey === "insufficientImagePasses") && (
+			<SelectedImagePassOffer
+				productKey={values.productKey}
+				skuKey={values.skuKey}
+				outputFormat={controlValues.outputFormat}
+				onContinue={continueToImagePass}
+				disabled={sourcePending || generation.createGeneration.isPending}
+			/>
+		);
+	const selectionContract = getImageProductSelectionContract(values.productKey);
+	const maximumPromptLength = selectionContract?.maximumPromptLength ?? 10_000;
+	const maximumImageBytes = Math.min(
+		balance?.maximumInputBytes ?? getPlanEntitlement("free").maximumInputBytes,
+		selectionContract?.maximumInputBytes ?? Number.MAX_SAFE_INTEGER,
+	);
+	const sourceLabel = showReferencePair
+		? "Main photo · required"
+		: requireReference
+			? imageToImage("referenceLabel")
+			: undefined;
+	const sourcePanel = toolPrompt?.allowReference !== false && (
+		<ImageSourcePanel
+			pickerRef={photoPicker}
+			slot={showReferencePair ? "primary" : undefined}
+			hideLibrary={showReferencePair}
+			onSecondFile={showReferencePair ? chooseSecondFile : undefined}
+			jobId={jobId}
+			onStartPortrait={
+				active && ready && !effectEditor && !toolPrompt
+					? () => {
+							photoPicker.current?.open(() => updatePrompt(photoPrompts("magazinePortrait")));
+						}
+					: undefined
+			}
+			active={active}
+			ownerId={ownerId}
+			compact
+			presentation="composer"
+			label={sourceLabel}
+			uploadLabel={sourceLabel ?? composer("addReference")}
+			sourceAssetId={values.sourceAssetId}
+			temporaryReference={temporaryReference}
+			initialReferenceFile={initialReferenceFile}
+			maximumImageBytes={maximumImageBytes}
+			onReadyChange={setSourceReady}
+			onPendingChange={updateSourcePending}
+			onChange={updateSourceAsset}
+		/>
+	);
+	const referenceDisabled =
+		!ready || !active || !ownerId || Boolean(waiting) || generation.createGeneration.isPending;
+	const referencePrompt = values.prompt;
+	function applyReferencePrompt(prompt: string) {
+		// Only amend the draft the user is currently reviewing.
+		if (
+			referenceDisabled ||
+			submittingRef.current ||
+			!mounted.current ||
+			currentOwner.current !== ownerId ||
+			form.getValues().prompt !== referencePrompt ||
+			prompt.length > maximumPromptLength
+		)
+			return false as const;
+		updatePrompt(prompt);
+	}
 
 	return (
 		<form
@@ -1338,6 +1630,7 @@ export function GenerationForm({
 			id="registered-generator"
 			onSubmit={form.handleSubmit((validated) => {
 				if (
+					reviewLook ||
 					waiting ||
 					submittingRef.current ||
 					currentOwner.current !== ownerId ||
@@ -1355,7 +1648,9 @@ export function GenerationForm({
 					phase: "confirm",
 					publicModel: validated.productKey,
 					textLength: textLengthBucket(validated.prompt.trim().length),
-					inputCount: validated.sourceAssetId || uploading ? 1 : 0,
+					inputCount:
+						Number(Boolean(validated.sourceAssetId || uploading)) +
+						Number(showReferencePair && Boolean(validated.referenceAssetId)),
 				});
 				if (
 					!modelAccessAllowed(validated.productKey, validated.skuKey) ||
@@ -1412,7 +1707,7 @@ export function GenerationForm({
 					{screenCopy("unsupportedRatio")}
 				</output>
 			)}
-			{requireReference && !values.sourceAssetId && (
+			{requireReference && !showReferencePair && !values.sourceAssetId && (
 				<p className="mb-3 text-sm text-violet-200">{imageToImage("referenceNotice")}</p>
 			)}
 			{toolComposer?.beforeReference}
@@ -1422,42 +1717,47 @@ export function GenerationForm({
 					referenceFirst
 					disabled={generation.createGeneration.isPending}
 					referencePanel={
-						toolPrompt?.allowReference !== false && (
-							<ImageSourcePanel
-								pickerRef={photoPicker}
-								jobId={jobId}
-								onStartPortrait={
-									active && ready && !effectEditor && !toolPrompt
-										? () => {
-												photoPicker.current?.open(() =>
-													updatePrompt(photoPrompts("magazinePortrait")),
-												);
-											}
-										: undefined
+						showReferencePair ? (
+							<ReferencePair
+								key={ownerId}
+								primary={sourcePanel}
+								secondary={
+									<ImageSourcePanel
+										key={sample?.revision ?? 0}
+										slot="secondary"
+										pickerRef={secondaryPicker}
+										active={active}
+										ownerId={ownerId}
+										compact
+										presentation="composer"
+										label="Reference image · required"
+										uploadLabel="Reference image · required"
+										sourceAssetId={values.referenceAssetId ?? ""}
+										temporaryReference={secondaryReference}
+										initialReferenceFile={sample?.file ?? initialSecondaryFile}
+										maximumImageBytes={maximumImageBytes}
+										onReadyChange={setSecondaryReady}
+										onPendingChange={updateSecondaryPending}
+										onChange={updateSecondaryAsset}
+										onLocalFileChange={setSecondaryFile}
+									/>
 								}
-								active={active}
-								ownerId={ownerId}
-								compact
-								presentation="composer"
-								label={requireReference ? imageToImage("referenceLabel") : undefined}
-								uploadLabel={
-									requireReference ? imageToImage("referenceLabel") : composer("addReference")
-								}
-								sourceAssetId={values.sourceAssetId}
-								temporaryReference={temporaryReference}
-								initialReferenceFile={initialReferenceFile}
-								maximumImageBytes={Math.min(
-									balance?.maximumInputBytes ?? getPlanEntitlement("free").maximumInputBytes,
-									getImageProductSelectionContract(values.productKey)?.maximumInputBytes ??
-										Number.MAX_SAFE_INTEGER,
-								)}
-								onReadyChange={setSourceReady}
-								onPendingChange={updateSourcePending}
-								onChange={updateSourceAsset}
+								referenceFile={secondaryFile}
+								onMainSample={chooseMainSample}
+								onSample={chooseSecondFile}
+								onReviewChange={setReviewLook}
+								prompt={referencePrompt}
+								onPromptChange={applyReferencePrompt}
+								disabled={referenceDisabled}
+								maximumLength={maximumPromptLength}
+								hasSource={Boolean(sourceUpload || values.sourceAssetId || initialReferenceFile)}
+								hasReference={Boolean(secondaryUpload || values.referenceAssetId)}
 							/>
+						) : (
+							sourcePanel
 						)
 					}
-					maxLength={getImageProductSelectionContract(values.productKey)?.maximumPromptLength}
+					maxLength={maximumPromptLength}
 					label={isImageEdit ? t("fields.prompt") : studio("generation.promptLabel")}
 					hint={isImageEdit ? composer("editHint") : composer("createHint")}
 					suggestionsLabel={isImageEdit ? t("suggestions.label") : composer("promptIdeas")}
@@ -1572,7 +1872,7 @@ export function GenerationForm({
 						}}
 					/>
 				</div>
-				{upgradeRequired && !paidTemplate ? (
+				{upgradeRequired && !paidTemplate && !(showReferencePair && needsReferenceUpload) ? (
 					<Button
 						type="button"
 						variant="primary"
@@ -1594,6 +1894,7 @@ export function GenerationForm({
 						className="studio-submit"
 						disabled={
 							(!input && !needsReferenceUpload && !canWaitForUpload) ||
+							(reviewLook && !needsReferenceUpload) ||
 							Boolean(waiting) ||
 							(!paidTemplate && passSelected && !passReady) ||
 							generation.createGeneration.isPending
@@ -1602,6 +1903,10 @@ export function GenerationForm({
 						onClick={
 							needsReferenceUpload
 								? (event) => {
+										if (showReferencePair) {
+											(needsMainPhoto ? photoPicker : secondaryPicker).current?.open();
+											return;
+										}
 										event.currentTarget.form
 											?.querySelector<HTMLInputElement>('input[type="file"]')
 											?.click();
@@ -1612,7 +1917,15 @@ export function GenerationForm({
 						{waiting || generation.createGeneration.isPending ? (
 							t("starting")
 						) : needsReferenceUpload ? (
-							composer("addReference")
+							showReferencePair ? (
+								needsMainPhoto ? (
+									"Add main photo"
+								) : (
+									"Add reference image"
+								)
+							) : (
+								composer("addReference")
+							)
 						) : (
 							<>
 								<span>{composer(isImageEdit ? "edit" : "generate")}</span>
@@ -1703,24 +2016,16 @@ export function GenerationForm({
 				<CreditBalanceSummary
 					requiredCredits={displayedCredits ?? product.credits}
 					availableCredits={paidCreditBalance}
+					rewardAction={
+						ownerId && !upgradeRequired && !paidTemplate ? (
+							<EarnCreditsButton ownerId={ownerId} cost={displayedCredits ?? product.credits} />
+						) : undefined
+					}
+					oneTimeAction={imagePassOffer}
 					onStarter={continueToStarter}
 				/>
 			)}
-			{!paidTemplate &&
-				!ownedPassCanFund &&
-				(upgradeRequired ||
-					showShortfallOffer ||
-					(values.sourceAssetId && balanceNeedsPass) ||
-					errorKey === "insufficientCredits" ||
-					errorKey === "insufficientImagePasses") && (
-					<SelectedImagePassOffer
-						productKey={values.productKey}
-						skuKey={values.skuKey}
-						outputFormat={controlValues.outputFormat}
-						onContinue={continueToImagePass}
-						disabled={sourcePending || generation.createGeneration.isPending}
-					/>
-				)}
+			{(!showShortfallOffer || !!error) && imagePassOffer}
 			<div className="image-edit-composer-meta composer-meta">
 				<details className="mt-3 text-xs text-muted-foreground">
 					<summary className="py-2 cursor-pointer">
@@ -1733,6 +2038,7 @@ export function GenerationForm({
 			</div>
 			{error && safetyOutcome ? (
 				<ContentSafetyNotice
+					headingRef={onSubmissionNotice}
 					stage="prompt"
 					outcome={safetyOutcome}
 					reason={getModerationErrorReason(error)}
@@ -1774,6 +2080,14 @@ export function GenerationForm({
 							<CreditBalanceSummary
 								requiredCredits={displayedCredits ?? product.credits}
 								availableCredits={paidCreditBalance}
+								rewardAction={
+									ownerId && !upgradeRequired && !paidTemplate ? (
+										<EarnCreditsButton
+											ownerId={ownerId}
+											cost={displayedCredits ?? product.credits}
+										/>
+									) : undefined
+								}
 								onUpgrade={continueToUpgrade}
 								onStarter={showShortfallOffer ? continueToStarter : undefined}
 							/>

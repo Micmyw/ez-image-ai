@@ -73,7 +73,7 @@ it("rejects unknown and sandbox payment provenance before live checkout", async 
 		};
 		await tx.$executeRaw`INSERT INTO "billing_plan" (id, provider, "providerPriceId", "productKind", name,
 			"creditsPerPeriod", "priceMicros", currency, active, metadata,"updatedAt")
-			VALUES (${id}, 'paypal', ${IMAGE_PASS_PAYPAL_SKU},'IMAGE_PASS','image-pass-3',0,2990000,'USD',false,${JSON.stringify(metadata)}::jsonb,now())`;
+			VALUES (${id}, 'paypal', ${IMAGE_PASS_PAYPAL_SKU},'IMAGE_PASS',${offer.offerKey},0,2990000,'USD',false,${JSON.stringify(metadata)}::jsonb,now())`;
 		await expect(readOffer()).resolves.toBeNull();
 		await tx.$executeRaw`UPDATE billing_plan SET active=true WHERE id=${id}`;
 		await tx.$executeRaw`INSERT INTO "payment_event" ("id", "provider", "providerEventId", "verifiedAt", "envelope") VALUES (${id}, 'paypal', ${id}, now(), '{}'::jsonb)`;

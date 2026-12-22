@@ -2,10 +2,11 @@
 // the page's main content changes, never just because the site was rebuilt.
 export const publicPageUpdates = [
 	{ path: "/", lastModified: "2026-12-15" },
-	{ path: "/compress-image", lastModified: "2026-12-15" },
-	{ path: "/blur-image", lastModified: "2026-12-15" },
-	{ path: "/heic-to-jpg", lastModified: "2026-12-15" },
+	{ path: "/compress-image", lastModified: "2026-12-22" },
+	{ path: "/blur-image", lastModified: "2026-12-22" },
+	{ path: "/heic-to-jpg", lastModified: "2026-12-22" },
 	{ path: "/image-to-image", lastModified: "2026-09-21" },
+	{ path: "/reference-image-editor", lastModified: "2026-12-22" },
 	{ path: "/photo-to-coloring-page", lastModified: "2026-10-04" },
 	{ path: "/photo-to-figurine", lastModified: "2026-12-11" },
 	{ path: "/christmas-wallpaper", lastModified: "2026-11-04" },
@@ -15,7 +16,7 @@ export const publicPageUpdates = [
 	{ path: "/gpt-image-2-6-sunburst", lastModified: "2026-11-14" },
 	{ path: "/minimax-h3-image", lastModified: "2026-11-14" },
 	{ path: "/magi-2", lastModified: "2026-12-13" },
-	{ path: "/seedance-2-6", lastModified: "2026-12-16" },
+	{ path: "/seedance-2-6", lastModified: "2026-12-22" },
 	{ path: "/happywan", lastModified: "2026-12-13" },
 	{ path: "/nano-banana-3", lastModified: "2026-12-11" },
 	{ path: "/seedream-5-5", lastModified: "2026-11-13" },

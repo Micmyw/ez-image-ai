@@ -42,22 +42,38 @@ import {
 } from "../../lib/editor-recovery";
 import {
 	beginNewEditorWorkspaceState,
+	pendingReferencePair,
+	restoreReferencePair,
 	type EditorWorkspaceState,
 } from "../../lib/editor-workspace-state";
 import type { GenerationFormValues } from "../../lib/form-schema";
 import { useGenerationMode } from "../../lib/generation-mode-context";
 import type { TemporaryReferenceReceipt } from "../../lib/temporary-reference-upload";
 import { useToolPrompt } from "../../lib/tool-prompt-context";
-import { imageToolReturnHref } from "../../lib/tool-return-path";
+import { imageToolReturnHref, REFERENCE_EDITOR_PATH } from "../../lib/tool-return-path";
 import { loadWorkspaceDraft, saveWorkspaceDraft } from "../../lib/workspace-draft";
 import { GenerationForm } from "../GenerationForm";
 import { RecentJobQueue } from "../RecentJobQueue";
 import { EditorResultPanel } from "./EditorResultPanel";
 import { LocalReferenceProvider } from "./local-reference-preview";
 
+function clearLoginDraftPointer(expectedId: string | null) {
+	try {
+		const returnUrl = new URL(window.location.href);
+		if (returnUrl.searchParams.get("authDraft") !== expectedId) return;
+		returnUrl.searchParams.delete("resume");
+		returnUrl.searchParams.delete("authDraft");
+		window.history.replaceState(window.history.state, "", returnUrl);
+	} catch {
+		// Some embedded browsers disallow history writes. The draft is still usable.
+	}
+}
+
 export function ImageEditorWorkspace({
 	claimedDraft = false,
 	initialDraft,
+	temporaryReference: initialReceipt,
+	secondaryReference: initialSecondaryReceipt,
 	allowedProductKeys,
 	allowedImageSkuKeys,
 	restoreState,
@@ -67,6 +83,8 @@ export function ImageEditorWorkspace({
 }: {
 	claimedDraft?: boolean;
 	initialDraft?: EditorDraftInput | null;
+	temporaryReference?: TemporaryReferenceReceipt;
+	secondaryReference?: TemporaryReferenceReceipt;
 	allowedProductKeys: EditorProductKey[];
 	allowedImageSkuKeys?: ImageSkuKey[];
 	restoreState: EditorRestoreState;
@@ -82,6 +100,8 @@ export function ImageEditorWorkspace({
 	const { user } = useSession();
 	const initialized = useRef(false);
 	const activeAuthDraftId = useRef<string | undefined>(undefined);
+	const [missingDraft, setMissingDraft] = useState(false);
+	const [recoveryAttempt, setRecoveryAttempt] = useState(0);
 	const photoActionRef = useRef<((detail: LandingPromptSelectedDetail) => boolean) | null>(null);
 	const [draftReady, setDraftReady] = useState(false);
 	const [storageUnavailable, setStorageUnavailable] = useState(false);
@@ -90,7 +110,10 @@ export function ImageEditorWorkspace({
 		if (!isEffectEditor) clearBrowserGrowthActiveContentAttribution();
 	}, [isEffectEditor, pathname]);
 	const searchParams = useSearchParams();
-	const example = toolPrompt?.presetOnly ? null : searchParams.get("example");
+	const example =
+		toolPrompt?.presetOnly || pathname === REFERENCE_EDITOR_PATH
+			? null
+			: searchParams.get("example");
 	const draftPath = effectEditor
 		? effectWorkspacePath(pathname, effectEditor.selectedPreset.id)
 		: example
@@ -111,6 +134,8 @@ export function ImageEditorWorkspace({
 	const [workspace, setWorkspace] = useState<EditorWorkspaceState>(() => ({
 		parentJobId: parentJobId ?? null,
 		initialDraft: initialDraft ?? null,
+		temporaryReference: initialReceipt,
+		secondaryReference: initialSecondaryReceipt,
 		formKey: 0,
 		recoveryVisible: true,
 	}));
@@ -119,12 +144,17 @@ export function ImageEditorWorkspace({
 	const [freshProductKey, setFreshProductKey] = useState<EditorProductKey>();
 
 	useEffect(() => {
-		if (initialized.current || !user?.id) return;
+		if (initialized.current || !user?.id || user.isAnonymous) return;
 		initialized.current = true;
 		let active = true;
 		let finished = false;
 		const resumeWorkspace = searchParams.get("resume") === "workspace";
-		const requestedAuthDraft = authDraftId(searchParams.get("authDraft"));
+		const pair = draftPath === REFERENCE_EDITOR_PATH;
+		const explicitDraft = searchParams.has("authDraft");
+		const requestedAuthDraft =
+			searchParams.getAll("authDraft").length === 1
+				? authDraftId(searchParams.get("authDraft"))
+				: null;
 		const explicitRecovery =
 			!resumeWorkspace &&
 			Boolean(
@@ -136,7 +166,7 @@ export function ImageEditorWorkspace({
 					"parentJob",
 					"draftError",
 					"upgrade",
-					...(requestedAuthDraft ? [] : ["resume"]),
+					...(explicitDraft ? [] : ["resume"]),
 				].some((key) => searchParams.has(key)),
 			);
 		void (async () => {
@@ -144,37 +174,47 @@ export function ImageEditorWorkspace({
 				if (!explicitRecovery && !searchParams.has("job")) {
 					let savedWorkspace: ReturnType<typeof loadWorkspaceDraft> = null;
 					try {
-						savedWorkspace = loadWorkspaceDraft(
-							window.sessionStorage,
-							user.id,
-							Date.now(),
-							draftPath,
-						);
+						if (!explicitDraft)
+							savedWorkspace = loadWorkspaceDraft(
+								window.sessionStorage,
+								user.id,
+								Date.now(),
+								draftPath,
+							);
 					} catch {
 						setStorageUnavailable(true);
 					}
-					const capsuleId = requestedAuthDraft ?? savedWorkspace?.authDraftId;
+					const capsuleId = explicitDraft ? requestedAuthDraft : savedWorkspace?.authDraftId;
 					const capsule = capsuleId
 						? await restoreAuthDraft({
 								id: capsuleId,
 								ownerId: user.id,
 								...(requestedAuthDraft
 									? { returnPath: window.location.pathname + window.location.search }
-									: {}),
+									: draftPath === REFERENCE_EDITOR_PATH
+										? { returnPath: draftPath }
+										: {}),
 							})
 						: null;
 					if (!active) return;
-					const saved = requestedAuthDraft && capsule ? capsule : savedWorkspace;
-					const initialReferenceFile =
-						saved && !saved.values.sourceAssetId ? (capsule?.file ?? undefined) : undefined;
-					activeAuthDraftId.current = capsule?.id;
-					if (requestedAuthDraft && !capsule) {
+					const { saved, initialReferenceFile, initialSecondaryFile } = restoreReferencePair(
+						explicitDraft,
+						savedWorkspace,
+						capsule,
+					);
+					// After the owner workspace saves its fields, only pending local files need IndexedDB.
+					activeAuthDraftId.current =
+						initialReferenceFile || initialSecondaryFile ? capsule?.id : undefined;
+					if (explicitDraft && !capsule) {
+						setMissingDraft(true);
+						if (capsuleId)
+							void trackGenerationJourney({
+								stage: "draft_restore_failed",
+								draftRef: capsuleId,
+								reason: "unavailable",
+							});
+					} else if (pair && capsuleId && !capsule) {
 						setStorageUnavailable(true);
-						void trackGenerationJourney({
-							stage: "draft_restore_failed",
-							draftRef: requestedAuthDraft,
-							reason: "unavailable",
-						});
 					}
 					if (saved) {
 						const { productKey, ...input } = saved.values;
@@ -193,24 +233,24 @@ export function ImageEditorWorkspace({
 							},
 							parentJobId: saved.parentJobId,
 							temporaryReference: saved.temporaryReference,
+							secondaryReference: saved.secondaryReference,
 							initialReferenceFile,
+							initialSecondaryFile,
 							fundingSource: saved.fundingSource,
 							formKey: current.formKey + 1,
 						}));
 						setSourceReady(false);
-						if (capsule)
+						if (capsule && explicitDraft)
 							void trackGenerationJourney({ stage: "draft_restored", draftRef: capsule.id });
 					}
 					// The draft has already been restored locally. Removing its pointer must not rerender the page on the server.
-					if (resumeWorkspace || (requestedAuthDraft && capsule)) {
-						const returnUrl = new URL(window.location.href);
-						returnUrl.searchParams.delete("resume");
-						returnUrl.searchParams.delete("authDraft");
-						window.history.replaceState(null, "", returnUrl);
-					}
+					if (explicitDraft ? capsule : resumeWorkspace) clearLoginDraftPointer(requestedAuthDraft);
 				}
 			} catch {
-				if (active) setStorageUnavailable(true);
+				if (active) {
+					if (explicitDraft) setMissingDraft(true);
+					else setStorageUnavailable(true);
+				}
 			}
 			if (active) {
 				finished = true;
@@ -221,13 +261,22 @@ export function ImageEditorWorkspace({
 			active = false;
 			if (!finished) initialized.current = false;
 		};
-	}, [draftPath, initialDraft, restoreState, searchParams, user?.id]);
+	}, [
+		draftPath,
+		initialDraft,
+		restoreState,
+		searchParams,
+		user?.id,
+		user?.isAnonymous,
+		recoveryAttempt,
+	]);
 	useEffect(() => {
 		function resetWorkspace(event: Event) {
 			const productKey = (event as CustomEvent<StudioWorkspaceResetDetail>).detail?.productKey;
 			if (!isEditorProductKey(productKey)) return;
 			setFreshProductKey(productKey);
 			setWorkspace(beginNewEditorWorkspaceState);
+			setMissingDraft(false);
 			activeAuthDraftId.current = undefined;
 			setSourceReady(false);
 			setUpgradeRestored(false);
@@ -241,8 +290,9 @@ export function ImageEditorWorkspace({
 			temporaryReference?: TemporaryReferenceReceipt,
 			fundingSource?: "CREDITS" | "IMAGE_PASS",
 			submitted?: true,
+			secondaryReference?: TemporaryReferenceReceipt,
 		) => {
-			if (!user?.id) return;
+			if (!user?.id || user.isAnonymous) return;
 			try {
 				setStorageUnavailable(
 					!saveWorkspaceDraft(
@@ -253,8 +303,15 @@ export function ImageEditorWorkspace({
 							submitted,
 							parentJobId: workspace.parentJobId,
 							temporaryReference,
+							secondaryReference,
 							fundingSource,
-							authDraftId: activeAuthDraftId.current,
+							...(draftPath === REFERENCE_EDITOR_PATH
+								? pendingReferencePair(
+										activeAuthDraftId.current,
+										values.sourceAssetId ? undefined : workspace.initialReferenceFile,
+										values.referenceAssetId ? undefined : workspace.initialSecondaryFile,
+									)
+								: { authDraftId: activeAuthDraftId.current }),
 						},
 						Date.now(),
 						draftPath,
@@ -264,7 +321,14 @@ export function ImageEditorWorkspace({
 				setStorageUnavailable(true);
 			}
 		},
-		[draftPath, user?.id, workspace.parentJobId],
+		[
+			draftPath,
+			user?.id,
+			user?.isAnonymous,
+			workspace.parentJobId,
+			workspace.initialReferenceFile,
+			workspace.initialSecondaryFile,
+		],
 	);
 
 	useEffect(() => {
@@ -295,6 +359,7 @@ export function ImageEditorWorkspace({
 			parentJobId: restored.parentJobId,
 			initialDraft: restored.draft,
 			temporaryReference: restored.temporaryReference,
+			secondaryReference: restored.secondaryReference,
 			formKey: current.formKey + 1,
 			recoveryVisible: true,
 		}));
@@ -318,10 +383,23 @@ export function ImageEditorWorkspace({
 		toolPrompt?.returnPath,
 	]);
 
-	const unlinkSource = useCallback(() => {
-		activeAuthDraftId.current = undefined;
-		setWorkspace((current) => (current.parentJobId ? { ...current, parentJobId: null } : current));
-	}, []);
+	const unlinkSource = useCallback(
+		(slot: "primary" | "secondary") => {
+			const pair = draftPath === REFERENCE_EDITOR_PATH;
+			if (!pair) activeAuthDraftId.current = undefined;
+			setWorkspace((current) => {
+				// Finishing or discarding one upload must keep the other local file recoverable.
+				if (slot === "secondary")
+					return current.initialSecondaryFile
+						? { ...current, initialSecondaryFile: undefined }
+						: current;
+				if (pair && current.initialReferenceFile)
+					return { ...current, initialReferenceFile: undefined, parentJobId: null };
+				return current.parentJobId ? { ...current, parentJobId: null } : current;
+			});
+		},
+		[draftPath],
+	);
 
 	function selectJob(nextJobId: string | null) {
 		const url = new URL(window.location.href);
@@ -348,6 +426,7 @@ export function ImageEditorWorkspace({
 	}
 
 	function beginNewEdit() {
+		activeAuthDraftId.current = undefined;
 		setWorkspace(beginNewEditorWorkspaceState);
 		setFreshProductKey(undefined);
 		setSourceReady(false);
@@ -412,27 +491,58 @@ export function ImageEditorWorkspace({
 					{studio("storageUnavailable")}
 				</output>
 			)}
-			<div data-editor-layout="inline" className="min-w-0">
+			{missingDraft && !jobId && (
+				<div role="alert" className="mb-4 p-4 text-sm text-amber-100 bg-black/20 rounded-xl">
+					<p>{studio("draftRecovery.missing")}</p>
+					<div className="mt-3 gap-2 flex flex-wrap">
+						<Button
+							type="button"
+							onClick={() => {
+								initialized.current = false;
+								setDraftReady(false);
+								setMissingDraft(false);
+								setRecoveryAttempt((attempt) => attempt + 1);
+							}}
+						>
+							{studio("draftRecovery.retry")}
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
+							onClick={() => {
+								clearLoginDraftPointer(searchParams.get("authDraft"));
+								setMissingDraft(false);
+							}}
+						>
+							{studio("draftRecovery.fresh")}
+						</Button>
+					</div>
+				</div>
+			)}
+			<div data-editor-layout="inline" className="min-w-0" hidden={missingDraft && !jobId}>
 				<LocalReferenceProvider>
 					<GenerationForm
 						photoActionRef={photoActionRef}
-						ready={draftReady}
+						ready={draftReady && !missingDraft}
 						requireReference={requireReference}
 						layout={
 							pathname === "/image-to-image" ||
+							pathname === REFERENCE_EDITOR_PATH ||
 							pathname === "/photo-to-coloring-page" ||
 							effectEditor
 								? "minimal"
 								: "default"
 						}
 						onSourceChanged={unlinkSource}
-						onDraftChange={draftReady ? persistDraft : undefined}
+						onDraftChange={draftReady && !missingDraft ? persistDraft : undefined}
 						workspaceDraftPath={draftPath}
 						jobId={jobId}
 						key={workspace.formKey}
 						initialDraft={workspace.initialDraft}
 						initialTemporaryReference={workspace.temporaryReference}
+						initialSecondaryReference={workspace.secondaryReference}
 						initialReferenceFile={workspace.initialReferenceFile}
+						initialSecondaryFile={workspace.initialSecondaryFile}
 						initialFundingSource={workspace.fundingSource}
 						initialProductKey={freshProductKey}
 						allowedProductKeys={allowedProductKeys}
@@ -443,6 +553,7 @@ export function ImageEditorWorkspace({
 							setSubmittedJobId(null);
 							resultReveal.start();
 						}}
+						onSubmissionNotice={active ? resultReveal.revealNotice : undefined}
 						onCreated={(id) => {
 							setSubmittedJobId(id);
 							// Start the authorized read as soon as the server accepts the job.

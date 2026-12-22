@@ -6,6 +6,7 @@ import {
 	HOMEPAGE_IDEA_PLACEMENTS,
 } from "@repo/config/homepage-ideas";
 import { PORTRAIT_PACK_CTAS, PORTRAIT_PACK_PLACEMENTS } from "@repo/config/portrait-packs";
+import { PRICING_EVENT_NAMES } from "@repo/config/pricing-events";
 import { z } from "zod";
 
 export const conversionInputSchema = z
@@ -141,6 +142,9 @@ export const conversionOutputSchema = z.object({
 	firstAttempt: z.object({ attempted: count, succeeded: count, failed: count }),
 	checkoutFailures: z.array(z.object({ category: z.string(), events: count })),
 	failures: z.array(z.object({ reason: z.string(), jobs: count })),
+	pricingActivity: z
+		.array(z.object({ action: z.enum(PRICING_EVENT_NAMES), events: count, browsers: count }))
+		.default([]),
 	checkoutProducts: z.array(
 		z.object({
 			productKind: z.string(),

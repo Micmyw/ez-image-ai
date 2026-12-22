@@ -54,6 +54,9 @@ const providerWebhookHandler = createProviderWebhookHandler({
 export function createApiApp(dependencies: Partial<ApiAppDependencies> = {}) {
 	return (
 		createApiTransport("application", dependencies)
+			.get("/rewards/invite", async (c) =>
+				(await import("./modules/media/invite-landing")).handleInviteLanding(c.req.raw),
+			)
 			.on(["GET", "HEAD"], "/media/original", (c) => serveProviderOriginal(c.req.raw))
 			// Payments webhook handler
 			.post("/webhooks/payments", (c) =>

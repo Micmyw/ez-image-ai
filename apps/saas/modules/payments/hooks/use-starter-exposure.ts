@@ -7,7 +7,7 @@ import { useCallback } from "react";
 import { trackStarterView } from "../lib/conversion";
 
 /** A background card behind another dialog is not an impression. */
-export function observeStarterOffer(target: HTMLElement, entry: StarterEntry) {
+export function observeOfferExposure(target: HTMLElement, record: () => void) {
 	if (typeof IntersectionObserver === "undefined") return;
 	let timer: number | undefined;
 	let visible = false;
@@ -28,7 +28,7 @@ export function observeStarterOffer(target: HTMLElement, entry: StarterEntry) {
 		timer = window.setTimeout(() => {
 			timer = undefined;
 			if (!unobstructed()) return;
-			trackStarterView(entry, target);
+			record();
 			stop();
 		}, 1000);
 	};
@@ -54,6 +54,10 @@ export function observeStarterOffer(target: HTMLElement, entry: StarterEntry) {
 	});
 	document.addEventListener("visibilitychange", refresh);
 	return stop;
+}
+
+export function observeStarterOffer(target: HTMLElement, entry: StarterEntry) {
+	return observeOfferExposure(target, () => trackStarterView(entry, target));
 }
 
 export function useStarterExposure(entry: StarterEntry, active = true) {

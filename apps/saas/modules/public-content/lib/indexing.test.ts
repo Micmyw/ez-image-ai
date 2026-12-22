@@ -49,6 +49,27 @@ describe("public HTML and HTTP indexing agree", () => {
 			expect(header).toBe(follow ? "noindex, follow" : "noindex, nofollow");
 		}
 	});
+	it("indexes the reference image editor only in English and excludes private drafts", () => {
+		const path = "/reference-image-editor";
+		expect(proxyConfig.matcher).toContain(path);
+		const canonical = `https://example.com${path}`;
+		const page = inspect(path);
+		expect(page.metadata.alternates).toEqual({ canonical });
+		expect(page.metadata.robots).toEqual({ index: true, follow: true });
+		expect(page.header).toBeNull();
+		for (const locale of ["de", "es", "fr"]) {
+			const { metadata, header } = inspect(path, "lang=" + locale);
+			expect(metadata.alternates).toEqual({ canonical });
+			expect(metadata.robots).toEqual({ index: false, follow: true });
+			expect(header).toBe("noindex, follow");
+		}
+		for (const query of ["asset=owned-photo", "job=private", "guestJob=private", "authDraft="]) {
+			const { metadata, header } = inspect(path, query);
+			expect(metadata.alternates).toEqual({ canonical });
+			expect(metadata.robots).toEqual({ index: false, follow: false });
+			expect(header).toBe("noindex, nofollow");
+		}
+	});
 	it("serves the selected figurine look with a clean localized canonical", () => {
 		const path = "/photo-to-figurine";
 		expect(proxyConfig.matcher).toContain(path);
@@ -155,6 +176,7 @@ describe("public HTML and HTTP indexing agree", () => {
 			"/",
 			"/create",
 			"/image-to-image",
+			"/reference-image-editor",
 			"/photo-to-coloring-page",
 			"/photo-to-figurine",
 			"/gpt-image-2-6-flare",

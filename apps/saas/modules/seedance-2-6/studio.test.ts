@@ -1,24 +1,28 @@
 import { readFileSync } from "node:fs";
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { parseVideoDraft, videoConfirmationKey, videoDraftKey } from "../video-v1/draft-storage";
-import { saveSeedanceDraft } from "./draft";
+import { parseVideoDraft, serializeVideoDraft } from "../video-v1/draft-storage";
 import { seedanceMessages } from "./messages.server";
-import { CLIPS, clipPath, timedPrompt } from "./studio";
-
-function storageFixture() {
-	const data = new Map<string, string>();
-	return {
-		data,
-		getItem: (key: string) => data.get(key) ?? null,
-		setItem: (key: string, value: string) => {
-			data.set(key, value);
-		},
-	};
-}
+import { CLIPS, clipPath, coverPath, shotPath, seedanceTool, timedPrompt } from "./studio";
 
 describe("Seedance example storyboards", () => {
+	it.each(["en", "de", "es", "fr"])("provides distinct localized FAQs in %s", (locale) => {
+		const { faqGroups } = seedanceMessages(locale);
+		expect(faqGroups.map((g) => g.questions.length)).toEqual([5, 5, 5]);
+		expect(new Set(faqGroups.map((g) => g.heading)).size).toBe(3);
+		const entries = faqGroups.flatMap((g) => g.questions);
+		expect(new Set(entries.map((item) => item.q)).size).toBe(entries.length);
+		const english = seedanceMessages("en").faqGroups.flatMap((g) => g.questions);
+		for (const [i, { q, a }] of entries.entries()) {
+			expect(q.trim()).toBeTruthy();
+			expect(a.trim()).toBeTruthy();
+			if (locale !== "en") {
+				expect(q).not.toBe(english[i]!.q);
+				expect(a).not.toBe(english[i]!.a);
+			}
+		}
+	});
 	it.each(["en", "de", "es", "fr"])(
 		"pairs each %s video with captions, thumbnails and three editable scenes",
 		(locale) => {
@@ -27,13 +31,25 @@ describe("Seedance example storyboards", () => {
 			for (const clip of CLIPS) {
 				const example = copy.studio[clip.id];
 				expect(example.shots).toHaveLength(clip.starts.length);
+				expect(example.direction).toBeTruthy();
+				expect(example.topic).toBeTruthy();
+				for (const i of clip.starts.keys())
+					expect(
+						readFileSync("public" + shotPath(clip, i))
+							.subarray(8, 12)
+							.toString(),
+					).toBe("WEBP");
 				expect(example.moves).toHaveLength(clip.starts.length);
 				expect(new Set(example.shots).size).toBe(3);
 				if (locale !== "en")
 					expect(example.shots).not.toEqual(seedanceMessages("en").studio[clip.id].shots);
-				for (const suffix of [".webp", "-thumb.webp"] as const)
+				for (const file of [
+					coverPath(clip),
+					clipPath(clip, ".webp"),
+					clipPath(clip, "-thumb.webp"),
+				])
 					expect(
-						readFileSync("public" + clipPath(clip, suffix))
+						readFileSync("public" + file)
 							.subarray(8, 12)
 							.toString(),
 					).toBe("WEBP");
@@ -51,51 +67,18 @@ describe("Seedance example storyboards", () => {
 		expect(timedPrompt(CLIPS[1], ["", "", ""])).toBe("");
 	});
 
-	it.each(CLIPS)("transfers $id only to an owner-bound, unsubmitted 2.5 draft", (clip) => {
-		const storage = storageFixture();
-		const prompt = timedPrompt(clip, seedanceMessages("en").studio[clip.id].shots);
-		const replace = vi.fn(() => false);
-		for (const owner of ["guest", "owner-a"]) {
-			expect(saveSeedanceDraft(storage, owner, clip, prompt, replace)).toBe("saved");
-			const raw = storage.getItem(videoDraftKey(owner));
-			expect(parseVideoDraft(raw, owner)).toEqual({
-				productKey: "video-seedance-2-5",
-				mode: "text-to-video",
-				inputAssetId: null,
-				aspectRatio: clip.aspectRatio,
-				duration: clip.seconds,
-				resolution: "720p",
-				sound: true,
-				prompt,
-			});
-			expect(parseVideoDraft(raw, "other")).toBeNull();
-		}
-		expect(replace).not.toHaveBeenCalled();
-		expect([...storage.data.keys()]).toEqual([videoDraftKey("guest"), videoDraftKey("owner-a")]);
-	});
-
-	it("preserves pending requests and requires confirmation before replacing a draft", () => {
-		const storage = storageFixture();
-		const key = videoDraftKey("u");
-		const pending = videoConfirmationKey("u");
-		storage.setItem(key, "original");
-		const save = (replace: () => boolean) =>
-			saveSeedanceDraft(storage, "u", CLIPS[0], "edited", replace);
-		expect(save(() => false)).toBe("cancelled");
-		expect(
-			save(() => {
-				storage.setItem(pending, "unresolved");
-				return true;
-			}),
-		).toBe("pending");
-		const replace = vi.fn(() => true);
-		expect(save(replace)).toBe("pending");
-		expect(replace).not.toHaveBeenCalled();
-		expect(storage.getItem(key)).toBe("original");
-		expect(storage.getItem(pending)).toBe("unresolved");
-		storage.data.delete(pending);
-		expect(save(replace)).toBe("saved");
-		expect(replace).toHaveBeenCalledOnce();
-		expect(parseVideoDraft(storage.getItem(key), "u")?.prompt).toBe("edited");
+	it.each(CLIPS)("restores $id only as an account-scoped 2.6 draft", (clip) => {
+		const draft = {
+			...seedanceTool.initialDraft,
+			duration: clip.seconds,
+			aspectRatio: clip.aspectRatio,
+			prompt: timedPrompt(clip, seedanceMessages("en").studio[clip.id].shots),
+		};
+		expect(seedanceTool.accepts(draft)).toBe(true);
+		expect(seedanceTool.accepts({ ...draft, productKey: "video-seedance-2-5" })).toBe(false);
+		expect(seedanceTool.accepts({ ...draft, resolution: "480p" })).toBe(false);
+		const saved = serializeVideoDraft(draft, "owner-a");
+		expect(parseVideoDraft(saved, "owner-a")).toEqual(draft);
+		expect(parseVideoDraft(saved, "owner-b")).toBeNull();
 	});
 });

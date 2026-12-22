@@ -9,6 +9,7 @@ vi.mock("../client", () => ({
 import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_LEGACY_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_STANDARD_OFFER,
 } from "@repo/config/image-pass";
 
@@ -21,7 +22,7 @@ const command = {
 	submittedByUserId: "buyer",
 	billingPlanId: "image-pass-plan",
 	productKind: "IMAGE_PASS" as const,
-	planKey: "image-pass-3",
+	planKey: "image-pass-5",
 	interval: "one-time" as const,
 	idempotencyKey: "image-pass-buy-1",
 	imagePassOfferSnapshot: getImagePassOfferSnapshot(),
@@ -56,16 +57,16 @@ describe("image-pass checkout persistence", () => {
 				productKind: "IMAGE_PASS",
 				imagePassOfferSnapshot: getImagePassOfferSnapshot(),
 				creditPackTotalCredits: null,
-				activeScopeKey: "USER:buyer:IMAGE_PASS:image-pass-3:one-time",
+				activeScopeKey: "USER:buyer:IMAGE_PASS:image-pass-5:one-time",
 			}),
 		});
 	});
-	it.each([IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER])(
+	it.each([IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER, IMAGE_PASS_THREE_OFFER])(
 		"preserves supplied $offerVersion terms instead of substituting current pricing",
 		async (snapshot) => {
 			const { client, create } = fixture();
 			await createPaymentCheckoutIntent(
-				{ ...command, imagePassOfferSnapshot: snapshot },
+				{ ...command, planKey: snapshot.offerKey, imagePassOfferSnapshot: snapshot },
 				client as never,
 			);
 			expect(create).toHaveBeenCalledWith({
@@ -78,6 +79,7 @@ describe("image-pass checkout persistence", () => {
 		{ ownerType: "ORGANIZATION" },
 		{ ownerId: "someone-else" },
 		{ planKey: "other" },
+		{ planKey: "image-pass-3" },
 		{ imagePassOfferSnapshot: { ...getImagePassOfferSnapshot(), units: 75 } },
 	])("refuses malformed purchase commands %s", async (patch) => {
 		const { client, create } = fixture();

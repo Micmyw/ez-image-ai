@@ -8,6 +8,7 @@ import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import { useGrowthExperiment } from "@shared/hooks/use-growth-experiment";
 import { InfoIcon, ShieldAlertIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
+import type { Ref } from "react";
 
 import { LazyPortraitPackInvitation } from "../../portrait-packs/components/LazyPortraitPackInvitation";
 
@@ -35,7 +36,7 @@ function OutfitPromptActions({
 	const offerOutfit = userHasConsented ? experiment.variant === "outfit" : policyReady;
 	return (
 		<div ref={experiment.exposureRef} className="gap-2 flex flex-wrap">
-			<Button type="button" size="sm" variant="secondary" className="min-h-11" onClick={onRevise}>
+			<Button type="button" variant="primary" className="min-h-11 h-auto" onClick={onRevise}>
 				{t("editInstruction")}
 			</Button>
 			{offerOutfit && (
@@ -43,7 +44,7 @@ function OutfitPromptActions({
 					type="button"
 					size="sm"
 					variant="secondary"
-					className="min-h-11"
+					className="min-h-11 h-auto"
 					onClick={() => {
 						if (userHasConsented) experiment.trackClick();
 						onNewPrompt(t("outfitPrompt"));
@@ -65,6 +66,7 @@ export function ContentSafetyNotice({
 	credits = "0",
 	fundingSource = "CREDITS",
 	jobId,
+	headingRef,
 	onRevise,
 	onNewPrompt,
 	onStartPortrait,
@@ -79,6 +81,7 @@ export function ContentSafetyNotice({
 	credits?: string;
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	jobId?: string;
+	headingRef?: Ref<HTMLHeadingElement>;
 	onRevise?: () => void;
 	onNewPrompt?: (prompt: string) => void;
 	onStartPortrait?: () => void;
@@ -97,7 +100,16 @@ export function ContentSafetyNotice({
 	const showPortraitRecovery = blocked && !pendingProviderBilling && safeReason === "sexualContent";
 	const canRevise =
 		!pendingProviderBilling &&
-		(blocked || outcome === "review" || outcome === "unsupportedLanguage");
+		(blocked ||
+			outcome === "review" ||
+			outcome === "unsupportedLanguage" ||
+			(stage === "input" && billing === "beforeGeneration"));
+	const billingMessage =
+		billing === "pending"
+			? t(fundingSource === "IMAGE_PASS" ? "billing.pendingPass" : "billing.pending")
+			: fundingSource === "IMAGE_PASS"
+				? pass("fundingPolicy")
+				: t(`billing.${billing}`, { credits });
 	const Icon = blocked ? ShieldAlertIcon : InfoIcon;
 	const linkClass =
 		"inline-flex min-h-8 items-center rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4";
@@ -108,7 +120,11 @@ export function ContentSafetyNotice({
 			className={`min-w-0 [overflow-wrap:anywhere] ${blocked ? "border-amber-500/60 bg-card text-card-foreground" : "border-border bg-muted/40"} ${className ?? ""}`}
 		>
 			<Icon aria-hidden="true" />
-			<h3 className="text-base font-semibold leading-snug">
+			<h3
+				ref={headingRef}
+				tabIndex={headingRef ? -1 : undefined}
+				className="text-base font-semibold leading-snug"
+			>
 				{t(
 					providerRejection
 						? "titles.providerBlocked"
@@ -129,17 +145,33 @@ export function ContentSafetyNotice({
 								: `summary.${stage}.${outcome}`,
 					)}
 				</p>
-				{stage === "input" && canRevise && onRevise && (
+				{billing === "beforeGeneration" && (
+					<p className="font-medium">
+						{fundingSource === "IMAGE_PASS" && <strong>{pass("fundingPolicyTitle")} </strong>}
+						{billingMessage}
+					</p>
+				)}
+				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
+					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
+				) : canRevise && onRevise ? (
 					<Button
 						type="button"
-						size="sm"
-						variant="secondary"
+						variant="primary"
 						className="min-h-11 h-auto"
-						onClick={onRevise}
+						onClick={() => {
+							if (startDifferentPrompt) onNewPrompt("");
+							onRevise();
+						}}
 					>
-						{t("replaceImage")}
+						{t(
+							stage === "input"
+								? "replaceImage"
+								: startDifferentPrompt
+									? "newInstruction"
+									: "editInstruction",
+						)}
 					</Button>
-				)}
+				) : null}
 				<dl className="space-y-3 text-sm">
 					<div>
 						<dt className="font-medium">{t("reasonLabel")}</dt>
@@ -161,18 +193,14 @@ export function ContentSafetyNotice({
 							)}
 						</dd>
 					</div>
-					<div className="p-3 rounded-lg border border-border/60 bg-background/70">
-						<dt className="font-medium">
-							{fundingSource === "IMAGE_PASS" ? pass("fundingPolicyTitle") : t("creditsLabel")}
-						</dt>
-						<dd className="mt-0.5">
-							{billing === "pending"
-								? t(fundingSource === "IMAGE_PASS" ? "billing.pendingPass" : "billing.pending")
-								: fundingSource === "IMAGE_PASS"
-									? pass("fundingPolicy")
-									: t(`billing.${billing}`, { credits })}
-						</dd>
-					</div>
+					{billing !== "beforeGeneration" && (
+						<div className="p-3 rounded-lg border border-border/60 bg-background/70">
+							<dt className="font-medium">
+								{fundingSource === "IMAGE_PASS" ? pass("fundingPolicyTitle") : t("creditsLabel")}
+							</dt>
+							<dd className="mt-0.5">{billingMessage}</dd>
+						</div>
+					)}
 					<div>
 						<dt className="font-medium">{t("nextLabel")}</dt>
 						<dd className="mt-0.5 text-muted-foreground">
@@ -206,26 +234,6 @@ export function ContentSafetyNotice({
 					>
 						{styles(stage === "input" ? "portraitNewPhoto" : "portrait")}
 					</Button>
-				)}
-				{blockedPrompt && safeReason === "sexualContent" && onNewPrompt && onRevise ? (
-					<OutfitPromptActions onRevise={onRevise} onNewPrompt={onNewPrompt} />
-				) : (
-					stage !== "input" &&
-					onRevise &&
-					canRevise && (
-						<Button
-							type="button"
-							size="sm"
-							variant="secondary"
-							className="min-h-11"
-							onClick={() => {
-								if (startDifferentPrompt) onNewPrompt("");
-								onRevise();
-							}}
-						>
-							{t(startDifferentPrompt ? "newInstruction" : "editInstruction")}
-						</Button>
-					)
 				)}
 				<div className="gap-x-4 gap-y-2 text-sm flex flex-wrap">
 					<a href="/terms" target="_blank" rel="noopener noreferrer" className={linkClass}>

@@ -91,7 +91,13 @@ vi.mock("@tanstack/react-query", () => ({
 		state.query(options);
 		return {
 			data: options.enabled
-				? { status: state.status, provider: "paypal", amount: "15.00", currency: "USD" }
+				? {
+						status: state.status,
+						provider: "paypal",
+						amount: "15.00",
+						currency: "USD",
+						providers: [{ name: "paypal", packKey: PUBLIC_CREDIT_PACKS[0]!.packKey }],
+					}
 				: undefined,
 			isSuccess: options.enabled,
 			isError: false,
@@ -105,7 +111,7 @@ import {
 	readCreditPackCheckoutContext,
 	saveCreditPackCheckoutContext,
 } from "../lib/credit-pack-checkout-context";
-import { CreditPackCheckoutActions } from "./CreditPackCheckoutActions";
+import { CreditPackCheckoutActions, CreditPackPaymentOptions } from "./CreditPackCheckoutActions";
 import { CreditPackCheckoutRecovery } from "./CreditPackCheckoutRecovery";
 const packKey = PUBLIC_CREDIT_PACKS[0]!.packKey;
 function render() {
@@ -192,6 +198,35 @@ describe("credit pack checkout creation and browser recovery", () => {
 		state.ownerId = "";
 		render();
 		expect(state.query).not.toHaveBeenCalled();
+	});
+	it("preserves the credit-pack selection and locale across signup without opening checkout", () => {
+		state.ownerId = "";
+		button(CreditPackCheckoutActions({ packKey, locale: "es" }))();
+		expect(state.push).toHaveBeenCalledWith(
+			"/signup?redirectTo=" +
+				encodeURIComponent(`/pricing?resume=credit-packs&pack=${packKey}&provider=paypal&lang=es`),
+		);
+		expect(state.checkout).not.toHaveBeenCalled();
+	});
+	it("also preserves the selection when a previously valid session expires", async () => {
+		state.checkout.mockRejectedValue({ code: "UNAUTHORIZED" });
+		button(render())();
+		await flush();
+		expect(state.push).toHaveBeenCalledWith(
+			"/signup?redirectTo=" +
+				encodeURIComponent(`/pricing?resume=credit-packs&pack=${packKey}&provider=paypal`),
+		);
+		expect(state.action).toBeNull();
+	});
+	it("asks for a new choice instead of switching the payment method when the selected option disappears", () => {
+		const element = CreditPackPaymentOptions({
+			active: true,
+			initialPack: { packKey, provider: "waffo" },
+			children: null,
+		});
+		expect(element.props.value.provider).toBeNull();
+		expect(text(element)).toContain("pricing.creditPackProviderChanged");
+		expect(state.checkout).not.toHaveBeenCalled();
 	});
 	it("releases a restored redirecting action before the recovery chunk is ready", () => {
 		state.action = { key: `pack:${packKey}:paypal`, stage: "redirecting" };

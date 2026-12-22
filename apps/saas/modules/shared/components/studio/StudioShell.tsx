@@ -87,7 +87,9 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 	const { user } = useSession();
 	const registered = Boolean(user && user.isAnonymous !== true);
 	const pathname = usePathname();
-	const showSidebar = pathname === "/create" || (registered && pathname !== "/");
+	// Keep the model composer centered during sign-in, with the same account menu as home.
+	const showSidebar =
+		pathname === "/create" || (registered && pathname !== "/" && pathname !== "/seedance-2-6");
 	// The drawer owns these controls at 1200px and below. CSS alone would
 	// leave hidden account, notifications and video queries running.
 	const desktop = useMediaQuery("(width > 1200px)");
@@ -319,9 +321,7 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 							<div className="studio-header-identity">
 								{showSidebar && (
 									<span className="studio-workspace-title">
-										{pathname.startsWith("/video") ||
-										pathname === "/happywan" ||
-										pathname === "/seedance-2-6"
+										{pathname.startsWith("/video") || pathname === "/happywan"
 											? accountMenu("video")
 											: t("create")}
 									</span>

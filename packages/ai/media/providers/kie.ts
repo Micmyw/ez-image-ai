@@ -12,6 +12,7 @@ import {
 	type ImageSkuKey,
 } from "@repo/config";
 import { KIE_CREDIT_COST_MICROS } from "@repo/config/kie-image-callback";
+import { referencePairInputError } from "@repo/config/reference-image-editor";
 import { z } from "zod";
 
 import { kieTextImageModel } from "../catalog/image-input-routes";
@@ -113,6 +114,12 @@ export class KieProviderAdapter implements MediaProviderAdapter {
 	constructor(private readonly options: KieProviderOptions) {}
 
 	async submit(input: ProviderSubmitInput): Promise<ProviderSubmission> {
+		// A persisted second ID must have been resolved, never silently dropped.
+		if (
+			"referenceAssetId" in input.input ||
+			("referenceAsset" in input.input && input.input.kind !== "image-to-image")
+		)
+			throw unsupportedKieInput();
 		const isImageJob =
 			input.input.kind === "image-to-image" || input.input.kind === "text-to-image";
 		const request = isImageJob
@@ -369,6 +376,7 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 		if (
 			input.providerModelId !== KIE_LAYER_MODEL ||
 			input.input.kind !== "image-to-image" ||
+			input.input.referenceAsset !== undefined ||
 			!parseImageSelection(MOTION_LAYERS.productKey, input.input) ||
 			!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, input.input)
 		)
@@ -402,19 +410,40 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 		!acceptsNanoBanana3Reference(input.input.sourceAsset.mimeType, parsedSelection)
 	)
 		throw unsupportedKieInput();
-	const maximumInputPixels = selection.contract.maximumInputPixels;
-	if (input.input.kind === "image-to-image" && maximumInputPixels !== undefined) {
-		const { width, height } = input.input.sourceAsset;
+	let imageUrls: string[] | undefined;
+	if (input.input.kind === "image-to-image") {
+		const { sourceAsset, referenceAsset } = input.input;
+		const pair = referenceAsset !== undefined;
 		if (
-			typeof width !== "number" ||
-			typeof height !== "number" ||
-			!Number.isSafeInteger(width) ||
-			!Number.isSafeInteger(height) ||
-			width <= 0 ||
-			height <= 0 ||
-			width * height > maximumInputPixels
+			pair &&
+			(!sourceAsset ||
+				!referenceAsset ||
+				!sourceAsset.assetId ||
+				!referenceAsset.assetId ||
+				sourceAsset.assetId === referenceAsset.assetId ||
+				sourceAsset.transferUrl === referenceAsset.transferUrl)
 		)
 			throw unsupportedKieInput();
+		// The text refers to the subject first and the reference second.
+		const images = pair ? [sourceAsset, referenceAsset] : [sourceAsset];
+		const maximumInputPixels = selection.contract.maximumInputPixels;
+		for (const image of images) {
+			if (pair && (!image.transferUrl || referencePairInputError(selection.productKey, image)))
+				throw unsupportedKieInput();
+			if (maximumInputPixels === undefined) continue;
+			const { width, height } = image;
+			if (
+				typeof width !== "number" ||
+				typeof height !== "number" ||
+				!Number.isSafeInteger(width) ||
+				!Number.isSafeInteger(height) ||
+				width <= 0 ||
+				height <= 0 ||
+				width * height > maximumInputPixels
+			)
+				throw unsupportedKieInput();
+		}
+		imageUrls = images.map((image) => image.transferUrl);
 	}
 	const prompt = input.input.prompt.trim();
 	if (
@@ -461,9 +490,7 @@ function buildKieImageRequest(input: ProviderSubmitInput): Record<string, unknow
 		model: input.providerModelId,
 		...(input.webhookUrl ? { callBackUrl: input.webhookUrl } : {}),
 		input: {
-			...(input.input.kind === "image-to-image"
-				? { [spec.sourceField]: [input.input.sourceAsset.transferUrl] }
-				: {}),
+			...(imageUrls ? { [spec.sourceField]: imageUrls } : {}),
 			prompt:
 				isGptImage26Sku(skuKey) && input.input.outputFormat === "svg"
 					? `${prompt}\n\nCreate a static, self-contained SVG using vector shapes and paths. Convert all lettering to outline paths; do not use text or tspan elements, embedded images, external resources, scripts, animation, or stylesheets.`

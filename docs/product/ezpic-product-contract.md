@@ -30,13 +30,17 @@ Accepted orders retain their frozen funding policies. Shared credits do not cert
 revenue or realized margin. The USD 2.99 image-pass offer remains a separate explicit choice and
 cannot fund video.
 
-Current image packs cost USD 2.99 for three successful results, with no additional subscription
-when explicitly paying with a valid pass. Offer `2026-11-04.2` keeps its original 29-SKU snapshot.
-The separate `image-pass-gpt-image-2-6-v1` benefit extends remaining available units on existing
-USD 2.99 grants and new purchases to Flare/Sunburst PNG/JPEG at 1K, 2K and 4K, static SVG and
-2–16-frame GIF. One successful result consumes one unit, including an entire GIF. New quotes
-freeze the policy and reservation rechecks the eligible original grant; payment, grant and
-historical accepted-job snapshots are not rewritten.
+New image-pack checkouts use offer `2026-12-22.1` for **five successful results at USD 2.99**
+when enabled. Existing USD 2.99 orders, including pending orders, retain their original three
+results under `2026-11-04.2`. Each order uses a version-specific PayPal merchant SKU. Grants
+match the checkout snapshot and successful payment, including the exact number of units.
+
+Both USD 2.99 offers include model access when paying with the pass. Each keeps a frozen list
+of 29 SKUs. New quotes use `image-pass-all-image-models-2026-12-22-v1` to extend both offers
+to the same additional options, including GPT Image 2.6 Flare and Sunburst PNG/JPEG at 1K,
+2K and 4K, static SVG and 2–16-frame GIF. One successful result consumes one unit, including
+an entire GIF. Reservation rechecks the eligible grant. Historical payments, grants and
+accepted jobs retain their original snapshots.
 
 Historical USD 1 offers retain their original scope: `2026-11-04.1` covers its frozen 15 standard
 1K/2K SKUs, while `2026-10-19.1` retains its original 29 SKUs. Both preserve their subscription

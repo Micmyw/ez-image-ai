@@ -19,8 +19,10 @@ import { release, saveFile } from "./canvas";
 import { Comparison } from "./Comparison";
 import { type Processed, processPhoto, type Settings } from "./compress";
 import { formatBytes, MAX_RESULT_BYTES, readableError, ToolError } from "./files";
+import { targetLabel, targetPresets } from "./presets";
 import { ToolSlider } from "./ToolSlider";
 
+import batchStyles from "./batch.module.css";
 import styles from "./tools.module.css";
 
 type Outcome = { output: Processed } | { error: string };
@@ -51,17 +53,20 @@ function Result({
 	output,
 	heic,
 	targetKB,
+	resizeIfNeeded,
 }: {
 	file: File;
 	output: Processed;
 	heic: boolean;
 	targetKB: number | null;
+	resizeIfNeeded: boolean;
 }) {
 	const original = useBlobUrl(heic || output.keptOriginal ? undefined : file);
 	const result = useBlobUrl(output.blob);
 	const single = heic || output.keptOriginal;
 	const largest = Math.max(file.size, output.blob.size);
 	const outType = output.name.split(".").at(-1)?.toUpperCase();
+	const excess = targetKB === null ? 0 : output.blob.size - targetKB * 1000;
 	return (
 		<>
 			<div className={styles.preview}>
@@ -93,18 +98,29 @@ function Result({
 				</div>
 				<span className={styles.saving}>
 					<b>{report(file, output)}</b>
-					{output.width} × {output.height} px
+					{!output.resizedFrom && (
+						<>
+							{output.width} × {output.height} px
+						</>
+					)}
 				</span>
 			</div>
+			{output.resizedFrom && (
+				<p className={styles.note}>
+					Original {output.resizedFrom.width} × {output.resizedFrom.height} px → Result{" "}
+					{output.width} × {output.height} px
+				</p>
+			)}
 			{output.keptOriginal && (
 				<p className={styles.note}>
 					The original is already as small or smaller. Download it unchanged or choose another
 					format.
 				</p>
 			)}
-			{output.missedTarget ? (
+			{excess > 0 ? (
 				<p className={styles.warning}>
-					Above target at this resolution. Try a larger limit or a different format.
+					Above target by {excess.toLocaleString("en-US")} {excess === 1 ? "byte" : "bytes"}.{" "}
+					{resizeIfNeeded ? "Try a larger limit." : "Allow resizing or choose a larger limit."}
 				</p>
 			) : (
 				targetKB !== null && (
@@ -127,7 +143,11 @@ function Presets({
 	onChange: (update: Partial<Settings>) => void;
 }) {
 	const target = settings.targetKB !== null;
-	const choices = target ? [50, 100, 200] : heic ? [70, 80, 90] : [60, 80, 92];
+	const choices = target
+		? targetPresets[heic ? "heic" : "compress"]
+		: heic
+			? [70, 80, 90]
+			: [60, 80, 92];
 	const labels = ["Smaller", "Balanced", "Detail"];
 	return (
 		<fieldset
@@ -142,10 +162,7 @@ function Presets({
 					onClick={() => onChange(target ? { targetKB: n } : { quality: n })}
 				>
 					{!target && <span>{labels[i]}</span>}
-					<strong>
-						{n}
-						{target ? " KB" : "%"}
-					</strong>
+					<strong>{target ? targetLabel(n) : `${n}%`}</strong>
 				</button>
 			))}
 		</fieldset>
@@ -157,17 +174,19 @@ export function BatchEditor({
 	files,
 	onChange,
 	onAdd,
+	initialTargetKB = null,
 }: {
 	tool: "compress" | "heic";
 	files: File[];
 	onChange: (files: File[]) => void;
 	onAdd: () => void;
+	initialTargetKB?: number | null;
 }) {
 	const heic = tool === "heic";
 	const [settings, setSettings] = useState<Settings>({
 		quality: heic ? 90 : 80,
 		format: "same",
-		targetKB: null,
+		targetKB: initialTargetKB,
 	});
 	const [batch, setBatch] = useState<Batch>();
 	const [index, setIndex] = useState(0);
@@ -184,6 +203,7 @@ export function BatchEditor({
 	const current = rows[active];
 	const finished = rows.length === files.length;
 	const completed = rows.flatMap((row) => ("output" in row ? [row.output] : []));
+	const missedTarget = completed.some((output) => output.missedTarget);
 	const selected = current && "output" in current ? current.output : undefined;
 	// Keep the preview in place as a slider moves, but never let a user
 	// download a file from an earlier quality setting or another selection.
@@ -284,7 +304,8 @@ export function BatchEditor({
 							file={file}
 							output={preview}
 							heic={heic}
-							targetKB={batch?.settings.targetKB ?? null}
+							targetKB={selected ? settings.targetKB : null}
+							resizeIfNeeded={!!batch?.settings.resizeIfNeeded}
 						/>
 						{!selected && (
 							<span className={styles.refresh}>
@@ -332,24 +353,26 @@ export function BatchEditor({
 						{settings.format === "image/jpeg" && (
 							<p className={styles.note}>Transparent areas will be white.</p>
 						)}
-						<fieldset className={styles.segments} aria-label="Compression method">
-							<button
-								type="button"
-								aria-pressed={settings.targetKB === null}
-								onClick={() => change({ targetKB: null })}
-							>
-								Quality
-							</button>
-							<button
-								type="button"
-								aria-pressed={settings.targetKB !== null}
-								onClick={() => change({ targetKB: 200 })}
-							>
-								Target size
-							</button>
-						</fieldset>
 					</>
 				)}
+				<fieldset className={styles.segments} aria-label="Compression method">
+					<button
+						type="button"
+						aria-pressed={settings.targetKB === null}
+						onClick={() => change({ targetKB: null, resizeIfNeeded: false })}
+					>
+						Quality
+					</button>
+					<button
+						type="button"
+						aria-pressed={settings.targetKB !== null}
+						onClick={() =>
+							change({ targetKB: settings.targetKB ?? initialTargetKB ?? (heic ? 1000 : 200) })
+						}
+					>
+						Target size
+					</button>
+				</fieldset>
 				<Presets heic={heic} settings={settings} onChange={change} />
 				{settings.targetKB === null ? (
 					<label className={styles.field}>
@@ -391,12 +414,27 @@ export function BatchEditor({
 						/>
 					</div>
 				)}
+				{settings.targetKB !== null &&
+					(missedTarget ||
+						settings.resizeIfNeeded ||
+						(!finished && batch?.settings.resizeIfNeeded)) && (
+						<label className={batchStyles.resize}>
+							<input
+								type="checkbox"
+								checked={!!settings.resizeIfNeeded}
+								onChange={(event) => change({ resizeIfNeeded: event.target.checked })}
+							/>
+							Resize only if needed
+						</label>
+					)}
 				<p className={styles.note}>
-					{heic
-						? "Lower the quality for smaller files. Each photo becomes one still JPG."
-						: settings.targetKB === null
-							? "Lower quality saves space. PNG keeps transparency and uses fewer colors."
-							: "We’ll try to reach this size without resizing the image."}
+					{settings.targetKB !== null
+						? settings.resizeIfNeeded
+							? "Only photos above the limit can shrink. Check the new dimensions before saving."
+							: "We’ll try to reach this size without resizing the image."
+						: heic
+							? "Lower the quality for smaller files. Each photo becomes one still JPG."
+							: "Lower quality saves space. PNG keeps transparency and uses fewer colors."}
 				</p>
 				<div className={styles.actions}>
 					<button
@@ -431,7 +469,7 @@ export function BatchEditor({
 				{files.length > 1 && finished && completed.length > 0 && (
 					<span className={styles.total}>
 						{formatBytes(completed.reduce((sum, output) => sum + output.blob.size, 0))} total
-						{completed.some((output) => output.missedTarget) && " · Check sizes above target"}
+						{missedTarget && " · Check sizes above target"}
 					</span>
 				)}
 				{files.length > 1 && (
@@ -450,7 +488,13 @@ export function BatchEditor({
 											<span className={styles.warning}>Failed</span>
 										) : (
 											<span className={row.output.missedTarget ? styles.warning : undefined}>
-												{row.output.missedTarget ? "Above target" : <Check size={15} />}
+												{row.output.missedTarget ? (
+													"Above target"
+												) : row.output.resizedFrom ? (
+													"Resized"
+												) : (
+													<Check size={15} />
+												)}
 												{formatBytes(row.output.blob.size)}
 											</span>
 										)}

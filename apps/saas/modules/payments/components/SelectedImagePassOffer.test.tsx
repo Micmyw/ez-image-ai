@@ -2,7 +2,8 @@ import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), purchase: vi.fn() }));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), purchase: vi.fn(), selection: vi.fn() }));
+vi.mock("../lib/conversion", () => ({ trackPricingSelection: mocks.selection }));
 vi.mock("@tanstack/react-query", () => ({
 	useQuery: mocks.query,
 	queryOptions: (options: unknown) => options,
@@ -35,8 +36,10 @@ describe("SelectedImagePassOffer", () => {
 				onContinue={onContinue}
 			/>,
 		);
-		expect(markup).toContain("$2.99 for 3 successful images");
+		expect(markup).toContain("$2.99 for 5 successful images");
+		expect(markup).toContain("billing");
 		mocks.purchase();
+		expect(mocks.selection).toHaveBeenCalledWith("image-pass");
 		expect(onContinue).toHaveBeenCalledOnce();
 	});
 	it.each(
@@ -48,7 +51,7 @@ describe("SelectedImagePassOffer", () => {
 			renderToStaticMarkup(
 				<SelectedImagePassOffer productKey={productKey} skuKey={skuKey} onContinue={vi.fn()} />,
 			),
-		).toContain("$2.99 for 3 successful images");
+		).toContain("$2.99 for 5 successful images");
 		expect(mocks.query).toHaveBeenCalledOnce();
 	});
 	it.each([

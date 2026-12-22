@@ -1,13 +1,47 @@
 "use client";
 
-import { creditAccountQueryKey } from "@media/lib/credit-account-query";
-import { Button } from "@repo/ui/components/button";
+import { creditAccountQueryKey, creditAccountQueryOptions } from "@media/lib/credit-account-query";
+import { getImageGenerationCredits } from "@repo/config/client";
 import { orpc } from "@shared/lib/orpc-query-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarCheckIcon, CheckIcon } from "lucide-react";
-import { useTranslations } from "next-intl";
+import {
+	CalendarCheckIcon,
+	CheckIcon,
+	ChevronDownIcon,
+	CoinsIcon,
+	GiftIcon,
+	Loader2Icon,
+	UsersIcon,
+} from "lucide-react";
+import { useLocale, useTranslations } from "next-intl";
+import { useState } from "react";
 
-export function DailyCheckInCard({ ownerId, id }: { ownerId: string; id?: string }) {
+import { rewardDays } from "../lib/rewards";
+import { InviteRewards } from "./InviteRewards";
+
+import styles from "./rewards.module.css";
+
+export function DailyCheckInCard({
+	ownerId,
+	id,
+	cost,
+	expanded = false,
+	compact = false,
+}: {
+	ownerId: string;
+	id?: string;
+	cost?: number;
+	expanded?: boolean;
+	compact?: boolean;
+}) {
+	const locale = useLocale();
+	const [showInvites, setShowInvites] = useState(expanded);
+	const balance = useQuery({
+		...creditAccountQueryOptions(ownerId),
+		enabled: !compact,
+		staleTime: 15000,
+		refetchOnWindowFocus: true,
+	});
 	const t = useTranslations("studio.dailyCheckIn");
 	const studio = useTranslations("studio");
 	const client = useQueryClient();
@@ -42,54 +76,146 @@ export function DailyCheckInCard({ ownerId, id }: { ownerId: string; id?: string
 		}),
 	);
 	const status = checkIn.data;
+	const target = cost ?? getImageGenerationCredits({ skuKey: "gpt-image-2-1k" });
+	const available =
+		balance.isError || !balance.data || !/^\d+$/.test(balance.data.spendableCredits)
+			? null
+			: BigInt(balance.data.spendableCredits);
+	const gap = available !== null && available < BigInt(target) ? target - Number(available) : 0;
+	const reset = status ? new Date(Date.parse(status.day + "T00:00:00Z") + 86_400_000) : null;
+	const resetTime =
+		reset &&
+		new Intl.DateTimeFormat(locale, {
+			hour: "numeric",
+			minute: "2-digit",
+			timeZoneName: "short",
+		}).format(reset);
 	return (
 		<section
 			id={id}
 			aria-label={t("title")}
-			className="space-y-3 scroll-mt-20 p-4 rounded-xl border border-border bg-card text-card-foreground"
+			className={styles.card}
+			data-compact={compact || undefined}
 		>
-			<h3 className="gap-2 font-semibold flex items-center">
-				<CalendarCheckIcon className="size-5 text-primary" aria-hidden />
-				{t("title")}
-			</h3>
 			{status ? (
 				<>
-					<p className="text-sm text-muted-foreground">{t("rules")}</p>
-					<div className="gap-3 flex flex-wrap items-center justify-between">
-						<div className="text-sm" aria-live="polite">
-							{status.streakDays > 0 && (
-								<p className="font-medium">{t("streak", { days: status.streakDays })}</p>
-							)}
-							<p className="text-xs text-muted-foreground">{t("reset")}</p>
+					{!compact && available !== null && (
+						<div className={styles.balance} aria-live="polite">
+							<strong>
+								<CoinsIcon size={20} aria-hidden />
+								{t("balance", { credits: new Intl.NumberFormat(locale).format(available) })}
+							</strong>
+							<span>
+								{gap > 0
+									? t(cost === undefined ? "gap" : "editGap", { credits: gap })
+									: t(cost === undefined ? "enough" : "editEnough", { credits: target })}
+							</span>
 						</div>
-						<Button
+					)}
+					<div className={styles.daily}>
+						<div className={styles.row}>
+							<h3>
+								<CalendarCheckIcon size={17} aria-hidden />
+								{t("title")}
+							</h3>
+							{status.streakDays > 0 && (
+								<span className={styles.streak}>{t("streak", { days: status.streakDays })}</span>
+							)}
+						</div>
+						{!compact && (
+							<ol className={styles.days}>
+								{rewardDays(status.streakDays, status.checkedIn).map(
+									({ day, credits, today, claimed }) => (
+										<li
+											key={day}
+											aria-current={today ? "date" : undefined}
+											data-claimed={claimed || undefined}
+										>
+											<span>{today ? t("today") : t("day", { day })}</span>
+											<strong>
+												{claimed ? (
+													<CheckIcon size={18} aria-hidden />
+												) : credits === 4 ? (
+													<GiftIcon size={18} aria-hidden />
+												) : (
+													<CoinsIcon size={16} aria-hidden />
+												)}
+												+{credits}
+											</strong>
+											<span className="sr-only">
+												{t(claimed ? "claimed" : "dayCredits", { credits })}
+											</span>
+										</li>
+									),
+								)}
+							</ol>
+						)}
+						<button
 							type="button"
-							variant={status.checkedIn ? "secondary" : "primary"}
-							disabled={status.checkedIn}
-							loading={claim.isPending && !status.checkedIn}
+							className={styles.claim}
+							disabled={status.checkedIn || claim.isPending || checkIn.isError}
+							data-done={status.checkedIn || undefined}
 							onClick={() => claim.mutate({ expectedOwnerId: ownerId, day: status.day })}
 						>
-							{status.checkedIn && <CheckIcon aria-hidden className="size-4" />}
-							{t(status.checkedIn ? "claimed" : "claim", { credits: status.rewardCredits })}
-						</Button>
+							{status.checkedIn ? (
+								<CheckIcon size={18} aria-hidden />
+							) : claim.isPending ? (
+								<Loader2Icon className="motion-safe:animate-spin" size={18} aria-hidden />
+							) : (
+								<GiftIcon size={17} aria-hidden />
+							)}
+							<span aria-live="polite">
+								{t(status.checkedIn ? "claimed" : "claim", { credits: status.rewardCredits })}
+							</span>
+						</button>
+						{claim.isError && !status.checkedIn && !checkIn.isError && (
+							<p role="alert">{t("claimError")}</p>
+						)}
+						{!compact && resetTime && (
+							<p className={styles.rule}>{t("schedule", { time: resetTime })}</p>
+						)}
+						{!compact &&
+							available === 0n &&
+							(status.loginAllowance === "excluded" || status.loginAllowance === "unverified") && (
+								<p>{t(status.loginAllowance === "excluded" ? "excluded" : "unknown")}</p>
+							)}
 					</div>
-					{claim.isError && !status.checkedIn && (
-						<p role="alert" className="text-sm">
-							{t("claimError")}
-						</p>
+					{!compact && (
+						<>
+							{!expanded && (
+								<button
+									type="button"
+									className={styles.expand}
+									aria-expanded={showInvites}
+									onClick={() => setShowInvites((value) => !value)}
+								>
+									<UsersIcon size={17} aria-hidden />
+									{t("friends")}
+									<ChevronDownIcon size={16} aria-hidden />
+								</button>
+							)}
+							{showInvites && <InviteRewards key={ownerId} ownerId={ownerId} />}
+						</>
 					)}
 				</>
-			) : checkIn.isError ? (
-				<div className="gap-3 text-sm flex flex-wrap items-center">
-					<p role="alert">{studio("error")}</p>
-					<Button type="button" onClick={() => void checkIn.refetch()}>
-						{studio("retry")}
-					</Button>
-				</div>
 			) : (
-				<output className="text-sm block text-muted-foreground">
-					{status === null ? t("unavailable") : studio("loading")}
-				</output>
+				!checkIn.isError && (
+					<output className={styles.daily}>
+						{status === null ? t("unavailable") : studio("loading")}
+					</output>
+				)
+			)}
+			{checkIn.isError && (
+				<div className={styles.actions}>
+					<p role="alert">{studio("error")}</p>
+					<button
+						type="button"
+						disabled={checkIn.isFetching}
+						onClick={() => void checkIn.refetch()}
+					>
+						{studio("retry")}
+					</button>
+				</div>
 			)}
 		</section>
 	);

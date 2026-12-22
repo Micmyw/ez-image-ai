@@ -21,6 +21,7 @@ import {
 } from "@repo/config/video-models";
 import {
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 	VIDEO_RETAIL_PRICE_VERSION,
 	VIDEO_SUPPLIER_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
@@ -249,7 +250,6 @@ function withVideoRuntimeOverrides(
 	const access = environment.VIDEO_V1_BUILD_ACCESS;
 	const priceVersion = environment.VIDEO_V1_BUILD_PRICE_VERSION;
 	const retailVersion = environment.VIDEO_V1_BUILD_RETAIL_PRICE_VERSION;
-	const happyWanVersion = environment.HAPPYWAN_BUILD_PRICE_VERSION;
 	const priceBasis = environment.VIDEO_V1_BUILD_PRICE_BASIS;
 	const modelVersion = environment.VIDEO_V1_BUILD_MODEL_VERSION;
 	const hasPriceApproval = priceVersion !== undefined || priceBasis !== undefined;
@@ -424,20 +424,31 @@ function withVideoRuntimeOverrides(
 		policy = parseVideoRuntimeConfig(JSON.stringify({ ...compacted, ...patch }));
 		for (const key of Object.keys(patch)) if (previous[key] !== undefined) changedFlatKeys.add(key);
 	}
-	if (happyWanVersion !== undefined) {
+	for (const [version, expected, key, failure] of [
+		[
+			environment.HAPPYWAN_BUILD_PRICE_VERSION,
+			HAPPYWAN_SUPPLIER_PRICE_VERSION,
+			"HAPPYWAN_PRICE_ACCEPTED_VERSION",
+			"HAPPYWAN_BUILD_PRICE_POLICY_REQUIRED",
+		],
+		[
+			environment.SEEDANCE_26_BUILD_PRICE_VERSION,
+			SEEDANCE_26_SUPPLIER_PRICE_VERSION,
+			"SEEDANCE_26_PRICE_ACCEPTED_VERSION",
+			"SEEDANCE_26_BUILD_PRICE_POLICY_REQUIRED",
+		],
+	] as const) {
+		if (version === undefined) continue;
 		if (
-			happyWanVersion !== HAPPYWAN_SUPPLIER_PRICE_VERSION ||
+			version !== expected ||
 			!policy?.VIDEO_PRICE_BASIS?.trim() ||
 			policy.VIDEO_MODEL_CONTRACT_VERSION !== VIDEO_MODEL_CATALOG_VERSION
 		)
-			throw new Error("HAPPYWAN_BUILD_PRICE_POLICY_REQUIRED");
+			throw new Error(failure);
 		const previous = parseEnv(source);
 		expandVideoRuntimeEnvironment({ ...previous, VIDEO_RUNTIME_CONFIG: encoded });
-		policy = parseVideoRuntimeConfig(
-			JSON.stringify({ ...policy, HAPPYWAN_PRICE_ACCEPTED_VERSION: happyWanVersion }),
-		);
-		if (previous.HAPPYWAN_PRICE_ACCEPTED_VERSION !== undefined)
-			changedFlatKeys.add("HAPPYWAN_PRICE_ACCEPTED_VERSION");
+		policy = parseVideoRuntimeConfig(JSON.stringify({ ...policy, [key]: version }));
+		if (previous[key] !== undefined) changedFlatKeys.add(key);
 	}
 	if (encoded !== undefined) {
 		// A single private build variable carries policy; no interpolation or dotenv injection.
@@ -709,6 +720,7 @@ export function withoutCloudflareBuildSecrets<T extends Record<string, string | 
 			key === "VIDEO_V1_BUILD_PRICE_VERSION" ||
 			key === "VIDEO_V1_BUILD_RETAIL_PRICE_VERSION" ||
 			key === "HAPPYWAN_BUILD_PRICE_VERSION" ||
+			key === "SEEDANCE_26_BUILD_PRICE_VERSION" ||
 			key === "VIDEO_EFFECT_BUILD_RETAIL_PRICE_VERSION" ||
 			key === "VIDEO_V1_BUILD_PRICE_BASIS" ||
 			key === "VIDEO_V1_BUILD_PRICE_EXPIRY" ||

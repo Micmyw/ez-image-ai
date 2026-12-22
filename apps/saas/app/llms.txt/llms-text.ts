@@ -23,6 +23,10 @@ const PUBLIC_PAGES = [
 	["/models", "Image models available in the editor."],
 	["/create", "Sign in to generate images from text. A reference photo is optional."],
 	["/image-to-image", "Edit an image from a reference and a prompt."],
+	[
+		"/reference-image-editor",
+		"Edit one photo using a second image as a reference. Sign in to generate with both images and a ready-to-use prompt for style, background or lighting.",
+	],
 	["/compress-image", "Compress JPG, PNG or WebP files locally in the browser for free."],
 	["/blur-image", "Manually blur, pixelate or cover an area of a photo in the browser."],
 	["/heic-to-jpg", "Convert HEIC or HEIF photos to still JPGs in the browser."],
@@ -34,7 +38,7 @@ const PUBLIC_PAGES = [
 	],
 	[
 		"/seedance-2-6",
-		"Watch three Seedance 2.6 examples, edit and export timed prompts, and compare 2.6 with Flash. Seedance 2.6 generation is unavailable on EzImageAI. Open a separate Seedance 2.5 draft to try the prompt.",
+		"Create 4–30 second Seedance 2.6 videos from text or a first frame at 720p, 1080p or 4K with optional sound. Edit and export free shot prompts. Generation requires sign-in and credits.",
 	],
 	[
 		"/happywan",
@@ -173,6 +177,8 @@ function pageLabel(path: string): string {
 			return "AI image generator";
 		case "/image-to-image":
 			return "Image to image";
+		case "/reference-image-editor":
+			return "Reference Image Editor";
 		case "/compress-image":
 			return "Compress Image";
 		case "/blur-image":
@@ -186,7 +192,7 @@ function pageLabel(path: string): string {
 		case "/magi-2":
 			return "MAGI-2 video examples and prompts";
 		case "/seedance-2-6":
-			return "Seedance 2.6 video examples and prompts";
+			return "Seedance 2.6 AI video generator";
 		case "/happywan":
 			return "HappyWan AI video generator";
 		case "/examples":

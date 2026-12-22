@@ -94,7 +94,15 @@ export async function getOwnedGenerationJobStatus(
 	// joins and the lateral asset aggregate cannot multiply a job's bindings.
 	const [row] = await client.$queryRaw<JobStatusRow[]>`
 		SELECT job."id", job."status", job."version", job."productKey",
-			${knownInput ? Prisma.sql`json_build_object('kind',job."inputSnapshot"->'kind','skuKey',job."inputSnapshot"->'skuKey')` : Prisma.sql`job."inputSnapshot"`} AS "inputSnapshot",
+			${
+				knownInput
+					? Prisma.sql`jsonb_build_object('kind',job."inputSnapshot"->'kind','skuKey',job."inputSnapshot"->'skuKey')
+				|| CASE WHEN job."inputSnapshot" ? 'referenceAssetId' THEN
+					jsonb_build_object('sourceAssetId',job."inputSnapshot"->'sourceAssetId',
+						'referenceAssetId',job."inputSnapshot"->'referenceAssetId')
+					ELSE '{}'::jsonb END`
+					: Prisma.sql`job."inputSnapshot"`
+			} AS "inputSnapshot",
 			CASE WHEN job."serviceClass" = 'STANDARD' THEN job."dispatchEligibleAt" END AS "dispatchEligibleAt",
 			job."creditsReserved", job."fundingSource", job."archivedCreditsCharged",
 			job."archivedCreditsReleased", job."failureCode", job."createdAt", job."updatedAt",

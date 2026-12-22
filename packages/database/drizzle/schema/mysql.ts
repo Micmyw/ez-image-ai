@@ -143,6 +143,39 @@ export const user = mysqlTable("user", {
 	pvuvAnalyticsUntil: timestamp("pvuvAnalyticsUntil", { fsp: 3 }),
 });
 
+export const inviteRewardLink = mysqlTable("invite_reward_link", {
+	ownerId: varchar("ownerId", { length: 255 })
+		.primaryKey()
+		.references(() => user.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	code: varchar("code", { length: 32 }).notNull().unique(),
+	firstBrowserHash: varchar("firstBrowserHash", { length: 64 }).notNull(),
+	previousBrowserHash: varchar("previousBrowserHash", { length: 64 }),
+	latestBrowserHash: varchar("latestBrowserHash", { length: 64 }),
+	createdAt: timestamp("createdAt", { fsp: 3 }).notNull().defaultNow(),
+});
+
+export const inviteRewardRegistration = mysqlTable(
+	"invite_reward_registration",
+	{
+		inviteeId: varchar("inviteeId", { length: 255 }).primaryKey(),
+		inviterId: varchar("inviterId", { length: 255 }).notNull(),
+		browserHash: varchar("browserHash", { length: 64 }).notNull().unique(),
+		rewardSlot: int("rewardSlot"),
+		createdAt: timestamp("createdAt", { fsp: 3 }).notNull().defaultNow(),
+	},
+	(table) => [
+		check(
+			"invite_reward_registration_distinct_users",
+			sql`${table.inviterId} <> ${table.inviteeId}`,
+		),
+		check("invite_reward_registration_slot_range", sql`${table.rewardSlot} BETWEEN 1 AND 5`),
+		uniqueIndex("invite_reward_registration_inviterId_rewardSlot_key").on(
+			table.inviterId,
+			table.rewardSlot,
+		),
+	],
+);
+
 export const session = mysqlTable(
 	"session",
 	{
@@ -700,7 +733,12 @@ export const userNotificationPreference = mysqlTable(
 );
 
 // Relations
-export const userRelations = relations(user, ({ many }) => ({
+export const inviteRewardLinkRelations = relations(inviteRewardLink, ({ one }) => ({
+	owner: one(user, { fields: [inviteRewardLink.ownerId], references: [user.id] }),
+}));
+
+export const userRelations = relations(user, ({ many, one }) => ({
+	inviteRewardLink: one(inviteRewardLink),
 	growthEvents: many(growthEvent),
 	sessions: many(session),
 	accounts: many(account),

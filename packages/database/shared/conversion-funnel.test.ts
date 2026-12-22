@@ -71,6 +71,42 @@ function job(id: string, status: string): ConversionJob {
 	};
 }
 describe("customer conversion cohort", () => {
+	it("counts selected plans and pricing activity independently of checkout and excludes staff", () => {
+		const result = buildConversionFunnel(
+			facts(),
+			{
+				events: [
+					event("pricing_navigation_clicked"),
+					event("pricing_section_viewed", null),
+					event("pricing_section_viewed", null, "guest"),
+					event("pricing_credits_clicked"),
+					event("pricing_credit_packs_selected", null),
+					event("pricing_credit_packs_selected", null),
+					event("pricing_plan_selected"),
+					event("starter_plan_clicked"),
+					event("pricing_plan_selected", "admin", "staff"),
+					event("pricing_plan_selected", null, "staff"),
+					{ ...event("pricing_plan_selected"), device: "desktop" },
+					{ ...event("pricing_plan_selected"), source: "other" },
+					event("image_pass_offer_clicked"),
+					{ ...event("purchase_clicked", null, "guest"), productKind: "IMAGE_PASS" },
+				],
+				jobs: [],
+			},
+			{ range: "7d", now, source: "chatgpt.com", device: "mobile" },
+		);
+		expect(result.pricingActivity).toEqual(
+			expect.arrayContaining([
+				{ action: "pricing_section_viewed", events: 2, browsers: 2 },
+				{ action: "pricing_plan_selected", events: 2, browsers: 1 },
+				{ action: "pricing_credit_packs_selected", events: 2, browsers: 1 },
+				{ action: "pricing_credits_clicked", events: 1, browsers: 1 },
+				{ action: "image_pass_offer_clicked", events: 1, browsers: 1 },
+			]),
+		);
+		expect(result.totals.purchaseClicked).toBe(0);
+		expect(result.checkoutProducts.map((row) => row.clicked)).toEqual([0, 0, 1]);
+	});
 	it("counts only matching exposed browsers who click the same portrait pack CTA", () => {
 		const observe = (
 			session: string,

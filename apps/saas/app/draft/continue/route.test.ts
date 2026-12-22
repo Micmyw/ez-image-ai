@@ -25,8 +25,8 @@ describe("draft continuation identity router", () => {
 	});
 
 	afterEach(() => vi.unstubAllEnvs());
-	it.each(["/gta-6-wallpaper", "/gta-loading-screen-generator"])(
-		"returns a registered claimed photo to its original GTA task %s",
+	it.each(["/gta-6-wallpaper", "/gta-loading-screen-generator", "/reference-image-editor"])(
+		"returns a registered claimed photo to its original editor %s",
 		async (path) => {
 			const response = await GET(
 				new Request("https://app.test/draft/continue", {

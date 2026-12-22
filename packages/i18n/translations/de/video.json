@@ -1,5 +1,6 @@
 {
 	"videoV1": {
+		"seedance26Frame": "Für Seedance 2.6 muss jede Bildseite 301–5.999 Pixel lang sein. Die längere Seite muss kürzer als das 2,5-Fache der kürzeren sein.",
 		"variant": "Modellvariante",
 		"currentVariant": "Aktuell: {variant}",
 		"baseVariant": "Basis: {variant}",

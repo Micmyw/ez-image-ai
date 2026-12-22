@@ -15,7 +15,10 @@ export function proxy(request: NextRequest) {
 	// Bare public URLs stay English; translated pages have explicit canonical
 	// language views. Account cookies stay independent from public URL language.
 	const requested = request.nextUrl.searchParams.get("lang");
-	const locale = isLocale(requested) ? requested : "en";
+	const locale =
+		request.nextUrl.pathname !== "/reference-image-editor" && isLocale(requested)
+			? requested
+			: "en";
 	headers.set("X-NEXT-INTL-LOCALE", locale);
 	const response = NextResponse.next({ request: { headers } });
 	const search = Object.fromEntries(
@@ -47,6 +50,7 @@ export const config = {
 		"/effects/:path*",
 		"/effects-preview/:path*",
 		"/image-to-image",
+		"/reference-image-editor",
 		"/compress-image",
 		"/blur-image",
 		"/heic-to-jpg",

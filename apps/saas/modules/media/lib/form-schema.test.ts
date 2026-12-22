@@ -3,6 +3,21 @@ import { describe, expect, it } from "vitest";
 import { buildGenerationInput, generationFormValuesSchema } from "./form-schema";
 
 describe("generation form schema", () => {
+	it("preserves ordered image IDs only on an edit and never embeds upload credentials", () => {
+		const pair = {
+			kind: "image-to-image",
+			skuKey: "minimax-h3-1k",
+			aspectRatio: "auto",
+			prompt: "Match the second image's lighting.",
+			sourceAssetId: "subject",
+			referenceAssetId: "lighting",
+		};
+		expect(buildGenerationInput(pair)).toEqual(pair);
+		expect(() => buildGenerationInput({ ...pair, referenceAssetId: pair.sourceAssetId })).toThrow();
+		expect(() => buildGenerationInput({ ...pair, referenceTemporaryToken: "private" })).toThrow();
+		const { sourceAssetId: _, ...withoutMain } = pair;
+		expect(() => buildGenerationInput({ ...withoutMain, kind: "text-to-image" })).toThrow();
+	});
 	it("preserves GIF controls and rejects unsupported frame counts and mixed formats", () => {
 		const gif = {
 			kind: "text-to-image",

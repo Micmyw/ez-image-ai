@@ -49,6 +49,7 @@ export const mediaModelInputSchema = z.discriminatedUnion("kind", [
 			kind: z.literal("image-to-image"),
 			prompt: promptSchema,
 			sourceAssetId: mediaAssetIdSchema,
+			referenceAssetId: mediaAssetIdSchema.optional(),
 			skuKey: imageSkuKeySchema.optional(),
 			aspectRatio: imageAspectRatioSchema.optional(),
 			outputFormat: imageOutputFormatSchema.optional(),
@@ -57,7 +58,11 @@ export const mediaModelInputSchema = z.discriminatedUnion("kind", [
 			frameDurationMs: imageGifFrameDurationMsSchema.optional(),
 			strength: z.number().min(0).max(1).optional(),
 		})
-		.strict(),
+		.strict()
+		.refine((input) => input.referenceAssetId !== input.sourceAssetId, {
+			path: ["referenceAssetId"],
+			message: "Choose a different image for the reference.",
+		}),
 	z.object({
 		kind: z.literal("text-to-video"),
 		prompt: promptSchema,

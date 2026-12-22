@@ -2,7 +2,12 @@ import { FIGURINE_PATH, isFigurinePreset, type FigurinePreset } from "../../figu
 import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
 
 export const GTA_IMAGE_TOOL_PATHS = ["/gta-6-wallpaper", "/gta-loading-screen-generator"] as const;
-export const SCOPED_IMAGE_TOOL_PATHS = [...GTA_IMAGE_TOOL_PATHS, FIGURINE_PATH] as const;
+export const REFERENCE_EDITOR_PATH = "/reference-image-editor";
+export const SCOPED_IMAGE_TOOL_PATHS = [
+	...GTA_IMAGE_TOOL_PATHS,
+	FIGURINE_PATH,
+	REFERENCE_EDITOR_PATH,
+] as const;
 
 export const PUBLIC_IMAGE_TOOL_PATHS = [
 	"/christmas-wallpaper",
@@ -69,7 +74,12 @@ export function sanitizeToolReturnPath(value: unknown): string | null {
 	if (url.searchParams.has("upgrade") && url.searchParams.get("upgrade") !== "complete")
 		return null;
 	const resume = url.searchParams.get("resume");
-	if (resume !== null && resume !== "text" && !(figurine && resume === "workspace")) return null;
+	if (
+		resume !== null &&
+		resume !== "text" &&
+		!((figurine || url.pathname === REFERENCE_EDITOR_PATH) && resume === "workspace")
+	)
+		return null;
 	if (url.searchParams.has("upgrade") && url.searchParams.has("resume")) return null;
 	return url.pathname + url.search;
 }

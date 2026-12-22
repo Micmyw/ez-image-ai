@@ -1,13 +1,12 @@
 {
-	"metaTitle": "Seedance 2.6 – Exemples vidéo et prompts modifiables",
-	"description": "Découvrez trois exemples de Seedance 2.6, revoyez chaque plan et enregistrez un prompt minuté. Comparez 2.6 et Flash ou ouvrez un brouillon dans Seedance 2.5.",
-	"lead": "Observez une transition, revoyez le plan et adaptez son prompt.",
-	"status": "La génération avec Seedance 2.6 est encore indisponible ici.",
+	"metaTitle": "Seedance 2.6 – Générateur de vidéos IA avec son jusqu’en 4K",
+	"description": "Créez une vidéo de 4 à 30 secondes avec Seedance 2.6 à partir de texte ou d’une image. Testez les plans de trois exemples et vérifiez le coût en crédits.",
+	"lead": "Créez une vidéo de 4 à 30 secondes à partir d’un texte ou d’une photo, avec son en option et jusqu’en 4K.",
 	"studio": {
 		"sample": "Exemple",
-		"examples": "Exemples vidéo",
-		"prompts": "Prompts par plan",
-		"hint": "Cliquez sur un temps pour revoir le plan. Modifiez le texte de chaque scène.",
+		"examples": "Vidéos et prompts",
+		"prompts": "Modifier les plans",
+		"hint": "Cliquez sur un repère pour revoir le plan. Reprenez un plan avec vos réglages ou toute la séquence avec son rythme et son cadrage.",
 		"jump": "Lire à partir de",
 		"scene": "Scène",
 		"retry": "Recharger la vidéo",
@@ -18,12 +17,6 @@
 		"copied": "Copié",
 		"download": "Enregistrer en .txt",
 		"fallback": "Sélectionnez le prompt ci-dessous pour le copier manuellement.",
-		"open": "Ouvrir dans Seedance 2.5",
-		"note": "Brouillon uniquement. Vérifiez les crédits dans l’éditeur.",
-		"replace": "Remplacer le brouillon vidéo de cet onglet par votre prompt Seedance 2.5 ? L’éventuelle image de départ sera aussi retirée du brouillon.",
-		"pending": "Une demande de vidéo est en attente ou le brouillon a changé. Copiez le prompt et vérifiez d’abord l’éditeur vidéo.",
-		"storage": "Impossible d’ouvrir le brouillon. Copiez le prompt et collez-le dans l’éditeur vidéo.",
-		"editor": "Éditeur vidéo",
 		"runway": {
 			"title": "Du studio au défilé",
 			"description": "Une mannequin fait passer un voile violet devant l’objectif. Le décor passe du studio à la plage, puis au podium.",
@@ -32,7 +25,10 @@
 				"Reculez tandis qu’une mannequin fait passer un voile de soie violette devant l’objectif. Quand le tissu retombe, la plage apparaît.",
 				"Suivez une mannequin en bleu le long du rivage. Gardez son rythme lorsqu’elle franchit une porte rouge.",
 				"Faites un raccord dans le mouvement sur une robe noire et dorée sur le podium. Élargissez le cadre sous les applaudissements."
-			]
+			],
+			"prompt": "Un mannequin passe un voile de soie violette devant l’objectif. Le tissu retombe sur une plage. Suivez ses pas tandis que le sable devient un podium.",
+			"topic": "Du texte à la vidéo",
+			"direction": "Reliez deux lieux par un seul geste. La soie masque l’objectif juste assez longtemps pour passer du studio à la plage."
 		},
 		"orbit": {
 			"title": "De la goutte à la galaxie",
@@ -42,7 +38,10 @@
 				"Partez de l’intérieur d’une goutte d’eau. Reculez pour révéler la feuille et une coccinelle sur son bord.",
 				"Frôlez un faon et montez au-dessus de la cime des arbres. Laissez les méandres d’une rivière guider le regard au loin.",
 				"Continuez à reculer à travers les nuages jusqu’à cadrer toute la Terre. Passez en fondu à une spirale d’étoiles au crescendo des cordes."
-			]
+			],
+			"prompt": "Reculez depuis une goutte de rosée sur une feuille, survolez une rivière sinueuse et traversez les nuages jusqu’à ce que la Terre se fonde dans une galaxie spirale.",
+			"topic": "De l’image à la vidéo",
+			"direction": "Pour un mouvement similaire, importez un gros plan comme première image. Décrivez le recul de la caméra et ce qui entre dans le cadre."
 		},
 		"eye": {
 			"title": "L’œil à la fenêtre",
@@ -52,48 +51,110 @@
 				"Dans un restaurant calme, des assiettes tombent à grand fracas. Suivez une femme qui court vers la porte.",
 				"Une masse translucide déferle entre des entrepôts de briques. Gardez la caméra au ras du sol lorsque l’eau éclabousse la vitre.",
 				"Restez sur la femme qui lève les yeux. Inclinez la caméra vers le ciel pour révéler un œil ambré immense. Le grondement s’estompe."
-			]
-		}
+			],
+			"prompt": "Un verre tremble sur une table au restaurant. Un grondement sourd s’amplifie. Suivez une femme jusqu’à la fenêtre tandis qu’un immense œil ambré s’ouvre au-dessus de la ville.",
+			"topic": "Vidéo avec son",
+			"direction": "Faites entendre la menace avant de la montrer. Activez le son et décrivez le silence, le premier bruit puis ce qui se révèle."
+		},
+		"opening": "Une idée",
+		"placeholder": "Décrivez la scène, le mouvement de la caméra et les sons…",
+		"firstFrame": "Ajouter une image initiale",
+		"replaceFrame": "Remplacer l’image",
+		"auto": "Auto",
+		"useShot": "Utiliser ce plan",
+		"useAll": "Utiliser la séquence",
+		"frame": "Départ",
+		"usePrompt": "Utiliser le prompt",
+		"viewShots": "Voir les plans",
+		"close": "Fermer",
+		"done": "Terminé",
+		"clear": "Effacer le prompt",
+		"back": "Retour à l’éditeur",
+		"generate": "Générer",
+		"signIn": "Se connecter pour générer",
+		"unavailable": "Aperçu. Vous pouvez modifier et copier les prompts pendant que la génération est indisponible.",
+		"play": "Lire les aperçus",
+		"pause": "Suspendre les aperçus",
+		"watch": "Voir l’exemple",
+		"browse": "Choisissez une image pour lire le plan correspondant. Reprenez le prompt ou modifiez la séquence plan par plan."
 	},
-	"guide": "Comment écrire un prompt pour Seedance 2.6",
-	"intro": "Pour chaque plan, précisez le sujet, un mouvement de caméra et une fin claire. Pour relier deux plans, indiquez un détail qui reste visible après la coupe.",
-	"tips": [
+	"faq": "Questions sur Seedance 2.6",
+	"title": "Générateur vidéo IA Seedance 2.6",
+	"faqGroups": [
 		{
-			"title": "Changer de décor",
-			"body": "Gardez la transition en soie du premier exemple. Remplacez la plage par un quai de gare et masquez la coupe avec le tissu.",
-			"example": "La soie violette remplit le cadre. Quand elle retombe, la même mannequin pose le pied sur un quai au moment où arrive un train argenté."
+			"heading": "Premiers pas",
+			"questions": [
+				{
+					"q": "Comment créer une vidéo avec Seedance 2.6 ?",
+					"a": "Décrivez un plan ou ajoutez une première image JPG, PNG ou WebP et décrivez le mouvement souhaité. Choisissez une durée de 4 à 30 secondes, un format et une résolution. Connectez-vous, vérifiez le coût en crédits et confirmez. La vidéo apparaît ici et dans votre historique."
+				},
+				{
+					"q": "S’agit-il de Seedance 2.6 ou de 2.6 Flash ?",
+					"a": "Cet éditeur utilise la version standard de Seedance 2.6 en 720p, 1080p ou 4K. Si vous choisissez Seedance 2.5 dans le générateur vidéo, vous avez le choix entre 480p, 720p et 1080p."
+				},
+				{
+					"q": "Quelle photo puis-je utiliser comme première image ?",
+					"a": "Choisissez un fichier JPG, PNG ou WebP que vous avez le droit d’utiliser. Chaque côté doit mesurer entre 301 et 5 999 pixels. Le rapport entre le grand côté et le petit doit être inférieur à 2,5. Une photo de 1920 × 1080 pixels convient."
+				},
+				{
+					"q": "Puis-je prolonger une vidéo ou choisir la dernière image ?",
+					"a": "Cet éditeur ne permet pas d’importer une vidéo ni de définir la dernière image. Pour poursuivre une scène, extrayez une image de votre propre vidéo, utilisez-la comme point de départ et décrivez le mouvement suivant. Vous obtiendrez un clip distinct."
+				},
+				{
+					"q": "Quelle durée et quel format choisir ?",
+					"a": "Réglez la durée de 4 à 30 secondes, à la seconde près. Essayez le 9:16 pour un téléphone, le 16:9 pour une vidéo horizontale ou le 21:9 pour un panorama. Les formats 1:1, 4:3, 3:4 et le mode automatique sont aussi disponibles."
+				}
+			]
 		},
 		{
-			"title": "Prolonger la scène",
-			"body": "Partez du dernier détail visible. Indiquez un mouvement et un son pour les secondes suivantes.",
-			"example": "Gardez l’œil ambré dans le cadre. Quand il se ferme, reculez vers la pluie sur la vitre. Le grondement laisse place au bruit d’une seule goutte."
-		}
-	],
-	"compare": "Seedance 2.6, Flash et 2.5",
-	"about": "Seedance 2.6 est le modèle vidéo de ByteDance conçu pour les mouvements rapides, les cadrages précis et les actions synchronisées. Les deux versions 2.6 acceptent des références textuelles, visuelles et sonores, pour des vidéos de 4 à 30 secondes à 24 images par seconde.",
-	"columns": ["Modèle", "Résolution", "Usage"],
-	"versions": [
-		"Pour les plans détaillés ou une sortie en 4K. Permet de retoucher, de prolonger et de fixer la première et la dernière image.",
-		"Pour tester plus vite différentes prises quand le 1080p suffit.",
-		"Dans l’éditeur EzImageAI, partez d’un texte ou d’une image initiale. Choisissez de 4 à 30 secondes, avec ou sans son."
-	],
-	"faq": "Questions fréquentes",
-	"questions": [
-		{
-			"q": "Puis-je générer une vidéo avec Seedance 2.6 ici ?",
-			"a": "La génération avec 2.6 et 2.6 Flash est indisponible sur EzImageAI. Visionner les exemples, modifier les prompts et enregistrer le texte est gratuit. Le tarif et la date d’ouverture restent à confirmer."
+			"heading": "Plans et son",
+			"questions": [
+				{
+					"q": "Comment animer une photo ?",
+					"a": "Ajoutez la première image et précisez ce qui bouge, ce qui reste fixe et où va la caméra. Pour un gros plan, essayez « Gardez la feuille nette pendant que la goutte glisse vers sa pointe. Reculez lentement pour révéler la forêt. »"
+				},
+				{
+					"q": "Seedance 2.6 peut-il générer une vidéo avec du son ?",
+					"a": "Oui. Activez « Audio » et indiquez à quel moment le son démarre. Essayez « Un grondement sourd s’amplifie, puis le verre se met à trembler. » Désactivez « Audio » pour une vidéo muette. Vous pourrez ensuite ajouter votre musique au montage."
+				},
+				{
+					"q": "Puis-je reprendre un seul plan d’un exemple ?",
+					"a": "Choisissez une vignette, ouvrez « Voir les plans » et sélectionnez « Utiliser ce plan ». Vos réglages restent les mêmes. « Utiliser la séquence » reprend aussi le minutage et le format de l’exemple. Vérifiez le nouveau coût avant de confirmer."
+				},
+				{
+					"q": "Modifier le prompt change-t-il la vidéo ?",
+					"a": "La vidéo reste identique. Chaque prompt propose une façon de décrire l’action. Modifiez le texte de chaque exemple séparément, puis copiez ou téléchargez vos textes avant de quitter la page."
+				},
+				{
+					"q": "Comment conserver le même personnage d’un plan à l’autre ?",
+					"a": "Répétez un détail distinctif, comme un manteau bleu, et conservez le sens du déplacement. Si vous partez d’une image, choisissez un plan qui montre bien le visage et les vêtements."
+				}
+			]
 		},
 		{
-			"q": "Puis-je utiliser ces prompts avec Seedance 2.5 ?",
-			"a": "Oui. Ouvrez un brouillon pour transférer le texte, la durée et le format dans l’éditeur 2.5, en 720p avec son. Vous pouvez modifier les réglages et vérifier le coût avant de générer. Vous devez être connecté et disposer de suffisamment de crédits."
-		},
-		{
-			"q": "Modifier le prompt change-t-il la vidéo ?",
-			"a": "La vidéo reste identique. Chaque prompt propose une façon de décrire l’action. Modifiez le texte de chaque exemple séparément, puis copiez ou téléchargez vos textes avant de quitter la page."
-		},
-		{
-			"q": "Comment conserver le même personnage d’un plan à l’autre ?",
-			"a": "Répétez un détail distinctif, comme un manteau bleu, et conservez le sens du déplacement. Si vous partez d’une image, choisissez un plan qui montre bien le visage et les vêtements."
+			"heading": "Crédits et résultats",
+			"questions": [
+				{
+					"q": "Puis-je essayer Seedance 2.6 gratuitement ?",
+					"a": "Vous pouvez regarder les exemples, modifier les prompts de chaque plan et les enregistrer au format texte gratuitement. Pour générer une vidéo, connectez-vous avec suffisamment de crédits pour couvrir le coût affiché. L’Image Pass couvre uniquement les images."
+				},
+				{
+					"q": "Comment est calculé le coût en crédits ?",
+					"a": "Le coût dépend de la durée et de la résolution. Ajouter du son ou une première image ne coûte rien de plus. Les abonnements annuels éligibles donnent droit à une réduction dès la cinquième seconde. Vous pouvez essayer, modifier et enregistrer les prompts gratuitement."
+				},
+				{
+					"q": "Quelle résolution choisir ?",
+					"a": "Faites un premier essai en 720p. Pour plus de détails, choisissez 1080p ou 4K. Ces fichiers MP4 peuvent utiliser le format HEVC 10 bits. Si votre navigateur ne peut pas lire la vidéo, téléchargez-la après validation et ouvrez-la dans un lecteur compatible."
+				},
+				{
+					"q": "Que faire si je perds la connexion après avoir confirmé ?",
+					"a": "Recherchez la tâche dans « Historique des vidéos ». Si la confirmation est toujours en attente dans l’éditeur, choisissez « Vérifier la même demande » pour la retrouver avant de lancer une autre vidéo."
+				},
+				{
+					"q": "Puis-je fermer la page et télécharger la vidéo plus tard ?",
+					"a": "Oui. Une fois la demande acceptée, le traitement continue même si vous fermez la page. Reconnectez-vous au même compte et ouvrez « Historique des vidéos ». Après validation, vous pourrez lire la vidéo et choisir « Télécharger le MP4 »."
+				}
+			]
 		}
 	]
 }

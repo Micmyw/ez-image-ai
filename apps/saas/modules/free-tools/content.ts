@@ -41,11 +41,11 @@ export function screenshotUrl(shot: GuideShot) {
 
 export const toolContent: Record<ToolId, Content> = {
 	compress: {
-		title: "Compress Image Online Free – JPG, PNG & WebP",
+		title: "Compress Image to 100 KB, 200 KB or a Custom Size",
 		description:
-			"Compress an image to a target size in KB or adjust the quality of JPG, PNG and WebP files. Compare the result and download a single image or a ZIP. No uploads.",
+			"Compress JPG, PNG or WebP files to a target in KB. Check each result against your limit, allow resizing only when needed and download a photo or ZIP. No uploads.",
 		subtitle:
-			"Set a target size in KB or choose the image quality. Keep the original pixel dimensions.",
+			"Fit a JPG, PNG or WebP to a form’s file limit. Keep the original dimensions unless you allow resizing.",
 		guide: [
 			{
 				id: "target-size",
@@ -95,7 +95,7 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"When a smaller target is out of reach",
-						"To compress an image to 50 KB, try 50 first. If the result exceeds the target, you’ll see a warning below the preview. A detailed photo may still be too large at the lowest quality. Switch to WebP if the form accepts it, or start with a cropped copy that leaves out unused space.",
+						"To compress an image to 50 KB, enter 50. If the warning shows extra bytes, check whether the form also sets a minimum width. If smaller dimensions are allowed, turn on “Resize only if needed”. Compare the new width and height with the form’s requirements before saving. Otherwise try WebP if the form accepts it.",
 					],
 				],
 			},
@@ -191,7 +191,7 @@ export const toolContent: Record<ToolId, Content> = {
 			],
 			[
 				"Why is my image still too wide after compression?",
-				"Compress Image changes file size and preserves pixel dimensions. A form that requires a 600 × 600 image also needs a square crop or resize.",
+				"The KB target controls file size. By default Compress Image keeps the original dimensions. “Resize only if needed” scales both sides proportionally when compression alone misses the limit. If a form requires exactly 600 × 600 pixels, crop and resize to that square first.",
 			],
 			[
 				"Does image compression remove photo metadata?",
@@ -204,11 +204,11 @@ export const toolContent: Record<ToolId, Content> = {
 		],
 	},
 	blur: {
-		title: "Blur Image Online Free – Blur Faces, Text or a Photo",
+		title: "Blur Image Online – Blur Faces or Cover Text in a Screenshot",
 		description:
-			"Blur a face, pixelate part of an image or cover text in a screenshot. Use a brush or shape to edit a photo in your browser and download a full-size PNG for free.",
+			"Blur faces, pixelate a selection or hide private text with a solid cover. Review each marked area at full size before downloading a PNG. No upload or sign-in.",
 		subtitle:
-			"Blur a face, pixelate part of a photo or cover private text. Choose the area by hand and save a PNG.",
+			"Mark faces, text or part of a photo by hand. Review each area at full size before saving your PNG.",
 		guide: [
 			{
 				id: "blur-a-face",
@@ -270,7 +270,7 @@ export const toolContent: Record<ToolId, Content> = {
 				points: [
 					[
 						"Choose a rectangle.",
-						"Paste the screenshot or select the saved file. Select Rectangle, then choose Blur for a visual effect or Cover to hide the text behind a solid block. Start the selection a little above and to the left of the first character.",
+						"Choose “Hide text” before pasting a screenshot to start with Rectangle and Cover. If the image is already open, choose those two controls in the editor. Start a little above and to the left of the first character.",
 					],
 					[
 						"Include the whole line.",
@@ -278,7 +278,11 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Check repeated text.",
-						"If you blur text in a screenshot, check the tab, search field, sidebar and notifications too. A name hidden in a message can still appear in the title. Use the same rectangle tool in Blur Image to cover each copy that should stay private.",
+						"Check the tab, search field, sidebar and notifications. A name hidden in a message can still appear in the title. Cover each copy that should stay private.",
+					],
+					[
+						"Review the saved view.",
+						"Open Review PNG. Use Next area to inspect each selection. If a blurred word is still readable, choose Cover this area to replace that effect with a solid block. Check the corners and edges. If any letters extend beyond the block, go back to editing and draw a larger rectangle.",
 					],
 				],
 				shot: {
@@ -367,11 +371,11 @@ export const toolContent: Record<ToolId, Content> = {
 		],
 	},
 	heic: {
-		title: "HEIC to JPG Converter – Convert iPhone Photos Free",
+		title: "HEIC to JPG Converter – Set a Size Limit for iPhone Photos",
 		description:
-			"Convert HEIC to JPG online for free. Open iPhone photos on Windows or Mac, adjust JPG quality and download one photo or a ZIP. Files stay in your browser.",
+			"Convert HEIC or HEIF to JPG in your browser. Set a target file size for each iPhone photo or adjust quality, then download a single JPG or a ZIP for free.",
 		subtitle:
-			"Convert iPhone photos to JPG for forms, email and sharing. Choose the quality and save one photo or a batch.",
+			"Turn iPhone photos into JPGs for forms or email. Set a limit per photo or choose the quality for a whole batch.",
 		guide: [
 			{
 				id: "convert-heic",
@@ -469,7 +473,7 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Fit a file size limit.",
-						"For a 150 KB limit, check the size after the arrow. In the railway example, switching from Detail at 90% to Balanced at 80% brings the JPG file down to 145 KB. Select Smaller at 70% for a 117 KB file.",
+						"For a form that accepts up to 150 KB, select Target size and enter 150. For a 1 MB limit enter 1000. The limit applies to each JPG, so check each row before downloading a ZIP. When a file is too large, allow resizing only if the form accepts smaller dimensions.",
 					],
 					[
 						"Check fine detail.",
@@ -501,7 +505,7 @@ export const toolContent: Record<ToolId, Content> = {
 				notes: [
 					[
 						"Why a JPG can take more space",
-						"HEIC often stores the same scene more efficiently than JPEG. Converting a photo for compatibility can increase its size, especially at high quality. If you need a specific maximum, download the best readable copy and use Compress Image below to set a target in KB.",
+						"HEIC often stores the same scene more efficiently than JPEG. Converting a photo for compatibility can increase its size, especially at high quality. Choose Target size to check the JPG against a limit during conversion. The converter works from the original HEIC each time you adjust the setting. You can change back to Quality to compare fine details before saving.",
 					],
 					[
 						"How to save future iPhone photos as JPEG",

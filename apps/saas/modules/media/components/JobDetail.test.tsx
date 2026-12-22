@@ -11,7 +11,13 @@ vi.mock("@repo/ui/components/badge", () => ({
 	Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("@repo/ui/components/button", () => ({
-	Button: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
+	Button: ({
+		children,
+		render,
+	}: {
+		children: React.ReactNode;
+		render?: (props: { children: React.ReactNode }) => React.ReactNode;
+	}) => (typeof render === "function" ? render({ children }) : <button>{children}</button>),
 }));
 vi.mock("@shared/lib/orpc-client", () => ({
 	orpcClient: { media: { retryGeneration: mocks.retryGeneration } },
@@ -65,6 +71,19 @@ describe("JobDetail", () => {
 		expect(visibleText).toContain("4K");
 		expect(visibleText).toContain("16:9");
 		expect(visibleText).not.toMatch(/image-gpt-image-2|gpt-image-2-4k|provider|cost|kie/i);
+	});
+
+	it.each([
+		[undefined, "/create"],
+		["reference", "/reference-image-editor"],
+	])("reopens an edit in the correct workspace for reference %s", (referenceAssetId, path) => {
+		mocks.jobQuery.data = {
+			...job("image-gpt-image-2", "SUCCEEDED", "gpt-image-2-4k", "16:9"),
+			input: { kind: "image-to-image", sourceAssetId: "main", referenceAssetId },
+		};
+		expect(renderToStaticMarkup(<JobDetail jobId="job-1" />)).toContain(
+			`href="${path}?reuseJob=job-1"`,
+		);
 	});
 
 	it("keeps a retired image job read-only without exposing a legacy retry branch", () => {

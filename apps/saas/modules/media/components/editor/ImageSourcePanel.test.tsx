@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import messages from "../../../../../../packages/i18n/translations/en/saas.json";
 import frenchMessages from "../../../../../../packages/i18n/translations/fr/saas.json";
+import type { MediaUploaderProps } from "../MediaUploader";
 
 let activeMessages = messages;
 vi.mock("@payments/components/SubscriptionCompensation", () => ({
@@ -17,7 +18,15 @@ const mocks = vi.hoisted(() => ({
 	useQuery: vi.fn(),
 	temporaryStatus: vi.fn(),
 	compensation: vi.fn(),
+	uploader: vi.fn<(props: MediaUploaderProps) => void>(),
+	effects: [] as Array<() => void | (() => void)>,
 	visible: true,
+}));
+vi.mock("react", async (importOriginal) => ({
+	...(await importOriginal<typeof import("react")>()),
+	useEffect: (effect: () => void | (() => void)) => {
+		mocks.effects.push(effect);
+	},
 }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.useQuery, skipToken: Symbol() }));
 vi.mock("@auth/hooks/use-session", () => ({ useSession: vi.fn() }));
@@ -28,9 +37,20 @@ vi.mock("../../hooks/use-temporary-reference-status", () => ({
 vi.mock("@shared/lib/orpc-client", () => ({
 	orpcClient: { media: { getAssetAccessUrl: vi.fn() } },
 }));
-vi.mock("../MediaUploader", () => ({ MediaUploader: () => <div /> }));
+vi.mock("../MediaUploader", () => ({
+	MediaUploader: (props: MediaUploaderProps) => {
+		mocks.uploader(props);
+		return <input type="file" aria-label={props.slotLabel} />;
+	},
+}));
 vi.mock("@repo/ui/components/button", () => ({
-	Button: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
+	Button: ({
+		children,
+		"aria-label": label,
+	}: {
+		children: React.ReactNode;
+		"aria-label"?: string;
+	}) => <button aria-label={label}>{children}</button>,
 }));
 vi.mock("next-intl", () => ({
 	useTranslations: (namespace: string) => (key: string) => {
@@ -46,8 +66,121 @@ import { ImageSourcePanel } from "./ImageSourcePanel";
 describe("private input safety feedback", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mocks.effects.length = 0;
 		mocks.visible = true;
 		mocks.temporaryStatus.mockReturnValue({ data: undefined, error: null });
+	});
+	it.each([
+		{ slot: "primary", status: "PENDING", ready: false },
+		{ slot: "secondary", status: "PENDING", ready: false },
+		{ slot: "primary", status: "NOT_STARTED", ready: false },
+		{ slot: "secondary", status: "NOT_STARTED", ready: false },
+		{ slot: "primary", status: "APPROVED", ready: true },
+		{ slot: "secondary", status: "APPROVED", ready: true },
+		{ slot: undefined, status: "PENDING", ready: true },
+		{ slot: undefined, status: "NOT_STARTED", ready: true },
+	] as const)("reports ready=$ready for $slot with review $status", ({ slot, status, ready }) => {
+		mocks.useQuery.mockReturnValue({});
+		mocks.temporaryStatus.mockReturnValue({
+			data: { status, moderationReason: null },
+			error: null,
+			readyInJob: true,
+		});
+		const onReadyChange = vi.fn();
+		const markup = renderToStaticMarkup(
+			<ImageSourcePanel
+				slot={slot}
+				jobId="previous-job"
+				ownerId="owner"
+				sourceAssetId="photo"
+				temporaryReference={{
+					assetId: "photo",
+					token: "signed-reference",
+					expiresAt: new Date(Date.now() + 60_000).toISOString(),
+				}}
+				onChange={vi.fn()}
+				onReadyChange={onReadyChange}
+			/>,
+		);
+		for (const effect of mocks.effects) effect()?.();
+		expect(onReadyChange).toHaveBeenCalledExactlyOnceWith(ready);
+		expect(mocks.temporaryStatus).toHaveBeenCalledWith(
+			expect.objectContaining({ jobId: slot ? undefined : "previous-job", enabled: true }),
+		);
+		if (slot && status === "NOT_STARTED") {
+			expect(markup).toContain("Safety review unavailable");
+			expect(markup).not.toContain(messages.media.editor.source.uploadedForGeneration);
+		}
+		if (slot && status === "PENDING") expect(markup).toContain("Checking ");
+	});
+	it.each(["primary", "secondary"] as const)(
+		"clears a restored %s file only after an explicit discard",
+		(slot) => {
+			mocks.useQuery.mockReturnValue({});
+			const onChange = vi.fn();
+			const props = {
+				ownerId: "owner",
+				sourceAssetId: "",
+				onChange,
+				onReadyChange: vi.fn(),
+				initialReferenceFile: new File(["photo"], "photo.jpg", { type: "image/jpeg" }),
+			};
+			renderToStaticMarkup(<ImageSourcePanel {...props} slot={slot} />);
+			const uploader = mocks.uploader.mock.lastCall![0];
+			uploader.onChange(null);
+			uploader.onChange(null);
+			expect(onChange).not.toHaveBeenCalled();
+			uploader.onDiscardLocalFile?.();
+			expect(onChange).toHaveBeenCalledExactlyOnceWith("");
+			renderToStaticMarkup(<ImageSourcePanel {...props} slot={slot} sourceAssetId="existing" />);
+			expect(mocks.uploader.mock.lastCall![0].onDiscardLocalFile).toBeUndefined();
+			renderToStaticMarkup(<ImageSourcePanel {...props} />);
+			expect(mocks.uploader.mock.lastCall![0].onDiscardLocalFile).toBeUndefined();
+		},
+	);
+	it("distinguishes the two private uploads and keeps library actions out of the pair", () => {
+		mocks.useQuery
+			.mockReturnValueOnce({ data: { url: "primary-preview" } })
+			.mockReturnValueOnce({ data: { url: "secondary-preview" } });
+		const props = { ownerId: "owner", onChange: vi.fn(), onReadyChange: vi.fn(), compact: true };
+		const markup = renderToStaticMarkup(
+			<>
+				<ImageSourcePanel {...props} slot="primary" hideLibrary sourceAssetId="first" />
+				<ImageSourcePanel {...props} slot="secondary" sourceAssetId="second" />
+			</>,
+		);
+		expect(markup).not.toContain(messages.media.editor.source.chooseLibrary);
+		for (const [slot, name] of [
+			["primary", "Main photo"],
+			["secondary", "Reference image"],
+		] as const) {
+			expect(markup).toContain(`data-source-slot="${slot}"`);
+			expect(markup).toContain(`type="file" aria-label="${name}"`);
+			expect(markup).toContain(`src="${slot}-preview"`);
+			expect(markup).toContain(`alt="${name}"`);
+			expect(markup).toContain(`aria-label="Remove ${name.toLowerCase()}"`);
+		}
+	});
+	it.each(["REJECTED", "UNAVAILABLE"])("does not expose a %s secondary preview", (status) => {
+		mocks.useQuery.mockReturnValue({ data: { url: "stale-private-image" } });
+		mocks.temporaryStatus.mockReturnValue({ data: { status, moderationReason: null } });
+		const markup = renderToStaticMarkup(
+			<ImageSourcePanel
+				slot="secondary"
+				ownerId="owner"
+				sourceAssetId="second"
+				temporaryReference={{
+					assetId: "second",
+					token: "signed-reference",
+					expiresAt: new Date(Date.now() + 60_000).toISOString(),
+				}}
+				onChange={vi.fn()}
+				onReadyChange={vi.fn()}
+			/>,
+		);
+		expect(markup).toContain('role="alert"');
+		expect(markup).not.toContain("stale-private-image");
+		expect(markup).not.toContain("signed-reference");
 	});
 	it("pauses hidden reads, backs off on errors and stops using an expired grant", () => {
 		mocks.useQuery.mockReturnValue({});

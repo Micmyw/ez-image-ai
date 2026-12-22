@@ -91,6 +91,12 @@ export const ingestGrowthEvent = publicProcedure
 			observations.length === 1 ? observations[0]?.event.properties.starterEntry : undefined;
 		const path = input.path ? sanitizeGrowthAnalyticsPath(input.path, origin, starterEntry) : null;
 		if (starterEntry && !path) return { accepted: false };
+		const referenceEditor = path === "/reference-image-editor";
+		const appliedReference = observations.some(
+			({ event }) => event.name === "reference_look_applied",
+		);
+		if (appliedReference && (!referenceEditor || input.firstTouch || observations.length !== 1))
+			return { accepted: false };
 		// A decoded result and its view event may arrive in either order.
 		// Never allow a group to fan out into multiple vendor reports.
 		let report = observations.length === 1 ? observations[0] : undefined;
@@ -137,7 +143,7 @@ export const ingestGrowthEvent = publicProcedure
 		const internal = user?.role === "admin" || Boolean(session?.session.impersonatedBy);
 		const { accepted, inserted } = await recordGrowthObservations({
 			sessionHash,
-			userId: user?.id ?? null,
+			userId: appliedReference ? null : (user?.id ?? null),
 			internal,
 			path,
 			source: acquisitionSource(firstTouch),
@@ -163,7 +169,7 @@ export const ingestGrowthEvent = publicProcedure
 			event.properties.homepagePlacement === "showcase";
 		const example = homeWatercolor
 			? "watercolor"
-			: path === "/image-to-image" && event.name === "photo_example_selected"
+			: (path === "/image-to-image" || referenceEditor) && event.name === "photo_example_selected"
 				? event.properties.photoExample
 				: undefined;
 		if (
@@ -198,7 +204,26 @@ export const ingestGrowthEvent = publicProcedure
 				...identity,
 				name: "photo_example_selected",
 				key: id,
-				props: { example, entry: homeWatercolor ? "homepage" : "image_to_image" },
+				props: {
+					example,
+					entry: homeWatercolor
+						? "homepage"
+						: referenceEditor
+							? "reference_image_editor"
+							: "image_to_image",
+				},
+			});
+		} else if (
+			event.name === "reference_look_applied" &&
+			event.properties.referenceMode &&
+			identity.visitorId
+		) {
+			await reportPvuvEvent({
+				name: event.name,
+				key: id,
+				visitorId: identity.visitorId,
+				timestamp: identity.timestamp,
+				props: { reference_mode: event.properties.referenceMode },
 			});
 		} else if (event.name === "result_version_selected" && event.properties.resultVersion) {
 			await reportPvuvEvent({

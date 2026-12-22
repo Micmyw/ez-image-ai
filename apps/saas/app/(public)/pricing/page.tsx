@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { PRICING_FAQ_KEYS } from "../../../modules/landing/lib/faq";
 import { PublicPricingPlans } from "../../../modules/payments/components/PublicPricingPlans";
+import { parseCreditPackSelection } from "../../../modules/payments/lib/credit-pack-selection";
 import { sanitizeEditorReturnPath } from "../../../modules/payments/lib/editor-upgrade";
 import { PublicPageShell } from "../../../modules/public-content/components/PublicPageShell";
 import type { PublicMetadataProps } from "../../../modules/public-content/lib/indexing";
@@ -28,6 +29,7 @@ export default async function PricingPage({ searchParams }: PublicMetadataProps)
 	const t = await getTranslations();
 	const params = await searchParams;
 	const interval = params?.interval;
+	const initialPack = parseCreditPackSelection(params);
 	const returnTo =
 		typeof params?.returnTo === "string" ? sanitizeEditorReturnPath(params.returnTo) : null;
 	const offer = IMAGE_PASS_OFFER_SUMMARY;
@@ -68,6 +70,8 @@ export default async function PricingPage({ searchParams }: PublicMetadataProps)
 				</IntentPrefetchLink>
 			</section>
 			<PublicPricingPlans
+				key={initialPack ? `${initialPack.packKey}:${initialPack.provider}` : undefined}
+				initialPack={initialPack}
 				locale={locale}
 				initialView={interval === "month" || interval === "year" ? interval : undefined}
 			/>

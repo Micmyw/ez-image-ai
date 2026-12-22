@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import { readVideoInternalFundingSnapshot } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
 	isHappyWanVideo,
 	validHappyWanFrame,
+	validSeedance26Frame,
 	MAGI_VIDEO_KEY,
 	MAGI_MODEL_CONTRACT_VERSION,
 	VIDEO_MODEL_CATALOG_VERSION,
@@ -176,6 +179,7 @@ function requiredAudioSafetyPolicy(policy: VideoAudioSafetyPolicy): VideoAudioSa
 function requestContract(request: VideoRequest) {
 	if (isSourceTemplateRequest(request)) return SOURCE_TEMPLATE_CONTRACT_VERSION;
 	if (!("productKey" in request)) return VIDEO_V1_MODEL_CONTRACT_VERSION;
+	if (request.productKey === SEEDANCE_26_VIDEO_KEY) return SEEDANCE_26_MODEL_CONTRACT_VERSION;
 	if (isHappyWanVideo(request.productKey)) return HAPPYWAN_MODEL_CONTRACT_VERSION;
 	return request.productKey === MAGI_VIDEO_KEY
 		? MAGI_MODEL_CONTRACT_VERSION
@@ -245,6 +249,7 @@ function assertSealedInput(
 		!asset.height ||
 		asset.width < 1 ||
 		asset.height < 1 ||
+		(productKey === SEEDANCE_26_VIDEO_KEY && !validSeedance26Frame(asset.width, asset.height)) ||
 		(isHappyWanVideo(productKey) && !validHappyWanFrame(asset.width, asset.height)) ||
 		(productKey === MAGI_VIDEO_KEY &&
 			(Math.min(asset.width, asset.height) < 16 ||

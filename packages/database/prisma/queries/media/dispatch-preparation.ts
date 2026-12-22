@@ -57,6 +57,7 @@ type DispatchRead = Pick<
 			  > & { submittedAt: string | null })
 			| null;
 		reconcileLeasedUntil: Date | null;
+		unexpectedInputs: boolean;
 		disabled: boolean;
 		now: Date;
 	};
@@ -69,6 +70,10 @@ export async function readDispatchJob(jobId: string, db: SnapshotReader, version
 			j."inputSnapshot",j."pricingSnapshot",j."dispatchEligibleAt",j."guestTrialId",j."creditsReserved",
 			j.status,j.version,j.xmin::text AS "rowVersion",q."costMicros",q."moderationDecision",g."promotionPeriod" AS "guestPeriod",
 			to_jsonb(a) - 'reconcileLeasedUntil' AS existing,a."reconcileLeasedUntil",clock_timestamp() AS now,
+			CASE WHEN j."inputSnapshot"->'sourceAssetId' IS NULL THEN
+				q."inputSnapshot"->'sourceAssetId' IS NOT NULL OR q."inputSnapshot"->'referenceAssetId' IS NOT NULL
+				OR EXISTS (SELECT 1 FROM generation_job_asset b WHERE b."jobId"=j.id AND b.role='INPUT')
+			ELSE false END AS "unexpectedInputs",
 			CASE WHEN ${version !== null} THEN EXISTS (
 				SELECT 1 FROM runtime_config_override WHERE active AND value='false'::jsonb
 					AND "configKey" IN ('media.generation.enabled','media.model.'||j."productKey"||'.enabled')
@@ -173,26 +178,42 @@ type DispatchAsset = Parameters<typeof hasCurrentImageInputEvidence>[0] &
 	>;
 type Review = DispatchAsset["moderationResults"][number];
 
-/** Take the verification lock before taking the statement snapshot. Read the
- * newest verdict, including denials, without loading raw moderation payloads. */
-export async function readDispatchInput(jobId: string, assetId: string, tx: SqlExecutor) {
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`media-verification:${assetId}`}, 0))`;
-	const [row] = await tx.$queryRaw<
+/** Lock in the same stable order as admission, even for jobs using the same
+ * photos in reverse. Read both verdicts in one fresh snapshot in user order.
+ * A missing or cross-owner join must invalidate the entire set of bindings. */
+export async function readDispatchInputs(
+	jobId: string,
+	assetIds: readonly string[],
+	tx: SqlExecutor,
+) {
+	if (assetIds.length < 1 || assetIds.length > 2 || new Set(assetIds).size !== assetIds.length)
+		return null;
+	const keys = [...assetIds].sort().map((id) => "media-verification:" + id);
+	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(name, 0))
+		FROM unnest(${keys}::text[]) WITH ORDINALITY AS keys(name,position) ORDER BY position`;
+	const rows = await tx.$queryRaw<
 		Array<
 			Omit<DispatchAsset, "moderationResults"> & {
+				position: number;
+				quotedSourceAssetId: string | null;
+				quotedReferenceAssetId: string | null;
 				assetChecksum: string;
 				now: Date;
 				review: (Omit<Review, "validUntil"> & { validUntil: string | null }) | null;
 			}
 		>
 	>`
-		SELECT b."assetChecksum",clock_timestamp() AS now,a.id,a.status,a.kind,a."deletedAt",a."deleteAfter",
+		SELECT b.position,b."assetChecksum",clock_timestamp() AS now,a.id,a.status,a.kind,a."deletedAt",a."deleteAfter",
+			q."inputSnapshot"->>'sourceAssetId' AS "quotedSourceAssetId",
+			q."inputSnapshot"->>'referenceAssetId' AS "quotedReferenceAssetId",
 			a."objectKey",a."mimeType",a."byteSize",a."storageEtag",a."storageVersionId",a.width,a.height,
 			a.checksum,a."verificationEngine",a."verificationGeneration",a."verificationAttemptCount",
 			a."verificationProvider",a."verificationProviderTaskId",a."verificationRuleVersion",
 			a."verificationPolicyVersion",a."verificationValidUntil",to_jsonb(r) AS review
 		FROM generation_job_asset b JOIN generation_job j ON j.id=b."jobId" AND j."executionEngine"='legacy'
-		JOIN media_asset a ON a.id=b."assetId" AND a."ownerType"=j."ownerType" AND a."ownerId"=j."ownerId"
+		JOIN generation_quote q ON q.id=j."quoteId" AND q."ownerType"=j."ownerType" AND q."ownerId"=j."ownerId"
+			AND q."productKey"=j."productKey" AND q."inputSnapshot"->'kind'=j."inputSnapshot"->'kind'
+		LEFT JOIN media_asset a ON a.id=b."assetId" AND a."ownerType"=j."ownerType" AND a."ownerId"=j."ownerId"
 			AND a."verificationEngine"='legacy'
 		LEFT JOIN LATERAL (
 			SELECT status,"reasonCode","assetChecksum","verificationGeneration","attemptNumber","evidenceKind",
@@ -200,13 +221,31 @@ export async function readDispatchInput(jobId: string, assetId: string, tx: SqlE
 			FROM asset_moderation_result WHERE "assetId"=a.id
 			ORDER BY "verificationGeneration" DESC,"attemptNumber" DESC LIMIT 1
 		) r ON true
-		WHERE b."jobId"=${jobId} AND b."assetId"=${assetId} AND b.role='INPUT'`;
-	if (!row) return null;
-	const { assetChecksum, now, review, ...asset } = row;
-	const moderationResults = review
-		? [{ ...review, validUntil: review.validUntil ? new Date(review.validUntil) : null }]
-		: [];
-	return { assetChecksum, now, asset: { ...asset, moderationResults } };
+		WHERE b."jobId"=${jobId} AND b.role='INPUT'
+		ORDER BY b.position LIMIT 3`;
+	if (
+		rows.length !== assetIds.length ||
+		rows[0]?.quotedSourceAssetId !== assetIds[0] ||
+		rows[0]?.quotedReferenceAssetId !== (assetIds[1] ?? null) ||
+		rows.some((row, i) => row.position !== i || row.id !== assetIds[i])
+	)
+		return null;
+	return rows.map(
+		({
+			position,
+			assetChecksum,
+			now,
+			review,
+			quotedSourceAssetId: _source,
+			quotedReferenceAssetId: _reference,
+			...asset
+		}) => {
+			const moderationResults = review
+				? [{ ...review, validUntil: review.validUntil ? new Date(review.validUntil) : null }]
+				: [];
+			return { position, assetChecksum, now, asset: { ...asset, moderationResults } };
+		},
+	);
 }
 
 /** Private evidence of the exact attempt/job tuples prepared by one transaction. */
@@ -295,8 +334,12 @@ export async function isGenerationSubmissionPreparationCurrentInTransaction(
 	prepared: GenerationSubmissionPreparation,
 	phaseOwner: ImagePhaseOwner | undefined,
 	tx: SqlExecutor,
+	checkInputs?: () => Promise<boolean>,
 ): Promise<boolean> {
 	await tx.$queryRaw`SELECT "id" FROM "generation_attempt" WHERE "id" = ${prepared.attemptId} FOR UPDATE`;
+	// A pair may have expired while waiting on the attempt. Check it after
+	// that wait but before the final live workflow ownership statement.
+	if (checkInputs && !(await checkInputs())) return false;
 	const [result] = await tx.$queryRaw<Array<{ canSend: boolean }>>`
 		SELECT EXISTS (
 		 SELECT 1 FROM "generation_attempt" attempt

@@ -58,7 +58,7 @@ export function claimDailyCheckIn(
 	return runReadCommitted(client, async (tx) => {
 		// Serialize this user's check-ins across midnight. Read the day and receipts after the lock.
 		const registered = await tx.$queryRaw<Array<{ id: string }>>`
-			SELECT "id" FROM "user" WHERE "id" = ${ownerId} AND "isAnonymous" IS NOT TRUE
+			SELECT "id" FROM "user" WHERE "id" = ${ownerId} AND "isAnonymous" IS NOT TRUE AND "emailVerified" IS TRUE AND banned IS NOT TRUE
 			FOR NO KEY UPDATE`;
 		if (!registered.length) return null;
 		const status = await getDailyCheckIn(ownerId, tx);

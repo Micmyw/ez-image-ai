@@ -1,5 +1,6 @@
 import type { CreatePageFilters } from "@media/components/editor/RegisteredEditor";
 import { ToolPromptProvider } from "@media/lib/tool-prompt-context";
+import { IMAGE_PASS_OFFER_SUMMARY } from "@repo/config/image-pass-summary";
 import { GlowSurface } from "@repo/ui/components/glow-surface";
 import { ImageStudioShell } from "@shared/components/ImageEditorSession";
 import { getBaseUrl } from "@shared/lib/base-url";
@@ -119,7 +120,8 @@ export function ImageToolPage({
 						{content.showPassOffer !== false && (
 							<p className="ai-tool-settings-note">
 								<Link href="/image-pass" prefetch={false}>
-									3 successful results for $2.99
+									{IMAGE_PASS_OFFER_SUMMARY.units} successful results for $
+									{IMAGE_PASS_OFFER_SUMMARY.amount}
 								</Link>
 								{
 									": use new or remaining $2.99 pack passes for Flare, Sunburst, SVG or GIF. One successful result uses one pass, with no subscription required."

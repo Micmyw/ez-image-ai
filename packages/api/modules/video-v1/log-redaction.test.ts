@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { redactVideoAccessLog } from "./log-redaction";
 
 describe("private video callback access logs", () => {
+	it("keeps invitation codes out of access logs", () => {
+		expect(redactVideoAccessLog("GET /api/rewards/invite?code=private 302")).toBe(
+			"GET /api/rewards/invite?[redacted] 302",
+		);
+	});
 	it("redacts signed original-image capabilities", () => {
 		expect(
 			redactVideoAccessLog("GET /api/media/original?key=private&signature=secret&scope=admin 200"),

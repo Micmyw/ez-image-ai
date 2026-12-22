@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { trackStarterClick } from "../lib/conversion";
-import { observeStarterOffer } from "./use-starter-exposure";
+import { trackPricingSelection, trackStarterClick } from "../lib/conversion";
+import { observeOfferExposure, observeStarterOffer } from "./use-starter-exposure";
 
 const sent = vi.hoisted(() => vi.fn(async (_event: { name: string }) => "sent"));
 vi.mock("@repo/utils/lib/growth-analytics-browser", () => ({ trackBrowserGrowthEvent: sent }));
 vi.mock("@shared/hooks/cookie-consent", () => ({}));
 
-function setup() {
+function setup(pricing = false) {
 	vi.useFakeTimers();
 	let intersect!: (ratio: number) => void;
 	let coverChanged!: () => void;
@@ -45,7 +45,9 @@ function setup() {
 			disconnect() {}
 		},
 	);
-	const stop = observeStarterOffer(target, "homepage_popup");
+	const stop = pricing
+		? observeOfferExposure(target, () => trackPricingSelection("section"))
+		: observeStarterOffer(target, "homepage_popup");
 	return {
 		doc,
 		stop,
@@ -65,6 +67,19 @@ afterEach(() => {
 });
 
 describe("Starter impressions", () => {
+	it("counts the pricing tabs separately from Starter when unobstructed for a second", () => {
+		const { intersect, cover } = setup(true);
+		cover(true);
+		intersect(1);
+		vi.advanceTimersByTime(1800);
+		expect(sent).not.toHaveBeenCalled();
+		cover(false);
+		vi.advanceTimersByTime(1000);
+		expect(sent).toHaveBeenCalledExactlyOnceWith({
+			name: "pricing_section_viewed",
+			properties: {},
+		});
+	});
 	it("requires an uninterrupted second at half visibility, in the foreground and unobstructed", () => {
 		const { doc, intersect, cover } = setup();
 		intersect(0.49);

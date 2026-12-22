@@ -76,7 +76,7 @@ function fixture() {
 		owner: undefined as (ImagePhaseOwner & { leasedUntil: Date }) | undefined,
 		commitFailure: 0,
 		transactionCount: 0,
-		readInput: undefined as (() => unknown) | undefined,
+		readInput: undefined as (() => unknown[]) | undefined,
 		internalClaim: undefined as unknown,
 		beforeAttemptLock: undefined as (() => Promise<void>) | undefined,
 		beforePrepare: undefined as (() => void) | undefined,
@@ -85,7 +85,8 @@ function fixture() {
 	const query = vi.fn(
 		async (sql: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
 			const statement = sql.join("?");
-			if (statement.includes("AS review")) return state.readInput ? [state.readInput()] : [];
+			if (statement.includes("AS review")) return state.readInput?.() ?? [];
+			if (statement.includes('AS "unusedEventId"')) return [];
 			if (statement.includes('AS "disabled"'))
 				return ["RESERVED", "DISPATCH_QUEUED"].includes(job.status)
 					? [{ ...structuredClone(job), ...job.quote, existing: null, disabled: false, now }]
@@ -162,7 +163,8 @@ function fixture() {
 	);
 	const tx = {
 		$queryRaw: query,
-		$executeRaw: vi.fn(async () => 1),
+		$executeRaw: vi.fn(async (_sql: TemplateStringsArray, ..._values: unknown[]) => 1),
+		generationJob: {},
 		generationAttempt: {
 			findUniqueOrThrow: vi.fn(async () => ({
 				...attempt,
@@ -299,14 +301,24 @@ function minimaxReferenceFixture(seedream55 = false) {
 		quote: { costMicros: seedream55 ? 25_200n : 11_500n, moderationDecision: "ALLOW" },
 	});
 	Object.assign(f.attempt, { providerModelId: h3Route.providerModelId });
-	f.state.readInput = () => ({
-		...asset,
-		assetChecksum: asset.checksum,
-		now: new Date(),
-		review: asset.moderationResults[0],
-	});
-	const createSignedReadUrl = vi.fn(async () => "https://private.test/input.png");
-	const inspectPrivateImageDimensions = vi.fn(async () => ({ width: 1200, height: 678 }));
+	f.state.readInput = () => [
+		{
+			...asset,
+			position: 0,
+			quotedSourceAssetId: asset.id,
+			quotedReferenceAssetId: null,
+			assetChecksum: asset.checksum,
+			now: new Date(),
+			review: asset.moderationResults[0],
+		},
+	];
+	const createSignedReadUrl = vi.fn(
+		async (_input: { key: string }) => "https://private.test/input.png",
+	);
+	const inspectPrivateImageDimensions = vi.fn(async (_input: { key: string }) => ({
+		width: 1200,
+		height: 678,
+	}));
 	const store = createDatabaseDispatchStore(f.database as never, {
 		...f.options,
 		environment: {
@@ -343,6 +355,230 @@ function minimaxReferenceFixture(seedream55 = false) {
 		},
 	};
 }
+
+function referencePairFixture() {
+	const f = minimaxReferenceFixture();
+	// Sorts before the subject: lock order must not become provider order.
+	const peer = structuredClone(f.asset);
+	peer.id = "asset_01J5ABCD1234EFGH5678JKLMNA";
+	peer.objectKey = f.asset.objectKey.replace(f.asset.id, peer.id);
+	peer.storageEtag = "peer-etag";
+	peer.mimeType = "image/webp";
+	peer.byteSize = 97_102n;
+	peer.width = 320;
+	peer.height = 240;
+	peer.checksum = "b".repeat(64);
+	peer.moderationResults[0]!.assetChecksum = peer.checksum;
+	peer.verificationProviderTaskId = "peer-task";
+	peer.moderationResults[0]!.providerTaskId = peer.verificationProviderTaskId;
+	const quote = {
+		quotedSourceAssetId: f.asset.id,
+		quotedReferenceAssetId: peer.id as string | null,
+	};
+	const snapshot = Object.assign(f.job.inputSnapshot, {
+		sourceAssetId: f.asset.id,
+		referenceAssetId: peer.id,
+	});
+	const bindings = [f.asset, peer].map((asset, position) => ({
+		asset,
+		position,
+		assetChecksum: asset.checksum,
+	}));
+	f.state.readInput = () =>
+		bindings.map(({ asset, position, assetChecksum }) => ({
+			...asset,
+			...quote,
+			position,
+			assetChecksum,
+			now: new Date(),
+			review: asset.moderationResults[0],
+		}));
+	f.createSignedReadUrl.mockImplementation(async ({ key }) =>
+		key === f.asset.objectKey
+			? "https://private.test/subject.png"
+			: "https://private.test/peer.webp",
+	);
+	const send = () => dispatchGeneration({ jobId: f.job.id, version: 4 }, f.dependencies);
+	return { ...f, peer, quote, snapshot, bindings, send };
+}
+
+describe("ordered reference pair dispatch", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it("signs both approved inputs in user order, keeps URLs private and sends once", async () => {
+		const f = referencePairFixture();
+		await expect(f.send()).resolves.toMatchObject({ outcome: "SUBMITTED" });
+		await expect(f.send()).resolves.toMatchObject({ outcome: "SKIPPED" });
+		expect(f.fetch).toHaveBeenCalledOnce();
+		expect(f.prepare).toHaveBeenCalledOnce();
+		expect(f.createSignedReadUrl.mock.calls.map(([{ key }]) => key)).toEqual([
+			f.asset.objectKey,
+			f.peer.objectKey,
+		]);
+		expect(
+			f.tx.$executeRaw.mock.calls
+				.filter(([sql]) => sql.join("?").includes("unnest"))
+				.map(([, keys]) => keys),
+		).toEqual(
+			Array(2).fill(["media-verification:" + f.peer.id, "media-verification:" + f.asset.id]),
+		);
+		const claim = f.state.internalClaim as DispatchClaim;
+		expect(claim.input).toMatchObject({
+			sourceAsset: {
+				assetId: f.asset.id,
+				mimeType: "image/png",
+				byteSize: 230066,
+				width: 8000,
+				height: 8000,
+			},
+			referenceAsset: {
+				assetId: f.peer.id,
+				mimeType: "image/webp",
+				byteSize: 97102,
+				width: 320,
+				height: 240,
+			},
+		});
+		expect(claim.input).not.toHaveProperty("sourceAssetId");
+		expect(claim.input).not.toHaveProperty("referenceAssetId");
+		expect(JSON.parse(f.fetch.mock.calls[0]![1]!.body as string)).toMatchObject({
+			model: "minimax-h3/image-edit",
+			input: { image_urls: ["https://private.test/subject.png", "https://private.test/peer.webp"] },
+		});
+		expect(JSON.stringify(f.attempt.requestSnapshot)).not.toContain("private.test");
+	});
+
+	it.each([
+		"missing",
+		"extra",
+		"wrong-position",
+		"swapped",
+		"quote-swapped",
+		"quote-missing",
+		"snapshot-missing",
+		"checksum",
+		"stale",
+		"mime",
+		"bytes",
+		"pixels",
+	])("blocks %s before signing either input or preparing an attempt", async (change) => {
+		const f = referencePairFixture();
+		if (change === "missing") f.bindings.pop();
+		if (change === "extra") f.bindings.push({ ...f.bindings[1]!, position: 2 });
+		if (change === "wrong-position") f.bindings[1]!.position = 0;
+		if (change === "swapped") {
+			f.bindings[0]!.asset = f.peer;
+			f.bindings[1]!.asset = f.asset;
+		}
+		if (change === "quote-swapped") {
+			f.quote.quotedSourceAssetId = f.peer.id;
+			f.quote.quotedReferenceAssetId = f.asset.id;
+		}
+		if (change === "quote-missing") f.quote.quotedReferenceAssetId = null;
+		if (change === "snapshot-missing") {
+			Reflect.deleteProperty(f.snapshot, "referenceAssetId");
+			f.bindings.pop();
+		}
+		if (change === "checksum") f.bindings[1]!.assetChecksum = f.asset.checksum;
+		if (change === "stale") f.peer.verificationValidUntil = now;
+		if (change === "mime") f.peer.mimeType = "image/svg+xml";
+		if (change === "bytes") f.peer.byteSize = 20_000_001n;
+		if (change === "pixels") f.asset.width = 8001;
+		await expect(f.send()).rejects.toThrow();
+		expect(f.createSignedReadUrl).not.toHaveBeenCalled();
+		expect(f.prepare).not.toHaveBeenCalled();
+		expect(f.fetch).not.toHaveBeenCalled();
+	});
+
+	it.each(["pending", "expired", "failed", "revoked", "deleted"])(
+		"defers or stops a %s temporary peer before preparing a send",
+		async (change) => {
+			const f = referencePairFixture();
+			if (change === "pending") f.peer.status = "VERIFYING";
+			if (change === "expired") f.peer.deleteAfter = now;
+			if (change === "failed") {
+				f.asset.status = "VERIFYING";
+				f.peer.status = "VERIFICATION_FAILED";
+			}
+			if (change === "revoked") f.peer.moderationResults[0]!.status = "BYPASSED";
+			if (change === "deleted") Object.assign(f.peer, { deletedAt: now });
+			await expect(f.send()).resolves.toMatchObject({ outcome: "SKIPPED" });
+			const transitions = f.tx.$queryRaw.mock.calls.filter(([sql]) =>
+				sql.join("?").includes('AS "unusedEventId"'),
+			);
+			if (change === "pending") expect(transitions).toHaveLength(0);
+			else expect(transitions[0]).toContain(f.peer.id);
+			expect(f.createSignedReadUrl).not.toHaveBeenCalled();
+			expect(f.prepare).not.toHaveBeenCalled();
+			expect(f.fetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it("inspects each missing H3 size outside transactions and rechecks both in one claim", async () => {
+		const f = referencePairFixture();
+		for (const asset of [f.asset, f.peer]) asset.width = asset.height = null;
+		f.inspectPrivateImageDimensions.mockImplementation(async ({ key }) => {
+			expect(f.state.transactionCount).toBe(1);
+			expect(f.prepare).not.toHaveBeenCalled();
+			return key === f.peer.objectKey ? { width: 640, height: 480 } : { width: 320, height: 240 };
+		});
+		const claim = await f.store.claimDispatch({ jobId: f.job.id, version: 4 });
+		expect(f.inspectPrivateImageDimensions.mock.calls).toMatchObject([
+			[{ key: f.asset.objectKey, expectedSha256: f.asset.checksum, ifMatch: f.asset.storageEtag }],
+			[{ key: f.peer.objectKey, expectedSha256: f.peer.checksum, ifMatch: f.peer.storageEtag }],
+		]);
+		expect(claim).toMatchObject({
+			input: {
+				sourceAsset: { width: 320, height: 240 },
+				referenceAsset: { width: 640, height: 480 },
+			},
+		});
+		expect(f.prepare).toHaveBeenCalledOnce();
+	});
+
+	it("rejects replacing an already-sized subject during a peer inspection", async () => {
+		const f = referencePairFixture();
+		f.peer.width = f.peer.height = null;
+		f.inspectPrivateImageDimensions.mockImplementation(async () => {
+			f.asset.storageEtag = "replaced";
+			return { width: 800, height: 600 };
+		});
+		await expect(f.send()).rejects.toThrow("IMAGE_INPUT_IDENTITY_MISMATCH");
+		expect(f.createSignedReadUrl).not.toHaveBeenCalled();
+		expect(f.prepare).not.toHaveBeenCalled();
+	});
+
+	it.each(["expired", "replaced", "revoked", "quote-changed"])(
+		"withdraws a prepared permit if a peer is %s while awaiting the attempt lock",
+		async (change) => {
+			const f = referencePairFixture();
+			f.state.beforeAttemptLock = async () => {
+				if (change === "expired") f.peer.deleteAfter = now;
+				if (change === "replaced") f.peer.storageEtag = "new";
+				if (change === "revoked") f.peer.moderationResults[0]!.status = "REJECTED";
+				if (change === "quote-changed") f.quote.quotedReferenceAssetId = f.asset.id;
+			};
+			await expect(f.send()).resolves.toMatchObject({ outcome: "SKIPPED" });
+			await expect(f.send()).resolves.toMatchObject({ outcome: "SKIPPED" });
+			expect(f.fetch).not.toHaveBeenCalled();
+			expect(f.prepare).toHaveBeenCalledOnce();
+			expect(f.attempt.uncertainSubmission).toBe(true);
+		},
+	);
+
+	it("does not resend an ordered pair when the provider response is lost", async () => {
+		const f = referencePairFixture();
+		f.fetch.mockRejectedValueOnce(new Error("lost response"));
+		await expect(f.send()).resolves.toMatchObject({ outcome: "RECONCILE" });
+		await expect(f.send()).resolves.toMatchObject({ outcome: "SKIPPED" });
+		expect(f.fetch).toHaveBeenCalledOnce();
+		expect(f.recordUncertainSubmission).toHaveBeenCalledOnce();
+	});
+});
 
 describe("MiniMax reference dispatch inspection", () => {
 	beforeEach(() => {

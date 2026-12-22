@@ -10,6 +10,7 @@ import {
 	type ImageSkuKey,
 	type ProductModelKey,
 } from "@repo/config";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 import { z } from "zod";
 
 import {
@@ -284,10 +285,21 @@ const CATALOG: Record<ProductModelKey, CatalogEntry> = {
 	},
 };
 
-const quoteInputSchema = z.object({
-	productKey: productModelKeySchema,
-	input: mediaModelInputSchema,
-});
+function supportsImageReferences(productKey: string, input: MediaModelInput): boolean {
+	return (
+		input.kind !== "image-to-image" || !input.referenceAssetId || supportsReferencePair(productKey)
+	);
+}
+
+const quoteInputSchema = z
+	.object({
+		productKey: productModelKeySchema,
+		input: mediaModelInputSchema,
+	})
+	.refine(({ productKey, input }) => supportsImageReferences(productKey, input), {
+		path: ["input", "referenceAssetId"],
+		message: "This model does not support two input images.",
+	});
 
 export function getCatalogEntry(key: ProductModelKey): CatalogEntry {
 	return CATALOG[key];
@@ -297,13 +309,14 @@ export function listCatalogEntries(): CatalogEntry[] {
 }
 
 export function isCatalogInputSupported(
-	entry: Pick<CatalogEntry, "inputKinds">,
+	entry: Pick<CatalogEntry, "key" | "inputKinds">,
 	input: unknown,
 ): boolean {
 	const parsed = mediaModelInputSchema.safeParse(input);
 	return (
 		parsed.success &&
 		hasNoStrippedInputProperties(input, parsed.data) &&
+		supportsImageReferences(entry.key, parsed.data) &&
 		entry.inputKinds.includes(parsed.data.kind)
 	);
 }

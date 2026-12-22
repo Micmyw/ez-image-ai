@@ -39,6 +39,8 @@
 		"contactSales": "Contactar ventas",
 		"concurrentEdits": "{count, plural, one {# edición simultánea} other {# ediciones simultáneas}}",
 		"creditExpiry": "Los créditos se renuevan cada mes y los no utilizados no se acumulan.",
+		"creditPackReview": "Tu selección",
+		"creditPackProviderChanged": "El método de pago que elegiste no está disponible para este paquete. Elige otro método.",
 		"creditPackCheckoutUnavailable": "Esta opción de pago no está disponible ahora mismo.",
 		"creditPacks": "Paquetes de créditos",
 		"creditPackTitle": "{credits} créditos",
@@ -166,6 +168,7 @@
 			"monthlyAlternative": "¿Prefieres pagar al mes? {credits} créditos con",
 			"editorExample": "{count, plural, one {# edición} other {# ediciones}} con tus ajustes · {cost, plural, one {# crédito} other {# créditos}} por edición",
 			"starterExample": "Equivale a {count} ediciones con GPT Image 2 en 1K. El consumo varía según los ajustes.",
+			"editorAllowance": "{credits} créditos · {count, plural, one {# edición} other {# ediciones}}",
 			"atCurrentSettings": "{credits} créditos al mes · {count, plural, one {# edición} other {# ediciones}} con tus ajustes"
 		},
 		"buyCredits": "Comprar créditos",

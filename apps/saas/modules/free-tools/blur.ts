@@ -11,6 +11,42 @@ export type Mark = {
 	size: number;
 };
 
+// A conversion occupies one undo step but does not add another area to review.
+export type Edit = Mark | { coverIndex: number };
+
+export function resolveMarks(history: readonly Edit[], count: number) {
+	const marks: Mark[] = [];
+	for (const edit of history.slice(0, count)) {
+		if ("coverIndex" in edit) {
+			const mark = marks[edit.coverIndex];
+			if (mark && mark.shape !== "whole") marks[edit.coverIndex] = { ...mark, effect: "cover" };
+		} else marks.push(edit);
+	}
+	return marks;
+}
+
+// Pixel bounds include the brush radius and work for drags in either direction.
+export function areaBounds(mark: Mark, width: number, height: number) {
+	let left = width,
+		right = 0,
+		top = height,
+		bottom = 0;
+	for (const p of mark.points) {
+		left = Math.min(left, p.x * width);
+		right = Math.max(right, p.x * width);
+		top = Math.min(top, p.y * height);
+		bottom = Math.max(bottom, p.y * height);
+	}
+	const radius =
+		mark.shape === "brush" ? Math.max(0.5, (Math.min(width, height) * mark.size) / 200) : 0;
+	return {
+		left: Math.max(0, left - radius),
+		right: Math.min(width, right + radius),
+		top: Math.max(0, top - radius),
+		bottom: Math.min(height, bottom + radius),
+	};
+}
+
 export const sampleMark: Mark = {
 	effect: "blur",
 	shape: "ellipse",

@@ -13,6 +13,8 @@ import {
 } from "@repo/config/video-effects.server";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
 	HAPPYWAN_VIDEO_KEYS,
 	MAGI_MODEL_CONTRACT_VERSION,
 	MAGI_VIDEO_KEY,
@@ -20,6 +22,7 @@ import {
 } from "@repo/config/video-models";
 import {
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 	MAGI_RETAIL_PRICE_VERSION,
 	MAGI_SUPPLIER_PRICE_VERSION,
 	VIDEO_RETAIL_PRICE_VERSION,
@@ -281,10 +284,17 @@ async function addPaidPackBalance() {
 }
 
 describe("ordinary and annual video pricing through protected RPC and PostgreSQL", () => {
-	it.each(HAPPYWAN_VIDEO_KEYS)(
+	it.each([...HAPPYWAN_VIDEO_KEYS, SEEDANCE_26_VIDEO_KEY])(
 		"quotes and reserves %s once, retaining its receipt after closing the tariff",
 		async (productKey) => {
-			vi.stubEnv("HAPPYWAN_PRICE_ACCEPTED_VERSION", HAPPYWAN_SUPPLIER_PRICE_VERSION);
+			const seedance = productKey === SEEDANCE_26_VIDEO_KEY;
+			const tariff = seedance
+				? "SEEDANCE_26_PRICE_ACCEPTED_VERSION"
+				: "HAPPYWAN_PRICE_ACCEPTED_VERSION";
+			vi.stubEnv(
+				tariff,
+				seedance ? SEEDANCE_26_SUPPLIER_PRICE_VERSION : HAPPYWAN_SUPPLIER_PRICE_VERSION,
+			);
 			vi.stubEnv("VIDEO_RETAIL_PRICE_ACCEPTED_VERSION", undefined);
 			const selection = { ...request, productKey, sound: true };
 			const catalog = await scoped(() => call(videoV1Router.catalog, undefined, ctx));
@@ -298,7 +308,7 @@ describe("ordinary and annual video pricing through protected RPC and PostgreSQL
 						option.sound,
 				)!;
 			expect(item.available).toBe(true);
-			expect(item.credits).toBe(productKey === "video-happywan" ? "79" : "104");
+			expect(item.credits).toBe(seedance ? "221" : productKey === "video-happywan" ? "79" : "104");
 			const input = {
 				idempotencyKey: crypto.randomUUID(),
 				request: selection,
@@ -324,20 +334,26 @@ describe("ordinary and annual video pricing through protected RPC and PostgreSQL
 				creditsReserved: BigInt(item.credits!),
 				inputSnapshot: {
 					productKey,
-					modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+					modelContractVersion: seedance
+						? SEEDANCE_26_MODEL_CONTRACT_VERSION
+						: HAPPYWAN_MODEL_CONTRACT_VERSION,
 					resolution: "720p",
 					duration: 5,
 					sound: true,
 				},
 				pricingSnapshot: {
-					providerCostMicros: productKey === "video-happywan" ? "500000" : "700000",
+					providerCostMicros: seedance
+						? "1662500"
+						: productKey === "video-happywan"
+							? "500000"
+							: "700000",
 					pricingDetails: {
 						funding: { mode: "shared-media-credits-v1" },
 						paidRevenueQualified: false,
 					},
 				},
 			});
-			vi.stubEnv("HAPPYWAN_PRICE_ACCEPTED_VERSION", undefined);
+			vi.stubEnv(tariff, undefined);
 			expect(await confirm()).toMatchObject({ jobId: job.jobId, credits: item.credits });
 			expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(
 				1,

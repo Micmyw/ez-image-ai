@@ -23,6 +23,8 @@
 		"./content-safety": "./content-safety.ts",
 		"./photo-ideas": "./photo-ideas.ts",
 		"./portrait-packs": "./portrait-packs.ts",
+		"./pricing-events": "./pricing-events.ts",
+		"./reference-image-editor": "./reference-image-editor.ts",
 		"./video-v1": "./video-v1.ts",
 		"./video-submission": "./video-submission.ts",
 		"./video-effects": "./video-effects.ts",

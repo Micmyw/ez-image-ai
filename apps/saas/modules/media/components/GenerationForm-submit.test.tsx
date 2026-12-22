@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as guestDraft from "../../effects/lib/editor-guest-draft";
+import type { ReferencePair } from "../../landing/components/ReferencePair";
 
 const state = vi.hoisted(() => ({
 	ownerId: "owner-a",
@@ -38,6 +39,7 @@ const state = vi.hoisted(() => ({
 		prompt: string;
 		aspectRatio: string;
 		sourceAssetId: string;
+		referenceAssetId?: string;
 		outputFormat?: "png" | "svg" | "gif";
 		frameCount?: number;
 		frameDurationMs?: number;
@@ -62,7 +64,11 @@ const state = vi.hoisted(() => ({
 		presetOnly?: boolean;
 		initialPrompt?: string;
 		initialAspectRatio?: "1:1";
-		returnPath?: "/gta-6-wallpaper" | "/gta-loading-screen-generator" | "/photo-to-figurine";
+		returnPath?:
+			| "/gta-6-wallpaper"
+			| "/gta-loading-screen-generator"
+			| "/photo-to-figurine"
+			| "/reference-image-editor";
 		generationAccess?: "paid";
 	},
 	requestedOutputFormat: undefined as "svg" | "gif" | undefined,
@@ -212,6 +218,39 @@ function find(
 function submit(element: ReturnType<typeof render>) {
 	(element.props.onSubmit as () => void)();
 }
+function referencePair(element: ReturnType<typeof render>) {
+	return (
+		find(element, PromptPanel).props.referencePanel as unknown as ReactElement<
+			React.ComponentProps<typeof ReferencePair>
+		>
+	).props;
+}
+function referenceEditor(options: Partial<Parameters<typeof GenerationForm>[0]> = {}) {
+	state.toolPrompt = {
+		returnPath: "/reference-image-editor",
+		requireReference: true,
+		initialPrompt: "",
+	};
+	return render(vi.fn(), null, undefined, {
+		workspaceDraftPath: "/reference-image-editor",
+		initialSourceReady: Boolean(state.values.sourceAssetId),
+		...options,
+	});
+}
+function referencePanels(options: Partial<Parameters<typeof GenerationForm>[0]> = {}) {
+	const pair = referencePair(referenceEditor(options));
+	type Panel = ReactElement<React.ComponentProps<typeof ImageSourcePanel>>;
+	return {
+		main: (pair.primary as Panel).props,
+		look: (pair.secondary as Panel).props,
+		pair,
+	};
+}
+function generationAction(node: React.ReactNode): ReactElement<Record<string, any>> | undefined {
+	if (!React.isValidElement<Record<string, any>>(node)) return;
+	if (node.props["data-test"] === "generation-submit") return node;
+	return React.Children.toArray(node.props.children).map(generationAction).find(Boolean);
+}
 function findTestId(root: ReactElement, testId: string): ReactElement<{ onClick: () => void }> {
 	if ((root.props as Record<string, unknown>)["data-testid"] === testId)
 		return root as ReactElement<{ onClick: () => void }>;
@@ -324,6 +363,123 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 describe("GenerationForm submission callbacks", () => {
+	it("uses the main picker for a sample and never overwrites an existing or pending photo", () => {
+		const file = new File(["sample"], "sample.webp", { type: "image/webp" });
+		const selectFile = vi.fn();
+		const { main, pair } = referencePanels();
+		main.pickerRef!.current = { open: () => true, selectFile };
+		pair.onMainSample(file);
+		expect(selectFile).toHaveBeenCalledWith(file);
+		main.onPendingChange?.("blocked");
+		pair.onMainSample(file);
+		main.onPendingChange?.(null);
+		state.values.sourceAssetId = "mine";
+		pair.onMainSample(file);
+		expect(selectFile).toHaveBeenCalledOnce();
+	});
+	it("forgets each pending login photo even when neither has received an asset ID", () => {
+		const onSourceChanged = vi.fn();
+		state.values.referenceAssetId = "";
+		const { main, look } = referencePanels({ onSourceChanged });
+		main.onChange("");
+		look.onChange("");
+		expect(onSourceChanged.mock.calls).toEqual([["primary"], ["secondary"]]);
+	});
+	it.each(["primary", "secondary"] as const)(
+		"opens only the missing %s picker and never submits one image",
+		async (slot) => {
+			vi.useFakeTimers();
+			if (slot === "primary") state.values.referenceAssetId = "reference";
+			else state.values.sourceAssetId = "subject";
+			const { main, look, pair } = referencePanels();
+			expect(pair.hasSource).toBe(slot === "secondary");
+			expect(pair.hasReference).toBe(slot === "primary");
+			const openMain = vi.fn(() => true);
+			const openLook = vi.fn(() => true);
+			main.pickerRef!.current = { open: openMain };
+			look.pickerRef!.current = { open: openLook };
+			const view = referenceEditor();
+			const button = generationAction(view)!;
+			expect(button.props.type).toBe("button");
+			expect(button.props.disabled).toBe(false);
+			button.props.onClick();
+			expect(openMain).toHaveBeenCalledTimes(slot === "primary" ? 1 : 0);
+			expect(openLook).toHaveBeenCalledTimes(slot === "secondary" ? 1 : 0);
+			submit(view);
+			await vi.advanceTimersByTimeAsync(1_200);
+			expect(state.prepareGeneration).not.toHaveBeenCalled();
+			expect(state.mutateAsync).not.toHaveBeenCalled();
+		},
+	);
+	it("waits for both images and binds their separate receipts to one preparation and submission", async () => {
+		vi.useFakeTimers();
+		const { main, look, pair } = referencePanels();
+		const expiresAt = new Date(Date.now() + 60_000).toISOString();
+		const subject = { assetId: "subject", token: "main-receipt", expiresAt };
+		const style = { assetId: "style", token: "style-receipt", expiresAt };
+		const prompt = pair.prompt + "\nUse the second image for its soft light.";
+		pair.onPromptChange(prompt);
+		main.onChange(subject.assetId, subject);
+		look.onChange(style.assetId, style);
+		main.onReadyChange(true);
+		submit(referenceEditor());
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).not.toHaveBeenCalled();
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		look.onReadyChange(true);
+		const ready = referenceEditor();
+		await vi.advanceTimersByTimeAsync(1_200);
+		const expected = expect.objectContaining({
+			input: {
+				kind: "image-to-image",
+				sourceAssetId: subject.assetId,
+				referenceAssetId: style.assetId,
+				skuKey: "nano-banana-2-lite-1k",
+				aspectRatio: "auto",
+				prompt,
+			},
+			temporaryReferenceToken: subject.token,
+			referenceTemporaryToken: style.token,
+		});
+		expect(state.prepareGeneration).toHaveBeenCalledExactlyOnceWith(expected);
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+		submit(ready);
+		await flush();
+		expect(state.mutateAsync).toHaveBeenCalledExactlyOnceWith(expected);
+	});
+	it("forwards a two-file drop to the second uploader and blocks a stale preparation during replacement", async () => {
+		vi.useFakeTimers();
+		state.values.sourceAssetId = "subject";
+		state.values.referenceAssetId = "old-style";
+		const { main, look } = referencePanels();
+		main.onReadyChange(true);
+		look.onReadyChange(true);
+		const previous = referenceEditor();
+		const second = new File(["photo"], "reference.jpg", { type: "image/jpeg" });
+		main.onSecondFile!(second);
+		submit(previous);
+		const replacement = referencePanels();
+		expect(replacement.main.sourceAssetId).toBe("subject");
+		expect(replacement.look.sourceAssetId).toBe("");
+		expect(replacement.look.initialReferenceFile).toBe(second);
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).not.toHaveBeenCalled();
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
+	it("ignores outdated or oversized reference text and locks it during submission", () => {
+		const original = referencePair(referenceEditor());
+		original.onPromptChange("x".repeat(original.maximumLength + 1));
+		expect(state.values.prompt).toBe(original.prompt);
+		state.values.prompt = "A newer handwritten edit";
+		original.onPromptChange("Outdated suggestion");
+		expect(state.values.prompt).toBe("A newer handwritten edit");
+		state.generationPending = true;
+		const pending = referencePair(referenceEditor());
+		expect(pending.disabled).toBe(true);
+		pending.onPromptChange("Change the queued edit");
+		expect(state.values.prompt).toBe("A newer handwritten edit");
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
 	it("waits for a new reference before applying a result's settings and leaves Generate to the customer", () => {
 		const photoActionRef = {
 			current: null as
@@ -854,12 +1010,7 @@ describe("GenerationForm submission callbacks", () => {
 		paidTemplate();
 		state.values.sourceAssetId = "";
 		const tree = renderPaid();
-		function action(node: React.ReactNode): ReactElement<Record<string, any>> | undefined {
-			if (!React.isValidElement<Record<string, any>>(node)) return;
-			if (node.props["data-test"] === "generation-submit") return node;
-			return React.Children.toArray(node.props.children).map(action).find(Boolean);
-		}
-		const button = action(tree)!;
+		const button = generationAction(tree)!;
 		expect(button.props.disabled).toBe(false);
 		expect(button.props.type).toBe("button");
 		const click = vi.fn();

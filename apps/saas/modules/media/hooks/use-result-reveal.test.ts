@@ -44,6 +44,22 @@ afterEach(() => {
 });
 
 describe("first approved result", () => {
+	it("focuses the submitted prompt notice once and leaves later edits undisturbed", () => {
+		const focus = vi.fn();
+		const notice = Object.assign(image(850), { focus });
+		const reveal = useResultReveal(true);
+		reveal.revealNotice(notice);
+		expect(focus).not.toHaveBeenCalled();
+		reveal.start();
+		reveal.revealNotice(null);
+		reveal.revealNotice(notice);
+		reveal.revealNotice(notice);
+		reveal.start();
+		document.dispatchEvent(new Event("input"));
+		reveal.revealNotice(notice);
+		expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+		expect(window.scrollBy).toHaveBeenCalledOnce();
+	});
 	it("reveals the rejection reason once for an active click, never after the user moves away", () => {
 		const notice = {
 			isConnected: true,

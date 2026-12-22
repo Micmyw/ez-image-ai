@@ -3,12 +3,14 @@ import type { Session } from "@repo/auth";
 import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_LEGACY_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_STANDARD_OFFER,
 } from "@repo/config/image-pass";
 import {
 	IMAGE_PASS_PAYPAL_SKU,
 	IMAGE_PASS_AMOUNT_MICROS,
 	LEGACY_IMAGE_PASS_PAYPAL_SKU,
+	THREE_IMAGE_PASS_PAYPAL_SKU,
 	LEGACY_IMAGE_PASS_AMOUNT_MICROS,
 } from "@repo/config/image-pass.server";
 import { recordCheckoutDiagnostic } from "@repo/database";
@@ -111,7 +113,7 @@ const plan = {
 	providerPriceId: IMAGE_PASS_PAYPAL_SKU,
 	productKind: "IMAGE_PASS",
 	active: true,
-	name: "image-pass-3",
+	name: "image-pass-5",
 	creditsPerPeriod: 0n,
 	priceMicros: IMAGE_PASS_AMOUNT_MICROS,
 	currency: "USD",
@@ -124,7 +126,7 @@ const intent = {
 	ownerId: "user-1",
 	submittedByUserId: "user-1",
 	productKind: "IMAGE_PASS",
-	planKey: "image-pass-3",
+	planKey: "image-pass-5",
 	interval: "one-time",
 	idempotencyKey: "image-pass-attempt-1",
 	billingPlanId: plan.id,
@@ -139,6 +141,7 @@ const context = { context: { headers: new Headers() } };
 const legacyPlan = {
 	...plan,
 	id: "legacy-image-pass-plan",
+	name: "image-pass-3",
 	providerPriceId: LEGACY_IMAGE_PASS_PAYPAL_SKU,
 	priceMicros: LEGACY_IMAGE_PASS_AMOUNT_MICROS,
 	metadata: { imagePassOfferSnapshot: IMAGE_PASS_LEGACY_OFFER },
@@ -146,6 +149,7 @@ const legacyPlan = {
 function legacyIntent(snapshot: typeof IMAGE_PASS_LEGACY_OFFER | typeof IMAGE_PASS_STANDARD_OFFER) {
 	return {
 		...intent,
+		planKey: snapshot.offerKey,
 		billingPlanId: legacyPlan.id,
 		billingPlan: legacyPlan,
 		imagePassOfferSnapshot: snapshot,
@@ -207,7 +211,7 @@ describe("PayPal image-pass checkout", () => {
 	])("rejects provider and client price overrides %j", (patch) =>
 		expect(imagePassCheckoutInputSchema.safeParse({ ...input, ...patch }).success).toBe(false),
 	);
-	it("creates only the server priced $2.99 order and frozen three-image snapshot", async () => {
+	it("creates only the server priced $2.99 order and frozen five-image snapshot", async () => {
 		await expect(call(createImagePassCheckout, input, context)).resolves.toEqual({
 			checkoutLink: "https://www.sandbox.paypal.com/approve",
 			intentId: intent.id,
@@ -225,6 +229,8 @@ describe("PayPal image-pass checkout", () => {
 		expect(mocks.checkout).toHaveBeenCalledWith(
 			expect.objectContaining({
 				priceId: IMAGE_PASS_PAYPAL_SKU,
+				description: "EzImageAI 5 successful images",
+				planKey: "image-pass-5",
 				currency: "USD",
 				amountMicros: 2_990_000n,
 				redirectUrl: `https://app.ezpic.test/image-pass-checkout-return?intentId=${intent.id}&approved=1`,
@@ -396,6 +402,37 @@ describe("PayPal image-pass checkout", () => {
 			});
 		},
 	);
+	it("replays a three-image USD 2.99 order with the original PayPal line and receipt", async () => {
+		const old = IMAGE_PASS_THREE_OFFER;
+		const prior = {
+			...intent,
+			planKey: old.offerKey,
+			imagePassOfferSnapshot: old,
+			billingPlan: {
+				...plan,
+				name: old.offerKey,
+				providerPriceId: THREE_IMAGE_PASS_PAYPAL_SKU,
+				metadata: { imagePassOfferSnapshot: old },
+			},
+		};
+		mocks.byKey.mockResolvedValue(prior);
+		mocks.intent.mockResolvedValue({ ...prior, status: "PROVIDER_PENDING" });
+		await call(createImagePassCheckout, input, context);
+		expect(mocks.createIntent).not.toHaveBeenCalled();
+		expect(mocks.checkout).toHaveBeenCalledWith(
+			expect.objectContaining({
+				priceId: THREE_IMAGE_PASS_PAYPAL_SKU,
+				planKey: "image-pass-3",
+				amountMicros: 2_990_000n,
+				description: "EzImageAI 3 successful images",
+			}),
+		);
+		await expect(
+			call(getImagePassCheckoutState, { intentId: prior.id }, context),
+		).resolves.toMatchObject({
+			offer: { offerVersion: old.offerVersion, amount: "2.99", currency: "USD", units: 3 },
+		});
+	});
 	it("rejects a $2.99 capture for a historical $1 order", async () => {
 		mocks.intent.mockResolvedValue({
 			...legacyIntent(IMAGE_PASS_LEGACY_OFFER),
@@ -537,14 +574,14 @@ describe("PayPal image-pass checkout", () => {
 			call(getImagePassCheckoutState, { intentId: intent.id }, context),
 		).resolves.toEqual({
 			status: "PENDING",
-			offer: { offerVersion: "2026-11-04.2", amount: "2.99", currency: "USD", units: 3 },
+			offer: { offerVersion: "2026-12-22.1", amount: "2.99", currency: "USD", units: 5 },
 		});
 		mocks.grant.mockResolvedValue({ id: "grant-1", status: "ACTIVE" });
 		await expect(
 			call(getImagePassCheckoutState, { intentId: intent.id }, context),
 		).resolves.toEqual({
 			status: "COMPLETED",
-			offer: { offerVersion: "2026-11-04.2", amount: "2.99", currency: "USD", units: 3 },
+			offer: { offerVersion: "2026-12-22.1", amount: "2.99", currency: "USD", units: 5 },
 		});
 		expect(
 			resolveImagePassCheckoutState({

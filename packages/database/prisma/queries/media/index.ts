@@ -26,6 +26,7 @@ export * from "./credits";
 export * from "./output-moderation-billing";
 export * from "./free-plan-credits";
 export * from "./daily-check-in";
+export * from "./invite-rewards";
 export * from "./guest-capacity";
 export * from "./guest-retention";
 export * from "./kie-callback";

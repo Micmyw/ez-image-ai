@@ -1,7 +1,7 @@
 "use client";
 
 import { requestToolDraftSignIn } from "@media/lib/generation-mode-context";
-import { imageToolReturnHref } from "@media/lib/tool-return-path";
+import { imageToolReturnHref, REFERENCE_EDITOR_PATH } from "@media/lib/tool-return-path";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, type MouseEvent, type MouseEventHandler, type ReactNode } from "react";
 
@@ -16,6 +16,8 @@ function studioSignInHref(
 	search: Pick<URLSearchParams, "getAll"> = new URLSearchParams(),
 ) {
 	if (pathname === "/happywan") return "/login?redirectTo=%2Fhappywan";
+	if (pathname === REFERENCE_EDITOR_PATH)
+		return `/login?redirectTo=${encodeURIComponent(pathname)}`;
 	if (pathname === "/magi-2" || pathname === "/seedance-2-6") {
 		const [language] = search.getAll("lang");
 		const href =
@@ -36,14 +38,19 @@ function studioSignInHref(
 export function StudioSignInLink({ children, className }: Props) {
 	const pathname = usePathname();
 	const draftTool =
-		pathname === FIGURINE_PATH || pathname === "/magi-2" || pathname === "/happywan";
-	const onClick = draftTool ? saveToolDraft : undefined;
+		pathname === FIGURINE_PATH ||
+		pathname === REFERENCE_EDITOR_PATH ||
+		pathname === "/seedance-2-6" ||
+		pathname === "/magi-2" ||
+		pathname === "/happywan";
+	const imageEditor = pathname === "/" || pathname === "/create" || pathname === "/image-to-image";
+	const onClick = draftTool || imageEditor ? saveToolDraft : undefined;
 	const fallback = (
 		<a className={className} href={studioSignInHref(pathname)} onClick={onClick}>
 			{children}
 		</a>
 	);
-	if (!draftTool && !isVideoEffectPath(pathname) && pathname !== "/seedance-2-6") return fallback;
+	if (!draftTool && !isVideoEffectPath(pathname)) return fallback;
 	return (
 		<Suspense fallback={fallback}>
 			<ReturnSignInLink className={className} pathname={pathname} onClick={onClick}>

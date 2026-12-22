@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import marketing from "../../../packages/i18n/translations/en/marketing.json";
 import saas from "../../../packages/i18n/translations/en/saas.json";
+import video from "../../../packages/i18n/translations/en/video.json";
 
 // React caches one session for the shell and all workspaces in a request.
 const sessionMock = vi.hoisted(() => vi.fn());
@@ -167,7 +168,7 @@ vi.mock("@config", () => ({
 
 vi.mock("next-intl/server", () => ({
 	getLocale: async () => "en",
-	getMessages: async () => saas,
+	getMessages: async () => ({ ...saas, ...video }),
 	getTranslations: async () => createTranslator(),
 	setRequestLocale: vi.fn(),
 }));
@@ -286,6 +287,11 @@ const publicRoutes = [
 	{ modulePath: "./(public)/examples/page", path: "/examples", robots: "index" },
 	{ modulePath: "./(public)/seedance-2-6/page", path: "/seedance-2-6", robots: "index" },
 	{ modulePath: "./(public)/image-to-image/page", path: "/image-to-image", robots: "index" },
+	{
+		modulePath: "./(public)/reference-image-editor/page",
+		path: "/reference-image-editor",
+		robots: "index",
+	},
 	{ modulePath: "./(public)/compress-image/page", path: "/compress-image", robots: "index" },
 	{ modulePath: "./(public)/blur-image/page", path: "/blur-image", robots: "index" },
 	{ modulePath: "./(public)/heic-to-jpg/page", path: "/heic-to-jpg", robots: "index" },

@@ -1,4 +1,3 @@
-import { authDraftId } from "@auth/lib/auth-draft-storage";
 import { getSession } from "@auth/lib/server";
 import { AccountInputPreparation, CreatorWorkspace } from "@media/components/CreatorWorkspace";
 import { getEditorAccount } from "@media/lib/editor-account.server";
@@ -14,8 +13,13 @@ import {
 import { imageCatalog } from "@media/lib/image-catalog";
 import { publicAccountInputCopyStatus } from "@repo/api/modules/media/lib/account-input-copy-status";
 import { currentMediaAssetVerificationBoundary } from "@repo/api/modules/media/lib/asset-authorization";
-import { EZPIC_PRODUCT_KEYS, IMAGE_SKU_KEYS } from "@repo/config/client";
+import {
+	EZPIC_PRODUCT_KEYS,
+	getImageProductSelectionContract,
+	IMAGE_SKU_KEYS,
+} from "@repo/config/client";
 import { DEFAULT_IMAGE_MODEL, NANO_BANANA_2_LITE_1K } from "@repo/config/guest-trial";
+import { DEFAULT_REFERENCE_IMAGE_PRODUCT } from "@repo/config/reference-image-editor";
 import { getSnapshotReader } from "@repo/database/client";
 import {
 	getEditorReference,
@@ -47,6 +51,7 @@ export async function RegisteredEditor({
 	searchParams,
 	withSidebar = true,
 	requireReference = false,
+	referencePair = false,
 	preferExplicitBrowserDraft = false,
 	sourceOnlyPrompt = "",
 	sourceActions,
@@ -54,16 +59,17 @@ export async function RegisteredEditor({
 	searchParams: Promise<CreatePageFilters>;
 	withSidebar?: boolean;
 	requireReference?: boolean;
+	referencePair?: boolean;
 	preferExplicitBrowserDraft?: boolean;
 	sourceOnlyPrompt?: string;
 	sourceActions?: ReactNode;
 }) {
 	const [session, filters] = await Promise.all([getSession(), searchParams]);
+	// Never let a stale server claim replace an explicit sign-in draft, even if its ID is invalid.
 	const restoringBrowserDraft =
-		preferExplicitBrowserDraft &&
-		(authDraftId(filters.authDraft) ||
-			filters.resume === "workspace" ||
-			filters.upgrade === "complete");
+		filters.authDraft !== undefined ||
+		(preferExplicitBrowserDraft &&
+			(filters.resume === "workspace" || filters.upgrade === "complete"));
 	const draftId =
 		!session ||
 		filters.draftError ||
@@ -76,6 +82,7 @@ export async function RegisteredEditor({
 	const requested = hasEditorRecoveryRequest(filters, draftId);
 	let candidate: { productKey: string | null; input: Record<string, unknown> } | null = null;
 	let sourceAsset: Awaited<ReturnType<typeof getEditorReference>> = null;
+	let reusedJob: Awaited<ReturnType<typeof getEditorJobInput>> = null;
 	let parentJobId: string | null = null;
 	let claimedDraft = false;
 
@@ -106,7 +113,15 @@ export async function RegisteredEditor({
 			}
 		} else if (filters.asset) {
 			sourceAsset = await getEditorReference({ ...owner, assetId: filters.asset }, reader);
-			const sourceModel = sourceOnlyPrompt ? NANO_BANANA_2_LITE_1K : DEFAULT_IMAGE_MODEL;
+			const sourceModel = referencePair
+				? {
+						productKey: DEFAULT_REFERENCE_IMAGE_PRODUCT,
+						skuKey: getImageProductSelectionContract(DEFAULT_REFERENCE_IMAGE_PRODUCT)!
+							.defaultSkuKey,
+					}
+				: sourceOnlyPrompt
+					? NANO_BANANA_2_LITE_1K
+					: DEFAULT_IMAGE_MODEL;
 			candidate = {
 				productKey: sourceModel.productKey,
 				input: {
@@ -118,10 +133,10 @@ export async function RegisteredEditor({
 				},
 			};
 		} else if (filters.reuseJob) {
-			const job = await getEditorJobInput({ ...owner, jobId: filters.reuseJob }, reader);
-			if (job) {
-				candidate = { productKey: job.productKey, input: job.inputSnapshot };
-				sourceAsset = job.asset;
+			reusedJob = await getEditorJobInput({ ...owner, jobId: filters.reuseJob }, reader);
+			if (reusedJob) {
+				candidate = { productKey: reusedJob.productKey, input: reusedJob.inputSnapshot };
+				sourceAsset = reusedJob.asset;
 			}
 		} else if (draftId) {
 			const draft = await getClaimedGenerationDraft({ draftId, userId: ownerId }, reader);
@@ -183,6 +198,15 @@ export async function RegisteredEditor({
 		requested,
 		candidate,
 		sourceAsset,
+		referencePair:
+			referencePair && session
+				? {
+						ownerId: session.user.id,
+						referenceAsset: reusedJob?.referenceAsset ?? null,
+						temporaryReference: reusedJob?.temporaryReference,
+						referenceTemporary: reusedJob?.referenceTemporary,
+					}
+				: undefined,
 		allowedProductKeys,
 		allowedImageSkuKeys,
 	});
@@ -191,13 +215,22 @@ export async function RegisteredEditor({
 		<>
 			<CreatorWorkspace
 				key={
-					filters.resultVersion && filters.asset
-						? `${filters.asset}:${filters.resultVersion}`
-						: undefined
+					referencePair
+						? JSON.stringify([
+								session?.user.id,
+								filters.reuseJob,
+								filters.asset,
+								filters.resultVersion,
+							])
+						: filters.resultVersion && filters.asset
+							? `${filters.asset}:${filters.resultVersion}`
+							: undefined
 				}
 				requireReference={requireReference}
 				claimedDraft={claimedDraft}
 				initialDraft={recovery.initialDraft}
+				temporaryReference={recovery.temporaryReference}
+				secondaryReference={recovery.secondaryReference}
 				parentJobId={parentJobId}
 				allowedProductKeys={allowedProductKeys}
 				allowedImageSkuKeys={allowedImageSkuKeys}

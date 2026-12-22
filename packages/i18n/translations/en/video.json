@@ -1,5 +1,6 @@
 {
 	"videoV1": {
+		"seedance26Frame": "Seedance 2.6 needs an image with each side between 301 and 5,999 px. The long side must be less than 2.5 times the short side.",
 		"variant": "Model variant",
 		"currentVariant": "Current: {variant}",
 		"baseVariant": "Base: {variant}",

@@ -1080,7 +1080,8 @@ async function persistentOutputFailure() {
 	const failurePage = await newPage();
 	try {
 		await failurePage.page
-			.getByText("comparisonUnavailable")
+			.locator('[aria-busy="false"]')
+			.getByText("previewFailed refreshExplanation", { exact: true })
 			.waitFor({ state: "visible", timeout: 3000 });
 		const outputAttempts = scenario.operations.filter(
 			(event) => event.operation === "image" && event.assetId === "asset-output",
@@ -1113,7 +1114,7 @@ async function persistentOutputFailure() {
 		scenario.persistentOutputError = false;
 		scenario.generation++;
 		scenario.revision++;
-		await failurePage.page.getByRole("button", { name: "retry", exact: true }).click();
+		await failurePage.page.getByRole("button", { name: "reloadPreview", exact: true }).click();
 		await visibleOutput(failurePage.page);
 		assert.equal(
 			scenario.operations.filter(

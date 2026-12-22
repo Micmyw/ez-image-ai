@@ -69,6 +69,75 @@ const INPUT = {
 };
 
 describe("createQuoteForUser", () => {
+	it("verifies the second receipt against its slot and binds both photos to approval", async () => {
+		vi.stubEnv("BETTER_AUTH_SECRET", "local-temporary-reference-test-key");
+		const now = new Date("2026-12-18T00:00:00Z");
+		const first = {
+			v: 1 as const,
+			ownerId: "owner",
+			assetId: crypto.randomUUID(),
+			contentType: "image/png" as const,
+			bytes: 120,
+			checksum: "a".repeat(64),
+			createdAt: now.toISOString(),
+			expiresAt: new Date(now.getTime() + 86_400_000).toISOString(),
+		};
+		const second = { ...first, assetId: crypto.randomUUID(), checksum: "b".repeat(64) };
+		const request = {
+			...INPUT,
+			input: { ...INPUT.input, sourceAssetId: first.assetId, referenceAssetId: second.assetId },
+			temporaryReferenceToken: signTemporaryReference(first),
+			referenceTemporaryToken: signTemporaryReference(second),
+		};
+		const moderateText = vi.fn(async ({ ruleVersion }) => ({
+			decision: "ALLOW" as const,
+			reasonCode: "NO_POLICY_MATCH",
+			ruleVersion,
+		}));
+		const deps = {
+			now: () => now,
+			assertAllowed: vi.fn(async () => undefined),
+			persistApproved: vi.fn(async (quote) => ({ id: "quote", ...quote })),
+			recordDenied: vi.fn(),
+			createAdapter: () => ({ provider: "waffo" as const, adapter: { moderateText } }),
+		};
+		for (const wrong of [first, { ...second, ownerId: "foreign" }]) {
+			await expect(
+				guardedQuote(
+					"owner",
+					{ ...request, referenceTemporaryToken: signTemporaryReference(wrong) },
+					deps,
+				),
+			).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+		}
+		expect(moderateText).not.toHaveBeenCalled();
+		expect(deps.assertAllowed).not.toHaveBeenCalled();
+		await guardedQuote("owner", request, deps);
+		expect(deps.assertAllowed).toHaveBeenCalledWith(
+			expect.objectContaining({
+				input: request.input,
+				temporaryReference: first,
+				referenceTemporary: second,
+			}),
+		);
+		const frozen = deps.persistApproved.mock.calls[0]![0];
+		expect(frozen.inputSnapshot).toMatchObject({
+			...request.input,
+			temporaryReference: first,
+			referenceTemporary: second,
+			editContext: { kind: "ROOT", rootAssetId: first.assetId },
+		});
+		expect(frozen.inputSnapshot).not.toHaveProperty("referenceTemporaryToken");
+		expect(frozen.moderation.inputFingerprint).toBe(
+			fingerprintGenerationQuoteSecurityPayload(frozen),
+		);
+		expect(frozen.moderation.inputFingerprint).not.toBe(
+			fingerprintGenerationQuoteSecurityPayload({
+				...frozen,
+				inputSnapshot: { ...frozen.inputSnapshot, referenceTemporary: first },
+			}),
+		);
+	});
 	it("reuses the same rejection for preparation, Generate and a replacement reference", async () => {
 		vi.stubEnv("MEDIA_SAFETY_ADAPTER", "seeapi");
 		vi.stubEnv("MEDIA_MINIMAX_H3_IMAGE_ENABLED", "true");

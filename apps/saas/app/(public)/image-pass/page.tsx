@@ -1,26 +1,31 @@
 import { ImagePassPurchase } from "@payments/components/ImagePassPurchase";
+import { IMAGE_PASS_OFFER_SUMMARY } from "@repo/config/image-pass-summary";
 import { ConsentBanner } from "@shared/components/ConsentBanner";
 import { NextIntlClientProvider } from "next-intl";
 import { getMessages, getTranslations } from "next-intl/server";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
-export async function generateMetadata() {
-	const t = await getTranslations("imagePass");
-	return { title: t("pageTitle"), robots: { index: false, follow: false } };
-}
-export default async function ImagePassPage({
-	searchParams,
-}: {
+type PageProps = {
 	searchParams: Promise<{ intentId?: string | string[]; canceled?: string | string[] }>;
-}) {
+};
+export async function generateMetadata({ searchParams }: PageProps) {
+	const t = await getTranslations("imagePass");
+	const params = await searchParams;
+	const returning = params.intentId !== undefined || params.canceled !== undefined;
+	return {
+		title: returning ? t("returnTitle") : t("pageTitle", { units: IMAGE_PASS_OFFER_SUMMARY.units }),
+		robots: { index: false, follow: false },
+	};
+}
+export default async function ImagePassPage({ searchParams }: PageProps) {
 	const params = await searchParams;
 	const { imagePass } = await getMessages();
 	const intentId = typeof params.intentId === "string" ? params.intentId.trim() : undefined;
 	return (
 		<>
 			<ConsentBanner checkout />
-			<main className="px-4 py-12 sm:py-20 min-h-screen bg-[#140e1d]">
+			<main className="px-3 py-4 sm:px-4 sm:py-12 min-h-screen bg-[#140e1d]">
 				<NextIntlClientProvider messages={{ imagePass }}>
 					<ImagePassPurchase
 						intentId={intentId && intentId.length <= 128 ? intentId : undefined}

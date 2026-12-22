@@ -1,3 +1,5 @@
+import type { TemporaryReference } from "@repo/config";
+
 import { Prisma } from "#prisma-runtime-client";
 
 import type { SnapshotReader } from "../../client";
@@ -5,7 +7,9 @@ import { effectivePlanSql, type PaidPlan } from "./effective-subscription";
 import type { LedgerReplayRow } from "./idempotency";
 import { imageCreditBalanceSql } from "./image-credit-access";
 import { loginBonusReceiptJoin, matchesLoginBonusReceipt } from "./login-bonus";
+import { approvedReferencePairSql } from "./reference-pair";
 import { reservedStorageBytesSql } from "./storage-quota";
+import type { TemporaryReferenceVerificationProfile } from "./temporary-references";
 
 interface GenerationPreflight extends GenerationPolicy {
 	spendableCredits: bigint;
@@ -13,6 +17,12 @@ interface GenerationPreflight extends GenerationPolicy {
 	creditDebt: bigint;
 	mimeType: string | null;
 	byteSize: bigint | null;
+	width: number | null;
+	height: number | null;
+	referenceMimeType: string | null;
+	referenceByteSize: bigint | null;
+	referenceWidth: number | null;
+	referenceHeight: number | null;
 }
 
 interface GenerationPolicy {
@@ -82,10 +92,18 @@ export async function readGenerationPreflight(
 		loginBonusBelow?: bigint;
 		checkProduct?: string;
 		sourceAssetId?: string;
+		referenceAssetId?: string;
+		temporaryReference?: TemporaryReference;
+		referenceTemporary?: TemporaryReference;
+		verification?: TemporaryReferenceVerificationProfile;
 	},
 	client: SnapshotReader,
 ) {
 	const { ownerId, now, sourceAssetId } = input;
+	const pair =
+		input.referenceAssetId === undefined
+			? null
+			: approvedReferencePairSql({ ...input, referenceAssetId: input.referenceAssetId });
 	// Never join owner totals to one another. A second lot, asset or prior job
 	// must not multiply the amount of another aggregate.
 	const funds = input.imagePass
@@ -101,15 +119,24 @@ export async function readGenerationPreflight(
 			${below === undefined ? Prisma.sql`NULL::text AS id` : Prisma.sql`receipt.*`},
 			policy.*,
 			${sourceAssetId ? Prisma.sql`asset."mimeType", asset."byteSize"` : Prisma.sql`NULL AS "mimeType", NULL::bigint AS "byteSize"`}
+			${
+				pair
+					? Prisma.sql`, asset.width, asset.height, guide."mimeType" AS "referenceMimeType",
+				guide."byteSize" AS "referenceByteSize", guide.width AS "referenceWidth",
+				guide.height AS "referenceHeight"`
+					: Prisma.empty
+			}
 		FROM (${funds}) credits
 		${below === undefined ? Prisma.empty : loginBonusReceiptJoin(ownerId, below)}
 		CROSS JOIN (${policySql({ ...input, ownerType: "USER" }, Prisma.sql`${now}`)}) policy
 		${
-			sourceAssetId
-				? Prisma.sql`LEFT JOIN media_asset asset ON asset.id=${sourceAssetId}
+			pair
+				? Prisma.sql`LEFT JOIN (${pair.source}) asset ON true LEFT JOIN (${pair.reference}) guide ON true`
+				: sourceAssetId
+					? Prisma.sql`LEFT JOIN media_asset asset ON asset.id=${sourceAssetId}
 			AND asset."ownerType"='USER' AND asset."ownerId"=${ownerId} AND asset.status='READY'
 			AND asset."deletedAt" IS NULL AND (asset."deleteAfter" IS NULL OR asset."deleteAfter" > ${now})`
-				: Prisma.empty
+					: Prisma.empty
 		}`);
 	if (!row) throw new Error("GENERATION_PREFLIGHT_UNAVAILABLE");
 	return {
@@ -126,5 +153,11 @@ export async function readGenerationPreflight(
 		dailyCostMicros: row.dailyCostMicros,
 		mimeType: row.mimeType,
 		byteSize: row.byteSize,
+		width: row.width ?? null,
+		height: row.height ?? null,
+		referenceMimeType: row.referenceMimeType ?? null,
+		referenceByteSize: row.referenceByteSize ?? null,
+		referenceWidth: row.referenceWidth ?? null,
+		referenceHeight: row.referenceHeight ?? null,
 	};
 }

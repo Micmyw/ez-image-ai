@@ -4,6 +4,10 @@ import {
 	temporaryReferenceSchema,
 } from "@repo/config";
 import { EZPIC_PRODUCT_KEYS, LEGACY_EZPIC_PRODUCT_KEYS } from "@repo/config";
+import {
+	referencePairInputError,
+	supportsReferencePair,
+} from "@repo/config/reference-image-editor";
 import { maximumMediaStorageBytes } from "@repo/config/server";
 
 import { Prisma as SQL } from "#prisma-runtime-client";
@@ -27,12 +31,14 @@ import {
 	getGenerationQuote,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
+import { approvedReferencePairSql } from "./reference-pair";
 import { canTransition, type GenerationJobStatusValue } from "./state-machine";
 import { freezeAggregateStoragePolicy } from "./storage-quota";
 import { isStorageFreshReadEnabled, lockOwnerStorageUsage } from "./storage-usage-locks";
 import {
 	adoptTemporaryReference,
 	loadAdmissionAssets,
+	loadApprovedPairAssets,
 	type AdmissionAsset,
 } from "./temporary-references";
 import type {
@@ -255,6 +261,8 @@ async function findExistingJob(
 	type Existing = CreateGenerationJobResult["job"] &
 		Parameters<typeof existingJobMatchesEdit>[1] & {
 			quoteId: string;
+			sourceAssetId: string | null;
+			referenceAssetId: string | null;
 			submittedByUserId: string;
 			reservationId: string | null;
 			amount: bigint;
@@ -262,7 +270,8 @@ async function findExistingJob(
 		};
 	const [existing] = await client.$queryRaw<Existing[]>`
 		SELECT j.id,j.status::text,j.version,j."createdAt",j."creditsReserved",j."quoteId",j."submittedByUserId",
-			j."editSessionId",j."parentJobId",
+			j."editSessionId",j."parentJobId",j."inputSnapshot"->>'sourceAssetId' AS "sourceAssetId",
+			j."inputSnapshot"->>'referenceAssetId' AS "referenceAssetId",
 			CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('ownerType',s."ownerType",'ownerId',s."ownerId",'rootAssetId',s."rootAssetId") END AS "editSession",
 			COALESCE(c.id,p.id) AS "reservationId",COALESCE(c.amount,1::bigint) AS amount,
 			COALESCE(c.status::text,p.status) AS "reservationStatus"
@@ -277,6 +286,10 @@ async function findExistingJob(
 	if (
 		existing.quoteId !== input.quoteId ||
 		existing.submittedByUserId !== input.submittedByUserId ||
+		((existing.referenceAssetId || input.inputAssetIds.length > 1) &&
+			(input.inputAssetIds.length !== 2 ||
+				input.inputAssetIds[0] !== existing.sourceAssetId ||
+				input.inputAssetIds[1] !== existing.referenceAssetId)) ||
 		!existingJobMatchesEdit(input, existing)
 	) {
 		throw new Error("IDEMPOTENCY_CONFLICT");
@@ -308,6 +321,45 @@ async function findExistingJob(
 		},
 		replayed: true,
 	};
+}
+
+function approvedPairForQuote(
+	input: CreateGenerationJobInput,
+	quote: { productKey: string; inputSnapshot: Prisma.JsonValue },
+	now: Date,
+) {
+	const snapshot = isJsonObject(quote.inputSnapshot) ? quote.inputSnapshot : null;
+	if (snapshot?.referenceAssetId === undefined) {
+		if (snapshot?.referenceTemporary !== undefined || input.inputAssetIds.length > 1)
+			throw new Error("NOT_FOUND");
+		return null;
+	}
+	if (
+		!input.edit ||
+		input.submittedByUserId !== input.ownerId ||
+		!supportsReferencePair(quote.productKey) ||
+		snapshot.kind !== "image-to-image" ||
+		typeof snapshot.sourceAssetId !== "string" ||
+		typeof snapshot.referenceAssetId !== "string" ||
+		input.inputAssetIds.length !== 2 ||
+		input.inputAssetIds[0] !== snapshot.sourceAssetId ||
+		input.inputAssetIds[1] !== snapshot.referenceAssetId ||
+		(input.edit.kind === "CHILD" && snapshot.temporaryReference !== undefined)
+	)
+		throw new Error("NOT_FOUND");
+	return approvedReferencePairSql({
+		ownerId: input.ownerId,
+		now,
+		sourceAssetId: snapshot.sourceAssetId,
+		referenceAssetId: snapshot.referenceAssetId,
+		temporaryReference: snapshot.temporaryReference,
+		referenceTemporary: snapshot.referenceTemporary,
+		verification: {
+			provider: input.expectedAssetModerationProvider,
+			ruleVersion: input.expectedAssetModerationRuleVersion,
+			policyVersion: input.expectedAssetModerationPolicyVersion,
+		},
+	});
 }
 
 export async function createGenerationJobTransaction(
@@ -434,8 +486,9 @@ export async function createGenerationJobTransaction(
 				if (!replay) throw new Error("GENERATION_ADMISSION_CONFLICT");
 				return replay;
 			}
+			const pair = approvedPairForQuote(input, quote, operationNow);
 			const admission =
-				input.validateCurrentEligibility || fundingSource === "IMAGE_PASS"
+				input.validateCurrentEligibility || pair || fundingSource === "IMAGE_PASS"
 					? await loadCurrentGenerationAdmission(
 							{
 								...policyRequest,
@@ -471,9 +524,10 @@ export async function createGenerationJobTransaction(
 				throw new Error("BUDGET_EXCEEDED");
 			const fenceInitialReview = !serializable && initialTemporaryAdmission;
 			await lockMediaAssetGenerationBindings(input.inputAssetIds, tx, fenceInitialReview);
-			const temporaryValue = isJsonObject(quote.inputSnapshot)
-				? quote.inputSnapshot.temporaryReference
-				: undefined;
+			const temporaryValue =
+				!pair && isJsonObject(quote.inputSnapshot)
+					? quote.inputSnapshot.temporaryReference
+					: undefined;
 			const adoptedTemporaryReference =
 				temporaryValue === undefined
 					? null
@@ -503,9 +557,13 @@ export async function createGenerationJobTransaction(
 			const edit = input.edit;
 			if (!edit && quoteEditContext(quote.inputSnapshot)) throw new Error("NOT_FOUND");
 			const adopted = fencedInput ?? adoptedTemporaryReference?.asset;
-			const inputAssets = adopted
-				? [adopted]
-				: await loadAdmissionAssets(input.inputAssetIds, input.ownerId, tx);
+			const inputAssets = pair
+				? await loadApprovedPairAssets(pair, tx)
+				: adopted
+					? [adopted]
+					: await loadAdmissionAssets(input.inputAssetIds, input.ownerId, tx);
+			// A missing or inaccessible image gives the same result in either slot.
+			if (pair && inputAssets.length !== 2) throw new Error("ASSET_NOT_READY");
 			const editBinding = edit
 				? await resolveImageEditBinding({ ...input, edit }, quote, tx, inputAssets)
 				: null;
@@ -536,6 +594,12 @@ export async function createGenerationJobTransaction(
 				)
 			)
 				throw new Error("ASSET_NOT_READY");
+			if (pair) {
+				for (const asset of inputAssets) {
+					const issue = referencePairInputError(quote.productKey, asset);
+					if (issue) throw new Error(issue);
+				}
+			}
 			const moderationEvidence = await inputReviews(inputAssets, tx);
 			if (
 				inputAssets.some(
@@ -842,7 +906,10 @@ async function resolveImageEditBinding(
 		input.edit.kind === "CHILD" ? input.edit.sourceAssetId : input.edit.rootAssetId;
 	if (
 		!isImageEditProduct(quote.productKey) ||
-		input.inputAssetIds.length !== 1 ||
+		input.inputAssetIds.length !==
+			(isJsonObject(quote.inputSnapshot) && quote.inputSnapshot.referenceAssetId !== undefined
+				? 2
+				: 1) ||
 		input.inputAssetIds[0] !== expectedSourceAssetId
 	) {
 		throw new Error("NOT_FOUND");
@@ -912,6 +979,7 @@ function generationJobInputSnapshot(inputSnapshot: Prisma.JsonValue): Prisma.Inp
 	const {
 		editContext: _editContext,
 		temporaryReference: _temporaryReference,
+		referenceTemporary: _referenceTemporary,
 		submissionFingerprint: _submissionFingerprint,
 		...generationInput
 	} = inputSnapshot;

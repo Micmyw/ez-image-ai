@@ -6,7 +6,13 @@
 
 - Fixed a browser compatibility issue that could hide “Make another version” and “Make a 4K print version” after a supported image appeared in the editor.
 
-- Explore three Seedance 2.6 video examples in English, German, Spanish and French. Edit prompts by timestamp, copy or save the text and optionally open a Seedance 2.5 draft. Seedance 2.6 generation is unavailable.
+- Create a Seedance 2.6 video from a prompt or starting image. Use a single shot or the timing of an entire example, choose 4–30 seconds at 720p, 1080p or 4K with optional sound, and review the cost before confirming. The editor and examples are available in English, German, Spanish and French.
+- New $2.99 image packs cover five successful images without a subscription. Earlier orders keep their original quantity.
+- Verified accounts in every region can earn 2 credits per daily check-in and 4 on every third consecutive day. The editor shows how many more credits you need for your next image.
+- Earn 5 credits for each of up to five new friends who register through your invite link within seven days and verify their account.
+- Resume your draft after signing in. If your browser cannot save it, retry or copy your prompt before leaving the editor. Refresh an unavailable preview without starting another generation.
+- Use a second photo to guide the style, background or lighting of your main photo in the reference image editor.
+- Set a file size target for each photo in Compress Image or HEIC to JPG. In Blur Image, inspect each marked area at full size and cover any readable text before saving the PNG.
 
 - Choose a photo and start typing while the guest editor loads. Once you start editing, the homepage demo stays closed until you open it. If you stay in the editor after choosing Generate, the approved image comes into view as it loads. On small screens, the edit appears above the original.
 - When signed in, you can choose Generate while your photo uploads. Cancel the request or change your edit before the upload finishes to stop it. Double-clicking starts just one edit. Once the result is approved and access is confirmed, you can view and download it while credits settle in the background.

@@ -1,7 +1,16 @@
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call, type InferRouterInputs } from "@orpc/server";
 import { growthExperimentVariant } from "@repo/config/growth-experiments";
-import { growthAnalyticsPath, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
+import {
+	analyticsPageLocation,
+	growthAnalyticsPath,
+	publicAnalyticsPath,
+} from "@repo/utils/lib/analytics-page";
+import { sendFirstPartyGrowthEvent } from "@repo/utils/lib/conversion-transport";
+import {
+	createBrowserGrowthAnalyticsDispatcher,
+	createGrowthContentAttributionStore,
+} from "@repo/utils/lib/growth-analytics";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), record: vi.fn(), report: vi.fn() }));
@@ -47,6 +56,100 @@ beforeEach(() => {
 	mocks.record.mockReset().mockResolvedValue({ accepted: true, inserted: [input.id] });
 });
 describe("consented first-party ingestion", () => {
+	it("keeps invitation codes and private URL fields out of pricing analytics", async () => {
+		const code = "b".repeat(32);
+		const invite = new URL(`https://ezimageai.com/api/rewards/invite?code=${code}`);
+		const page = new URL(
+			`https://ezimageai.com/create?code=${code}&job=private&prompt=private&utm_source=${code}#private`,
+		);
+		expect(growthAnalyticsPath(invite)).toBeNull();
+		expect(analyticsPageLocation(invite)).toBe("https://ezimageai.com/");
+		expect(analyticsPageLocation(page)).toBe("https://ezimageai.com/create");
+		const fetch = vi.fn(async (_path: string, _options: RequestInit) =>
+			Response.json({ accepted: true }),
+		);
+		vi.stubGlobal("fetch", fetch);
+		vi.stubGlobal("window", { location: page });
+		vi.stubGlobal("document", {
+			cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}`,
+			referrer: invite.href,
+		});
+		try {
+			await sendFirstPartyGrowthEvent({
+				name: "pricing_credits_clicked",
+				properties: { anonymousSessionHash: hash },
+			});
+			const request = fetch.mock.calls[0]![1];
+			expect(request.referrer).toBe("");
+			expect(request.body).not.toContain(code);
+			expect(request.body).not.toContain("private");
+			expect(request.body).not.toContain("invite");
+			expect(request.body).toContain('"path":"/create"');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("records pricing choices separately from checkout without forwarding them to PVUV", async () => {
+		const submitted = (name: string, fields: Record<string, string> = {}) =>
+			invoke({ ...input, event: { name, properties: { anonymousSessionHash: hash, ...fields } } });
+		for (const [name, fields] of [
+			["pricing_plan_selected", {}],
+			["pricing_plan_selected", { plan: "free" }],
+			["pricing_section_viewed", { plan: "creator" }],
+			["pricing_credits_clicked", { productKind: "CREDIT_PACK" }],
+		] as const)
+			await expect(submitted(name, fields)).rejects.toThrow();
+		expect(mocks.record).not.toHaveBeenCalled();
+		await expect(submitted("pricing_plan_selected", { plan: "creator" })).resolves.toEqual({
+			accepted: true,
+		});
+		expect(mocks.record).toHaveBeenCalledWith(
+			expect.objectContaining({
+				observations: [
+					{
+						id: input.id,
+						name: "pricing_plan_selected",
+						productKind: null,
+						errorCategory: null,
+						diagnostics: { plan: "creator" },
+					},
+				],
+			}),
+		);
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
+	it.each(["content_rejected", "review_required", "safety_unavailable"])(
+		"keeps the %s diagnostic off the replay event bus",
+		async (reason) => {
+			const dispatch = vi.fn();
+			const sendExternal = vi.fn();
+			const tracker = createBrowserGrowthAnalyticsDispatcher({
+				getCookie: () => "consent=true; consent_version=2",
+				dispatch,
+				sendExternal,
+			});
+			const event = {
+				name: "generation_input_observed",
+				properties: { generation: { mediaKind: "image", phase: "blocked", reason } },
+			};
+			await expect(tracker.track(event)).resolves.toBe("sent");
+			expect(sendExternal).toHaveBeenCalledExactlyOnceWith(event);
+			expect(dispatch).not.toHaveBeenCalled();
+		},
+	);
+	it("keeps the reference editor path without private image or prompt state", () => {
+		const path = "/reference-image-editor";
+		const url = new URL(
+			`https://ezimageai.com${path}?job=private&prompt=private&utm_source=google#asset=private`,
+		);
+		expect(publicAnalyticsPath(url)).toBe(path);
+		expect(growthAnalyticsPath(url)).toBe(path);
+		expect(growthAnalyticsPath(url, "editor_offer")).toBe(path);
+		expect(growthAnalyticsPath(url, "plan_picker")).toBe(path);
+		expect(analyticsPageLocation(url)).toBe(`${url.origin}${path}?utm_source=google`);
+		expect(publicAnalyticsPath(new URL(`${path}/private`, url))).toBeNull();
+	});
+
 	it("checks a whole image group before resolving identity and saving once", async () => {
 		const upload = {
 			id: crypto.randomUUID(),
@@ -196,6 +299,12 @@ describe("consented first-party ingestion", () => {
 	it.each([
 		[
 			"photo_example_selected",
+			"/reference-image-editor?job=private",
+			{ photoExample: "portrait_lighting" },
+			{ example: "portrait_lighting", entry: "reference_image_editor" },
+		],
+		[
+			"photo_example_selected",
 			"/image-to-image",
 			{ photoExample: "watercolor" },
 			{ example: "watercolor", entry: "image_to_image" },
@@ -225,6 +334,119 @@ describe("consented first-party ingestion", () => {
 			userId: "customer",
 			key: input.id,
 			timestamp: expect.any(Number),
+		});
+	});
+
+	describe("manual reference suggestions", () => {
+		const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
+		const headers = {
+			cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}; better-auth.session_token=fixture`,
+		};
+		const body = (properties: Record<string, unknown>) => ({
+			id: input.id,
+			path: "/reference-image-editor",
+			event: {
+				name: "reference_look_applied",
+				properties: { anonymousSessionHash: hash, ...properties },
+			},
+		});
+		it("omits previous article attribution, first touch and the private URL in transit", async () => {
+			const attribution = createGrowthContentAttributionStore({ hasConsent: () => true });
+			expect(
+				attribution.set({
+					entry_path: "/blog/portrait",
+					internal_source: "blog",
+					source_blog_id: "portrait",
+				}),
+			).toBe(true);
+			const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+				Response.json({ accepted: true }),
+			);
+			vi.stubGlobal("fetch", fetch);
+			vi.stubGlobal("document", { cookie: headers.cookie });
+			vi.stubGlobal("window", {
+				location: new URL("https://ezimageai.com/reference-image-editor?job=private"),
+			});
+			try {
+				const dispatcher = createBrowserGrowthAnalyticsDispatcher({
+					attribution,
+					getCookie: () => headers.cookie,
+					resolveAnonymousSessionHash: async () => hash,
+					dispatch: vi.fn(),
+					sendExternal: sendFirstPartyGrowthEvent,
+				});
+				const event = { name: "reference_look_applied", properties: { referenceMode: "style" } };
+				expect(await dispatcher.track(event)).toBe("sent");
+				expect(fetch).toHaveBeenCalledOnce();
+				const request = fetch.mock.calls[0]![1];
+				expect(request.referrer).toBe("");
+				if (typeof request.body !== "string") throw new Error("Expected JSON analytics body");
+				expect(JSON.parse(request.body)).toEqual({
+					path: "/reference-image-editor",
+					observations: [{ id: expect.any(String), event: body(event.properties).event }],
+				});
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+		it.each(["background", "style", "lighting"])(
+			"reports only %s and no account ID",
+			async (referenceMode) => {
+				await invoke(body({ referenceMode }), headers);
+				expect(mocks.record).toHaveBeenCalledWith(
+					expect.objectContaining({
+						userId: null,
+						path: "/reference-image-editor",
+						source: null,
+						observations: [expect.objectContaining({ diagnostics: { referenceMode } })],
+					}),
+				);
+				expect(mocks.report).toHaveBeenCalledWith({
+					name: "reference_look_applied",
+					props: { reference_mode: referenceMode },
+					visitorId,
+					key: input.id,
+					timestamp: expect.any(Number),
+				});
+			},
+		);
+		it("rejects missing, mixed or arbitrary properties before recording", async () => {
+			for (const extra of [
+				{ referenceMode: "sample" },
+				{ referenceMode: undefined },
+				{ task_hash: hash },
+				{ photoExample: "watercolor" },
+				{ status: "viewed" },
+				{ fileName: "private.jpg" },
+				{ colors: ["#000000"] },
+				{ prompt: "private" },
+				{ url: "https://private.test" },
+				{ email: "private@example.test" },
+			])
+				await expect(invoke(body({ referenceMode: "style", ...extra }))).rejects.toThrow();
+			const mixed = body({ referenceMode: "style" });
+			mixed.event.name = "page_viewed";
+			await expect(invoke(mixed)).rejects.toThrow();
+			expect(mocks.record).not.toHaveBeenCalled();
+			expect(mocks.report).not.toHaveBeenCalled();
+		});
+		it("requires the reference page and consent and excludes unlinked, internal and duplicate reports", async () => {
+			const valid = body({ referenceMode: "style" });
+			expect(await invoke({ ...valid, path: "/image-to-image" }, headers)).toEqual({
+				accepted: false,
+			});
+			await invoke(valid, {
+				cookie: `consent=false; consent_version=2; ezpic_analytics_session=${hash}`,
+			});
+			await invoke(valid, { ...headers, "sec-gpc": "1" });
+			expect(mocks.record).not.toHaveBeenCalled();
+			await invoke(valid);
+			expect(mocks.record).toHaveBeenCalledOnce();
+			mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
+			await invoke(valid, headers);
+			mocks.session.mockResolvedValueOnce({ user: { id: "admin", role: "admin" }, session: {} });
+			await invoke(valid, headers);
+			expect(mocks.report).not.toHaveBeenCalled();
 		});
 	});
 

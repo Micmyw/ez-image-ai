@@ -136,6 +136,47 @@ describe("getEditSession", () => {
 			),
 		).rejects.toMatchObject({ code: "NOT_FOUND" } satisfies Partial<ORPCError<string, unknown>>);
 	});
+	it("includes the reference ID in an owner's two-image history without exposing either receipt", async () => {
+		const sourceAssetId = crypto.randomUUID();
+		const referenceAssetId = crypto.randomUUID();
+		mocks.getImageEditSessionForOwner.mockResolvedValue({
+			id: "session-1",
+			rootAssetId: sourceAssetId,
+			title: "Revision",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+			jobs: [
+				{
+					id: "job-root",
+					parentJobId: null,
+					productKey: "image-gpt-image-2",
+					status: "SUCCEEDED",
+					credits: "5",
+					inputSnapshot: {
+						kind: "image-to-image",
+						prompt: "Edit",
+						sourceAssetId,
+						referenceAssetId,
+						skuKey: "gpt-image-2-1k",
+						aspectRatio: "1:1",
+						temporaryReference: { checksum: "private" },
+						referenceTemporary: { checksum: "private" },
+					},
+					createdAt: new Date(),
+					outputId: "asset-output",
+					mimeType: "image/png",
+					deleted: false,
+				},
+			],
+		});
+		const result = await call(
+			getEditSession,
+			{ sessionId: "session-1" },
+			{ context: { headers: new Headers() } },
+		);
+		expect(result.versions[0]).toMatchObject({ sourceAssetId, referenceAssetId });
+		expect(JSON.stringify(result)).not.toContain("private");
+	});
 	it.each(["image/gif", "image/svg+xml"])(
 		"keeps %s visible in history without allowing an incompatible edit input",
 		async (mimeType) => {

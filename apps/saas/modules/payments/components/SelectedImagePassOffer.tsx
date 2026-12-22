@@ -9,6 +9,7 @@ import { ArrowRightIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef } from "react";
 
+import { trackPricingSelection } from "../lib/conversion";
 import { imagePassOfferQueryOptions } from "../lib/image-pass-offer-query";
 import { currentImagePassOfferCoversSelection } from "../lib/selected-image-pass-offer";
 
@@ -90,35 +91,29 @@ function AvailableImagePassOffer({
 		amount: IMAGE_PASS_OFFER_SUMMARY.amount,
 		units: IMAGE_PASS_OFFER_SUMMARY.units,
 	});
-	if (compact)
-		return (
-			<aside ref={element} data-test="selected-image-pass-offer">
-				<button
-					type="button"
-					onClick={onContinue}
-					disabled={disabled}
-					className="gap-3 px-4 py-3 text-sm border-white/15 bg-white/5 hover:border-white/40 flex w-full items-center rounded-2xl border text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d6c6ff] disabled:opacity-50"
-				>
-					<span className="min-w-0 flex-1">
-						<strong className="font-semibold text-white block">{title}</strong>
-						<span className="mt-1 text-xs leading-5 block text-[#d5cbe5]">
-							{imagePass("oneTime")}
-						</span>
-					</span>
-					<ArrowRightIcon className="size-5 shrink-0" aria-hidden />
-				</button>
-			</aside>
-		);
 	return (
 		<aside
 			ref={element}
-			className="mt-3 space-y-2 border-violet-400/30 bg-violet-400/10 p-4 rounded-xl border"
+			className={compact ? undefined : "mt-2"}
 			data-test="selected-image-pass-offer"
 		>
-			<p className="text-sm font-semibold">{title}</p>
-			<p className="text-xs leading-5 text-muted-foreground">{t("description")}</p>
-			<Button type="button" variant="primary" onClick={onContinue} disabled={disabled}>
-				{t("action")}
+			<Button
+				type="button"
+				variant="secondary"
+				onClick={() => {
+					trackPricingSelection("image-pass");
+					onContinue();
+				}}
+				disabled={disabled}
+				className="min-h-12 gap-2 border-violet-300/40 bg-violet-400/10 px-3 py-2 text-sm leading-5 text-white hover:border-violet-200 hover:bg-violet-400/20 h-auto w-full rounded-2xl border text-left"
+			>
+				<span className="min-w-0 flex-1">
+					<strong className="font-semibold block">{title}</strong>
+					<span className="text-xs font-normal leading-5 block text-[#d5cbe5]">
+						{compact ? imagePass("oneTime") : t("billing")}
+					</span>
+				</span>
+				<ArrowRightIcon className="size-5 shrink-0" aria-hidden />
 			</Button>
 		</aside>
 	);

@@ -1,6 +1,8 @@
+import { validVideoJobId } from "@media/lib/generator-navigation";
 import { StudioShell } from "@shared/components/studio/StudioShell";
 import { getBaseUrl } from "@shared/lib/base-url";
-import { ChevronDown, Clock3 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { getMessages } from "next-intl/server";
 
 import { PublicFooterLinks } from "../../../modules/public-content/components/PublicFooterLinks";
 import {
@@ -9,17 +11,12 @@ import {
 	type PublicMetadataProps,
 } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
-import { seedanceMessages } from "../../../modules/seedance-2-6/messages.server";
+import { seedanceMessages, seedanceActions } from "../../../modules/seedance-2-6/messages.server";
+import { seedancePlan } from "../../../modules/seedance-2-6/plan.server";
 import { SeedanceStudio } from "../../../modules/seedance-2-6/SeedanceStudio";
-import { CLIPS, clipPath, SEEDANCE_PATH } from "../../../modules/seedance-2-6/studio";
+import { CLIPS, clipPath, FEATURED, SEEDANCE_PATH } from "../../../modules/seedance-2-6/studio";
 
 import styles from "../../../modules/seedance-2-6/studio.module.css";
-
-const versions = [
-	["Seedance 2.6", "720p · 1080p · 4K"],
-	["Seedance 2.6 Flash", "720p · 1080p"],
-	["Seedance 2.5", "480p · 720p · 1080p"],
-] as const;
 
 export async function generateMetadata({ searchParams }: PublicMetadataProps) {
 	const search = await searchParams;
@@ -32,10 +29,10 @@ export async function generateMetadata({ searchParams }: PublicMetadataProps) {
 		searchParams: search,
 	});
 	const image = {
-		url: clipPath(CLIPS[0], ".webp"),
+		url: clipPath(FEATURED, ".webp"),
 		width: 1600,
 		height: 900,
-		alt: copy.studio.runway.description,
+		alt: copy.studio[FEATURED.id].description,
 	};
 	return {
 		...metadata,
@@ -55,6 +52,13 @@ function StructuredData({ locale }: { locale: string }) {
 		description: copy.description,
 		url,
 		inLanguage: locale,
+		mainEntity: {
+			"@type": "WebApplication",
+			name: copy.metaTitle,
+			url,
+			applicationCategory: "MultimediaApplication",
+			operatingSystem: "Web",
+		},
 		hasPart: CLIPS.map((clip) => ({
 			"@type": "VideoObject",
 			name: "Seedance 2.6 · " + copy.studio[clip.id].title,
@@ -86,77 +90,56 @@ function StructuredData({ locale }: { locale: string }) {
 }
 
 export default async function SeedancePage({ searchParams }: PublicMetadataProps) {
-	const { locale, index } = publicPageIndexing(SEEDANCE_PATH, await searchParams);
+	const search = (await searchParams) ?? {};
+	const { locale, index } = publicPageIndexing(SEEDANCE_PATH, search);
+	const { videoV1 } = await getMessages({ locale });
+	const plan = seedancePlan();
+	const initialJobId = validVideoJobId(
+		typeof search.videoJob === "string" ? search.videoJob : null,
+	);
 	const copy = seedanceMessages(locale);
+	const [before, after] = copy.title.split("Seedance 2.6");
 	return (
 		<StudioShell>
 			<main className={styles.page} lang={locale}>
 				{index && <StructuredData locale={locale} />}
 				<div className={styles.container}>
-					<header className={styles.header}>
-						<div>
-							<h1>
-								Seedance <span>2.6</span>
-							</h1>
-							<p>{copy.lead}</p>
-						</div>
-						<p className={styles.availability}>
-							<Clock3 size={15} aria-hidden />
-							{copy.status}
-						</p>
-					</header>
-					<SeedanceStudio key={locale} locale={locale} copy={copy.studio} />
-					<div className={styles.guide}>
-						<section>
-							<h2>{copy.guide}</h2>
-							<p>{copy.intro}</p>
-							<div className={styles.tips}>
-								{copy.tips.map(({ title, body, example }) => (
-									<article key={title}>
-										<h3>{title}</h3>
-										<p>{body}</p>
-										<blockquote>{example}</blockquote>
-									</article>
-								))}
-							</div>
-						</section>
-						<section aria-labelledby="versions">
-							<h2 id="versions">{copy.compare}</h2>
-							<p>{copy.about}</p>
-							<table aria-labelledby="versions">
-								<thead>
-									<tr>
-										{copy.columns.map((column) => (
-											<th key={column} scope="col">
-												{column}
-											</th>
-										))}
-									</tr>
-								</thead>
-								<tbody>
-									{versions.map(([model, resolutions], i) => (
-										<tr key={model}>
-											<th scope="row">{model}</th>
-											<td>{resolutions}</td>
-											<td>{copy.versions[i]}</td>
-										</tr>
+					<SeedanceStudio
+						key={locale}
+						locale={locale}
+						copy={copy.studio}
+						messages={{ videoV1, magi: seedanceActions(locale, videoV1.seedance26Frame) }}
+						initialJobId={initialJobId}
+						plan={plan}
+					>
+						<h1 className={styles.title}>
+							{before && <em>{before}</em>}
+							<span>
+								Seedance <b>2.6</b>
+							</span>
+							{after && <em>{after}</em>}
+						</h1>
+						<p>{copy.lead}</p>
+					</SeedanceStudio>
+					<section className={styles.guide} aria-labelledby="seedance-faq">
+						<h2 id="seedance-faq">{copy.faq}</h2>
+						{copy.faqGroups.map(({ heading, questions }) => (
+							<div className={styles.faqGroup} key={heading}>
+								<h3>{heading}</h3>
+								<div>
+									{questions.map(({ q, a }) => (
+										<details key={q}>
+											<summary>
+												{q}
+												<ChevronDown size={18} aria-hidden />
+											</summary>
+											<p>{a}</p>
+										</details>
 									))}
-								</tbody>
-							</table>
-						</section>
-						<section>
-							<h2>{copy.faq}</h2>
-							{copy.questions.map(({ q, a }) => (
-								<details key={q}>
-									<summary>
-										{q}
-										<ChevronDown size={18} aria-hidden />
-									</summary>
-									<p>{a}</p>
-								</details>
-							))}
-						</section>
-					</div>
+								</div>
+							</div>
+						))}
+					</section>
 					<PublicFooterLinks />
 				</div>
 			</main>

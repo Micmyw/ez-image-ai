@@ -36,6 +36,8 @@ import {
 	runRegisteredUserCreatedLifecycle,
 } from "./lib/anonymous-boundary";
 import { finalSessionJourneyPlugin } from "./lib/final-session-journey";
+import { inviteCookieToClear } from "./lib/invite-intent";
+import { inviteRewardsPlugin, registerInvitedUser } from "./lib/invite-rewards";
 import { updateSeatsInOrganizationSubscription } from "./lib/organization";
 import { cancelOrganizationSubscriptionsBeforeDeletion } from "./lib/organization-deletion";
 import { validateOrganizationSlugBeforeCreate } from "./lib/organization-slug";
@@ -104,6 +106,7 @@ export const auth = betterAuth({
 					if (!createdUser?.id) {
 						return;
 					}
+					await registerInvitedUser(createdUser, ctx);
 					try {
 						await persistNewUserRegistrationAttribution(createdUser, ctx, {
 							origin: appUrl,
@@ -152,6 +155,8 @@ export const auth = betterAuth({
 	hooks: {
 		after: createAuthMiddleware(async (ctx) => {
 			if (shouldClearRegistrationAttributionCookie(ctx)) {
+				const invite = inviteCookieToClear(ctx.request?.headers ?? ctx.headers);
+				if (invite) ctx.setCookie(invite.name, "", invite.options);
 				ctx.setCookie(ATTRIBUTION_COOKIE_NAME, "", {
 					path: "/",
 					maxAge: 0,
@@ -366,6 +371,7 @@ export const auth = betterAuth({
 		openAPI(),
 		invitationOnlyPlugin(),
 		twoFactor(),
+		inviteRewardsPlugin(),
 		finalSessionJourneyPlugin(),
 	],
 	onAPIError: {

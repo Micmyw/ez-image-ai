@@ -38,6 +38,7 @@ describe("consolidated SaaS sitemap", () => {
 				"/seedance-2-6",
 				"/happywan",
 				"/image-to-image",
+				"/reference-image-editor",
 				"/compress-image",
 				"/blur-image",
 				"/heic-to-jpg",
@@ -106,12 +107,13 @@ describe("consolidated SaaS sitemap", () => {
 		);
 		expect(dates).toMatchObject({
 			"/": "2026-12-15",
-			"/compress-image": "2026-12-15",
-			"/blur-image": "2026-12-15",
-			"/heic-to-jpg": "2026-12-15",
+			"/compress-image": "2026-12-22",
+			"/blur-image": "2026-12-22",
+			"/heic-to-jpg": "2026-12-22",
 			"/image-to-image": "2026-09-21",
+			"/reference-image-editor": "2026-12-22",
 			"/magi-2": "2026-12-13",
-			"/seedance-2-6": "2026-12-16",
+			"/seedance-2-6": "2026-12-22",
 			"/happywan": "2026-12-13",
 			"/photo-to-coloring-page": "2026-10-04",
 			"/photo-to-figurine": "2026-12-11",
@@ -125,28 +127,28 @@ describe("consolidated SaaS sitemap", () => {
 			"/ai-svg-generator": "2026-11-11",
 			"/ai-gif-generator": "2026-11-11",
 			"/pricing": "2026-09-16",
-			"/changelog": "2026-12-16",
-			"/privacy": "2026-12-01",
+			"/changelog": "2026-12-22",
+			"/privacy": "2026-12-22",
 			"/terms": "2026-10-24",
-			"/blog": "2026-12-13",
+			"/blog": "2026-12-22",
 			"/blog/sheru-bhai-ai-photo": "2026-11-14",
 			"/blog/tesco-ai-meal-planning-assistant": "2026-10-11",
 			"/blog/vidu-q4-preview": "2026-10-11",
 			"/blog/raindance-ai-trend": "2026-10-07",
 			"/blog/1980s-ai-photo": "2026-10-04",
 			"/blog/ai-image-editing-prompts": "2026-12-13",
-			"/blog/private-image-editing-workflow": "2026-09-22",
+			"/blog/private-image-editing-workflow": "2026-12-22",
 			"/models": "2026-12-11",
 			"/nano-banana-3": "2026-12-11",
 			"/docs": "2026-10-04",
-			"/docs/credits": "2026-11-29",
+			"/docs/credits": "2026-12-22",
 			"/docs/image-editing": "2026-12-15",
-			"/docs/privacy": "2026-11-02",
-			"/docs/quick-start": "2026-12-07",
+			"/docs/privacy": "2026-12-22",
+			"/docs/quick-start": "2026-12-22",
 		});
 	});
 
-	it.each(["/compress-image", "/blur-image", "/heic-to-jpg"])(
+	it.each(["/compress-image", "/blur-image", "/heic-to-jpg", "/reference-image-editor"])(
 		"lists %s only once in English",
 		(path) => {
 			const entries = sitemap().filter(({ url }) => new URL(url).pathname === path);

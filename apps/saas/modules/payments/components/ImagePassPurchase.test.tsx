@@ -6,6 +6,8 @@ type CheckoutAttribution = Awaited<ReturnType<typeof getCurrentCheckoutAttributi
 
 const state = vi.hoisted(() => ({
 	ownerId: "owner-a",
+	locale: "en",
+	sessionPending: false,
 	cursor: 0,
 	slots: [] as { current?: unknown; value?: unknown; deps?: unknown[]; cleanup?: () => void }[],
 	checkout: vi.fn(),
@@ -20,6 +22,7 @@ const state = vi.hoisted(() => ({
 	available: true,
 	passAvailable: 3,
 	passReserved: 0,
+	checkoutOffer: undefined as { currency: string; amount: string; units: number } | undefined,
 	checkoutStatus: "PENDING",
 	stateError: false,
 	action: null as { key: string; stage: string } | null,
@@ -46,7 +49,10 @@ vi.mock("react", async (original) => ({
 	},
 }));
 vi.mock("@auth/lib/api", () => ({
-	useSessionQuery: () => ({ data: { user: { id: state.ownerId, isAnonymous: false } } }),
+	useSessionQuery: () => ({
+		isPending: state.sessionPending,
+		data: { user: { id: state.ownerId, isAnonymous: false } },
+	}),
 }));
 vi.mock("@shared/lib/orpc-query-utils", () => ({
 	orpc: {
@@ -73,7 +79,7 @@ vi.mock("@tanstack/react-query", async (original) => ({
 		return {
 			data: checkoutState
 				? options.enabled
-					? { status: state.checkoutStatus }
+					? { status: state.checkoutStatus, offer: state.checkoutOffer }
 					: undefined
 				: {
 						available:
@@ -100,8 +106,13 @@ vi.mock("../hooks/use-payment-action", () => ({
 	}),
 }));
 vi.mock("next-intl", () => ({
-	useTranslations: () => (key: string, values?: { count?: number }) =>
-		key === "balance" || key === "fundingReserved" ? `${key} ${values?.count}` : key,
+	useLocale: () => state.locale,
+	useTranslations: () => (key: string, values?: { count?: number; units?: number }) =>
+		key === "title"
+			? `title ${values?.units}`
+			: key === "balance" || key === "fundingReserved"
+				? `${key} ${values?.count}`
+				: key,
 }));
 import { saveWorkspaceDraft } from "../../media/lib/workspace-draft";
 import { ImagePassPurchase } from "./ImagePassPurchase";
@@ -129,21 +140,7 @@ function find(root: ReactElement, id: string): ReactElement {
 	throw new Error(`${id} missing`);
 }
 function buy(root: ReactElement): () => void {
-	// Preserve a useful regression failure before the new stable selector exists.
-	if (
-		(root.props as { "data-testid"?: string })["data-testid"] === "image-pass-buy" ||
-		root.type === "button"
-	)
-		return (root.props as { onClick: () => void }).onClick;
-	for (const child of React.Children.toArray(
-		(root.props as { children?: React.ReactNode }).children,
-	)) {
-		if (!React.isValidElement(child)) continue;
-		try {
-			return buy(child);
-		} catch {}
-	}
-	throw new Error("buy button missing");
+	return (find(root, "image-pass-buy").props as { onClick: () => void }).onClick;
 }
 async function flush() {
 	for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -151,12 +148,15 @@ async function flush() {
 beforeEach(() => {
 	vi.clearAllMocks();
 	state.ownerId = "owner-a";
+	state.locale = "en";
+	state.sessionPending = false;
 	state.cursor = 0;
 	state.slots = [];
 	state.available = true;
 	state.passAvailable = 3;
 	state.passReserved = 0;
 	state.stateError = false;
+	state.checkoutOffer = undefined;
 	state.checkoutStatus = "PENDING";
 	state.action = null;
 	state.acquire.mockReset().mockImplementation((key: string) => {
@@ -221,6 +221,21 @@ describe("image pass checkout UI", () => {
 		state.ownerId = "owner-b";
 		expect(find(render(), "image-pass-editor-return").props).toMatchObject({ href: "/create" });
 		expect(find(render(), "image-pass-editor-return").props).toMatchObject({ href: "/create" });
+	});
+	it("waits for the session and restores the offer in the selected language after signup", () => {
+		state.ownerId = "";
+		state.locale = "fr";
+		state.sessionPending = true;
+		expect(texts(render())).not.toContain("signIn");
+		state.sessionPending = false;
+		expect(find(render(), "image-pass-sign-in").props).toMatchObject({
+			href: "/signup?redirectTo=%2Fimage-pass%3Flang%3Dfr",
+		});
+		state.locale = "en";
+		expect(find(render(), "image-pass-sign-in").props).toMatchObject({
+			href: "/signup?redirectTo=%2Fimage-pass",
+		});
+		expect(state.checkout).not.toHaveBeenCalled();
 	});
 	it("records the image-pass cancellation return as a client flag only", () => {
 		const fetch = vi.fn().mockResolvedValue({ ok: true });
@@ -459,6 +474,21 @@ describe("image pass checkout UI", () => {
 			);
 			expect(state.capture).not.toHaveBeenCalled();
 			expect(state.checkout).not.toHaveBeenCalled();
+		},
+	);
+	it.each(["1.00", "2.99"])(
+		"keeps the old USD %s three-image receipt distinct from a new purchase",
+		(amount) => {
+			state.checkoutOffer = { currency: "USD", amount, units: 3 };
+			const element = render({ intentId: "prior", canceled: true });
+			const receipt = texts(find(element, "image-pass-checkout-status"));
+			expect(receipt).toContain("title 3");
+			expect(receipt).toContain(amount);
+			expect(receipt).not.toContain("title 5");
+			expect(texts(element)).toContain("newPack");
+			expect(texts(element)).toContain("title 5");
+			expect(state.checkout).not.toHaveBeenCalled();
+			expect(state.capture).not.toHaveBeenCalled();
 		},
 	);
 	it("shows a retryable status error without inferring payment failure", () => {

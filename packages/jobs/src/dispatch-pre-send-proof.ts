@@ -2,6 +2,11 @@ import type { GenerationSubmissionPreparation } from "@repo/database";
 
 import type { DispatchClaim } from "./contracts";
 
+export type DispatchPreparation = GenerationSubmissionPreparation & {
+	/** Private, request-local binding for a pair of signed inputs. */
+	pairIdentity?: string;
+};
+
 function immutableJsonCopy(value: unknown, ancestors = new Set<object>()): unknown {
 	if (value === null || typeof value === "string" || typeof value === "boolean") return value;
 	if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -49,15 +54,15 @@ function immutableJsonCopy(value: unknown, ancestors = new Set<object>()): unkno
 
 /** A request-owned store never accepts a serialized, copied or another store's claim. */
 export function createDispatchPreSendProofs() {
-	const committed = new WeakMap<DispatchClaim, GenerationSubmissionPreparation>();
+	const committed = new WeakMap<DispatchClaim, DispatchPreparation>();
 	return {
 		/** Call only after the preparation transaction has acknowledged its commit. */
-		register(claim: DispatchClaim, prepared: GenerationSubmissionPreparation): DispatchClaim {
+		register(claim: DispatchClaim, prepared: DispatchPreparation): DispatchClaim {
 			const immutable = immutableJsonCopy(claim) as DispatchClaim;
 			committed.set(immutable, Object.freeze({ ...prepared }));
 			return immutable;
 		},
-		consume(claim: DispatchClaim): GenerationSubmissionPreparation | undefined {
+		consume(claim: DispatchClaim): DispatchPreparation | undefined {
 			const prepared = committed.get(claim);
 			// Consume synchronously before any database I/O, including failed/unknown checks.
 			committed.delete(claim);

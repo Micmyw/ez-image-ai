@@ -11,6 +11,7 @@ import {
 	useEffect,
 	useImperativeHandle,
 	useRef,
+	useState,
 } from "react";
 import { useDropzone } from "react-dropzone";
 
@@ -33,6 +34,7 @@ export function filterEzPicImageFiles(
 
 export interface PhotoPicker {
 	open: (afterSelection?: () => void) => boolean;
+	selectFile?: (file: File) => void;
 }
 
 export interface MediaUploaderProps {
@@ -42,6 +44,9 @@ export interface MediaUploaderProps {
 	maximumImageBytes?: number;
 	compact?: boolean;
 	uploadLabel?: string;
+	slotLabel?: string;
+	onSecondFile?: (file: File) => void;
+	onDiscardLocalFile?: () => void;
 	presentation?: "default" | "composer";
 	initialReferenceFile?: File;
 }
@@ -53,6 +58,9 @@ export function MediaUploader({
 	maximumImageBytes = publicProductConfig.uploadLimits.imageBytes,
 	compact = false,
 	uploadLabel,
+	slotLabel,
+	onSecondFile,
+	onDiscardLocalFile,
 	presentation = "default",
 	initialReferenceFile,
 }: MediaUploaderProps) {
@@ -60,6 +68,7 @@ export function MediaUploader({
 	const fileErrors = useTranslations("home.generator.fileErrors");
 	const studio = useTranslations("studio");
 	const imageByteLimit = Math.min(maximumImageBytes, publicProductConfig.uploadLimits.imageBytes);
+	const [selectionError, setSelectionError] = useState("");
 	const { item, upload, pause, retry, remove } = useMediaUpload(imageByteLimit);
 	const notified = useRef<MediaUploadItem | null | undefined>(undefined);
 	useEffect(() => {
@@ -100,25 +109,44 @@ export function MediaUploader({
 				: "blocked";
 	useEffect(() => onPendingChange?.(pending), [onPendingChange, pending]);
 	const addImageFiles = useCallback(
-		(files: File[]) => {
+		(files: File[], rejectedCount = 0) => {
 			const apply = afterPick.current;
 			afterPick.current = undefined;
-			const [file] = filterEzPicImageFiles(files, imageByteLimit);
+			// Dropzone separates rejected files before calling us. A partial batch could
+			// promote the reference to the main photo, so keep both slots unchanged.
+			if (slotLabel || onSecondFile) {
+				if (files.length + rejectedCount > (onSecondFile ? 2 : 1)) {
+					setSelectionError(
+						onSecondFile ? "Choose one or two images." : "Choose one reference image.",
+					);
+					return;
+				}
+				if (rejectedCount || files.some((file) => imageSelectionError(file, imageByteLimit))) {
+					setSelectionError(
+						`Choose valid images up to ${Math.round(imageByteLimit / 1024 / 1024)} MB each.`,
+					);
+					return;
+				}
+				setSelectionError("");
+			}
+			const [file, second] = filterEzPicImageFiles(files, imageByteLimit);
 			if (file) {
 				manuallySelected.current = true;
 				onPendingChange?.("blocked");
+				if (second) onSecondFile?.(second);
 				apply?.();
 				void upload(file);
 			}
 		},
-		[upload, imageByteLimit, onPendingChange],
+		[upload, imageByteLimit, onPendingChange, slotLabel, onSecondFile],
 	);
 	const { getInputProps, getRootProps, isDragActive, open } = useDropzone({
-		onDrop: addImageFiles,
+		onDrop: (accepted, rejected) => addImageFiles(accepted, rejected.length),
 		onFileDialogCancel: () => {
 			afterPick.current = undefined;
 		},
-		multiple: false,
+		multiple: Boolean(onSecondFile),
+		maxFiles: onSecondFile ? 2 : 1,
 		maxSize: imageByteLimit,
 		accept: IMAGE_UPLOAD_ACCEPT,
 	});
@@ -131,8 +159,13 @@ export function MediaUploader({
 				open();
 				return true;
 			},
+			selectFile(file) {
+				if (pending || item || manuallySelected.current) return;
+				afterPick.current = undefined;
+				addImageFiles([file]);
+			},
 		}),
-		[open, pending],
+		[open, pending, item, addImageFiles],
 	);
 	const onPaste = useCallback(
 		(event: ClipboardEvent<HTMLDivElement>) => {
@@ -159,10 +192,10 @@ export function MediaUploader({
 						? "studio-upload min-h-32 p-3 text-xs rounded-xl border border-dashed text-center focus-visible:ring-2 focus-visible:outline-none"
 						: "p-6 rounded-lg border border-dashed text-center focus-visible:ring-2 focus-visible:outline-none"
 				}
-				aria-label={uploadLabel ?? t("label")}
+				aria-label={slotLabel ?? uploadLabel ?? t("label")}
 				title={t("limit", { megabytes: Math.round(imageByteLimit / 1024 / 1024) })}
 			>
-				<input {...getInputProps()} />
+				<input {...getInputProps()} aria-label={slotLabel} />
 				{compact &&
 					(presentation === "composer" ? (
 						<PlusIcon className="size-6 text-violet-200" aria-hidden />
@@ -170,7 +203,9 @@ export function MediaUploader({
 						<UploadCloudIcon className="mb-3 size-6 text-violet-300 mx-auto" aria-hidden />
 					))}
 				<p>
-					{isDragActive ? t("active") : (uploadLabel ?? (compact ? studio("upload") : t("idle")))}
+					{isDragActive
+						? t("active")
+						: (uploadLabel ?? slotLabel ?? (compact ? studio("upload") : t("idle")))}
 				</p>
 				{presentation !== "composer" && (
 					<p
@@ -182,6 +217,11 @@ export function MediaUploader({
 					</p>
 				)}
 			</div>
+			{selectionError && (
+				<p role="alert" className="text-sm text-destructive">
+					{selectionError}
+				</p>
+			)}
 			{presentation === "composer" && !item && (
 				<p className="composer-upload-hint">
 					{t("limit", { megabytes: Math.round(imageByteLimit / 1024 / 1024) })}
@@ -242,7 +282,13 @@ export function MediaUploader({
 							className={compact ? "min-h-8 px-1 h-auto whitespace-normal" : undefined}
 							type="button"
 							variant="ghost"
-							onClick={remove}
+							aria-label={slotLabel ? `Remove ${slotLabel.toLowerCase()}` : undefined}
+							onClick={() => {
+								remove();
+								// A null upload notification can also be the initial mount. Only
+								// a deliberate removal may clear a restored sign-in draft.
+								onDiscardLocalFile?.();
+							}}
 						>
 							{t("remove")}
 						</Button>

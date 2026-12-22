@@ -102,6 +102,7 @@ describe("editor upgrade navigation", () => {
 			"/gta-6-wallpaper",
 			"/gta-loading-screen-generator",
 			"/photo-to-figurine",
+			"/reference-image-editor",
 		] as const;
 		writeEditorUpgradeDraft(store, draft, 1000);
 		for (const ownerId of ["owner-a", "owner-b"]) {
@@ -296,6 +297,107 @@ describe("editor upgrade navigation", () => {
 		expect(activePlanChoosePlanDestination("creator", "https://attacker.example/create")).toBe(
 			"/create",
 		);
+	});
+});
+
+describe("two-photo checkout drafts", () => {
+	const scope = { ownerId: "owner-a", returnPath: "/reference-image-editor" } as const;
+	const primary = {
+		assetId: "10000000-0000-4000-8000-000000000001",
+		token: "main-receipt",
+		expiresAt: new Date(30_000).toISOString(),
+	};
+	const secondary = {
+		assetId: "20000000-0000-4000-8000-000000000002",
+		token: "reference-receipt",
+		expiresAt: new Date(60_000).toISOString(),
+	};
+	const pair = {
+		draft: {
+			...draft.draft,
+			input: {
+				...draft.draft.input,
+				sourceAssetId: primary.assetId,
+				referenceAssetId: secondary.assetId,
+			},
+		},
+		parentJobId: null,
+		sourceReady: true,
+		temporaryReference: primary,
+		secondaryReference: secondary,
+	};
+	it("restores both receipts only once and only for the matching editor and account", () => {
+		const store = memoryStorage();
+		expect(writeEditorUpgradeDraft(store, pair, 1000, scope)).toBe(true);
+		expect(readEditorUpgradeDraft(store, 2000, { ...scope, ownerId: "owner-b" })).toBeNull();
+		expect(readEditorUpgradeDraft(store, 2000, { ownerId: scope.ownerId })).toBeNull();
+		const [snapshot] = store.values.values();
+		store.setItem(EDITOR_UPGRADE_STORAGE_KEY, snapshot!);
+		expect(readEditorUpgradeDraft(store, 2000, { ownerId: scope.ownerId })).toBeNull();
+		expect(readEditorUpgradeDraft(store, 2000, scope)).toEqual(pair);
+		expect(readEditorUpgradeDraft(store, 2000, scope)).toBeNull();
+	});
+	it("keeps a reference chosen before the main photo, without claiming a ready input", () => {
+		const store = memoryStorage();
+		const partial = {
+			...pair,
+			sourceReady: false,
+			temporaryReference: undefined,
+			draft: {
+				...pair.draft,
+				input: { ...pair.draft.input, kind: "text-to-image" as const, sourceAssetId: undefined },
+			},
+		};
+		expect(writeEditorUpgradeDraft(store, partial, 1000, scope)).toBe(true);
+		expect(readEditorUpgradeDraft(store, 2000, scope)).toEqual(partial);
+	});
+	it("rejects missing scope, reused assets, and forged receipt bindings on write and read", () => {
+		const store = memoryStorage();
+		expect(writeEditorUpgradeDraft(store, pair, 1000)).toBe(false);
+		expect(writeEditorUpgradeDraft(store, pair, 1000, { ownerId: "owner-a" })).toBe(false);
+		expect(
+			writeEditorUpgradeDraft(store, pair, 1000, { ...scope, returnPath: "/photo-to-figurine" }),
+		).toBe(false);
+		expect(
+			writeEditorUpgradeDraft(store, { ...pair, secondaryReference: primary }, 1000, scope),
+		).toBe(false);
+		expect(
+			writeEditorUpgradeDraft(store, { ...pair, temporaryReference: secondary }, 1000, scope),
+		).toBe(false);
+		expect(
+			writeEditorUpgradeDraft(
+				store,
+				{
+					...pair,
+					secondaryReference: primary,
+					draft: {
+						...pair.draft,
+						input: { ...pair.draft.input, referenceAssetId: primary.assetId },
+					},
+				},
+				1000,
+				scope,
+			),
+		).toBe(false);
+		expect(store.values.size).toBe(0);
+		expect(writeEditorUpgradeDraft(store, pair, 1000, scope)).toBe(true);
+		for (const [key, snapshot] of store.values)
+			store.setItem(key, JSON.stringify({ ...JSON.parse(snapshot), secondaryReference: primary }));
+		expect(readEditorUpgradeDraft(store, 2000, scope)).toBeNull();
+	});
+	it("invalidates expired slots independently while preserving the prompt", () => {
+		const store = memoryStorage();
+		expect(writeEditorUpgradeDraft(store, pair, 1000, scope)).toBe(true);
+		const partial = readEditorUpgradeDraft(store, 30_000, scope);
+		expect(partial?.sourceReady).toBe(false);
+		expect(partial?.draft.input.sourceAssetId).toBe("");
+		expect(partial).not.toHaveProperty("temporaryReference");
+		expect(partial?.secondaryReference).toEqual(secondary);
+		expect(writeEditorUpgradeDraft(store, pair, 1000, scope)).toBe(true);
+		const expired = readEditorUpgradeDraft(store, 60_000, scope);
+		expect(expired).not.toHaveProperty("secondaryReference");
+		expect(expired?.draft.input).not.toHaveProperty("referenceAssetId");
+		expect(expired?.draft.input.prompt).toBe(pair.draft.input.prompt);
 	});
 });
 

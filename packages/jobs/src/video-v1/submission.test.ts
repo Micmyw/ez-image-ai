@@ -5,6 +5,8 @@ import {
 import { buildKieVideoV1Request } from "@repo/ai/media/providers/kie-video-v1";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
 	HAPPYWAN_VIDEO_KEYS,
 	isHappyWanVideo,
 	MAGI_MODEL_CONTRACT_VERSION,
@@ -171,8 +173,9 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-describe("HappyWan dispatch", () => {
+describe("versioned Kie video dispatch", () => {
 	it.each([
+		[SEEDANCE_26_VIDEO_KEY, "bytedance/seedance-2-6", "bytedance/seedance-2-5"],
 		["video-happywan", "happywan/video", "happywan/video-prime"],
 		["video-happywan-prime", "happywan/video-prime", "happywan/video"],
 	] as const)(
@@ -182,7 +185,10 @@ describe("HappyWan dispatch", () => {
 			Object.assign(f.job.inputSnapshot, {
 				productKey,
 				resolution: "720p",
-				modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION,
+				modelContractVersion:
+					productKey === SEEDANCE_26_VIDEO_KEY
+						? SEEDANCE_26_MODEL_CONTRACT_VERSION
+						: HAPPYWAN_MODEL_CONTRACT_VERSION,
 			});
 			await submitVideoAttempt(f.job.id, f.deps);
 			const attempt = f.attempt[0]!;
@@ -203,7 +209,7 @@ describe("HappyWan dispatch", () => {
 			expect(f.provider.retrieve).toHaveBeenCalledExactlyOnceWith("task-1", productKey);
 		},
 	);
-	it.each(HAPPYWAN_VIDEO_KEYS)(
+	it.each([...HAPPYWAN_VIDEO_KEYS, SEEDANCE_26_VIDEO_KEY])(
 		"rejects mismatched %s orders before signing or attempting submission",
 		async (productKey) => {
 			const f = fixture("image-to-video");
@@ -393,6 +399,7 @@ describe("video V1 paid submission fence", () => {
 		"video-seedance-1-5-pro",
 		"video-seedance-2",
 		"video-seedance-2-5",
+		SEEDANCE_26_VIDEO_KEY,
 		...HAPPYWAN_VIDEO_KEYS,
 		"video-seedance-2-mini",
 		"video-seedance-2-fast",
@@ -410,9 +417,11 @@ describe("video V1 paid submission fence", () => {
 						JSON.parse(
 							JSON.stringify({
 								productKey,
-								...(isHappyWanVideo(productKey)
-									? { modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION }
-									: {}),
+								...(productKey === SEEDANCE_26_VIDEO_KEY
+									? { modelContractVersion: SEEDANCE_26_MODEL_CONTRACT_VERSION }
+									: isHappyWanVideo(productKey)
+										? { modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION }
+										: {}),
 								...selection,
 								...(mode === "image-to-video" ? { inputAssetId: "input-1" } : {}),
 							}),

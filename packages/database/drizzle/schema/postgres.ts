@@ -183,6 +183,39 @@ export const user = pgTable("user", {
 	pvuvAnalyticsUntil: timestamp("pvuvAnalyticsUntil", { withTimezone: true, precision: 3 }),
 });
 
+export const inviteRewardLink = pgTable("invite_reward_link", {
+	ownerId: text("ownerId")
+		.primaryKey()
+		.references(() => user.id, { onDelete: "cascade", onUpdate: "cascade" }),
+	code: text("code").notNull().unique(),
+	firstBrowserHash: text("firstBrowserHash").notNull(),
+	previousBrowserHash: text("previousBrowserHash"),
+	latestBrowserHash: text("latestBrowserHash"),
+	createdAt: timestamp("createdAt", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+});
+
+export const inviteRewardRegistration = pgTable(
+	"invite_reward_registration",
+	{
+		inviteeId: text("inviteeId").primaryKey(),
+		inviterId: text("inviterId").notNull(),
+		browserHash: text("browserHash").notNull().unique(),
+		rewardSlot: integer("rewardSlot"),
+		createdAt: timestamp("createdAt", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+	},
+	(table) => [
+		check(
+			"invite_reward_registration_distinct_users",
+			sql`${table.inviterId} <> ${table.inviteeId}`,
+		),
+		check("invite_reward_registration_slot_range", sql`${table.rewardSlot} BETWEEN 1 AND 5`),
+		uniqueIndex("invite_reward_registration_inviterId_rewardSlot_key").on(
+			table.inviterId,
+			table.rewardSlot,
+		),
+	],
+);
+
 export const session = pgTable(
 	"session",
 	{
@@ -774,7 +807,12 @@ export const userNotificationPreference = pgTable(
 	],
 );
 
-export const userRelations = relations(user, ({ many }) => ({
+export const inviteRewardLinkRelations = relations(inviteRewardLink, ({ one }) => ({
+	owner: one(user, { fields: [inviteRewardLink.ownerId], references: [user.id] }),
+}));
+
+export const userRelations = relations(user, ({ many, one }) => ({
+	inviteRewardLink: one(inviteRewardLink),
 	growthEvents: many(growthEvent),
 	sessions: many(session),
 	accounts: many(account),

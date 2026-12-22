@@ -103,9 +103,9 @@ export async function createPaymentCheckoutIntent(
 		(input.provider !== "paypal" ||
 			input.ownerType !== "USER" ||
 			input.ownerId !== input.submittedByUserId ||
-			input.planKey !== "image-pass-3" ||
 			input.interval !== "one-time" ||
-			!isImagePassOfferSnapshot(input.imagePassOfferSnapshot))
+			!isImagePassOfferSnapshot(input.imagePassOfferSnapshot) ||
+			input.planKey !== input.imagePassOfferSnapshot.offerKey)
 	) {
 		throw new Error("PAYMENT_CHECKOUT_INTENT_IMAGE_PASS_SNAPSHOT_INVALID");
 	}

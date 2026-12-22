@@ -52,6 +52,40 @@ afterEach(() => {
 });
 
 describe("approved image visibility", () => {
+	it("decodes a cached preview even if the load event was missed and ignores its duplicate", async () => {
+		const reveal = vi.fn();
+		const visible = vi.fn();
+		const result = useResultVisibility("job", "asset", reveal, visible);
+		const image = { ...photo(), complete: true };
+		const target = image as unknown as HTMLImageElement;
+		result.previewRef(target);
+		await Promise.resolve();
+		expect(image.decode).toHaveBeenCalledOnce();
+		result.loaded(target);
+		await Promise.resolve();
+		expect(image.decode).toHaveBeenCalledOnce();
+		expect(reveal).toHaveBeenCalledExactlyOnceWith(image);
+		expect(visible).not.toHaveBeenCalled();
+		intersect(1);
+		expect(visible).toHaveBeenCalledExactlyOnceWith("job");
+	});
+	it("ignores broken, replaced and undecodable cached previews", async () => {
+		const visible = vi.fn();
+		const result = useResultVisibility("job", "asset", undefined, visible);
+		const replaced = { ...photo(), complete: true };
+		const broken = { ...photo(), complete: true, naturalWidth: 0 };
+		const failed = { ...photo(), complete: true, decode: vi.fn().mockRejectedValue(new Error()) };
+		result.previewRef(replaced as unknown as HTMLImageElement)?.();
+		result.previewRef(broken as unknown as HTMLImageElement);
+		result.previewRef(failed as unknown as HTMLImageElement);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(replaced.decode).not.toHaveBeenCalled();
+		expect(broken.decode).not.toHaveBeenCalled();
+		expect(failed.decode).toHaveBeenCalledOnce();
+		expect(observe).not.toHaveBeenCalled();
+		expect(visible).not.toHaveBeenCalled();
+	});
 	it("brings a slow response into view without counting a partial image or starting another decode", () => {
 		vi.useFakeTimers();
 		const reveal = vi.fn();

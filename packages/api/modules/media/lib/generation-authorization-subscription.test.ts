@@ -1,5 +1,7 @@
 import {
 	getImagePassOfferSnapshot,
+	IMAGE_PASS_THREE_OFFER,
+	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 	IMAGE_PASS_LEGACY_OFFER,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 } from "@repo/config/image-pass";
@@ -76,7 +78,7 @@ describe("generation subscription preflight", () => {
 		async (model) => {
 			fixture.db.preflight.mockResolvedValue([{ ...baseAccess, spendableCredits: 0n }]);
 			fixture.db.auxiliary.mockResolvedValue([
-				{ id: "pass-unit", offerSnapshot: getImagePassOfferSnapshot() },
+				{ id: "pass-unit", offerSnapshot: IMAGE_PASS_THREE_OFFER },
 			]);
 			await expect(
 				assertGenerationAllowed({
@@ -95,6 +97,46 @@ describe("generation subscription preflight", () => {
 			).resolves.toBeUndefined();
 		},
 	);
+	it.each([IMAGE_PASS_THREE_OFFER, getImagePassOfferSnapshot()])(
+		"authorizes a two-image H3 edit from a current quote for $offerVersion only with both inputs",
+		async (offerSnapshot) => {
+			vi.stubEnv("MEDIA_SAFETY_ADAPTER", "test");
+			vi.stubEnv("MEDIA_ALLOW_TEST_SAFETY_ADAPTER", "true");
+			try {
+				const pair = {
+					...request,
+					productKey: "image-minimax-h3" as const,
+					fundingSource: "IMAGE_PASS" as const,
+					imagePassBenefitPolicy: IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
+					input: {
+						...request.input,
+						kind: "image-to-image" as const,
+						skuKey: "minimax-h3-1k" as const,
+						sourceAssetId: crypto.randomUUID(),
+						referenceAssetId: crypto.randomUUID(),
+					},
+				};
+				const access = {
+					...baseAccess,
+					spendableCredits: 0n,
+					width: 64,
+					height: 64,
+					referenceWidth: 64,
+					referenceHeight: 64,
+					referenceMimeType: "image/jpeg",
+					referenceByteSize: 128n,
+				};
+				fixture.db.auxiliary.mockResolvedValue([{ id: "available-unit", offerSnapshot }]);
+				fixture.db.preflight.mockResolvedValueOnce([access]);
+				await expect(assertGenerationAllowed(pair)).resolves.toBeUndefined();
+				fixture.db.preflight.mockResolvedValueOnce([{ ...access, referenceMimeType: null }]);
+				await expect(assertGenerationAllowed(pair)).rejects.toThrow("ASSET_NOT_READY");
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
 	it("allows the administrator's granted SKU on credits and still enforces the balance", async () => {
 		fixture.db.auxiliary.mockResolvedValue([
 			{
@@ -145,7 +187,8 @@ describe("generation subscription preflight", () => {
 		};
 		await expect(assertGenerationAllowed(premium)).resolves.toBeUndefined();
 		expect(fixture.db.preflight.mock.calls[0][0].sql).not.toContain("credit_lot");
-		expect(fixture.db.auxiliary.mock.calls[0].slice(1)).toContain("nano-banana-pro-4k");
+		const eligibility = fixture.db.auxiliary.mock.calls[0][2];
+		expect(eligibility.values).toContain("nano-banana-pro-4k");
 		fixture.db.preflight.mockResolvedValueOnce([{ ...baseAccess, creditDebt: 1n }]);
 		await expect(assertGenerationAllowed(premium)).rejects.toThrow("CREDIT_DEBT_OUTSTANDING");
 		fixture.db.auxiliary.mockResolvedValue([

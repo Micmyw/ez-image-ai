@@ -7,7 +7,7 @@ export const blogDocuments = [
 		description:
 			"Understand who can access an EzImageAI edit, how guest and account media differ, when files expire, and what to check before uploading a photo.",
 		publishedAt: "2026-09-05",
-		updatedAt: "2026-09-22",
+		updatedAt: "2026-12-22",
 		articleType: "guides",
 		categoryId: "privacy-workflow",
 		authorId: "ezimageai-editorial",
@@ -19,6 +19,8 @@ export const blogDocuments = [
 ## Before uploading a source
 
 Choose a JPEG, PNG, or WebP image you have permission to edit. Check the upload limit shown in the [editor](/#image-editor) and crop away unrelated personal information before uploading. For a portrait, also consider the subject's permission and the intended use of the result.
+
+If a screenshot includes an address or an account number, [cover the private text](/blur-image) on your device before choosing a file in the AI editor. Select **Hide text** and draw over the entire line. Open **Review PNG** to check for letters outside the block, then download and inspect the new PNG. A soft blur can leave names readable. Only select the edited copy for upload.
 
 EzImageAI uses hosting, storage, safety checks, and image-processing services to handle an edit. Do not treat the word "private" as a promise of offline processing or as a reason to upload material you are not comfortable having processed. The [Privacy Policy](/privacy) describes the data handling and analytics behavior.
 

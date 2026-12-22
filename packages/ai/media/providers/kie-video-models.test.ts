@@ -7,6 +7,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import happyWanFixture from "../catalog/fixtures/kie-happywan-2026-12-13.json";
+import seedance26Fixture from "../catalog/fixtures/kie-seedance-2-6-2026-12-22.json";
 import officialFixture from "../catalog/fixtures/kie-video-model-contracts-2026-10-08.json";
 import currentOutputParameters from "../catalog/fixtures/kie-video-output-parameters-2026-10-09.json";
 import {
@@ -16,7 +17,11 @@ import {
 } from "./kie-video-models";
 
 const kieModels = VIDEO_MODEL_CATALOG.filter((model) => model.productKey !== MAGI_VIDEO_KEY);
-const outputContracts = [...currentOutputParameters.contracts, ...happyWanFixture.contracts];
+const outputContracts = [
+	...currentOutputParameters.contracts,
+	...seedance26Fixture.contracts,
+	...happyWanFixture.contracts,
+];
 const callbackUrl = "https://example.test/api/webhooks/video/kie/token";
 const imageUrl = "https://media.example.test/immutable-input.png";
 function inputFor(productKey: string, mode: VideoMode = "text-to-video"): KieVideoModelInput {
@@ -65,6 +70,34 @@ describe("Kie multi-model video boundary", () => {
 			});
 		}
 	});
+	it.each(["text-to-video", "image-to-video"] as const)(
+		"uses the distinct 2.6 route and MP4 contract for %s",
+		(mode) => {
+			const image = mode === "image-to-video";
+			expect(
+				buildKieVideoModelRequest({
+					...inputFor("video-seedance-2-6", mode),
+					resolution: "4k",
+					duration: 30,
+					sound: false,
+				}),
+			).toStrictEqual({
+				model: "bytedance/seedance-2-6",
+				callBackUrl: callbackUrl,
+				input: {
+					prompt: "A quiet landscape",
+					duration: 30,
+					resolution: "4k",
+					aspect_ratio: image ? "adaptive" : "16:9",
+					generate_audio: false,
+					web_search: false,
+					nsfw_checker: true,
+					output_format: "mp4",
+					...(image ? { first_frame_url: imageUrl } : {}),
+				},
+			});
+		},
+	);
 	it.each([5, 10] as const)(
 		"serializes Mini's silent %ss first-frame contract without old or reference fields",
 		(duration) => {
@@ -184,6 +217,7 @@ describe("Kie multi-model video boundary", () => {
 		expect(officialFixture).toHaveProperty("durationEvidence");
 		const evidence = [
 			...officialFixture.durationEvidence,
+			...seedance26Fixture.durationEvidence,
 			...happyWanFixture.durationEvidence,
 		] as Array<{
 			source: string;
@@ -192,10 +226,14 @@ describe("Kie multi-model video boundary", () => {
 			fixedSeconds: number[];
 			integerStep: number | null;
 		}>;
-		expect(evidence).toHaveLength(18);
+		expect(evidence).toHaveLength(19);
 		expect(new Set(evidence.map((entry) => entry.source))).toEqual(
 			new Set(
-				[...officialFixture.contracts, ...happyWanFixture.contracts].map((entry) => entry.source),
+				[
+					...officialFixture.contracts,
+					...seedance26Fixture.contracts,
+					...happyWanFixture.contracts,
+				].map((entry) => entry.source),
 			),
 		);
 		for (const model of kieModels.filter((entry) => entry.status === "implemented")) {
@@ -290,6 +328,7 @@ describe("Kie multi-model video boundary", () => {
 	it("matches saved official request properties and enums for every implemented mode", () => {
 		const contracts = [
 			...officialFixture.contracts,
+			...seedance26Fixture.contracts,
 			...happyWanFixture.contracts,
 		] as unknown as Array<{
 			request: {
@@ -348,6 +387,7 @@ describe("Kie multi-model video boundary", () => {
 		["video-happywan-prime", "happywan/video-prime", 5],
 		["video-seedance-1-5-pro", "bytedance/seedance-1.5-pro", 5],
 		["video-seedance-2", "bytedance/seedance-2", 5],
+		["video-seedance-2-6", "bytedance/seedance-2-6", 5],
 		["video-seedance-2-5", "bytedance/seedance-2-5", 5],
 		["video-seedance-2-mini", "bytedance/seedance-2-mini", 5],
 		["video-seedance-2-fast", "bytedance/seedance-2-fast", 5],

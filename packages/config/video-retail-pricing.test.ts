@@ -5,11 +5,15 @@ import {
 	getVideoModelOptions,
 	isHappyWanVideo,
 	MAGI_VIDEO_KEY,
+	SEEDANCE_26_VIDEO_KEY,
 	VIDEO_MODEL_CATALOG,
 } from "./video-models";
 import {
 	calculateVideoRetailPrice,
 	HAPPYWAN_RETAIL_PRICE_VERSION,
+	SEEDANCE_26_RETAIL_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
+	resolveSeedance26RetailCredits,
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
 	needsVideoRetailEligibility,
 	resolveHappyWanRetailCredits,
@@ -197,6 +201,9 @@ describe("approved family video retail and annual upgrade prices", () => {
 		}
 	});
 	it.each([
+		[SEEDANCE_26_VIDEO_KEY, "720p", 332500n, 179, 47, 42],
+		[SEEDANCE_26_VIDEO_KEY, "1080p", 837500n, 428, 115, 104],
+		[SEEDANCE_26_VIDEO_KEY, "4k", 1335000n, 673, 182, 165],
 		["video-happywan", "480p", 50000n, 27, 8, 7],
 		["video-happywan", "720p", 100000n, 40, 14, 13],
 		["video-happywan", "1080p", 200000n, 65, 28, 25],
@@ -206,10 +213,19 @@ describe("approved family video retail and annual upgrade prices", () => {
 	] as const)(
 		"prices %s at %s by the second across both modes and sound choices",
 		(productKey, resolution, micros, base, standard, annual) => {
+			const seedance = productKey === SEEDANCE_26_VIDEO_KEY;
+			const seconds = seedance ? 4 : 2;
+			const supplierVersion = seedance
+				? SEEDANCE_26_SUPPLIER_PRICE_VERSION
+				: HAPPYWAN_SUPPLIER_PRICE_VERSION;
+			const retailVersion = seedance
+				? SEEDANCE_26_RETAIL_PRICE_VERSION
+				: HAPPYWAN_RETAIL_PRICE_VERSION;
 			const env = {
 				...environment,
 				VIDEO_RETAIL_PRICE_ACCEPTED_VERSION: undefined,
-				HAPPYWAN_PRICE_ACCEPTED_VERSION: HAPPYWAN_SUPPLIER_PRICE_VERSION,
+				[seedance ? "SEEDANCE_26_PRICE_ACCEPTED_VERSION" : "HAPPYWAN_PRICE_ACCEPTED_VERSION"]:
+					supplierVersion,
 			};
 			expect(needsVideoRetailEligibility(env)).toBe(true);
 			expect(needsVideoRetailEligibility(env, productKey)).toBe(true);
@@ -231,20 +247,20 @@ describe("approved family video retail and annual upgrade prices", () => {
 				const options = getVideoModelOptions(productKey, mode).filter(
 					(option) => option.resolution === resolution && option.aspectRatio === "16:9",
 				);
-				expect(options).toHaveLength(58);
+				expect(options).toHaveLength(seedance ? 54 : 58);
 				for (const option of options) {
 					const request = { ...option, productKey, mode };
-					const estimate = resolveHappyWanRetailCredits(request);
-					const standardCredits = BigInt(base + (option.duration - 2) * standard);
-					const annualCredits = BigInt(base + (option.duration - 2) * annual);
+					const estimate = seedance
+						? resolveSeedance26RetailCredits(request)
+						: resolveHappyWanRetailCredits(request);
+					const standardCredits = BigInt(base + (option.duration - seconds) * standard);
+					const annualCredits = BigInt(base + (option.duration - seconds) * annual);
 					expect(estimate).toMatchObject({ standardCredits, annualCredits });
 					for (const audience of ["standard", "annual"] as const) {
 						const price = resolveVideoModelPrice(request, env, { audience });
 						expect(price.providerCostMicros).toBe(micros * BigInt(option.duration));
 						expect(price.credits).toBe(audience === "annual" ? annualCredits : standardCredits);
-						expect(price.pricingVersion).toBe(
-							[HAPPYWAN_SUPPLIER_PRICE_VERSION, HAPPYWAN_RETAIL_PRICE_VERSION, audience].join("/"),
-						);
+						expect(price.pricingVersion).toBe([supplierVersion, retailVersion, audience].join("/"));
 						expect(readVideoRetailDisplay(price.pricingDetails)).toMatchObject({
 							standardCredits: standardCredits.toString(),
 							annualCredits: annualCredits.toString(),
@@ -258,7 +274,10 @@ describe("approved family video retail and annual upgrade prices", () => {
 	it("covers the October Kie price catalogue without aspect-ratio duplicates", () => {
 		const actual = new Set(
 			VIDEO_MODEL_CATALOG.filter(
-				(model) => model.productKey !== MAGI_VIDEO_KEY && !isHappyWanVideo(model.productKey),
+				(model) =>
+					model.productKey !== MAGI_VIDEO_KEY &&
+					model.productKey !== SEEDANCE_26_VIDEO_KEY &&
+					!isHappyWanVideo(model.productKey),
 			).flatMap((model) =>
 				model.modes.flatMap((mode) =>
 					getVideoModelOptions(model.productKey, mode).map((option) =>

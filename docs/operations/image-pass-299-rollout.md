@@ -1,4 +1,38 @@
-# USD 2.99 three-image offer rollout
+# USD 2.99 image pack
+
+## Five successful images for new checkouts · 2026-12-22
+
+Offer `2026-12-22.1` gives five successful image results for a single USD 2.99 payment.
+The new `image-pass-5` checkout uses merchant SKU `EZIMAGE-IMAGE-PASS-5-USD-299-20261222`
+and BillingPlan `image-pass-5-paypal-299-20261222`. PayPal Orders uses this local SKU inline.
+Existing checkout retries, captures, refunds and grants keep the price and quantity in their
+original snapshot. The two USD 1 offers and offer `2026-11-04.2` still issue three units.
+There is no backfill. Subscriptions, video, credits and storage benefits are unchanged.
+
+The new benefit policy `image-pass-all-image-models-2026-12-22-v1` applies the December 11
+model and size coverage to both USD 2.99 versions. Keep all old policy readers. A successful
+SVG, GIF or other single output consumes one unit. Pending and failed work follows the existing
+reservation and settlement rules.
+
+### Release and rollback for five images
+
+1. Check target and migration history. Apply the reviewed Prisma migration
+   `20261222193000_image_pass_five_outputs` before any producer can create a five-unit intent.
+   It enforces the checkout and grant versions, snapshot match and exact number of units.
+2. Deploy compatible job, webhook, checkout and quote readers before enabling new purchases.
+   Verify the website version and one-time offer in all four locales. The offer may remain
+   unavailable during the transition.
+3. Only after those checks, activate the matching plan with
+   [the five-image provisioning script](image-pass-299-five-paypal-provision.sql).
+   It inserts the exact new plan and refuses a conflicting record. Leave old plans and grants intact.
+4. Check offer availability and verify a new checkout returns the five-unit quantity. Also
+   check a previously pending three-image order retains the original quantity on return.
+   Local mock checkouts do not establish a real payment, fulfillment or production deployment.
+
+To pause sales, disable the five-image plan and keep all compatible readers and constraints.
+Retain pending checkouts and issued units. The following sections document the earlier release.
+
+## November 2026 three-image offer
 
 The owner approved USD 2.99 for any three successful images using all currently available image
 models and resolutions, including Pro and 4K, without an additional subscription. Offer
@@ -8,7 +42,7 @@ edit those 29 keys. Further catalog additions need their own reviewed, versioned
 storage, ownership, debt and provider-cost safeguards still apply. One successful output consumes
 one unit. Unknown provider acceptance retains the original unit reservation.
 
-## Historical contracts
+### Historical contracts
 
 | Offer          | Price    | Coverage                                 | Premium model access               |
 | -------------- | -------- | ---------------------------------------- | ---------------------------------- |
@@ -57,7 +91,7 @@ Reservation selects the qualifying grant itself under the owner lock using datab
 wallet, a subscription-free premium request cannot consume an older USD 1 unit. An exhausted,
 frozen or in-flight new grant cannot unlock another request. Credits never inherit these permissions.
 
-## PayPal
+### PayPal for the November offer
 
 The existing integration uses PayPal Orders v2 with inline amounts and merchant line-item SKUs.
 No PayPal dashboard product, subscription plan, webhook URL, API credential or billing agreement
@@ -65,7 +99,7 @@ needs to change. The server sends USD 2.99 for new orders and validates the capt
 the locked original intent, plan and offer. Refunds/disputes remain bounded by the actual original
 grant payment; the new price must not raise the USD 1 refund ceiling.
 
-## Release and rollback
+### November release and rollback
 
 1. Verify the exact target and migration history/checksums. Apply only the pending reviewed migration
    `20261104140000_image_pass_all_models_299` using official Prisma. It changes CHECK constraints

@@ -74,7 +74,7 @@ export function useResultReveal(active: boolean) {
 	}
 
 	const reveal = useCallback(
-		(target: HTMLElement | null) => {
+		(target: HTMLElement | null, focus = false) => {
 			const controller = waiting.current;
 			if (
 				!controller ||
@@ -85,10 +85,14 @@ export function useResultReveal(active: boolean) {
 				return;
 			waiting.current = null;
 			controller.abort();
-			if (active && document.visibilityState === "visible") scrollToResult(target);
+			if (active && document.visibilityState === "visible") {
+				if (focus) target.focus({ preventScroll: true });
+				scrollToResult(target);
+			}
 		},
 		[active],
 	);
 
-	return { start, reveal };
+	const revealNotice = useCallback((target: HTMLElement | null) => reveal(target, true), [reveal]);
+	return { start, reveal, revealNotice };
 }

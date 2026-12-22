@@ -7,6 +7,7 @@ import {
 	MEDIA_VERIFICATION_RULE_VERSION,
 } from "@repo/ai/media/moderation/types";
 import {
+	assertTemporaryReferenceUsable,
 	DEFAULT_PRODUCT_CONFIG,
 	EZPIC_PRODUCT_KEYS,
 	imageModerationProviderForEnvironment,
@@ -31,6 +32,7 @@ import {
 	assertGenerationAllowed,
 	type GenerationRateLimitReceipt,
 } from "../lib/generation-authorization";
+import { isReferencePair } from "../lib/public-generation-input";
 import { assertFrozenQuoteRouteGraphIsCurrent } from "../lib/quote";
 import { maximumMediaStorageBytes } from "../lib/storage-limits";
 import {
@@ -144,6 +146,11 @@ export async function createGenerationForUser(
 	const inputSnapshot = objectRecord(quote.inputSnapshot);
 	const sourceAssetId =
 		typeof inputSnapshot.sourceAssetId === "string" ? inputSnapshot.sourceAssetId : undefined;
+	const inputAssetIds = sourceAssetId ? [sourceAssetId] : [];
+	if (inputSnapshot.referenceAssetId !== undefined) {
+		if (!isReferencePair(quote.productKey, inputSnapshot)) throw new Error("NOT_FOUND");
+		inputAssetIds.push(inputSnapshot.referenceAssetId);
+	}
 	const edit = quoteEditContext(inputSnapshot);
 	if (
 		(inputSnapshot.kind === "image-to-image" ? !edit : sourceAssetId !== undefined) ||
@@ -155,6 +162,26 @@ export async function createGenerationForUser(
 		inputSnapshot.temporaryReference === undefined
 			? undefined
 			: temporaryReferenceSchema.parse(inputSnapshot.temporaryReference);
+	const referenceTemporary =
+		inputSnapshot.referenceTemporary === undefined
+			? undefined
+			: temporaryReferenceSchema.parse(inputSnapshot.referenceTemporary);
+	if (referenceTemporary)
+		assertTemporaryReferenceUsable(
+			referenceTemporary,
+			userId,
+			inputAssetIds[1] ?? "",
+			dependencies.now(),
+		);
+	if (temporaryReference && inputAssetIds.length === 2) {
+		if (edit?.kind !== "ROOT") throw new Error("TEMPORARY_REFERENCE_INVALID");
+		assertTemporaryReferenceUsable(
+			temporaryReference,
+			userId,
+			inputAssetIds[0]!,
+			dependencies.now(),
+		);
+	}
 	if (!fresh)
 		await timing.measure("admission.eligibility", () =>
 			dependencies.assertAllowed({
@@ -169,6 +196,7 @@ export async function createGenerationForUser(
 				costMicros: quote.costMicros,
 				input: quote.inputSnapshot as Parameters<typeof assertGenerationAllowed>[0]["input"],
 				temporaryReference,
+				...(referenceTemporary ? { referenceTemporary } : {}),
 				catalogVersion: quote.catalogVersion,
 				pricingVersion: quote.pricingVersion,
 				enforceProspectiveDailyBudget: false,
@@ -185,10 +213,10 @@ export async function createGenerationForUser(
 			idempotencyKey: input.idempotencyKey,
 			...(fresh
 				? { preparedQuote: context.preparedQuote }
-				: temporaryReference && fundingSource === "CREDITS"
+				: temporaryReference && inputAssetIds.length === 1 && fundingSource === "CREDITS"
 					? { storedTemporaryRoot: true as const }
 					: {}),
-			inputAssetIds: sourceAssetId ? [sourceAssetId] : [],
+			inputAssetIds,
 			expectedModerationRuleVersion: TEXT_MODERATION_RULE_VERSION,
 			expectedModerationProvider: textModerationProviderForEnvironment(process.env),
 			...(sourceAssetId

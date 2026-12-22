@@ -29,6 +29,7 @@ import { earlyImagePreview } from "../lib/image-result";
 import {
 	completeMotionLayers,
 	isMotionLayerJob,
+	isReferencePair,
 	publicImageGenerationInput,
 } from "../lib/public-generation-input";
 import { publicImageModerationReason } from "../lib/public-moderation-reason";
@@ -72,6 +73,13 @@ export const getJob = protectedProcedure
 		const authorizationStarted = performance.now();
 		const boundary = currentMediaAssetVerificationBoundary();
 		type Asset = (typeof job.assets)[number]["asset"];
+		const snapshot = job.inputSnapshot;
+		const hasPair =
+			snapshot !== null && typeof snapshot === "object" && "referenceAssetId" in snapshot;
+		const pair =
+			hasPair && isReferencePair(job.productKey, snapshot)
+				? [snapshot.sourceAssetId, snapshot.referenceAssetId]
+				: null;
 		const inputAssets: { id: string; kind: string; mimeType: string; visibleUntil: number }[] = [];
 		const outputAssets: Asset[] = [];
 		let reference: Asset | undefined;
@@ -79,16 +87,26 @@ export const getJob = protectedProcedure
 		let rejectedOutputReason: ReturnType<typeof publicImageModerationReason> = null;
 		let outputCount = 0;
 		let safetyUnavailable = false;
-		for (const { asset, role } of job.assets) {
+		let inputCount = 0;
+		let pairExpired = false;
+		for (const { asset, role, position } of job.assets) {
 			// All bindings count towards layer completeness, including inaccessible ones.
 			if (role === "OUTPUT") outputCount++;
+			if (role === "INPUT") {
+				inputCount++;
+				if (hasPair && (position !== inputCount - 1 || pair?.[position] !== asset.id)) continue;
+			}
 			if (
 				asset.ownerType !== "USER" ||
 				asset.ownerId !== user.id ||
 				asset.verificationEngine !== "legacy"
 			)
 				continue;
-			if (role === "INPUT") reference ??= asset;
+			if (role === "INPUT") {
+				if (!reference || (hasPair && publicImageModerationReason(asset.moderationResults[0])))
+					reference = asset;
+				if (hasPair && asset.deleteAfter && asset.deleteAfter <= boundary.now) pairExpired = true;
+			}
 			if (role === "OUTPUT" && asset.kind === "OUTPUT" && asset.status === "VERIFYING")
 				pending = asset;
 			if (role === "OUTPUT")
@@ -114,11 +132,14 @@ export const getJob = protectedProcedure
 				outputAssets.push(asset);
 			}
 		}
-		const referenceExpired = Boolean(
-			reference?.deleteAfter && reference.deleteAfter <= boundary.now,
-		);
+		// Never show the second photo as the original when the first is no longer readable.
+		if (hasPair && (inputCount !== 2 || inputAssets.length !== 2)) inputAssets.length = 0;
+		const referenceExpired =
+			pairExpired || Boolean(reference?.deleteAfter && reference.deleteAfter <= boundary.now);
 		const inputReferenceState = !reference
-			? null
+			? hasPair
+				? ("UNAVAILABLE" as const)
+				: null
 			: referenceExpired
 				? ("EXPIRED" as const)
 				: reference.status === "VERIFYING"
@@ -160,7 +181,7 @@ export const getJob = protectedProcedure
 					Boolean(attempt?.providerTaskId) &&
 					providerSupportsCancellation(attempt?.provider))) &&
 			!attempt?.unresolved;
-		// Frozen input belongs to one job. The reduced read still includes kind and SKU for retry and layer checks.
+		// Compact reads retain the kind, SKU and, when present, both ordered input IDs.
 		const publicInput =
 			!input.knownInput || job.status === "FAILED"
 				? publicImageGenerationInput(job.productKey, job.inputSnapshot)

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { TEMPORARY_REFERENCE_RESERVATION_PREFIX, type TemporaryReference } from "@repo/config";
+import {
+	TEMPORARY_REFERENCE_RESERVATION_PREFIX,
+	temporaryReferenceObjectKey,
+	type TemporaryReference,
+} from "@repo/config";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPreReviewedAdmissionFixture } from "../../../test-support/pre-reviewed-admission-fixture";
@@ -19,12 +23,20 @@ import {
 	refundCreditGrant,
 	settleCredits,
 } from "./credits";
+import { getEditorJobInput } from "./editor-source";
 import { readGenerationPreflight } from "./generation-preflight";
+import { getOwnedGenerationJobStatus } from "./job-status";
 import { createGenerationJobTransaction } from "./jobs";
 import {
 	createModeratedGenerationQuoteTransaction,
 	fingerprintGenerationQuoteSecurityPayload,
 } from "./quotes";
+import {
+	claimGenerationRetryRequest,
+	createGenerationRetryQuoteCheckpoint,
+	resumeGenerationRetryRequest,
+	type GenerationRetryOperation,
+} from "./retry-requests";
 import type { CreateGenerationJobInput, CreateModeratedGenerationQuoteInput } from "./types";
 
 let client: PrismaClient;
@@ -194,6 +206,90 @@ async function imageFixture(amount = 100n) {
 	return { ...base, reference, prepare, input };
 }
 
+async function pairFixture(pending = false) {
+	const f = await createPreReviewedAdmissionFixture(client);
+	const guide: TemporaryReference = {
+		...f.reference,
+		assetId: crypto.randomUUID(),
+		checksum: "c".repeat(64),
+		contentType: "image/jpeg",
+		bytes: 1250,
+	};
+	await client.storageUsageReservation.create({
+		data: {
+			ownerType: "USER",
+			ownerId: f.ownerId,
+			bytes: BigInt(guide.bytes),
+			status: "COMMITTED",
+			referenceKey: TEMPORARY_REFERENCE_RESERVATION_PREFIX + guide.assetId,
+			expiresAt: new Date(guide.expiresAt),
+		},
+	});
+	const verification = {
+		provider: "seeapi",
+		ruleVersion: "test-asset-rule",
+		policyVersion: "test-asset-policy",
+		now: new Date(),
+	};
+	const asset = await client.mediaAsset.create({
+		data: {
+			...f.asset,
+			id: guide.assetId,
+			objectKey: temporaryReferenceObjectKey(guide),
+			mimeType: guide.contentType,
+			checksum: guide.checksum,
+			byteSize: BigInt(guide.bytes),
+			width: 960,
+			height: 540,
+			status: "VERIFYING",
+			verificationProviderTaskId: guide.assetId + ":review",
+			verificationValidUntil: pending ? null : f.asset.verificationValidUntil,
+		},
+	});
+	if (!pending) {
+		await client.assetModerationResult.create({
+			data: {
+				assetId: asset.id,
+				assetChecksum: guide.checksum,
+				verificationGeneration: 1,
+				attemptNumber: 1,
+				evidenceKind: "INPUT",
+				provider: verification.provider,
+				providerTaskId: asset.verificationProviderTaskId,
+				ruleVersion: verification.ruleVersion,
+				policyVersion: verification.policyVersion,
+				status: "APPROVED",
+				reasonCode: "NO_POLICY_MATCH",
+				categories: {},
+				rawEnvelope: {},
+				validUntil: asset.verificationValidUntil,
+			},
+		});
+		await client.mediaAsset.update({ where: { id: asset.id }, data: { status: "READY" } });
+	}
+	const pair = {
+		sourceAssetId: f.reference.assetId,
+		referenceAssetId: guide.assetId,
+		temporaryReference: f.reference,
+		referenceTemporary: guide,
+	};
+	const preflight = {
+		...pair,
+		ownerId: f.ownerId,
+		now: verification.now,
+		checkDailyCost: false,
+		imagePass: false,
+		verification,
+	};
+	const prepared = f.prepare();
+	prepared.inputSnapshot = { ...(prepared.inputSnapshot as Prisma.InputJsonObject), ...pair };
+	prepared.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(prepared);
+	const input = f.input(prepared);
+	input.inputAssetIds.push(guide.assetId);
+	input.expectedInputAssets!.push({ assetId: guide.assetId, assetChecksum: guide.checksum });
+	return { ...f, input, preflight, guide, prepared };
+}
+
 describe("merged quote and generation admission transaction", () => {
 	beforeEach(() => vi.stubEnv("MEDIA_STORAGE_FRESH_READ_ENABLED", "true"));
 	afterEach(() => vi.unstubAllEnvs());
@@ -202,6 +298,200 @@ describe("merged quote and generation admission transaction", () => {
 	});
 	afterAll(async () => {
 		await client?.$disconnect();
+	});
+
+	it("keeps an approved reference pair ordered through admission, recovery and retry", async () => {
+		const f = await pairFixture();
+		const { ownerId, preflight, input, guide, prepared } = f;
+		expect(await readGenerationPreflight(preflight, client)).toMatchObject({
+			mimeType: "image/png",
+			byteSize: 1000n,
+			referenceMimeType: "image/jpeg",
+			referenceByteSize: 1250n,
+			referenceWidth: 960,
+			referenceHeight: 540,
+			storageUsageBytes: 2250n,
+			spendableCredits: 100n,
+		});
+		const isolation: string[] = [];
+		const created = await createGenerationJobTransaction(input, observedTransactions(isolation));
+		expect(isolation).toEqual(["Serializable"]);
+		expect(created.job.creditsReserved).toBe(5n);
+		expect(created.continuationEventIds).toHaveLength(1);
+		const jobId = created.job.id;
+		const job = await client.generationJob.findUniqueOrThrow({ where: { id: jobId } });
+		const normalizedInput = {
+			kind: "image-to-image",
+			prompt: "A fixed simulated mountain landscape",
+			sourceAssetId: f.reference.assetId,
+			referenceAssetId: guide.assetId,
+		};
+		expect(job.inputSnapshot).toEqual(normalizedInput);
+		const status = await getOwnedGenerationJobStatus(jobId, ownerId, client, true);
+		expect(status?.inputSnapshot).toMatchObject({
+			sourceAssetId: f.reference.assetId,
+			referenceAssetId: guide.assetId,
+		});
+		expect(status?.assets.map(({ position, asset }) => [position, asset.id])).toEqual([
+			[0, f.reference.assetId],
+			[1, guide.assetId],
+		]);
+		const lookup = { ownerId, jobId, verification: preflight.verification };
+		expect(await getEditorJobInput(lookup, client)).toMatchObject({
+			inputSnapshot: normalizedInput,
+			asset: { id: f.reference.assetId },
+			referenceAsset: { id: guide.assetId },
+			temporaryReference: f.reference,
+			referenceTemporary: guide,
+		});
+		expect(await getEditorJobInput({ ...lookup, ownerId: "other" }, client)).toBeNull();
+		await expect(
+			createGenerationJobTransaction(
+				{
+					...input,
+					inputAssetIds: [...input.inputAssetIds].reverse(),
+					expectedInputAssets: undefined,
+				},
+				client,
+			),
+		).rejects.toThrow("IDEMPOTENCY_CONFLICT");
+		await client.generationJob.update({
+			where: { id: jobId },
+			data: { status: "FAILED", terminalAt: new Date() },
+		});
+		const editContext = {
+			kind: "ROOT_RETRY" as const,
+			rootAssetId: f.reference.assetId,
+			editSessionId: job.editSessionId!,
+		};
+		const operation: GenerationRetryOperation = {
+			sourceJobId: jobId,
+			productKey: job.productKey,
+			normalizedInput,
+			editContext,
+			inputAssets: input.expectedInputAssets!,
+			temporaryReference: f.reference,
+			referenceTemporary: guide,
+			catalogVersion: job.catalogVersion,
+			pricingVersion: job.pricingVersion,
+			credits: "5",
+			costMicros: "100",
+			pricingSnapshot: prepared.pricingSnapshot!,
+			moderationProvider: "waffo",
+			moderationRuleVersion: "test-rule",
+			assetModerationRuleVersion: preflight.verification.ruleVersion,
+			assetModerationPolicyVersion: preflight.verification.policyVersion,
+		};
+		const key = {
+			ownerType: "USER" as const,
+			ownerId,
+			submittedByUserId: ownerId,
+			idempotencyKey: crypto.randomUUID(),
+		};
+		await expect(
+			claimGenerationRetryRequest(
+				{
+					...key,
+					operation: { ...operation, referenceTemporary: f.reference },
+				},
+				client,
+			),
+		).rejects.toThrow("INVALID_GENERATION_RETRY_OPERATION");
+		const claim = await claimGenerationRetryRequest({ ...key, operation }, client);
+		if (claim.outcome !== "CLAIMED") throw new Error("RETRY_NOT_CLAIMED");
+		const retryQuote = f.prepare("-retry");
+		retryQuote.inputSnapshot = {
+			...normalizedInput,
+			editContext,
+			temporaryReference: f.reference,
+			referenceTemporary: guide,
+		};
+		retryQuote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(retryQuote);
+		const checkpoint = await createGenerationRetryQuoteCheckpoint(
+			{
+				requestId: claim.requestId,
+				leaseToken: claim.leaseToken,
+				quote: retryQuote,
+			},
+			client,
+		);
+		const result = await createGenerationJobTransaction(
+			{
+				...input,
+				...key,
+				preparedQuote: undefined,
+				quoteId: checkpoint.id,
+				edit: editContext,
+			},
+			client,
+		);
+		await expect(
+			resumeGenerationRetryRequest({ ...key, sourceJobId: jobId }, client),
+		).resolves.toMatchObject({
+			outcome: "SUCCEEDED",
+			resultJobId: result.job.id,
+		});
+		await client.generationJobAsset.updateMany({
+			where: { jobId, role: "INPUT", position: 1 },
+			data: { assetChecksum: "d".repeat(64) },
+		});
+		expect(await getEditorJobInput(lookup, client)).toBeNull();
+	});
+
+	it("does not reserve credits for an incomplete, stale or substituted reference pair", async () => {
+		const f = await pairFixture();
+		const { preflight, input, prepared } = f;
+		expect(
+			await readGenerationPreflight({ ...preflight, referenceTemporary: undefined }, client),
+		).toMatchObject({ referenceMimeType: null });
+		await expect(
+			readGenerationPreflight({ ...preflight, ownerId: "other" }, client),
+		).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+		await expect(
+			readGenerationPreflight({ ...preflight, now: new Date(f.guide.expiresAt) }, client),
+		).rejects.toThrow("TEMPORARY_REFERENCE_EXPIRED");
+		await expect(
+			createGenerationJobTransaction(
+				{ ...input, inputAssetIds: [f.reference.assetId], expectedInputAssets: undefined },
+				client,
+			),
+		).rejects.toThrow("NOT_FOUND");
+		await expect(
+			createGenerationJobTransaction(
+				{ ...input, expectedAssetModerationPolicyVersion: "old" },
+				client,
+			),
+		).rejects.toThrow("ASSET_NOT_READY");
+		for (const referenceTemporary of [
+			undefined,
+			f.reference,
+			{ ...f.guide, checksum: "a".repeat(64) },
+		]) {
+			const snapshot = { ...(prepared.inputSnapshot as Prisma.InputJsonObject) };
+			if (referenceTemporary) snapshot.referenceTemporary = referenceTemporary;
+			else delete snapshot.referenceTemporary;
+			const quote = {
+				...prepared,
+				inputSnapshot: snapshot,
+				moderation: { ...prepared.moderation },
+			};
+			quote.moderation.inputFingerprint = fingerprintGenerationQuoteSecurityPayload(quote);
+			await expect(
+				createGenerationJobTransaction({ ...input, preparedQuote: quote }, client),
+			).rejects.toThrow(/ASSET_NOT_READY|TEMPORARY_REFERENCE_INVALID/);
+		}
+		expect(await client.generationJob.count({ where: { ownerId: f.ownerId } })).toBe(0);
+		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(0);
+		const pending = await pairFixture(true);
+		expect(await readGenerationPreflight(pending.preflight, client)).toMatchObject({
+			referenceMimeType: null,
+		});
+		await expect(createGenerationJobTransaction(pending.input, client)).rejects.toThrow(
+			"ASSET_NOT_READY",
+		);
+		expect(await client.creditReservation.count({ where: { accountId: pending.account.id } })).toBe(
+			0,
+		);
 	});
 
 	it.each([

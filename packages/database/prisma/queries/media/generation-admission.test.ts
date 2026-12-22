@@ -1,6 +1,8 @@
 import { EZPIC_PRODUCT_KEYS } from "@repo/config";
 import {
 	getImagePassOfferSnapshot,
+	IMAGE_PASS_THREE_OFFER,
+	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 	IMAGE_PASS_LEGACY_OFFER,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 } from "@repo/config/image-pass";
@@ -257,8 +259,11 @@ describe("transaction-current admission", () => {
 			TemplateStringsArray,
 			...unknown[],
 		];
-		expect(parts.join("?")).toContain("subscriptionPolicy");
-		expect(parameters).toContain(false);
+		expect(parts.join("?")).toContain("image_pass_grant");
+		const eligibility = parameters[1] as { sql: string; values: unknown[] };
+		expect(eligibility.sql).toContain("subscriptionPolicy");
+		expect(eligibility.values).toContain("nano-banana-pro-4k");
+		expect(eligibility.values.at(-3)).toBe(false);
 	});
 	it("keeps an allowed historical pass usable with a paid subscription", async () => {
 		const tx = transaction([], "creator");
@@ -277,13 +282,24 @@ describe("transaction-current admission", () => {
 			),
 		).resolves.toMatchObject({ maximumInputBytes: expect.any(Number) });
 	});
-	it.each(["png", "jpeg", "svg", "gif"])(
-		"passes the exact frozen policy and %s format to current admission",
-		async (outputFormat) => {
+	it.each(
+		["png", "jpeg", "svg", "gif"].flatMap((outputFormat) => [
+			{
+				outputFormat,
+				offerSnapshot: IMAGE_PASS_THREE_OFFER,
+				imagePassBenefitPolicy: IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
+			},
+			{
+				outputFormat,
+				offerSnapshot: getImagePassOfferSnapshot(),
+				imagePassBenefitPolicy: IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
+			},
+		]),
+	)(
+		"passes the frozen policy and $outputFormat format for $offerSnapshot.offerVersion to current admission",
+		async ({ outputFormat, offerSnapshot, imagePassBenefitPolicy }) => {
 			const tx = transaction();
-			tx.$queryRaw.mockResolvedValue([
-				{ id: "new-unit", offerSnapshot: getImagePassOfferSnapshot() },
-			]);
+			tx.$queryRaw.mockResolvedValue([{ id: "new-unit", offerSnapshot }]);
 			const input = {
 				ownerId: "owner",
 				productKey: "image-gpt-image-2-6-sunburst",
@@ -297,10 +313,7 @@ describe("transaction-current admission", () => {
 				"IMAGE_PASS_SELECTION_INVALID",
 			);
 			await expect(
-				loadCurrentGenerationAdmission(
-					{ ...input, imagePassBenefitPolicy: IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY },
-					tx as never,
-				),
+				loadCurrentGenerationAdmission({ ...input, imagePassBenefitPolicy }, tx as never),
 			).resolves.toMatchObject({ maximumInputBytes: expect.any(Number) });
 		},
 	);

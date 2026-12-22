@@ -1,13 +1,12 @@
 {
-	"metaTitle": "Seedance 2.6 Video Examples & Editable Prompts",
-	"description": "Watch three Seedance 2.6 video examples, jump to each shot and save a timed prompt. Compare 2.6 and Flash, or open a draft in the Seedance 2.5 editor.",
-	"lead": "Watch a transition, replay the shot and rewrite its prompt.",
-	"status": "Seedance 2.6 generation is not available here yet.",
+	"metaTitle": "Seedance 2.6 AI Video Generator with Sound and 4K",
+	"description": "Create a 4–30 second Seedance 2.6 video from a prompt or one starting image. Try a shot from three examples, set the framing and sound, and check your credit cost.",
+	"lead": "Turn a prompt or a photo into 4–30 seconds of video with optional sound, up to 4K.",
 	"studio": {
 		"sample": "Example",
-		"examples": "Video examples",
-		"prompts": "Shot prompts",
-		"hint": "Select a time to replay. Edit any scene below.",
+		"examples": "Video examples & prompts",
+		"prompts": "Edit shots",
+		"hint": "Each timecode plays a shot. Use one at your current settings, or apply the whole sequence with its timing and framing.",
 		"jump": "Play from",
 		"scene": "Scene",
 		"retry": "Retry video",
@@ -18,12 +17,6 @@
 		"copied": "Copied",
 		"download": "Save .txt",
 		"fallback": "Select the prompt below to copy it manually.",
-		"open": "Open in Seedance 2.5",
-		"note": "Draft only. Review credits in the video editor.",
-		"replace": "Replace the video draft in this tab with your Seedance 2.5 prompt? This will also remove any opening image from that draft.",
-		"pending": "There’s an unfinished video request or a changed draft. Copy your prompt and check the video editor first.",
-		"storage": "Couldn’t open a draft. Copy your prompt and paste it into the video editor.",
-		"editor": "Video editor",
 		"runway": {
 			"title": "Runway transitions",
 			"description": "A model sweeps purple fabric over the lens. The scene changes from studio to beach to catwalk.",
@@ -32,7 +25,10 @@
 				"Track backward as a model sweeps purple silk across the lens. Let the fabric clear to reveal a beach.",
 				"Follow a model in blue along the shore. Keep her pace as she passes through a red doorway.",
 				"Match the stride to a black and gold dress on the runway. Pull wide as the audience applauds."
-			]
+			],
+			"prompt": "A model flicks a length of purple silk across the lens. The fabric falls to reveal a beach. Follow her stride as the sand becomes a fashion runway.",
+			"topic": "Text to video",
+			"direction": "Describe one motion that bridges two locations. Here, silk covers the lens long enough to cut from the studio to the beach."
 		},
 		"orbit": {
 			"title": "Droplet to galaxy",
@@ -42,7 +38,10 @@
 				"Start inside a water droplet. Pull back to reveal the leaf and a ladybug at its edge.",
 				"Glide past a fawn and rise over the treetops. Let a winding river lead the eye into the distance.",
 				"Keep pulling back through the clouds until Earth fits in the frame. Fade into a spiral of stars as the strings swell."
-			]
+			],
+			"prompt": "Pull back from a dewdrop on a leaf, glide over a winding river, then rise through the clouds until Earth dissolves into a spiral galaxy.",
+			"topic": "Image to video",
+			"direction": "For a similar move, add a close-up as your first frame. Describe how the camera pulls away and what comes into view."
 		},
 		"eye": {
 			"title": "Eye at the window",
@@ -52,48 +51,110 @@
 				"In a quiet restaurant, plates clatter to the floor. Follow a woman as she runs toward the door.",
 				"A translucent mass surges between brick warehouses. Stay low as water splashes across the glass.",
 				"Hold on the woman looking up. Tilt toward the sky to reveal a giant amber eye as a low rumble fades."
-			]
-		}
+			],
+			"prompt": "A glass trembles on a restaurant table. A low rumble swells. Follow a woman to the window as a colossal amber eye opens above the city.",
+			"topic": "Video with sound",
+			"direction": "Let the audience hear the threat before they see it. Switch on audio and describe the quiet, the first sound and the reveal."
+		},
+		"opening": "Try an idea",
+		"placeholder": "Describe your scene, how the camera moves and what you hear…",
+		"firstFrame": "Add first frame",
+		"replaceFrame": "Replace image",
+		"auto": "Auto",
+		"useShot": "Use this shot",
+		"useAll": "Use full sequence",
+		"frame": "First frame",
+		"usePrompt": "Use prompt",
+		"viewShots": "View shots",
+		"close": "Close",
+		"done": "Done",
+		"clear": "Clear prompt",
+		"back": "Back to editor",
+		"generate": "Generate",
+		"signIn": "Sign in to generate",
+		"unavailable": "Preview only. You can edit and copy prompts while generation is unavailable.",
+		"play": "Play previews",
+		"pause": "Pause previews",
+		"watch": "Watch example",
+		"browse": "Choose a frame to play that shot. Use the prompt as a starting point, or edit the sequence shot by shot."
 	},
-	"guide": "How to write a Seedance 2.6 prompt",
-	"intro": "Give each shot a subject, one camera move and a clear ending. To connect two shots, name the detail that stays in view across the cut.",
-	"tips": [
+	"faq": "Seedance 2.6 FAQ",
+	"title": "Seedance 2.6 AI Video Generator",
+	"faqGroups": [
 		{
-			"title": "Change the setting",
-			"body": "Keep the silk wipe from the first example. Replace the beach with a train platform and let the fabric hide the cut.",
-			"example": "Purple silk fills the frame. As it falls, the same model steps onto a platform just as a silver train arrives."
+			"heading": "Getting started",
+			"questions": [
+				{
+					"q": "How do I make a Seedance 2.6 video?",
+					"a": "Describe a shot or start with one JPG, PNG or WebP image and describe what moves. Choose 4–30 seconds, an aspect ratio and a resolution. Sign in, review the credit cost and confirm. Your video appears here and in Video history."
+				},
+				{
+					"q": "Is this Seedance 2.6 or 2.6 Flash?",
+					"a": "This editor uses standard Seedance 2.6. You can choose 720p, 1080p or 4K. The separate Seedance 2.5 option in the video generator offers 480p, 720p and 1080p."
+				},
+				{
+					"q": "Which photos can I use as a first frame?",
+					"a": "Choose one JPG, PNG or WebP you have permission to use. Each side must be 301–5,999 pixels. The longer side must be less than 2.5 times the shorter one. A 1920 × 1080 photo fits."
+				},
+				{
+					"q": "Can I extend a video or choose the last frame?",
+					"a": "You can’t upload a video or set an end frame here. For a follow-up shot, save a still from your own video, use it as the starting image and describe the next movement. You’ll get a separate clip."
+				},
+				{
+					"q": "How long can a clip be, and which frame shape fits?",
+					"a": "Choose 4–30 seconds in one-second steps. Try 9:16 for a phone screen, 16:9 for a landscape video or 21:9 for a wide establishing shot. The menu also offers 1:1, 4:3, 3:4 and Auto."
+				}
+			]
 		},
 		{
-			"title": "Extend the ending",
-			"body": "Start with the last visible detail. Give the next few seconds a direction and a sound cue.",
-			"example": "Hold on the amber eye. As the eyelid closes, pull back to the rain on the window. Let the rumble give way to a single drop."
-		}
-	],
-	"compare": "Seedance 2.6, Flash and 2.5",
-	"about": "Seedance 2.6 is ByteDance’s video model for scenes with fast motion, detailed framing and timed action. Both 2.6 versions list 4–30 seconds at 24 fps, with text, image, video and audio references.",
-	"columns": ["Model", "Resolution", "When to use it"],
-	"versions": [
-		"Plan detailed shots or a 4K finish. Supports editing, extensions and first and last frames.",
-		"Try variations faster when 1080p is enough.",
-		"In the EzImageAI editor, start with text or one opening frame. Choose 4–30 seconds and optional sound."
-	],
-	"faq": "Common questions",
-	"questions": [
-		{
-			"q": "Can I generate a Seedance 2.6 video here?",
-			"a": "Generation with 2.6 and 2.6 Flash is unavailable on EzImageAI. Watching examples, editing prompts and saving text are free. There’s no confirmed price or opening date for 2.6 here."
+			"heading": "Shots & sound",
+			"questions": [
+				{
+					"q": "How do I turn a photo into a moving shot?",
+					"a": "Add the first frame and describe what moves, what stays still and where the camera goes. For a macro photo, try “Hold the leaf in focus as the droplet slides to its tip. Slowly pull back to reveal the forest.”"
+				},
+				{
+					"q": "Can Seedance 2.6 generate sound with the video?",
+					"a": "Yes. Turn on Audio and describe when a sound begins. Try “A low rumble builds before the glass starts to shake.” Turn Audio off for a silent clip. You can add your own soundtrack later in a video editor."
+				},
+				{
+					"q": "Can I reuse just one shot from an example?",
+					"a": "Choose a thumbnail, open View shots and select Use this shot. Your current settings stay in place. Use full sequence also applies the example’s timing and frame shape, so check the new credit cost before you confirm."
+				},
+				{
+					"q": "Will editing the prompt change the example?",
+					"a": "The clip stays the same. Each prompt is a suggested way to describe the action. Switch examples to work on each separately, then copy or download your changes before leaving the page."
+				},
+				{
+					"q": "How do I keep a character consistent across cuts?",
+					"a": "Repeat one distinctive detail, such as a blue coat, and match the character’s direction of travel. If you start from an image, choose a frame that shows the face and wardrobe clearly."
+				}
+			]
 		},
 		{
-			"q": "Can I use these prompts with Seedance 2.5?",
-			"a": "Yes. Open a draft to bring the text, duration and aspect ratio into the 2.5 editor at 720p with sound. You can change the settings and check the credit cost before generating. Generation requires sign-in and enough credits."
-		},
-		{
-			"q": "Will editing the prompt change the example?",
-			"a": "The clip stays the same. Each prompt is a suggested way to describe the action. Switch examples to work on each separately, then copy or download your changes before leaving the page."
-		},
-		{
-			"q": "How do I keep a character consistent across cuts?",
-			"a": "Repeat one distinctive detail, such as a blue coat, and match the character’s direction of travel. If you start from an image, choose a frame that shows the face and wardrobe clearly."
+			"heading": "Credits & results",
+			"questions": [
+				{
+					"q": "Can I try Seedance 2.6 for free?",
+					"a": "You can watch examples, edit shot prompts and save them as text for free. To generate a new video, sign in with enough credits to cover the displayed cost. An Image Pass only covers images."
+				},
+				{
+					"q": "What changes the credit cost?",
+					"a": "Duration and resolution determine the cost. A first frame and sound are included at the same price. Eligible annual plans save credits on seconds after the first four. Trying, editing and saving prompts is free."
+				},
+				{
+					"q": "Which resolution should I choose?",
+					"a": "Try 720p for a first take. Choose 1080p or 4K for more detail. These MP4s may use 10-bit HEVC. If your browser cannot play one, download the approved file and open it in a compatible player."
+				},
+				{
+					"q": "What if I lose the connection after confirming?",
+					"a": "Open Video history to look for the job. If this editor still shows a pending confirmation, choose Check the same request to recover it before starting another video."
+				},
+				{
+					"q": "Can I close the page and download my video later?",
+					"a": "Yes. Once your request is accepted, processing continues if you close the page. Sign in to the same account and open Video history. After the video passes review, you can play it and choose Download MP4."
+				}
+			]
 		}
 	]
 }

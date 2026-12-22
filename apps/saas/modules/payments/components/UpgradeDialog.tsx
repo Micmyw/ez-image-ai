@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
+import { trackPricingSelection } from "../lib/conversion";
 import type { UpgradeSelection } from "../lib/upgrade-selection";
 import { DailyCheckInCard } from "./DailyCheckInCard";
 import { PricingTable } from "./PricingTable";
@@ -119,7 +120,9 @@ export function UpgradeDialog({
 									aria-pressed={view === tab}
 									disabled={Boolean(payment.action)}
 									onClick={() => {
-										if (tab !== view) setVisitedBoth(true);
+										if (tab === view || payment.action) return;
+										if (tab === "credit-packs") trackPricingSelection("credit-packs");
+										setVisitedBoth(true);
 										setView(tab);
 									}}
 									className={`min-h-11 pb-2 text-sm font-semibold border-b-2 transition disabled:cursor-wait ${view === tab ? "border-[#b79cff] text-[#d8c9ff]" : "border-transparent text-[#a99cb5]"}`}
@@ -134,7 +137,7 @@ export function UpgradeDialog({
 						>
 							{view === "credit-packs" && registered && user && (
 								<div className="mb-4">
-									<DailyCheckInCard key={user.id} ownerId={user.id} />
+									<DailyCheckInCard compact key={user.id} ownerId={user.id} />
 								</div>
 							)}
 							{(view === "credit-packs" || visitedBoth) && (

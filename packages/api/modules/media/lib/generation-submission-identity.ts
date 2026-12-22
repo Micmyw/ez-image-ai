@@ -112,6 +112,7 @@ export function generationSubmissionIdentity(
 		expectedCredits: string;
 		parentJobId?: string;
 		temporaryReferenceToken?: string;
+		referenceTemporaryToken?: string;
 	},
 ) {
 	return {
@@ -124,6 +125,10 @@ export function generationSubmissionIdentity(
 			expectedCredits: input.expectedCredits,
 			parentJobId: input.parentJobId ?? null,
 			temporaryReferenceToken: input.temporaryReferenceToken ?? null,
+			// Preserve existing single-image submission identities.
+			...(input.referenceTemporaryToken
+				? { referenceTemporaryToken: input.referenceTemporaryToken }
+				: {}),
 		}),
 	};
 }

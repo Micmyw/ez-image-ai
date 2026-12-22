@@ -1,5 +1,6 @@
 import { EXPERIMENT_RETENTION_MS } from "@repo/config/growth-experiments";
 import { PORTRAIT_PACK_OBSERVED } from "@repo/config/portrait-packs";
+import { PRICING_EVENT_NAMES, PRICING_EVENTS } from "@repo/config/pricing-events";
 
 import {
 	ADMIN_ANALYTICS_RANGES,
@@ -406,6 +407,19 @@ export function buildConversionFunnel(
 			failed: [...firstJobs.values()].filter((j) => j.status === "FAILED").length,
 		},
 		failures: [...failureCounts].map(([reason, jobs]) => ({ reason, jobs })),
+		pricingActivity: PRICING_EVENT_NAMES.map((action) => {
+			// Monthly Starter has an existing CTA event. Never emit a second plan click.
+			const matching = productEvents.filter(
+				(event) =>
+					event.name === action ||
+					(action === PRICING_EVENTS.plan && event.name === "starter_plan_clicked"),
+			);
+			return {
+				action,
+				events: matching.length,
+				browsers: new Set(matching.map((event) => event.sessionHash)).size,
+			};
+		}),
 		checkoutProducts: productKinds.map((productKind) => ({
 			productKind,
 			clicked: productEvents.filter(

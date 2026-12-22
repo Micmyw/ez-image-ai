@@ -360,6 +360,8 @@ describe("website image callback ingress", () => {
 		["POST", "/api/rpc/payments/getPendingSubscriptionCheckout"],
 		["POST", "/api/rpc/payments/getSubscriptionCompensation"],
 		["POST", "/api/rpc/media/getDailyCheckIn"],
+		["POST", "/api/rpc/media/getInviteRewards"],
+		["POST", "/api/rpc/media/createInviteLink"],
 		["POST", "/api/rpc/payments/listPurchases"],
 		["POST", "/api/rpc/notifications/unreadCount"],
 		["POST", "/api/rpc/media/submitGeneration"],

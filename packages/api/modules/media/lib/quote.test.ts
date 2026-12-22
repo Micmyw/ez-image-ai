@@ -97,7 +97,7 @@ describe("buildMediaQuote", () => {
 				const passRequest = { ...request, fundingSource: "IMAGE_PASS" } as const;
 				expect(buildMediaQuote(passRequest, KIE_ROUTE_OPTIONS).pricingSnapshot).toMatchObject({
 					imagePassUnits: 1,
-					imagePassBenefitPolicy: { version: "image-pass-all-image-models-2026-12-11-v1" },
+					imagePassBenefitPolicy: { version: "image-pass-all-image-models-2026-12-22-v1" },
 				});
 				expect(() =>
 					buildMediaQuote(

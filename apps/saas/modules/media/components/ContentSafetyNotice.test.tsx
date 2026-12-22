@@ -78,6 +78,34 @@ describe("prompt safety feedback", () => {
 		expect(onRevise).toHaveBeenCalledOnce();
 		expect(onNewPrompt).not.toHaveBeenCalled();
 	});
+	it.each(["blocked", "review", "unsupportedLanguage"] as const)(
+		"puts the charge and edit action first for %s and keeps the draft on edit",
+		(outcome) => {
+			const { html, onRevise, onNewPrompt } = notice({ outcome });
+			const label = english.media.safety.editInstruction;
+			const charge = english.media.safety.billing.beforeGeneration;
+			expect(html.split(charge)).toHaveLength(2);
+			expect(html.indexOf(charge)).toBeLessThan(html.indexOf(label));
+			expect(html.indexOf(label)).toBeLessThan(html.indexOf("<dl"));
+			choices.buttons.get(label)!();
+			expect(onRevise).toHaveBeenCalledOnce();
+			expect(onNewPrompt).not.toHaveBeenCalled();
+		},
+	);
+	it("offers a replacement for an unavailable input without treating it as a violation", () => {
+		const { html, onRevise, onNewPrompt } = notice({ stage: "input", outcome: "unavailable" });
+		expect(html).toContain(english.media.safety.reviewUncertain);
+		expect(html).not.toContain(english.media.safety.reasons.sexualContent);
+		choices.buttons.get(english.media.safety.replaceImage)!();
+		expect(onRevise).toHaveBeenCalledOnce();
+		expect(onNewPrompt).not.toHaveBeenCalled();
+	});
+	it("offers no replacement or revision while provider billing is unresolved", () => {
+		const { html } = notice({ providerRejection: true, billing: "pending" });
+		expect(html).toContain(english.media.safety.billing.pending);
+		expect(html).not.toContain(english.media.safety.billing.beforeGeneration);
+		expect(choices.buttons.size).toBe(0);
+	});
 	it("offers an editable independent outfit prompt only on explicit selection", () => {
 		const { html, onNewPrompt, onRevise } = notice();
 		expect(html).toContain("optional pack");

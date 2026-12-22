@@ -165,6 +165,98 @@ function dependencies(
 }
 
 describe("retryGenerationForUser", () => {
+	it("preserves both approved receipts, asset order, and checksums through a durable retry", async () => {
+		const first = {
+			v: 1 as const,
+			ownerId: "user-1",
+			assetId: crypto.randomUUID(),
+			contentType: "image/png" as const,
+			bytes: 100,
+			checksum: "a".repeat(64),
+			createdAt: "2026-08-22T23:00:00.000Z",
+			expiresAt: "2026-08-23T23:00:00.000Z",
+		};
+		const second = { ...first, assetId: crypto.randomUUID(), checksum: "b".repeat(64) };
+		const inputAssets = [first, second].map((ref) => ({
+			assetId: ref.assetId,
+			assetChecksum: ref.checksum,
+		}));
+		const pairSource = {
+			...source,
+			editSessionId: EDIT_SESSION_ID,
+			editSession: { ownerType: "USER", ownerId: "user-1", rootAssetId: first.assetId },
+			quote: {
+				...source.quote,
+				inputSnapshot: {
+					...source.quote.inputSnapshot,
+					sourceAssetId: first.assetId,
+					referenceAssetId: second.assetId,
+					temporaryReference: first,
+					referenceTemporary: second,
+					editContext: { kind: "ROOT", rootAssetId: first.assetId },
+				},
+			},
+			assets: inputAssets,
+		};
+		const claimRequest = vi.fn<RetryGenerationDependencies["claimRequest"]>(
+			async ({ operation }) => ({
+				outcome: "CLAIMED" as const,
+				requestId: "request",
+				leaseToken: "lease",
+				operation,
+			}),
+		);
+		const deps = dependencies({ findSource: vi.fn(async () => pairSource), claimRequest });
+		const request = { jobId: source.id, idempotencyKey: "retry-pair" };
+		await retryGenerationForUser("user-1", request, deps);
+		const operation = claimRequest.mock.calls[0]![0].operation;
+		const edit = { kind: "ROOT_RETRY", editSessionId: EDIT_SESSION_ID, rootAssetId: first.assetId };
+		expect(operation).toMatchObject({
+			temporaryReference: first,
+			referenceTemporary: second,
+			inputAssets,
+			editContext: edit,
+		});
+		expect(operation.normalizedInput).not.toHaveProperty("referenceTemporary");
+		expect(deps.assertAllowed).toHaveBeenCalledWith(
+			expect.objectContaining({ temporaryReference: first, referenceTemporary: second }),
+		);
+		expect(vi.mocked(deps.persistApproved).mock.calls[0]![0].quote.inputSnapshot).toMatchObject({
+			sourceAssetId: first.assetId,
+			referenceAssetId: second.assetId,
+			temporaryReference: first,
+			referenceTemporary: second,
+			editContext: edit,
+		});
+		expect(deps.createJob).toHaveBeenCalledWith(
+			expect.objectContaining({
+				inputAssetIds: [first.assetId, second.assetId],
+				expectedInputAssets: inputAssets,
+				edit,
+			}),
+		);
+		for (const change of [
+			{ inputAssets: [...inputAssets].reverse() },
+			{ inputAssets: inputAssets.slice(0, 1) },
+			{ referenceTemporary: { ...second, checksum: first.checksum } },
+			{ referenceTemporary: { ...second, ownerId: "foreign" } },
+		]) {
+			const resumed = dependencies({
+				resumeRequest: vi.fn(async () => ({
+					outcome: "CLAIMED" as const,
+					requestId: "request",
+					leaseToken: "lease",
+					quoteId: "old-quote",
+					operation: { ...operation, ...change },
+				})),
+			});
+			await expect(retryGenerationForUser("user-1", request, resumed)).rejects.toThrow(
+				/NOT_FOUND|ASSET_NOT_READY|TEMPORARY_REFERENCE_INVALID/,
+			);
+			expect(resumed.assertAllowed).not.toHaveBeenCalled();
+			expect(resumed.createJob).not.toHaveBeenCalled();
+		}
+	});
 	it.each([4n, 6n])(
 		"rejects an outdated credit price of %s before claiming or moderating",
 		async (credits) => {

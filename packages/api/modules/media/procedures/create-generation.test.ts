@@ -54,6 +54,81 @@ const ROOT_INPUT = { ...NANO_INPUT, editContext: { kind: "ROOT", rootAssetId: SO
 afterEach(() => vi.unstubAllEnvs());
 
 describe("createGenerationForUser", () => {
+	it("passes the ordered pair to atomic admission and never uses the single temporary root shortcut", async () => {
+		const first = {
+			v: 1 as const,
+			ownerId: "owner",
+			assetId: crypto.randomUUID(),
+			contentType: "image/png" as const,
+			bytes: 200,
+			checksum: "a".repeat(64),
+			createdAt: "2026-12-18T00:00:00.000Z",
+			expiresAt: "2026-12-19T00:00:00.000Z",
+		};
+		const second = { ...first, assetId: crypto.randomUUID(), checksum: "b".repeat(64) };
+		const input = { ...NANO_INPUT, sourceAssetId: first.assetId, referenceAssetId: second.assetId };
+		const priced = buildMediaQuote(
+			{ productKey: "image-nano-banana-2-lite", input },
+			KIE_ROUTE_OPTIONS,
+		);
+		const editContext = { kind: "ROOT", rootAssetId: first.assetId };
+		const snapshot = {
+			...input,
+			editContext,
+			temporaryReference: first,
+			referenceTemporary: second,
+		};
+		const assertAllowed = vi.fn(async () => undefined);
+		const createGenerationJob = vi.fn(async (_input: unknown) => ({
+			job: {
+				id: "job",
+				status: "RESERVED",
+				version: 0,
+				createdAt: new Date(),
+				creditsReserved: priced.credits,
+			},
+			replayed: false,
+			continuationEventIds: ["event"],
+		}));
+		const admit = (inputSnapshot: unknown) =>
+			admitSavedQuote(
+				"owner",
+				{ quoteId: "pair-quote", idempotencyKey: "request-pair" },
+				{
+					now: () => new Date("2026-12-18T00:01:00.000Z"),
+					quote: {
+						...priced,
+						id: "pair-quote",
+						inputSnapshot,
+						expiresAt: new Date("2026-12-18T00:10:00Z"),
+					},
+					getRouteGraphOptions: async () => KIE_ROUTE_OPTIONS,
+					assertAllowed,
+					createGenerationJob,
+				},
+			);
+		await expect(admit({ ...snapshot, referenceTemporary: first })).rejects.toThrow(
+			"TEMPORARY_REFERENCE_INVALID",
+		);
+		await expect(admit({ ...snapshot, referenceAssetId: first.assetId })).rejects.toThrow(
+			"NOT_FOUND",
+		);
+		expect(createGenerationJob).not.toHaveBeenCalled();
+		await admit(snapshot);
+		expect(assertAllowed).toHaveBeenCalledWith(
+			expect.objectContaining({
+				input: snapshot,
+				temporaryReference: first,
+				referenceTemporary: second,
+			}),
+		);
+		expect(createGenerationJob.mock.calls[0]![0]).toMatchObject({
+			inputAssetIds: [first.assetId, second.assetId],
+			edit: editContext,
+			validateCurrentEligibility: true,
+		});
+		expect(createGenerationJob.mock.calls[0]![0]).not.toHaveProperty("storedTemporaryRoot");
+	});
 	it("rechecks the frozen paid-template restriction on an unused basic-model quote", async () => {
 		const priced = buildMediaQuote(
 			{ productKey: "image-nano-banana-2-lite", input: NANO_INPUT, generationAccess: "paid" },

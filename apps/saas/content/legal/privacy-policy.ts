@@ -2,11 +2,11 @@ export const privacyPolicyDocuments = [
 	{
 		path: "privacy-policy",
 		locale: "en",
-		updatedAt: "2026-12-01",
+		updatedAt: "2026-12-22",
 		title: "Privacy Policy",
 		description:
 			"How EzImageAI handles account data, private image-editing media, analytics consent, and retention.",
-		body: `_Last updated: December 1, 2026_
+		body: `_Last updated: December 22, 2026_
 
 This policy explains how EzImageAI handles information when you use the public image editor, prepare a short-lived draft, use an available Nano Banana 2 Lite 1K guest trial, create an account, or use the signed-in editor. EzImageAI is an independently operated service run by an individual. Its operator is responsible for the information handled by the service and can be reached through the [Contact page](/contact) for privacy questions and requests.
 
@@ -25,6 +25,8 @@ The public homepage can prepare a short-lived draft containing the source image,
 To enforce trial limits and protect the service, EzImageAI stores pseudonymous HMAC values derived from the temporary session, a browser device identifier, the trusted network address, and a normalized subnet. Stored values are not the raw identifiers. This evidence supports security, rate limits, replay prevention, and sponsored-risk controls; it is not used for advertising.
 
 Portrait Packs uses the essential signed guest cookie or your signed-in account to check trial access. EzImageAI retains pseudonymous trial receipts and the selected card identifiers to enforce the trial limit and restore a previously opened pack. The cards come from a prepared collection and the feature receives only the opening request, independently of the editor's prompts and source images.
+
+Creating or opening an invitation link can set a signed, random browser cookie for up to 400 days to help prevent self-invitations and duplicate rewards. A separate signed cookie remembers the first valid invitation for up to 7 days to connect it with a new registration. These cookies work independently of optional analytics. The service keeps account references, hashed browser identifiers and reward records to enforce invitation limits and prevent duplicate grants, including after account deletion. The inviter sees the number of credited invitations. The invitation link does not include the recipient’s identity or any private edits.
 
 ## Private media and access
 
@@ -71,11 +73,11 @@ EzImageAI uses owner checks, private storage, short-lived access, moderation, id
 	{
 		path: "privacy-policy",
 		locale: "de",
-		updatedAt: "2026-12-01",
+		updatedAt: "2026-12-22",
 		title: "Datenschutzerklärung",
 		description:
 			"Wie EzImageAI Kontodaten, private Medien zur Bildbearbeitung, Analyse-Einwilligung und Aufbewahrung behandelt.",
-		body: `_Zuletzt aktualisiert: 1. Dezember 2026_
+		body: `_Zuletzt aktualisiert: 22. Dezember 2026_
 
 Diese Erklärung beschreibt, wie EzImageAI Informationen verarbeitet, wenn Sie den öffentlichen Bildeditor nutzen, einen kurzlebigen Entwurf vorbereiten, einen verfügbaren Nano-Banana-2-Lite-1K-Gasttest verwenden, ein Konto erstellen oder den angemeldeten Editor nutzen. EzImageAI wird unabhängig von einer Einzelperson betrieben. Der Betreiber ist für die vom Dienst verarbeiteten Informationen verantwortlich und über die [Kontaktseite](/contact) für Datenschutzfragen und Anfragen erreichbar.
 
@@ -94,6 +96,8 @@ Die öffentliche Startseite kann einen kurzlebigen Entwurf mit Quellbild, ausgew
 Zur Durchsetzung der Testgrenzen und zum Schutz des Dienstes speichert EzImageAI pseudonyme HMAC-Werte, die aus der temporären Sitzung, einer Browser-Gerätekennung, der vertrauenswürdig ermittelten Netzwerkadresse und einem normalisierten Subnetz abgeleitet werden. Gespeichert werden nicht die Rohwerte. Diese Nachweise dienen Sicherheit, Ratenbegrenzung, Replay-Schutz und dem gesponserten Risikolimit; sie werden nicht für Werbung genutzt.
 
 Porträtpacks verwenden das notwendige signierte Gast-Cookie oder Ihr angemeldetes Konto, um den Testzugang zu prüfen. EzImageAI speichert pseudonyme Testnachweise und die Kartenkennungen, um die Testgrenze durchzusetzen und bereits geöffnete Packs wiederherzustellen. Die Karten stammen aus einer vorbereiteten Sammlung. Die Funktion erhält nur die Anfrage zum Öffnen, unabhängig von den Anweisungen und Quellbildern im Editor.
+
+Beim Erstellen oder Öffnen eines Einladungslinks kann ein signiertes Cookie mit einer zufälligen Browserkennung für bis zu 400 Tage gesetzt werden. Es hilft, Selbsteinladungen und doppelte Prämien zu verhindern. Ein separates signiertes Cookie merkt sich die erste gültige Einladung für bis zu 7 Tage, um sie einer neuen Registrierung zuzuordnen. Diese Cookies funktionieren unabhängig von optionalen Analysen. Der Dienst bewahrt Kontoverweise, gehashte Browserkennungen und Prämienbelege auch nach einer Kontolöschung auf, um die Einladungslimits einzuhalten und Mehrfachgutschriften zu verhindern. Die einladende Person sieht die Anzahl der gutgeschriebenen Einladungen. Der Link enthält weder die Identität der eingeladenen Person noch private Bearbeitungen.
 
 ## Private Medien und Zugriff
 

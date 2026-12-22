@@ -4,6 +4,14 @@ import { z } from "zod";
 export const VIDEO_MODEL_CATALOG_VERSION = "video-models-2026-10-08.1";
 export const MAGI_VIDEO_KEY = "video-magi-2";
 export const MAGI_MODEL_CONTRACT_VERSION = "magi-2-v2-2026-12-12.1";
+export const SEEDANCE_26_VIDEO_KEY = "video-seedance-2-6";
+export const SEEDANCE_26_MODEL_CONTRACT_VERSION = "seedance-2-6-video-2026-12-22.1";
+// Conservative site limit for the opening still, within the documented image input bounds.
+export function validSeedance26Frame(width: number, height: number) {
+	const short = Math.min(width, height);
+	const long = Math.max(width, height);
+	return short > 300 && long < 6000 && long * 2 < short * 5;
+}
 export const HAPPYWAN_VIDEO_KEYS = ["video-happywan", "video-happywan-prime"] as const;
 export type HappyWanVideoKey = (typeof HAPPYWAN_VIDEO_KEYS)[number];
 export const HAPPYWAN_MODEL_CONTRACT_VERSION = "happywan-video-2026-12-13.1";
@@ -155,7 +163,11 @@ function model(
 					duration: productKey === "video-veo-3-1" ? 8 : durations.includes(5) ? 5 : durations[0]!,
 					resolution: resolutions[0]!,
 					aspectRatio: group.aspectRatios[0]!,
-					sound: productKey === MAGI_VIDEO_KEY || isHappyWanVideo(productKey) || sounds[0]!,
+					sound:
+						productKey === SEEDANCE_26_VIDEO_KEY ||
+						productKey === MAGI_VIDEO_KEY ||
+						isHappyWanVideo(productKey) ||
+						sounds[0]!,
 					...(productKey === "video-veo-3-1" ? { veoTier: "lite" as const } : {}),
 				},
 			]),
@@ -238,6 +250,17 @@ export const VIDEO_MODEL_CATALOG: readonly VideoModelDefinition[] = [
 			"toggle",
 			20000,
 		),
+	),
+	model(
+		SEEDANCE_26_VIDEO_KEY,
+		"Seedance 2.6",
+		"Seedance",
+		range(4, 30),
+		["720p", "1080p", "4k"],
+		[...extendedRatios, "adaptive"],
+		["adaptive", ...extendedRatios],
+		"toggle",
+		20480,
 	),
 	model(
 		"video-seedance-2-5",

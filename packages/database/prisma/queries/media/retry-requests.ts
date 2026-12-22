@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { EZPIC_PRODUCT_KEYS, LEGACY_EZPIC_PRODUCT_KEYS } from "@repo/config";
+import {
+	EZPIC_PRODUCT_KEYS,
+	LEGACY_EZPIC_PRODUCT_KEYS,
+	temporaryReferenceSchema,
+	type TemporaryReference,
+} from "@repo/config";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 
 import { parseImageEditContext, type ImageEditContext } from "../../../shared/image-edit-context";
 import type { Prisma } from "../../generated/client";
@@ -34,6 +40,8 @@ export interface GenerationRetryOperation {
 	assetModerationRuleVersion: string;
 	assetModerationPolicyVersion: string;
 	editContext?: GenerationRetryEditContext;
+	temporaryReference?: TemporaryReference;
+	referenceTemporary?: TemporaryReference;
 }
 
 export type GenerationRetryEditContext = Exclude<ImageEditContext, { kind: "ROOT" }>;
@@ -125,7 +133,7 @@ export async function resumeGenerationRetryRequest(
 				errorCode: existing.errorCode ?? "GENERATION_RETRY_FAILED",
 			};
 		}
-		const operation = parseRetryOperation(existing.operationSnapshot);
+		const operation = parseRetryOperation(existing.operationSnapshot, existing.ownerId);
 		if (
 			!operation ||
 			existing.operationFingerprint !==
@@ -207,7 +215,7 @@ export async function claimGenerationRetryRequest(
 ): Promise<GenerationRetryRequestClaim> {
 	if (input.ownerType !== "USER") throw new Error("First-release writes support USER owners only");
 	if (!input.idempotencyKey.trim()) throw new Error("Idempotency key is required");
-	assertValidRetryOperation(input.operation);
+	assertValidRetryOperation(input.operation, input.ownerId);
 	const operationFingerprint = fingerprintGenerationRetryOperation(input);
 	return client.$transaction(async (tx) => {
 		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`generation-retry:${input.ownerType}:${input.ownerId}:${input.idempotencyKey}`}, 0))`;
@@ -344,7 +352,7 @@ export async function createGenerationRetryQuoteCheckpoint(
 			},
 		});
 		if (!request) throw new Error("GENERATION_RETRY_CLAIM_LOST");
-		const operation = parseRetryOperation(request.operationSnapshot);
+		const operation = parseRetryOperation(request.operationSnapshot, request.ownerId);
 		if (
 			!operation ||
 			request.operationFingerprint !==
@@ -407,7 +415,7 @@ export async function completeGenerationRetryRequest(
 			},
 		});
 		if (!request) throw new Error("GENERATION_RETRY_CLAIM_LOST");
-		const operation = parseRetryOperation(request.operationSnapshot);
+		const operation = parseRetryOperation(request.operationSnapshot, request.ownerId);
 		if (!operation) throw new Error("GENERATION_RETRY_OPERATION_INVALID");
 		const resultJob = await findGenerationJobForRetry(
 			{
@@ -513,7 +521,7 @@ function isMatchingRecoveredJob(
 		createdAt: Date;
 	},
 ): boolean {
-	const operation = parseRetryOperation(request.operationSnapshot);
+	const operation = parseRetryOperation(request.operationSnapshot, request.ownerId);
 	if (
 		!operation ||
 		!request.quoteId ||
@@ -598,13 +606,14 @@ function jobMatchesRetryEditContext(
 }
 
 function bindingsMatchOperation(
-	bindings: Array<{ assetId: string; assetChecksum: string }>,
+	bindings: Array<{ assetId: string; assetChecksum: string; position: number }>,
 	expected: Array<{ assetId: string; assetChecksum: string }>,
 ): boolean {
 	return (
 		bindings.length === expected.length &&
 		bindings.every(
 			(binding, position) =>
+				(expected.length !== 2 || binding.position === position) &&
 				binding.assetId === expected[position]?.assetId &&
 				binding.assetChecksum === expected[position]?.assetChecksum,
 		)
@@ -645,7 +654,7 @@ function quoteMatchesRetryOperation(
 	);
 }
 
-function assertValidRetryOperation(operation: GenerationRetryOperation): void {
+function assertValidRetryOperation(operation: GenerationRetryOperation, ownerId: string): void {
 	if (
 		!operation.sourceJobId ||
 		!operation.productKey ||
@@ -662,13 +671,47 @@ function assertValidRetryOperation(operation: GenerationRetryOperation): void {
 		) ||
 		new Set(operation.inputAssets.map((binding) => binding.assetId)).size !==
 			operation.inputAssets.length ||
-		!validRetryEditContext(operation)
+		!validRetryEditContext(operation, ownerId)
 	) {
 		throw new Error("INVALID_GENERATION_RETRY_OPERATION");
 	}
 }
 
-function validRetryEditContext(operation: GenerationRetryOperation): boolean {
+function validRetryEditContext(operation: GenerationRetryOperation, ownerId: string): boolean {
+	const snapshot = isJsonObject(operation.normalizedInput) ? operation.normalizedInput : null;
+	const pair = snapshot?.referenceAssetId !== undefined;
+	if (snapshot?.temporaryReference !== undefined || snapshot?.referenceTemporary !== undefined)
+		return false;
+	if (pair) {
+		if (
+			!operation.editContext ||
+			!supportsReferencePair(operation.productKey) ||
+			operation.inputAssets[1]?.assetId !== snapshot.referenceAssetId ||
+			(operation.editContext.kind === "CHILD" && operation.temporaryReference !== undefined)
+		)
+			return false;
+		// Historical completion may be recovered after expiry. The current
+		// timestamp is checked only when attempting a fresh authorization.
+		for (const [index, receipt] of [
+			operation.temporaryReference,
+			operation.referenceTemporary,
+		].entries()) {
+			if (receipt === undefined) continue;
+			const binding = operation.inputAssets[index];
+			if (
+				!temporaryReferenceSchema.safeParse(receipt).success ||
+				receipt.ownerId !== ownerId ||
+				receipt.assetId !== binding?.assetId ||
+				receipt.checksum !== binding.assetChecksum
+			)
+				return false;
+		}
+	} else if (
+		operation.temporaryReference !== undefined ||
+		operation.referenceTemporary !== undefined ||
+		operation.inputAssets.length > 1
+	)
+		return false;
 	if (!operation.editContext) return true;
 	if (
 		![...EZPIC_PRODUCT_KEYS, ...LEGACY_EZPIC_PRODUCT_KEYS].some(
@@ -677,7 +720,7 @@ function validRetryEditContext(operation: GenerationRetryOperation): boolean {
 		!isJsonObject(operation.normalizedInput) ||
 		operation.normalizedInput.kind !== "image-to-image" ||
 		typeof operation.normalizedInput.sourceAssetId !== "string" ||
-		operation.inputAssets.length !== 1 ||
+		operation.inputAssets.length !== (pair ? 2 : 1) ||
 		operation.inputAssets[0]?.assetId !== operation.normalizedInput.sourceAssetId
 	) {
 		return false;
@@ -695,7 +738,10 @@ function validRetryEditContext(operation: GenerationRetryOperation): boolean {
 	);
 }
 
-function parseRetryOperation(value: Prisma.JsonValue): GenerationRetryOperation | null {
+function parseRetryOperation(
+	value: Prisma.JsonValue,
+	ownerId: string,
+): GenerationRetryOperation | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const record = value as Record<string, Prisma.JsonValue>;
 	if (!Array.isArray(record.inputAssets)) return null;
@@ -724,6 +770,9 @@ function parseRetryOperation(value: Prisma.JsonValue): GenerationRetryOperation 
 	const editContext = parseImageEditContext(record.editContext);
 	if (editContext?.kind === "ROOT" || (record.editContext !== undefined && !editContext))
 		return null;
+	const primary = temporaryReferenceSchema.optional().safeParse(record.temporaryReference);
+	const secondary = temporaryReferenceSchema.optional().safeParse(record.referenceTemporary);
+	if (!primary.success || !secondary.success) return null;
 	const operation = {
 		sourceJobId: record.sourceJobId as string,
 		productKey: record.productKey as string,
@@ -739,9 +788,11 @@ function parseRetryOperation(value: Prisma.JsonValue): GenerationRetryOperation 
 		assetModerationRuleVersion: record.assetModerationRuleVersion as string,
 		assetModerationPolicyVersion: record.assetModerationPolicyVersion as string,
 		...(editContext ? { editContext } : {}),
+		...(primary.data ? { temporaryReference: primary.data } : {}),
+		...(secondary.data ? { referenceTemporary: secondary.data } : {}),
 	};
 	try {
-		assertValidRetryOperation(operation);
+		assertValidRetryOperation(operation, ownerId);
 		return operation;
 	} catch {
 		return null;
@@ -752,7 +803,12 @@ function retryQuoteInputSnapshot(operation: GenerationRetryOperation): Prisma.In
 	if (!operation.editContext || !isJsonObject(operation.normalizedInput)) {
 		return operation.normalizedInput;
 	}
-	return { ...operation.normalizedInput, editContext: operation.editContext };
+	return {
+		...operation.normalizedInput,
+		editContext: operation.editContext,
+		...(operation.temporaryReference ? { temporaryReference: operation.temporaryReference } : {}),
+		...(operation.referenceTemporary ? { referenceTemporary: operation.referenceTemporary } : {}),
+	};
 }
 
 function isJsonObject(

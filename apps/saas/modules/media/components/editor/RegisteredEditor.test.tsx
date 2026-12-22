@@ -1,3 +1,4 @@
+import { TEMPORARY_REFERENCE_TTL_MS } from "@repo/config";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	workspace: vi.fn(),
 	preparation: vi.fn(),
 	materialize: vi.fn(async () => false),
+	sign: vi.fn(({ assetId }: { assetId: string }) => "signed-" + assetId),
 	paidImageAccess: vi.fn(async () => false),
 }));
 vi.mock("@auth/lib/server", () => ({ getSession: async () => ({ user: { id: "owner" } }) }));
@@ -43,6 +45,9 @@ vi.mock("@media/lib/editor-account.server", () => ({
 vi.mock("@repo/api/modules/media/lib/image-result", () => ({
 	materializeImageResultForEdit: mocks.materialize,
 }));
+vi.mock("@repo/api/modules/media/lib/temporary-reference-token", () => ({
+	signTemporaryReference: mocks.sign,
+}));
 vi.mock("next-intl/server", () => ({ getTranslations: async () => (key: string) => key }));
 vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
 
@@ -58,6 +63,104 @@ describe("selected-image tool recovery", () => {
 		mocks.cookies.mockResolvedValue({ get: () => undefined });
 		mocks.job.mockResolvedValue(null);
 	});
+	it("starts a selected primary photo on H3 only in the reference editor", async () => {
+		renderToStaticMarkup(
+			await RegisteredEditor({
+				searchParams: Promise.resolve({ asset: asset.id }),
+				referencePair: true,
+				requireReference: true,
+			}),
+		);
+		expect(mocks.workspace).toHaveBeenCalledWith(
+			expect.objectContaining({
+				requireReference: true,
+				restoreState: "ready",
+				initialDraft: {
+					productKey: "image-minimax-h3",
+					input: expect.objectContaining({ sourceAssetId: asset.id, skuKey: "minimax-h3-1k" }),
+				},
+			}),
+		);
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+	it.each(["valid", "other owner", "expired", "swapped", "other editor", "claim"] as const)(
+		"restores only an authorized job pair with its original receipt lifetimes (%s)",
+		async (scenario) => {
+			const primary = { ...asset, id: "10000000-0000-4000-8000-000000000001" };
+			const secondary = { ...asset, id: "10000000-0000-4000-8000-000000000002" };
+			const input = {
+				kind: "image-to-image",
+				prompt: "Keep the subject and use the reference style.",
+				skuKey: "minimax-h3-1k",
+				aspectRatio: "auto",
+				sourceAssetId: primary.id,
+				referenceAssetId: secondary.id,
+			};
+			const now = Date.now();
+			function receipt(assetId: string, expired = false) {
+				const start = expired ? now - TEMPORARY_REFERENCE_TTL_MS - 1000 : now;
+				return {
+					v: 1,
+					ownerId: "owner",
+					assetId,
+					contentType: "image/png",
+					bytes: 1024,
+					checksum: "a".repeat(64),
+					createdAt: new Date(start).toISOString(),
+					expiresAt: new Date(start + TEMPORARY_REFERENCE_TTL_MS).toISOString(),
+				};
+			}
+			const temporaryReference = receipt(primary.id);
+			const referenceTemporary = receipt(
+				scenario === "swapped" ? primary.id : secondary.id,
+				scenario === "expired",
+			);
+			if (scenario === "other owner") referenceTemporary.ownerId = "different-owner";
+			const productKey = "image-minimax-h3";
+			mocks.input.mockResolvedValue({
+				asset: primary,
+				referenceAsset: secondary,
+				productKey,
+				inputSnapshot: input,
+				temporaryReference,
+				referenceTemporary,
+			});
+			if (scenario === "claim") {
+				mocks.cookies.mockResolvedValue({ get: () => ({ value: "claimed" }) });
+				mocks.asset.mockResolvedValue(primary);
+				mocks.draft.mockResolvedValue({ productKey, input });
+			}
+			renderToStaticMarkup(
+				await RegisteredEditor({
+					searchParams: Promise.resolve(scenario === "claim" ? {} : { reuseJob: "pair-job" }),
+					referencePair: scenario !== "other editor",
+				}),
+			);
+			const props = mocks.workspace.mock.calls[0]![0];
+			if (scenario !== "valid") {
+				expect(props).toMatchObject({ initialDraft: null, restoreState: "error" });
+				expect(props.temporaryReference).toBeUndefined();
+				expect(props.secondaryReference).toBeUndefined();
+				return;
+			}
+			expect(mocks.input).toHaveBeenCalledExactlyOnceWith(
+				{ ownerId: "owner", jobId: "pair-job", verification: { provider: "test" } },
+				{},
+			);
+			expect(mocks.asset).not.toHaveBeenCalled();
+			expect(props).toMatchObject({ initialDraft: { productKey, input }, restoreState: "ready" });
+			expect(props.temporaryReference).toEqual({
+				assetId: primary.id,
+				token: "signed-" + primary.id,
+				expiresAt: temporaryReference.expiresAt,
+			});
+			expect(props.secondaryReference).toEqual({
+				assetId: secondary.id,
+				token: "signed-" + secondary.id,
+				expiresAt: referenceTemporary.expiresAt,
+			});
+		},
+	);
 	it("restores all models and tiers for an owner with purchased credits and no subscription", async () => {
 		mocks.paidImageAccess.mockResolvedValue(true);
 		renderToStaticMarkup(await RegisteredEditor({ searchParams: Promise.resolve({}) }));
@@ -344,6 +447,33 @@ describe("selected-image tool recovery", () => {
 			);
 		},
 	);
+	it.each(["malformed", "10000000-0000-4000-8000-000000000001"])(
+		"keeps the ordinary editor free of stale claims on an explicit sign-in return %s",
+		async (authDraft) => {
+			mocks.cookies.mockResolvedValue({ get: () => ({ value: "unrelated-claimed-draft" }) });
+			renderToStaticMarkup(
+				await RegisteredEditor({ searchParams: Promise.resolve({ authDraft, resume: "text" }) }),
+			);
+			expect(mocks.draft).not.toHaveBeenCalled();
+			expect(mocks.workspace).toHaveBeenCalledWith(
+				expect.objectContaining({ initialDraft: null, restoreState: "idle" }),
+			);
+		},
+	);
+	it("never uses an unrelated server claim when a reference editor login link is malformed", async () => {
+		mocks.cookies.mockResolvedValue({ get: () => ({ value: "unrelated-claimed-draft" }) });
+		renderToStaticMarkup(
+			await RegisteredEditor({
+				referencePair: true,
+				preferExplicitBrowserDraft: true,
+				searchParams: Promise.resolve({ authDraft: "malformed" }),
+			}),
+		);
+		expect(mocks.draft).not.toHaveBeenCalled();
+		expect(mocks.workspace).toHaveBeenCalledWith(
+			expect.objectContaining({ initialDraft: null, restoreState: "idle" }),
+		);
+	});
 	it.each(["COPYING", "VERIFYING", "FAILED", "EXPIRED"])(
 		"keeps a %s claimed image outside the generator across page refreshes",
 		async (status) => {

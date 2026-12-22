@@ -233,6 +233,8 @@ async function verifyEditorRoutes() {
 		["/api/rpc/payments/getPendingSubscriptionCheckout", 401, '{"json":{}}'],
 		["/api/rpc/payments/getSubscriptionCompensation", 401, '{"json":{}}'],
 		["/api/rpc/media/getDailyCheckIn", 401, '{"json":{"expectedOwnerId":"test"}}'],
+		["/api/rpc/media/getInviteRewards", 401, '{"json":{"expectedOwnerId":"test"}}'],
+		["/api/rpc/media/createInviteLink", 401, '{"json":{"expectedOwnerId":"test"}}'],
 		["/api/rpc/notifications/unreadCount", 401, '{"json":{}}'],
 		["/api/rpc/videoV1/availability", 401, "{}"],
 		["/api/rpc/media/getEditSession", 401, JSON.stringify({ json: { sessionId: "no-session" } })],

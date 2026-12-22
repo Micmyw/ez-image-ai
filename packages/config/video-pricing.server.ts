@@ -1,6 +1,12 @@
 import { PUBLIC_CREDIT_PACKS } from "./credit-packs";
 import { PLAN_ENTITLEMENTS } from "./plans";
-import { getVideoModel, isHappyWanVideo, MAGI_VIDEO_KEY, type VideoVeoTier } from "./video-models";
+import {
+	getVideoModel,
+	isHappyWanVideo,
+	MAGI_VIDEO_KEY,
+	SEEDANCE_26_VIDEO_KEY,
+	type VideoVeoTier,
+} from "./video-models";
 import { createVideoAudioSafetyPolicy } from "./video-output";
 import {
 	HISTORICAL_VIDEO_RETAIL_REFERENCE_MICROS_PER_CREDIT,
@@ -18,6 +24,8 @@ export { HISTORICAL_VIDEO_RETAIL_REFERENCE_MICROS_PER_CREDIT };
  */
 export const VIDEO_SUPPLIER_PRICE_VERSION = "kie-public-2026-10-08.1";
 // This additive tariff was not in the October matrix. Never treat the old approval as its price.
+export const SEEDANCE_26_SUPPLIER_PRICE_VERSION = "kie-seedance-2-6-2026-12-22.1";
+export const SEEDANCE_26_RETAIL_PRICE_VERSION = "seedance-2-6-retail-2026-12-22.1";
 export const HAPPYWAN_SUPPLIER_PRICE_VERSION = "kie-happywan-2026-12-13.1";
 export const HAPPYWAN_RETAIL_PRICE_VERSION = "happywan-retail-2026-12-13.1";
 export const MAGI_SUPPLIER_PRICE_VERSION = "sand-realtime-2026-12-12.1";
@@ -141,16 +149,47 @@ function happyWanRate(request: VideoPricingSelection) {
 	return happyWanRates[productKey][resolution];
 }
 
+// Text or one opening still. Reference-video rates must never be used for this contract.
+// [supplier micro-USD/second, credits for 4s, standard extra second, annual extra second].
+const seedance26Rates = {
+	"720p": [332_500n, 179, 47, 42],
+	"1080p": [837_500n, 428, 115, 104],
+	"4k": [1_335_000n, 673, 182, 165],
+} as const;
+
+function seedance26Rate(request: VideoPricingSelection) {
+	const { productKey, resolution } = request;
+	if (
+		productKey !== SEEDANCE_26_VIDEO_KEY ||
+		(resolution !== "720p" && resolution !== "1080p" && resolution !== "4k")
+	)
+		throw new Error("VIDEO_MODEL_PRICE_UNAVAILABLE");
+	assertRetailSelection(request);
+	return seedance26Rates[resolution];
+}
+
+export function resolveSeedance26RetailCredits(request: VideoPricingSelection) {
+	return fixedVideoCredits(request, SEEDANCE_26_RETAIL_PRICE_VERSION, 4, seedance26Rate(request));
+}
+
 export function resolveHappyWanRetailCredits(request: VideoPricingSelection) {
-	const [, baselineCredits, standardCreditsPerExtraSecond, annualCreditsPerExtraSecond] =
-		happyWanRate(request);
-	const extraSeconds = request.duration - 2;
+	return fixedVideoCredits(request, HAPPYWAN_RETAIL_PRICE_VERSION, 2, happyWanRate(request));
+}
+
+function fixedVideoCredits(
+	request: VideoPricingSelection,
+	version: string,
+	baselineSeconds: number,
+	rate: readonly [bigint, number, number, number],
+) {
+	const [, baselineCredits, standardCreditsPerExtraSecond, annualCreditsPerExtraSecond] = rate;
+	const extraSeconds = request.duration - baselineSeconds;
 	return {
 		rateCard: {
-			version: HAPPYWAN_RETAIL_PRICE_VERSION,
+			version,
 			baselineProductKey: request.productKey,
 			resolution: request.resolution,
-			baselineSeconds: 2,
+			baselineSeconds,
 			baselineCredits,
 			standardCreditsPerExtraSecond,
 			annualCreditsPerExtraSecond,
@@ -221,6 +260,8 @@ export function needsVideoRetailEligibility(
 ) {
 	return (
 		isVideoRetailPricingApproved(environment) ||
+		((productKey === undefined || productKey === SEEDANCE_26_VIDEO_KEY) &&
+			environment.SEEDANCE_26_PRICE_ACCEPTED_VERSION === SEEDANCE_26_SUPPLIER_PRICE_VERSION) ||
 		((productKey === undefined || isHappyWanVideo(productKey)) &&
 			environment.HAPPYWAN_PRICE_ACCEPTED_VERSION === HAPPYWAN_SUPPLIER_PRICE_VERSION) ||
 		((productKey === undefined || productKey === MAGI_VIDEO_KEY) &&
@@ -245,6 +286,7 @@ export function readVideoRetailDisplay(
 		(expectedVersion !== undefined
 			? policyVersion !== expectedVersion
 			: policyVersion !== VIDEO_RETAIL_PRICE_VERSION &&
+				policyVersion !== SEEDANCE_26_RETAIL_PRICE_VERSION &&
 				policyVersion !== HAPPYWAN_RETAIL_PRICE_VERSION &&
 				policyVersion !== MAGI_RETAIL_PRICE_VERSION) ||
 		("version" in retail && retail.version !== policyVersion) ||
@@ -354,6 +396,8 @@ export function videoSupplierCostMicros(input: VideoPricingSelection): bigint {
 			// The first five input images are free; this product accepts one image.
 			rate = ({ "768p": 40_000, "2k": 65_000 } as Record<string, number>)[resolution];
 			break;
+		case SEEDANCE_26_VIDEO_KEY:
+			return seconds * seedance26Rate(input)[0];
 		case "video-seedance-2-5":
 			rate = ({ "480p": 140_000, "720p": 315_000, "1080p": 790_000 } as Record<string, number>)[
 				resolution
@@ -515,17 +559,14 @@ export function resolveVideoModelCostBasis(
 	env: Record<string, string | undefined>,
 ) {
 	const magi = request.productKey === MAGI_VIDEO_KEY;
-	const happyWan = isHappyWanVideo(request.productKey);
-	const pricingVersion = magi
-		? MAGI_SUPPLIER_PRICE_VERSION
-		: happyWan
-			? HAPPYWAN_SUPPLIER_PRICE_VERSION
-			: VIDEO_SUPPLIER_PRICE_VERSION;
-	const acceptedVersion = magi
-		? env.SAND_PRICE_ACCEPTED_VERSION
-		: happyWan
-			? env.HAPPYWAN_PRICE_ACCEPTED_VERSION
-			: env.VIDEO_PRICE_ACCEPTED_VERSION;
+	const [pricingVersion, acceptedVersion] =
+		request.productKey === SEEDANCE_26_VIDEO_KEY
+			? ([SEEDANCE_26_SUPPLIER_PRICE_VERSION, env.SEEDANCE_26_PRICE_ACCEPTED_VERSION] as const)
+			: magi
+				? ([MAGI_SUPPLIER_PRICE_VERSION, env.SAND_PRICE_ACCEPTED_VERSION] as const)
+				: isHappyWanVideo(request.productKey)
+					? ([HAPPYWAN_SUPPLIER_PRICE_VERSION, env.HAPPYWAN_PRICE_ACCEPTED_VERSION] as const)
+					: ([VIDEO_SUPPLIER_PRICE_VERSION, env.VIDEO_PRICE_ACCEPTED_VERSION] as const);
 	const pricingBasis = (magi ? env.SAND_PRICE_BASIS : env.VIDEO_PRICE_BASIS)?.trim();
 	if (acceptedVersion !== pricingVersion || !pricingBasis)
 		throw new Error("VIDEO_PRICE_NOT_APPROVED");
@@ -570,10 +611,13 @@ export function resolveVideoModelPrice(
 ) {
 	const magi =
 		request.productKey === MAGI_VIDEO_KEY ? resolveMagiRetailCredits(request) : undefined;
-	const happyWan = isHappyWanVideo(request.productKey)
-		? resolveHappyWanRetailCredits(request)
-		: undefined;
-	const fixed = happyWan ?? magi;
+	const perSecond =
+		request.productKey === SEEDANCE_26_VIDEO_KEY
+			? resolveSeedance26RetailCredits(request)
+			: isHappyWanVideo(request.productKey)
+				? resolveHappyWanRetailCredits(request)
+				: undefined;
+	const fixed = perSecond ?? magi;
 	const {
 		providerCostMicros,
 		policy,
@@ -602,8 +646,8 @@ export function resolveVideoModelPrice(
 			: standard;
 	const result = audience === "annual" ? annual : standard;
 	const effectivePolicy = audience === "annual" ? annualPolicy : standardPolicy;
-	const rateCard = happyWan
-		? happyWan.rateCard
+	const rateCard = perSecond
+		? perSecond.rateCard
 		: magi
 			? {
 					version: MAGI_RETAIL_PRICE_VERSION,

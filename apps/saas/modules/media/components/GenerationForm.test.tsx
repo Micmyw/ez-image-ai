@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 	push: vi.fn(),
 	missingModel: null as string | null,
 }));
-const navigation = vi.hoisted(() => ({ pathname: "/create", search: "" }));
+const navigation = vi.hoisted(() => ({ pathname: "/create", search: "", locale: "en" }));
 vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ loaded: true, user: { id: "form-owner" } }),
 }));
@@ -99,7 +99,7 @@ vi.mock("@repo/ui/components/popover", () => ({
 	PopoverTrigger: ({ render }: { render: React.ReactNode }) => render,
 }));
 vi.mock("next-intl", () => ({
-	useLocale: () => "en",
+	useLocale: () => navigation.locale,
 	useTranslations: () => (key: string, values?: Record<string, unknown>) =>
 		({
 			product: "Localized image model",
@@ -459,6 +459,7 @@ describe("GenerationForm product copy", () => {
 	beforeEach(() => {
 		navigation.pathname = "/create";
 		navigation.search = "";
+		navigation.locale = "en";
 		mocks.openStarter.mockClear();
 		mocks.upgrade.mockClear();
 		mocks.push.mockClear();
@@ -646,6 +647,82 @@ describe("GenerationForm product copy", () => {
 		const prompt = markup.match(/<textarea[^>]*id="generation-prompt"[\s\S]*?<\/textarea>/)?.[0];
 		expect(prompt).toContain("items.mediterranean.prompt");
 	});
+
+	it("defaults to MiniMax H3 and lists only two-image models in the reference editor", () => {
+		const markup = renderToStaticMarkup(
+			<ToolPromptProvider
+				initialPrompt="Use the second image for colors only."
+				returnPath="/reference-image-editor"
+				requireReference
+			>
+				<GenerationForm
+					onCreated={vi.fn()}
+					layout="minimal"
+					workspaceDraftPath="/reference-image-editor"
+				/>
+			</ToolPromptProvider>,
+		);
+		const options = mocks.modelOptions.mock.lastCall?.[0];
+		expect(options.value).toBe("image-minimax-h3");
+		expect(options.skuKey).toBe("minimax-h3-1k");
+		expect(options.products.map((product: { key: string }) => product.key).sort()).toEqual([
+			"image-gpt-image-2",
+			"image-gpt-image-2-6-flare",
+			"image-gpt-image-2-6-sunburst",
+			"image-minimax-h3",
+			"image-nano-banana-2-lite",
+		]);
+		expect(markup).toContain("Use the second image for colors only.</textarea>");
+	});
+	it.each([
+		{ path: "/reference-image-editor", locale: "en", pair: true },
+		{ path: "/reference-image-editor", locale: "de", pair: true },
+		{ path: "/image-to-image", locale: "en", pair: false },
+		{ path: "/photo-to-coloring-page", locale: "en", pair: false },
+	])(
+		"scopes the second required image to the English reference editor ($path, $locale)",
+		({ path, locale, pair }) => {
+			navigation.locale = locale;
+			const editor = (
+				<GenerationForm
+					onCreated={vi.fn()}
+					layout="minimal"
+					workspaceDraftPath={path}
+					initialDraft={{
+						productKey: "image-nano-banana-2-lite",
+						input: {
+							kind: "text-to-image",
+							prompt: "Keep my hand-written description",
+							skuKey: "nano-banana-2-lite-1k",
+							aspectRatio: "auto",
+						},
+					}}
+				/>
+			);
+			const markup = renderToStaticMarkup(
+				path === "/reference-image-editor" ? (
+					<ToolPromptProvider
+						initialPrompt=""
+						returnPath="/reference-image-editor"
+						requireReference
+					>
+						{editor}
+					</ToolPromptProvider>
+				) : (
+					editor
+				),
+			);
+			expect(markup.includes("data-reference-pair")).toBe(pair);
+			expect(markup.match(/Localized source image/g)).toHaveLength(pair ? 2 : 1);
+			expect(markup).toContain(
+				path === "/reference-image-editor"
+					? 'data-composer-kind="image-to-image"'
+					: 'data-composer-kind="text-to-image"',
+			);
+			if (pair) expect(markup).toContain("Add main photo");
+			expect(markup).toContain("Keep my hand-written description</textarea>");
+		},
+	);
 
 	it.each([false, true])(
 		"offers upload before submission only in reference mode (%s)",
@@ -1057,6 +1134,21 @@ describe("GenerationForm product copy", () => {
 		},
 	);
 
+	it.each(["CONTENT_REVIEW_REQUIRED", "TEXT_LANGUAGE_UNSUPPORTED", "SAFETY_CHECK_UNAVAILABLE"])(
+		"makes the safety heading a focus target after %s without resubmitting",
+		(code) => {
+			const state = generationState();
+			state.createGeneration.error = new Error(code);
+			mocks.useGeneration.mockReturnValue(state);
+			const html = renderToStaticMarkup(
+				<GenerationForm onCreated={vi.fn()} onSubmissionNotice={vi.fn()} />,
+			);
+			expect(html).toMatch(/<h3[^>]*tabindex="-1"/i);
+			expect(html).toContain("billing.beforeGeneration");
+			expect(html).not.toContain(code);
+			expect(state.createGeneration.mutateAsync).not.toHaveBeenCalled();
+		},
+	);
 	it("keeps a legacy concurrency error readable without presenting an account task quota", () => {
 		const state = generationState();
 		state.createGeneration.error = new Error("CONCURRENT_JOB_LIMIT_REACHED");

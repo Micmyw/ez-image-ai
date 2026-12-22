@@ -61,7 +61,7 @@ describe("image pass offer banner", () => {
 	it("reserves the off-screen pricing slot without checking or advertising an offer", () => {
 		runtime.nearViewport = false;
 		const markup = renderToStaticMarkup(
-			<NextIntlClientProvider locale="en" messages={en}>
+			<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 				<ImagePassBanner />
 			</NextIntlClientProvider>,
 		);
@@ -72,7 +72,7 @@ describe("image pass offer banner", () => {
 		runtime.dismissed = null;
 		const render = () =>
 			renderToStaticMarkup(
-				<NextIntlClientProvider locale="en" messages={en}>
+				<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 					<ImagePassBanner />
 				</NextIntlClientProvider>,
 			);
@@ -96,7 +96,7 @@ describe("image pass offer banner", () => {
 	});
 	it("still checks the authoritative offer with the banner open", () => {
 		const markup = renderToStaticMarkup(
-			<NextIntlClientProvider locale="en" messages={en}>
+			<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 				<ImagePassBanner />
 			</NextIntlClientProvider>,
 		);
@@ -113,7 +113,7 @@ describe("image pass offer banner", () => {
 			availability.isFetching = mode === "refreshing";
 			expect(
 				renderToStaticMarkup(
-					<NextIntlClientProvider locale="en" messages={en}>
+					<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 						<ImagePassBanner />
 					</NextIntlClientProvider>,
 				),
@@ -134,6 +134,7 @@ describe("image pass offer banner", () => {
 				</NextIntlClientProvider>,
 			);
 			expect(markup).toContain("$2.99");
+			expect(markup).toContain(bannerTitle.replace("{units}", "5").replace("{amount}", "2.99"));
 			expect(markup).not.toContain("USD");
 			expect(markup).toContain("4K");
 			expect(markup).toContain("GPT Image 2.6");
@@ -148,7 +149,7 @@ describe("image pass offer banner", () => {
 	);
 	it("provides an accessible dismissal button beside the purchase link", () => {
 		const markup = renderToStaticMarkup(
-			<NextIntlClientProvider locale="en" messages={en}>
+			<NextIntlClientProvider locale="en" timeZone="UTC" messages={en}>
 				<ImagePassBanner />
 			</NextIntlClientProvider>,
 		);

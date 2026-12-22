@@ -117,6 +117,18 @@ export const IMAGE_PASS_ALLOWED_SKU_KEYS = /* @__PURE__ */ Object.freeze([
 	"seedream-5-pro-high-2k",
 ] as const satisfies readonly ImageSkuKey[]);
 
+/** Fulfill and redeem earlier USD 2.99 orders exactly as purchased. */
+export const IMAGE_PASS_THREE_OFFER = /* @__PURE__ */ Object.freeze({
+	offerKey: "image-pass-3",
+	offerVersion: "2026-11-04.2",
+	provider: "paypal",
+	amount: "2.99",
+	currency: "USD",
+	units: 3,
+	subscriptionPolicy: "not-required",
+	allowedSkuKeys: IMAGE_PASS_ALLOWED_SKU_KEYS,
+} as const);
+
 /** Successful images only. Includes model access, not general subscription benefits. */
 export const IMAGE_PASS_PUBLIC_OFFER = /* @__PURE__ */ Object.freeze({
 	...IMAGE_PASS_OFFER_SUMMARY,
@@ -157,7 +169,7 @@ export const IMAGE_PASS_NOV_17_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
 	] as const satisfies readonly ImageSkuKey[]),
 } as const);
 
-export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
+export const IMAGE_PASS_DEC_11_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
 	...IMAGE_PASS_NOV_17_BENEFIT_POLICY,
 	version: "image-pass-all-image-models-2026-12-11-v1",
 	addedSkuKeys: /* @__PURE__ */ Object.freeze([
@@ -169,9 +181,17 @@ export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freez
 	] as const satisfies readonly ImageSkuKey[]),
 } as const);
 
+/** Same model coverage, with both USD 2.99 purchase versions eligible for new quotes. */
+export const IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY = /* @__PURE__ */ Object.freeze({
+	...IMAGE_PASS_DEC_11_BENEFIT_POLICY,
+	version: "image-pass-all-image-models-2026-12-22-v1",
+	additionalEligibleOfferVersion: "2026-12-22.1",
+} as const);
+
 const imagePassPolicies = [
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_NOV_17_BENEFIT_POLICY,
+	IMAGE_PASS_DEC_11_BENEFIT_POLICY,
 	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 ] as const;
 type ImagePassBenefitPolicy = (typeof imagePassPolicies)[number];
@@ -186,6 +206,9 @@ export function isImagePassBenefitPolicy(value: unknown): value is ImagePassBene
 	return (
 		Object.keys(policy).length === Object.keys(expected).length &&
 		policy.eligibleOfferVersion === expected.eligibleOfferVersion &&
+		("additionalEligibleOfferVersion" in expected
+			? policy.additionalEligibleOfferVersion === expected.additionalEligibleOfferVersion
+			: !Object.hasOwn(policy, "additionalEligibleOfferVersion")) &&
 		policy.unitsPerSuccessfulOutput === expected.unitsPerSuccessfulOutput &&
 		Array.isArray(addedSkuKeys) &&
 		addedSkuKeys.length === expected.addedSkuKeys.length &&
@@ -206,7 +229,11 @@ export function imagePassEffectiveSkuKeys(
 		(benefitPolicy !== undefined && !isImagePassBenefitPolicy(benefitPolicy))
 	)
 		return [];
-	return isImagePassBenefitPolicy(benefitPolicy) && imagePassIncludesModelAccess(offerSnapshot)
+	return isImagePassBenefitPolicy(benefitPolicy) &&
+		imagePassIncludesModelAccess(offerSnapshot) &&
+		(benefitPolicy.eligibleOfferVersion === offerSnapshot.offerVersion ||
+			("additionalEligibleOfferVersion" in benefitPolicy &&
+				benefitPolicy.additionalEligibleOfferVersion === offerSnapshot.offerVersion))
 		? [...offerSnapshot.allowedSkuKeys, ...benefitPolicy.addedSkuKeys]
 		: [...offerSnapshot.allowedSkuKeys];
 }
@@ -238,6 +265,7 @@ export function imagePassCoversSelection(input: {
 
 const KNOWN_IMAGE_PASS_OFFERS = [
 	IMAGE_PASS_PUBLIC_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_STANDARD_OFFER,
 	IMAGE_PASS_LEGACY_OFFER,
 ] as const;
@@ -273,7 +301,7 @@ export function isImagePassOfferSnapshot(value: unknown): value is ImagePassOffe
 			snapshot.provider === "paypal" &&
 			snapshot.amount === offer.amount &&
 			snapshot.currency === "USD" &&
-			snapshot.units === 3 &&
+			snapshot.units === offer.units &&
 			snapshot.subscriptionPolicy ===
 				("subscriptionPolicy" in offer ? offer.subscriptionPolicy : undefined) &&
 			allowedSkuKeys.length === offer.allowedSkuKeys.length &&
@@ -281,11 +309,12 @@ export function isImagePassOfferSnapshot(value: unknown): value is ImagePassOffe
 	);
 }
 
-/** Only a strictly validated new-offer snapshot can waive model subscription access. */
+/** Only a strictly validated USD 2.99 snapshot can waive model subscription access. */
 export function imagePassIncludesModelAccess(value: unknown): boolean {
 	return (
 		isImagePassOfferSnapshot(value) &&
-		value.offerVersion === IMAGE_PASS_PUBLIC_OFFER.offerVersion &&
+		(value.offerVersion === IMAGE_PASS_PUBLIC_OFFER.offerVersion ||
+			value.offerVersion === IMAGE_PASS_THREE_OFFER.offerVersion) &&
 		value.subscriptionPolicy === "not-required"
 	);
 }

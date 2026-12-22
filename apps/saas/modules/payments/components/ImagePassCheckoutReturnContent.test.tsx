@@ -70,8 +70,11 @@ vi.mock("@tanstack/react-query", async (original) => ({
 	useQueryClient: () => ({ invalidateQueries: state.invalidate }),
 }));
 vi.mock("next-intl", () => ({
-	useTranslations: () => (key: string, values?: { currency?: string; amount?: string }) =>
-		key + (values?.amount ? ` ${values.currency} ${values.amount}` : ""),
+	useTranslations:
+		() => (key: string, values?: { currency?: string; amount?: string; units?: number }) =>
+			key +
+			(values?.units ? ` ${values.units}` : "") +
+			(values?.amount ? ` ${values.currency} ${values.amount}` : ""),
 }));
 import { ImagePassCheckoutReturnContent } from "./ImagePassCheckoutReturnContent";
 function render(
@@ -133,17 +136,22 @@ afterEach(() => {
 });
 describe("trusted image pass payment return", () => {
 	it.each([
-		["2026-10-19.1", "1.00"],
-		["2026-11-04.1", "1.00"],
-		["2026-11-04.2", "2.99"],
-	])("confirms the frozen %s checkout amount", (offerVersion, amount) => {
-		state.offer = { offerVersion, amount, currency: "USD", units: 3 };
-		const text = texts(render({ providerOrderId: "paypal-token" }));
-		expect(text).toContain(`returnAwaitingConfirmation USD ${amount}`);
-		expect(text).toContain(`returnConfirmPayment USD ${amount}`);
-		expect(text).not.toContain(amount === "1.00" ? "2.99" : "1.00");
-		expect(state.capture).not.toHaveBeenCalled();
-	});
+		["2026-10-19.1", "1.00", 3],
+		["2026-11-04.1", "1.00", 3],
+		["2026-11-04.2", "2.99", 3],
+		["2026-12-22.1", "2.99", 5],
+	] as const)(
+		"confirms the frozen %s checkout amount and quantity",
+		(offerVersion, amount, units) => {
+			state.offer = { offerVersion, amount, currency: "USD", units };
+			const text = texts(render({ providerOrderId: "paypal-token" }));
+			expect(text).toContain(`title ${units}`);
+			expect(text).toContain(`returnAwaitingConfirmation USD ${amount}`);
+			expect(text).toContain(`returnConfirmPayment USD ${amount}`);
+			expect(text).not.toContain(amount === "1.00" ? "2.99" : "1.00");
+			expect(state.capture).not.toHaveBeenCalled();
+		},
+	);
 	it("uses an amount-free confirmation while an older receiver omits the frozen offer", () => {
 		state.offer = undefined;
 		const text = texts(render({ providerOrderId: "paypal-token" }));

@@ -39,6 +39,8 @@
 		"contactSales": "Vertrieb kontaktieren",
 		"concurrentEdits": "{count, plural, one {# gleichzeitige Bearbeitung} other {# gleichzeitige Bearbeitungen}}",
 		"creditExpiry": "Credits werden monatlich erneuert; ungenutzte Credits werden nicht übertragen.",
+		"creditPackReview": "Deine Auswahl",
+		"creditPackProviderChanged": "Deine bisherige Zahlungsart ist für dieses Paket nicht verfügbar. Wähle eine andere Zahlungsart.",
 		"creditPackCheckoutUnavailable": "Diese Zahlungsoption ist derzeit nicht verfügbar.",
 		"creditPacks": "Credit-Pakete",
 		"creditPackTitle": "{credits} Credits",
@@ -166,6 +168,7 @@
 			"monthlyAlternative": "Lieber monatlich zahlen? {credits} Credits mit",
 			"editorExample": "{count, plural, one {# Bearbeitung} other {# Bearbeitungen}} mit deinen Einstellungen · je {cost, plural, one {# Credit} other {# Credits}}",
 			"starterExample": "Das reicht für {count} Bearbeitungen mit GPT Image 2 in 1K. Je nach Einstellung variiert der Verbrauch.",
+			"editorAllowance": "{credits} Credits · {count, plural, one {# Bearbeitung} other {# Bearbeitungen}}",
 			"atCurrentSettings": "{credits} Credits im Monat · {count, plural, one {# Bearbeitung} other {# Bearbeitungen}} mit deinen Einstellungen"
 		},
 		"buyCredits": "Credits kaufen",

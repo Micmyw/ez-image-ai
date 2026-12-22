@@ -1,6 +1,7 @@
 import { VIDEO_EFFECT_RETAIL_PRICE_VERSION } from "@repo/config/video-effects";
 import {
 	HAPPYWAN_RETAIL_PRICE_VERSION,
+	SEEDANCE_26_RETAIL_PRICE_VERSION,
 	MAGI_RETAIL_PRICE_VERSION,
 	VIDEO_RETAIL_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
@@ -101,6 +102,7 @@ describe("server annual video qualification", () => {
 	it.each([
 		VIDEO_RETAIL_PRICE_VERSION,
 		HAPPYWAN_RETAIL_PRICE_VERSION,
+		SEEDANCE_26_RETAIL_PRICE_VERSION,
 		MAGI_RETAIL_PRICE_VERSION,
 		VIDEO_EFFECT_RETAIL_PRICE_VERSION,
 	])("%s rejects qualification changes and cross-owner proof", async (version) => {

@@ -33,6 +33,12 @@ export function getPublicImageSitemapEntries(baseUrl: string) {
 			images: toolContent[id].guide.map(({ shot }) => screenshotUrl(shot)),
 		})),
 		{
+			path: "/reference-image-editor",
+			images: ["pair", "palette", "prompt"].map(
+				(step) => `/images/image-tools/guides/image-to-image-${step}.webp`,
+			),
+		},
+		{
 			path: "/models",
 			images: [
 				...MODEL_PAGES.map((model) => modelImage(model.artwork)),

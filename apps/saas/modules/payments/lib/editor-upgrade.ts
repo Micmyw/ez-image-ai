@@ -11,6 +11,7 @@ import {
 	imageGifFrameCountSchema,
 	imageGifFrameDurationMsSchema,
 } from "@repo/config/product-schemas";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 import { z } from "zod";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
@@ -20,6 +21,7 @@ import {
 	type TemporaryReferenceReceipt,
 } from "../../media/lib/temporary-reference-upload";
 import {
+	REFERENCE_EDITOR_PATH,
 	scopedImageToolPath,
 	SCOPED_IMAGE_TOOL_PATHS,
 	sanitizeToolReturnPath,
@@ -40,6 +42,7 @@ const storedEditorUpgradeDraftSchema = z
 		savedAt: z.number().int().nonnegative(),
 		// A null owner marks the guest text handoff. Unmarked legacy drafts have no proven owner.
 		ownerId: z.string().min(1).max(128).nullable(),
+		returnPath: z.literal(REFERENCE_EDITOR_PATH).optional(),
 		draft: z
 			.object({
 				productKey: z.enum(EZPIC_PRODUCT_KEYS),
@@ -48,6 +51,7 @@ const storedEditorUpgradeDraftSchema = z
 						kind: z.enum(["image-to-image", "text-to-image"]),
 						prompt: z.string().max(10_000),
 						sourceAssetId: z.string().max(128).optional(),
+						referenceAssetId: z.string().max(128).optional(),
 						skuKey: z.enum(IMAGE_SKU_KEYS),
 						aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).default("auto"),
 						outputFormat: z.enum(IMAGE_OUTPUT_FORMATS).optional(),
@@ -61,6 +65,7 @@ const storedEditorUpgradeDraftSchema = z
 		parentJobId: z.string().min(1).max(128).nullable(),
 		sourceReady: z.boolean(),
 		temporaryReference: temporaryReferenceReceiptSchema.optional(),
+		secondaryReference: temporaryReferenceReceiptSchema.optional(),
 	})
 	.strict()
 	.refine((value) =>
@@ -68,10 +73,24 @@ const storedEditorUpgradeDraftSchema = z
 			? value.draft.input.sourceAssetId === undefined && value.parentJobId === null
 			: value.draft.input.sourceAssetId !== undefined &&
 				(!value.sourceReady || Boolean(value.draft.input.sourceAssetId)),
-	);
+	)
+	.refine(({ returnPath, ownerId, draft, temporaryReference, secondaryReference }) => {
+		const { sourceAssetId, referenceAssetId } = draft.input;
+		if (returnPath !== REFERENCE_EDITOR_PATH)
+			return referenceAssetId === undefined && !secondaryReference;
+		// A partially filled draft may have either photo. Receipts never switch slots.
+		return Boolean(
+			ownerId &&
+			supportsReferencePair(draft.productKey) &&
+			(!referenceAssetId || sourceAssetId !== referenceAssetId) &&
+			(!temporaryReference || temporaryReference.assetId === sourceAssetId) &&
+			(!secondaryReference || secondaryReference.assetId === referenceAssetId),
+		);
+	});
 
 export interface EditorUpgradeDraft {
 	temporaryReference?: TemporaryReferenceReceipt;
+	secondaryReference?: TemporaryReferenceReceipt;
 	draft: EditorDraftInput;
 	parentJobId: string | null;
 	sourceReady: boolean;
@@ -201,6 +220,7 @@ export function stageEditorUpgradeDraft(
 		savedAt: now,
 		...draft,
 		ownerId: scope?.ownerId ?? null,
+		returnPath: scope?.returnPath === REFERENCE_EDITOR_PATH ? scope.returnPath : undefined,
 	});
 	if (!parsed.success) return null;
 	const normalizedDraft = normalizeStoredEditorDraft(parsed.data.draft);
@@ -236,13 +256,32 @@ export function readEditorUpgradeDraft(
 		storage.removeItem(key);
 		if (!saved || now - saved.savedAt > EDITOR_UPGRADE_TTL_MS) return null;
 		if (saved.savedAt > now + 5 * 60_000) return null;
+		if (
+			(scope?.returnPath === REFERENCE_EDITOR_PATH) !==
+			(saved.returnPath === REFERENCE_EDITOR_PATH)
+		)
+			return null;
 		const draft = normalizeStoredEditorDraft(saved.draft);
 		if (!draft) return null;
+		if (saved.returnPath === REFERENCE_EDITOR_PATH) {
+			// A slow checkout can outlive either upload without invalidating the other slot.
+			if (saved.temporaryReference && Date.parse(saved.temporaryReference.expiresAt) <= now) {
+				delete saved.temporaryReference;
+				draft.input.sourceAssetId = "";
+				saved.sourceReady = false;
+				saved.parentJobId = null;
+			}
+			if (saved.secondaryReference && Date.parse(saved.secondaryReference.expiresAt) <= now) {
+				delete saved.secondaryReference;
+				delete draft.input.referenceAssetId;
+			}
+		}
 		return {
 			draft,
 			parentJobId: saved.parentJobId,
 			sourceReady: saved.sourceReady,
 			...(saved.temporaryReference ? { temporaryReference: saved.temporaryReference } : {}),
+			...(saved.secondaryReference ? { secondaryReference: saved.secondaryReference } : {}),
 		};
 	} catch {
 		return null;

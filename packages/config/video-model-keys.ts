@@ -7,6 +7,7 @@ export const VIDEO_MODEL_KEYS = [
 	"video-magi-2",
 	"video-happywan",
 	"video-happywan-prime",
+	"video-seedance-2-6",
 	"video-seedance-2-5",
 	"video-seedance-2-mini",
 	"video-seedance-1-pro-fast",

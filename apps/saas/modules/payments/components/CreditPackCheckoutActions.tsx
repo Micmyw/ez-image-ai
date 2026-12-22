@@ -21,6 +21,11 @@ import { reportCheckoutDiagnostic, redirectCheckout } from "../lib/checkout-diag
 import { trackCheckoutStage } from "../lib/conversion";
 import { saveCreditPackCheckoutContext } from "../lib/credit-pack-checkout-context";
 import {
+	creditPackSignupHref,
+	rememberCreditPackSelection,
+	type CreditPackSelection,
+} from "../lib/credit-pack-selection";
+import {
 	createCreditPackCheckoutAttemptController,
 	filterCreditPackCheckoutProviders,
 	type CreditPackCheckoutProvider,
@@ -45,9 +50,11 @@ const CreditPackPaymentContext = createContext<{
 
 export function CreditPackPaymentOptions({
 	active,
+	initialPack,
 	children,
 }: {
 	active: boolean;
+	initialPack?: CreditPackSelection;
 	children: ReactNode;
 }) {
 	const t = useTranslations();
@@ -77,10 +84,33 @@ export function CreditPackPaymentOptions({
 		}),
 	);
 	const providers = [...new Set([...availability.values()].flatMap((entry) => entry.providers))];
-	const provider = selectedProvider ?? providers[0] ?? null;
+	const previousProviderUnavailable = Boolean(
+		initialPack &&
+		!selectedProvider &&
+		!availability.get(initialPack.packKey)?.providers.includes(initialPack.provider),
+	);
+	const provider = previousProviderUnavailable
+		? null
+		: (selectedProvider ?? initialPack?.provider ?? providers[0] ?? null);
+	const paymentOptions = useRef<HTMLDivElement>(null);
+	const scrolled = useRef(false);
+	useEffect(() => {
+		if (!active || loading || !initialPack || scrolled.current || !paymentOptions.current) return;
+		paymentOptions.current.scrollIntoView({ block: "start" });
+		scrolled.current = true;
+	}, [active, loading, initialPack]);
 	return (
 		<CreditPackPaymentContext.Provider value={{ provider, availability }}>
-			<div className="credit-pack-payment-options min-h-24" aria-busy={loading}>
+			<div
+				ref={paymentOptions}
+				className="credit-pack-payment-options min-h-24 scroll-mt-20"
+				aria-busy={loading}
+			>
+				{previousProviderUnavailable && !loading && providers.length > 0 && (
+					<output className="text-sm text-amber-200 block">
+						{t("pricing.creditPackProviderChanged")}
+					</output>
+				)}
 				{loading ? (
 					<output className="min-h-24 text-sm flex items-center text-[#b8adbf]" aria-live="polite">
 						{t("pricing.paymentOptionsLoading")}
@@ -106,7 +136,13 @@ export function CreditPackPaymentOptions({
 	);
 }
 
-export function CreditPackCheckoutActions({ packKey }: { packKey: PublicCreditPackKey }) {
+export function CreditPackCheckoutActions({
+	packKey,
+	locale = "en",
+}: {
+	packKey: PublicCreditPackKey;
+	locale?: string;
+}) {
 	const t = useTranslations();
 	const router = useRouter();
 	const payment = usePaymentAction();
@@ -178,11 +214,17 @@ export function CreditPackCheckoutActions({ packKey }: { packKey: PublicCreditPa
 	);
 	const processing = payment.action?.key.startsWith(`pack:${packKey}:`);
 
+	function signIn(provider: CreditPackCheckoutProvider) {
+		const selection = { packKey, provider };
+		rememberCreditPackSelection(selection);
+		router.push(creditPackSignupHref(selection, locale));
+	}
+
 	async function beginCheckout(provider: CreditPackCheckoutProvider) {
 		if (!canPay || inflight.current) return;
 		trackCheckoutStage("purchase_clicked", "CREDIT_PACK");
 		if (!ownerId || !scope) {
-			router.push("/signup?redirectTo=%2Fpricing");
+			signIn(provider);
 			return;
 		}
 		if (!payment.acquire(`pack:${packKey}:${provider}`)) return;
@@ -236,7 +278,7 @@ export function CreditPackCheckoutActions({ packKey }: { packKey: PublicCreditPa
 				return;
 			if (payment.getSnapshot() === action) payment.release();
 			if (getErrorCode(error) === "UNAUTHORIZED") {
-				router.push("/signup?redirectTo=%2Fpricing");
+				signIn(provider);
 				return;
 			}
 			setCheckoutUnavailable(true);
@@ -279,7 +321,9 @@ export function CreditPackCheckoutActions({ packKey }: { packKey: PublicCreditPa
 					createdIntentId={recoveryIntentId}
 				/>
 			)}
-			{(checkoutUnavailable || availability?.failed || (availability?.ready && !canPay)) && (
+			{(checkoutUnavailable ||
+				availability?.failed ||
+				(availability?.ready && provider && !canPay)) && (
 				<p className="mt-2 text-xs leading-5 text-center text-[#ff9da8]" role="alert">
 					{t("pricing.creditPackCheckoutUnavailable")}
 				</p>

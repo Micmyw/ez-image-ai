@@ -135,6 +135,101 @@ async function mockBilling(page: Page, options: BillingFixtures = {}) {
 	);
 }
 
+test("a verified account can earn in an excluded region without sharing its draft", async ({
+	page,
+}) => {
+	await mockBilling(page);
+	await page.setViewportSize({ width: 320, height: 640 });
+	let completed = 0,
+		links = 0,
+		daily = 0;
+	let claimed = false;
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, "clipboard", {
+			value: {
+				writeText: async () => {
+					throw new Error("denied");
+				},
+			},
+		});
+		Object.defineProperty(navigator, "share", {
+			value: async (data: ShareData) => {
+				(window as Window & { sharedInvite?: ShareData }).sharedInvite = data;
+				throw new DOMException("Canceled", "AbortError");
+			},
+		});
+	});
+	await page.route("**/api/rpc/media/*", async (route) => {
+		const url = new URL(route.request().url());
+		const path = url.pathname.split("/").at(-1);
+		let json: unknown;
+		if (path === "getCreditAccount")
+			json = {
+				spendableCredits: String((claimed ? 2 : 0) + 5 * completed),
+				reservedCredits: "0",
+				creditDebt: "0",
+				version: 1,
+			};
+		else if (path === "getDailyCheckIn" || path === "claimDailyCheckIn") {
+			if (path === "claimDailyCheckIn") {
+				claimed = true;
+				daily++;
+			}
+			json = {
+				day: new Date().toISOString().slice(0, 10),
+				checkedIn: claimed,
+				streakDays: claimed ? 1 : 0,
+				rewardCredits: 2,
+				loginAllowance: "excluded",
+			};
+		} else if (path === "getInviteRewards" || path === "createInviteLink") {
+			const issue = path === "createInviteLink";
+			if (issue) links++;
+			json = {
+				completed,
+				rewardCredits: 5,
+				limit: 5,
+				link: issue ? url.origin + "/api/rewards/invite?code=" + "a".repeat(32) : null,
+			};
+		} else return route.fallback();
+		return route.fulfill({ json: { json } });
+	});
+	await page.goto("/pricing");
+	const earn = page.locator('[data-test="header-rewards"]');
+	await expect(earn).toBeInViewport();
+	await earn.click();
+	const dialog = page.getByRole("dialog", { name: "Earn credits" });
+	await expect(dialog.getByText(/welcome bonus isn’t available/)).toBeVisible();
+	await expect(dialog.getByText("0 credits available")).toBeVisible();
+	await expect(dialog.getByRole("button", { name: "Claim 2 credits" })).toBeInViewport();
+	await expect(dialog.getByRole("button", { name: "Get my invite link" })).toBeEnabled();
+	expect(links).toBe(0);
+	await dialog.getByRole("button", { name: "Claim 2 credits" }).click();
+	await expect(dialog.getByText("2 credits available")).toBeVisible();
+	await expect(dialog.getByRole("button", { name: "Claimed 2 credits" })).toBeDisabled();
+	await dialog.getByRole("button", { name: "Get my invite link" }).click();
+	await dialog.getByRole("button", { name: "Share", exact: true }).click();
+	expect(
+		await page.evaluate(() => (window as Window & { sharedInvite?: ShareData }).sharedInvite),
+	).toEqual({ url: new URL(page.url()).origin + "/api/rewards/invite?code=" + "a".repeat(32) });
+	await expect(dialog.getByText(/manually/)).not.toBeVisible();
+	await dialog.getByRole("button", { name: "Copy link" }).click();
+	await expect(dialog.getByText(/manually/)).toBeVisible();
+	await expect(dialog.getByRole("textbox")).toBeFocused();
+	expect(links).toBe(1);
+	expect(daily).toBe(1);
+	await expect(dialog.getByText("0/5")).toBeVisible();
+	completed = 5;
+	await dialog.getByRole("button", { name: "Refresh invitation count" }).click();
+	await expect(dialog.getByText("27 credits available")).toBeVisible();
+	await expect(dialog.getByText("5/5")).toBeVisible();
+	await expect(dialog.getByRole("textbox")).toHaveCount(0);
+	await expect(dialog.getByText(/all your invitation rewards/)).toBeVisible();
+	expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+	await page.keyboard.press("Escape");
+	await expect(dialog).not.toBeVisible();
+});
+
 test("daily check-in from the header awards the third-day bonus and refreshes the balance", async ({
 	page,
 }) => {

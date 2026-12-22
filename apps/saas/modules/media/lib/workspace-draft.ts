@@ -1,4 +1,5 @@
 import { IMAGE_SKU_KEYS_BY_PRODUCT } from "@repo/config/client";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 import { z } from "zod";
 
 import { sanitizeEffectEditorReturnPath } from "../../effects/lib/editor-selection";
@@ -14,6 +15,7 @@ import {
 	type TemporaryReferenceReceipt,
 } from "./temporary-reference-upload";
 import {
+	REFERENCE_EDITOR_PATH,
 	SCOPED_IMAGE_TOOL_PATHS,
 	scopedImageToolPath,
 	sanitizeToolReturnPath,
@@ -24,7 +26,10 @@ export interface WorkspaceDraft {
 	submitted?: true;
 	/** Browser-local capsule ID only; never a media authorization token. */
 	authDraftId?: string;
+	/** Restoring a partial upload must not revive a discarded file in the other slot. */
+	authDraftSlot?: "primary" | "secondary";
 	temporaryReference?: TemporaryReferenceReceipt;
+	secondaryReference?: TemporaryReferenceReceipt;
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	values: GenerationFormValues;
 	parentJobId: string | null;
@@ -83,10 +88,26 @@ const storedDraftSchema = z
 		parentJobId: z.string().min(1).max(128).nullable(),
 		submitted: z.literal(true).optional(),
 		temporaryReference: temporaryReferenceReceiptSchema.optional(),
+		secondaryReference: temporaryReferenceReceiptSchema.optional(),
 		fundingSource: z.enum(["CREDITS", "IMAGE_PASS"]).optional(),
 		authDraftId: z.uuid().optional(),
+		authDraftSlot: z.enum(["primary", "secondary"]).optional(),
 	})
-	.strict();
+	.strict()
+	.refine((draft) =>
+		draft.pathname === REFERENCE_EDITOR_PATH
+			? supportsReferencePair(draft.values.productKey) &&
+				(!draft.authDraftSlot || Boolean(draft.authDraftId)) &&
+				(!draft.temporaryReference ||
+					draft.temporaryReference.assetId === draft.values.sourceAssetId) &&
+				(!draft.secondaryReference ||
+					draft.secondaryReference.assetId === draft.values.referenceAssetId) &&
+				(!draft.values.referenceAssetId ||
+					draft.values.referenceAssetId !== draft.values.sourceAssetId)
+			: !draft.authDraftSlot &&
+				!draft.secondaryReference &&
+				draft.values.referenceAssetId === undefined,
+	);
 
 export function saveWorkspaceDraft(
 	storage: WorkspaceStorage,
@@ -105,8 +126,10 @@ export function saveWorkspaceDraft(
 			parentJobId: draft.parentJobId,
 			submitted: draft.submitted,
 			temporaryReference: draft.temporaryReference,
+			secondaryReference: draft.secondaryReference,
 			fundingSource: draft.fundingSource,
 			authDraftId: draft.authDraftId,
+			authDraftSlot: draft.authDraftSlot,
 		});
 		if (!parsed.success) return false;
 		const key = workspaceStorageKey(ownerId, pathname);
@@ -156,13 +179,28 @@ export function loadWorkspaceDraft(
 			)
 		)
 			return null;
+		if (pathname === REFERENCE_EDITOR_PATH) {
+			if (data.temporaryReference && Date.parse(data.temporaryReference.expiresAt) <= now) {
+				data.values.sourceAssetId = "";
+				data.parentJobId = null;
+				delete data.temporaryReference;
+				delete data.submitted;
+			}
+			if (data.secondaryReference && Date.parse(data.secondaryReference.expiresAt) <= now) {
+				data.values.referenceAssetId = "";
+				delete data.secondaryReference;
+				delete data.submitted;
+			}
+		}
 		return {
 			values: data.values,
 			parentJobId: data.parentJobId,
 			...(data.submitted && { submitted: true as const }),
 			...(data.authDraftId ? { authDraftId: data.authDraftId } : {}),
+			...(data.authDraftSlot ? { authDraftSlot: data.authDraftSlot } : {}),
 			...(data.fundingSource ? { fundingSource: data.fundingSource } : {}),
 			...(data.temporaryReference ? { temporaryReference: data.temporaryReference } : {}),
+			...(data.secondaryReference ? { secondaryReference: data.secondaryReference } : {}),
 		};
 	} catch {
 		return null;
@@ -202,6 +240,7 @@ function safeWorkspaceReturnPath(value: string): string | null {
 	if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return null;
 	const url = new URL(value, "https://workspace-return.invalid");
 	if (url.origin !== "https://workspace-return.invalid" || url.hash) return null;
+	if (url.pathname === REFERENCE_EDITOR_PATH) return url.search ? null : REFERENCE_EDITOR_PATH;
 	if (url.pathname === FIGURINE_PATH)
 		return [...url.searchParams.keys()].every((key) => key === "lang" || key === "look")
 			? sanitizeToolReturnPath(value)

@@ -1,9 +1,20 @@
+import type { PaidPlanId } from "@repo/config/client";
+import { PRICING_EVENTS } from "@repo/config/pricing-events";
 import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
 import { hasGrowthAnalyticsConsent } from "@repo/utils/lib/growth-analytics-cookie";
 import type { StarterActionName, StarterEntry } from "@repo/utils/lib/pvuv";
 
 type ProductKind = "PLAN" | "CREDIT_PACK" | "IMAGE_PASS";
 type Stage = "purchase_clicked" | "checkout_requested" | "checkout_redirected" | "checkout_failed";
+
+export function trackPricingSelection(
+	...[action, plan]: [Exclude<keyof typeof PRICING_EVENTS, "plan">] | ["plan", PaidPlanId]
+) {
+	void trackBrowserGrowthEvent({
+		name: PRICING_EVENTS[action],
+		properties: plan ? { plan } : {},
+	}).catch(() => undefined);
+}
 
 export function trackStarterAction(name: StarterActionName) {
 	void trackBrowserGrowthEvent({

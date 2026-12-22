@@ -1,6 +1,7 @@
 "use client";
 
 import { useSession } from "@auth/hooks/use-session";
+import { Button } from "@repo/ui/components/button";
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { useTranslations } from "next-intl";
 import { useContext, useEffect, useRef, useState, type ReactEventHandler, type Ref } from "react";
@@ -48,9 +49,9 @@ export function InlineOutputPreview({
 		url: asset.preview?.url,
 	});
 	const [time, setTime] = useState(() => Date.now());
-	const retryCount = useRef(0);
+	const automaticRetryUsed = useRef(false);
 	const [retryKey, setRetryKey] = useState(0);
-	const [unavailable, setUnavailable] = useState(false);
+	const [previewState, setPreviewState] = useState<"ready" | "refreshing" | "unavailable">("ready");
 	if (display.version !== asset.contentVersion || (!display.url && asset.preview?.url)) {
 		setDisplay({ version: asset.contentVersion, url: asset.preview?.url });
 	}
@@ -70,41 +71,52 @@ export function InlineOutputPreview({
 		return () => clearTimeout(timer);
 	}, [deadline, outputDeadline, refresh]);
 	const refreshPreview = async () => {
+		if (previewState === "refreshing") return;
+		automaticRetryUsed.current = true;
+		setPreviewState("refreshing");
 		try {
 			const result = await refresh();
 			const next = result.data?.assets.find(
 				(candidate) =>
 					candidate.id === asset.id && candidate.contentVersion === asset.contentVersion,
 			);
-			if (result.isError || !next?.preview || Date.parse(next.visibleUntil) <= Date.now()) {
-				setUnavailable(true);
+			if (
+				result.isError ||
+				!next?.preview?.url ||
+				!(Date.parse(next.visibleUntil) > Date.now()) ||
+				!(Date.parse(next.preview.expiresAt) > Date.now())
+			) {
+				setPreviewState("unavailable");
 				return;
 			}
-			// Use the completed authorization response, not the previous render's URL.
+			// A fresh authorization can return the same URL. Remount for that retry too.
 			setDisplay({ version: next.contentVersion, url: next.preview.url });
 			setRetryKey((value) => value + 1);
-			setUnavailable(false);
+			setPreviewState("ready");
 		} catch {
-			setUnavailable(true);
+			setPreviewState("unavailable");
 		}
 	};
-	if (now >= outputDeadline) return <p>{t("comparisonUnavailable")}</p>;
-	if (unavailable)
+	if (!(now < outputDeadline)) return <p>{t("comparisonUnavailable")}</p>;
+	if (previewState !== "ready" || !display.url)
 		return (
-			<div>
-				<p>{t("comparisonUnavailable")}</p>
-				<button
+			<div
+				className="p-4 gap-3 text-sm flex flex-col items-center rounded-xl border border-dashed text-center"
+				aria-busy={previewState === "refreshing"}
+			>
+				<p>
+					{t("previewFailed")} {t("refreshExplanation")}
+				</p>
+				<Button
 					type="button"
-					onClick={() => {
-						retryCount.current = 0;
-						void refreshPreview();
-					}}
+					className="min-h-11 h-auto"
+					loading={previewState === "refreshing"}
+					onClick={() => void refreshPreview()}
 				>
-					{t("retry")}
-				</button>
+					{t("reloadPreview")}
+				</Button>
 			</div>
 		);
-	if (!display.url) return <p aria-busy="true">{t("loading")}</p>;
 	const loaded: ReactEventHandler<HTMLImageElement> = (event) => {
 		recordOutputLoaded(jobId, asset.id, event.currentTarget);
 		onOutputLoaded?.(event.currentTarget);
@@ -112,11 +124,10 @@ export function InlineOutputPreview({
 	const failed = async () => {
 		// One automatic credential refresh per mounted content identity. Persistent
 		// missing/invalid objects must not create a status/sign/download retry loop.
-		if (retryCount.current >= 1) {
-			setUnavailable(true);
+		if (automaticRetryUsed.current) {
+			setPreviewState("unavailable");
 			return;
 		}
-		retryCount.current++;
 		await refreshPreview();
 	};
 	return (

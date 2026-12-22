@@ -28,14 +28,40 @@ export function useResultVisibility(
 ) {
 	const [seen, setSeen] = useState<string>();
 	const stop = useRef<() => void>(undefined);
-	useLayoutEffect(() => () => stop.current?.(), [jobId, assetId]);
+	const observing = useRef<HTMLImageElement>(undefined);
+	const loadCurrent = useRef<typeof loaded>(undefined);
+	useLayoutEffect(() => {
+		loadCurrent.current = loaded;
+	});
+	useLayoutEffect(
+		() => () => {
+			stop.current?.();
+			observing.current = undefined;
+			loadCurrent.current = undefined;
+		},
+		[jobId, assetId],
+	);
 
 	// A slow approved image can paint progressively, well before "load". Browsers
 	// don't fire a metadata event for img. Check only its local intrinsic size,
 	// with bounded backoff while waiting for headers. Normal loads win immediately.
 	const previewRef = useCallback(
 		(image: HTMLImageElement | null) => {
-			if (!image || !reveal || image.complete) return;
+			if (!image) return;
+			// A cached image may have finished before React attached its load listener.
+			// Let the commit finish, then use the same decode and visibility checks.
+			if (image.complete) {
+				if (!jobId || !assetId || !image.naturalWidth) return;
+				let attached = true;
+				queueMicrotask(() => {
+					if (attached && image.isConnected && image.complete && image.naturalWidth)
+						loadCurrent.current?.(image);
+				});
+				return () => {
+					attached = false;
+				};
+			}
+			if (!reveal) return;
 			let delay = 350;
 			const check = () => {
 				if (!image.isConnected || image.complete) return;
@@ -48,14 +74,22 @@ export function useResultVisibility(
 			let timer = setTimeout(check, delay);
 			return () => clearTimeout(timer);
 		},
-		[reveal],
+		[reveal, jobId, assetId],
 	);
 
 	function loaded(image: HTMLImageElement) {
+		if (observing.current === image) return;
 		reveal?.(image);
-		if (!assetId || !jobId || seen === assetId || typeof IntersectionObserver === "undefined")
+		if (
+			!assetId ||
+			!jobId ||
+			seen === assetId ||
+			typeof IntersectionObserver === "undefined" ||
+			typeof image.decode !== "function"
+		)
 			return;
 		stop.current?.();
+		observing.current = image;
 		let visible = false;
 		const observer = new IntersectionObserver(
 			([entry]) => {
@@ -67,7 +101,10 @@ export function useResultVisibility(
 		const dispose = () => {
 			observer.disconnect();
 			document.removeEventListener("visibilitychange", record);
-			if (stop.current === dispose) stop.current = undefined;
+			if (stop.current === dispose) {
+				stop.current = undefined;
+				observing.current = undefined;
+			}
 		};
 		const record = () => {
 			if (

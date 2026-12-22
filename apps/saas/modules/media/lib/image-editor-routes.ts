@@ -20,6 +20,7 @@ export function isImageEditorPath(path: string) {
 		path === "/" ||
 		path === "/create" ||
 		path === "/image-to-image" ||
+		path === "/reference-image-editor" ||
 		path === "/photo-to-coloring-page" ||
 		path === "/photo-to-figurine" ||
 		path === "/christmas-wallpaper" ||

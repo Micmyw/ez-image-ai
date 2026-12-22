@@ -30,7 +30,7 @@ const editorParams = {
 };
 
 type EditorReturn = {
-	path: "/" | "/create" | "/image-to-image";
+	path: "/" | "/create" | "/image-to-image" | "/reference-image-editor";
 	params: Partial<Record<keyof typeof editorParams, unknown>>;
 };
 
@@ -38,6 +38,8 @@ function onboardingDestination(editor?: EditorReturn) {
 	if (!editor) return "/onboarding";
 	const query = new URLSearchParams();
 	for (const [key, schema] of Object.entries(editorParams)) {
+		if (editor.path === "/reference-image-editor" && ["lang", "mode", "example"].includes(key))
+			continue;
 		const parsed = schema.safeParse(editor.params[key as keyof typeof editorParams]);
 		if (parsed.success) query.set(key, parsed.data);
 	}

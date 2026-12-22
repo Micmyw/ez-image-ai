@@ -51,6 +51,14 @@ describe("bounded acquisition attribution", () => {
 	])("rejects attack/private path %s", (value) => {
 		expect(sanitizeAttributionPath(value, origin)).toBeNull();
 	});
+	it("retains only the reference editor landing path for private drafts", () => {
+		const path = "/reference-image-editor";
+		const url = `${origin}${path}?authDraft=private&guestJob=private#asset=private`;
+		const source = collectFirstTouchAttribution(url, "", now);
+		expect(source).toMatchObject({ landingPath: path, source: "direct" });
+		expect(JSON.stringify(source)).not.toContain("private");
+		expect(sanitizeAttributionPath(`${path}/private`, origin)).toBeNull();
+	});
 	it("redacts private resource IDs and organization slugs", () => {
 		expect(sanitizeAttributionPath("/edits/private-id?token=secret", origin)).toBe("/edits");
 		expect(sanitizeAttributionPath("/private-org/settings/billing", origin)).toBe(

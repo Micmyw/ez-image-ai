@@ -13,6 +13,7 @@ import {
 import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_LEGACY_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_STANDARD_OFFER,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
@@ -168,7 +169,7 @@ describe("image-pass funding contract", () => {
 		expect(subscription.sql).toContain('s."currentPeriodEnd">');
 		expect(subscription.values).toContain(databaseNow);
 		expect(subscription.values).toContain("owner");
-		expect(tx.$queryRaw.mock.calls[4].slice(1)).toContain(false);
+		expect(tx.$queryRaw.mock.calls[4][2].values.at(-3)).toBe(false);
 	});
 	it("supports the highest current image SKU as exactly one successful output", () => {
 		expect(() =>
@@ -270,18 +271,18 @@ describe("GPT Image 2.6 pass admission", () => {
 		requireModelAccess: true,
 	};
 	it.each([
-		getImagePassOfferSnapshot(),
+		IMAGE_PASS_THREE_OFFER,
 		IMAGE_PASS_LEGACY_OFFER,
 		IMAGE_PASS_STANDARD_OFFER,
-		{ ...getImagePassOfferSnapshot(), allowedSkuKeys: [...policy.addedSkuKeys] },
-		{ ...getImagePassOfferSnapshot(), amount: "1.00" },
+		{ ...IMAGE_PASS_THREE_OFFER, allowedSkuKeys: [...policy.addedSkuKeys] },
+		{ ...IMAGE_PASS_THREE_OFFER, amount: "1.00" },
 	])(
 		"requires the complete USD 2.99 offer, even with a paid subscription: %j",
 		async (offerSnapshot) => {
 			for (const requireModelAccess of [true, false]) {
 				const tx = { $queryRaw: vi.fn(async () => [{ id: "unit", offerSnapshot }]) };
 				const result = assertImagePassAvailable({ ...selection, requireModelAccess }, tx as never);
-				if (JSON.stringify(offerSnapshot) === JSON.stringify(getImagePassOfferSnapshot()))
+				if (JSON.stringify(offerSnapshot) === JSON.stringify(IMAGE_PASS_THREE_OFFER))
 					await expect(result).resolves.toBeUndefined();
 				else await expect(result).rejects.toThrow("IMAGE_PASS_INSUFFICIENT");
 			}
@@ -337,7 +338,7 @@ describe("GPT Image 2.6 pass admission", () => {
 					.mockResolvedValueOnce([{ now: new Date("2099-01-01T00:00:00Z") }])
 					.mockResolvedValueOnce([])
 					.mockResolvedValueOnce([
-						{ id: "unit", grantId: "grant", offerSnapshot: getImagePassOfferSnapshot() },
+						{ id: "unit", grantId: "grant", offerSnapshot: IMAGE_PASS_THREE_OFFER },
 					]),
 			};
 			await expect(
@@ -350,8 +351,9 @@ describe("GPT Image 2.6 pass admission", () => {
 				...unknown[],
 			];
 			expect(parts.join("?")).toContain("FOR UPDATE OF unit,g");
-			expect(parameters).toContain(JSON.stringify(getImagePassOfferSnapshot()));
-			expect(parameters).toContain(true);
+			const where = parameters[1] as { values: unknown[] };
+			expect(where.values).toContain(JSON.stringify(IMAGE_PASS_THREE_OFFER));
+			expect(where.values).toContain(true);
 			expect(tx.$executeRaw).toHaveBeenCalledTimes(4);
 		},
 	);
@@ -390,6 +392,7 @@ describe("GPT Image 2.6 pass admission", () => {
 	it("projects the current catalog only for current grants and never mutates a frozen grant", async () => {
 		for (const offerSnapshot of [
 			getImagePassOfferSnapshot(),
+			IMAGE_PASS_THREE_OFFER,
 			IMAGE_PASS_LEGACY_OFFER,
 			IMAGE_PASS_STANDARD_OFFER,
 		]) {
@@ -402,7 +405,7 @@ describe("GPT Image 2.6 pass admission", () => {
 					]),
 			};
 			const balance = await getImagePassBalance({ ownerId: "owner" }, tx as never);
-			const current = offerSnapshot.offerVersion === "2026-11-04.2";
+			const current = offerSnapshot.amount === "2.99";
 			expect([...balance.availableSkuKeys].sort()).toEqual(
 				[...(current ? IMAGE_SKU_KEYS : offerSnapshot.allowedSkuKeys)].sort(),
 			);

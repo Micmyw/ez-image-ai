@@ -39,6 +39,8 @@
 		"contactSales": "Contact sales",
 		"concurrentEdits": "{count, plural, one {# concurrent edit} other {# concurrent edits}}",
 		"creditExpiry": "Credits refresh monthly and unused credits do not roll over.",
+		"creditPackReview": "Your selection",
+		"creditPackProviderChanged": "Your previous payment method is unavailable for this pack. Choose another method.",
 		"creditPackCheckoutUnavailable": "This payment option is unavailable right now.",
 		"creditPacks": "Credit Packs",
 		"creditPackTitle": "{credits} Credits",
@@ -166,6 +168,7 @@
 			"monthlyAlternative": "Prefer monthly billing? {credits} credits with",
 			"editorExample": "{count, plural, one {# edit} other {# edits}} at your current settings · {cost, plural, one {# credit} other {# credits}} each",
 			"starterExample": "That’s {count} GPT Image 2 edits at 1K. Other settings use different amounts.",
+			"editorAllowance": "{credits} credits · {count, plural, one {# edit} other {# edits}}",
 			"atCurrentSettings": "{credits} credits a month · {count, plural, one {# edit} other {# edits}} at your current settings"
 		},
 		"buyCredits": "Buy credits",

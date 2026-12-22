@@ -7,6 +7,7 @@ import {
 import {
 	VIDEO_SUPPLIER_PRICE_VERSION,
 	HAPPYWAN_SUPPLIER_PRICE_VERSION,
+	SEEDANCE_26_SUPPLIER_PRICE_VERSION,
 	MAGI_RETAIL_PRICE_VERSION,
 	MAGI_SUPPLIER_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
@@ -209,6 +210,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("video public catalogue pricing and readiness", () => {
+	it("requires separate 2.6 approval and only exposes priced, enabled combinations", () => {
+		const productKey = "video-seedance-2-6";
+		const approved = {
+			...environment,
+			SEEDANCE_26_PRICE_ACCEPTED_VERSION: SEEDANCE_26_SUPPLIER_PRICE_VERSION,
+		};
+		const model = (env: Record<string, string>, disabled = new Set<string>()) =>
+			buildVideoCatalogModels(env, bindings, true, disabled).find(
+				(entry) => entry.productKey === productKey,
+			)!;
+		expect(model(environment).available).toBe(false);
+		expect(model(approved, new Set(["media.model.video-seedance-2-6.enabled"])).available).toBe(
+			false,
+		);
+		const current = model(approved);
+		expect(current.available).toBe(true);
+		expect(current.options).toHaveLength(324);
+		expect(current.options.every((option) => option.available && option.credits)).toBe(true);
+		expect(JSON.stringify(current)).not.toMatch(
+			/bytedance|fixture-only|pricingBasis|providerCost|HYPOTHETICAL/,
+		);
+	});
 	it("keeps both HappyWan tariffs distinct with no provider identifiers or input controls in the price list", () => {
 		const enabled = {
 			...environment,

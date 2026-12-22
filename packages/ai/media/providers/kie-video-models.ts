@@ -61,6 +61,7 @@ export function resolveKieVideoModelId(productKey: string, mode: VideoMode): str
 		case "video-seedance-1-5-pro":
 			return "bytedance/seedance-1.5-pro";
 		case "video-seedance-2":
+		case "video-seedance-2-6":
 		case "video-seedance-2-5":
 		case "video-seedance-2-mini":
 		case "video-seedance-2-fast":
@@ -167,6 +168,7 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 			};
 			break;
 		case "video-seedance-2":
+		case "video-seedance-2-6":
 		case "video-seedance-2-5":
 		case "video-seedance-2-mini":
 		case "video-seedance-2-fast":
@@ -178,7 +180,9 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 				generate_audio: input.sound,
 				nsfw_checker: true,
 				web_search: false,
-				...(input.productKey === "video-seedance-2-5" ? { output_format: "mp4" } : {}),
+				...(input.productKey === "video-seedance-2-5" || input.productKey === "video-seedance-2-6"
+					? { output_format: "mp4" }
+					: {}),
 				...(image ? { first_frame_url: imageUrl } : {}),
 			};
 			break;

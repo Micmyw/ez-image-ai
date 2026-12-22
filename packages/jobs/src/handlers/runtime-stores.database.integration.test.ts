@@ -1221,6 +1221,63 @@ describe("production media runtime stores", () => {
 		},
 	);
 
+	it.each(["approved", "swapped-before-claim", "swapped-before-send"])(
+		"dispatches a reference pair only in the frozen quote order (%s)",
+		async (state) => {
+			const { jobId } = await seedReservedJob("image-nano-banana-2-lite", { pair: true });
+			const job = await client.generationJob.findUniqueOrThrow({
+				where: { id: jobId },
+				include: {
+					assets: {
+						where: { role: "INPUT" },
+						orderBy: { position: "asc" },
+						include: { asset: true },
+					},
+					quote: true,
+				},
+			});
+			const { sourceAssetId, referenceAssetId } = job.quote.inputSnapshot as Record<string, string>;
+			expect(job.assets).toMatchObject([
+				{ position: 0, assetId: sourceAssetId },
+				{ position: 1, assetId: referenceAssetId },
+			]);
+			const swap = () =>
+				client.$executeRaw`UPDATE generation_job_asset SET position=1-position WHERE "jobId"=${jobId} AND role='INPUT'`;
+			const sign = vi.fn(async ({ key }: { key: string }) => "https://private.example/" + key);
+			const store = createTestDispatchStore({ createSignedReadUrl: sign });
+			if (state === "swapped-before-claim") {
+				// Change the job and its bindings together. Only the quote still
+				// records which image this owner chose as the subject.
+				await swap();
+				await client.$executeRaw`UPDATE generation_job SET "inputSnapshot"="inputSnapshot"||
+					jsonb_build_object('sourceAssetId',"inputSnapshot"->'referenceAssetId',
+						'referenceAssetId',"inputSnapshot"->'sourceAssetId') WHERE id=${jobId}`;
+				await expect(store.claimDispatch({ jobId, version: 0 })).rejects.toThrow(
+					"Input asset is not ready",
+				);
+				expect(sign).not.toHaveBeenCalled();
+				expect(await client.generationAttempt.count({ where: { jobId } })).toBe(0);
+				return;
+			}
+			const claim = await store.claimDispatch({ jobId, version: 0 });
+			if (!claim || !("attemptId" in claim)) throw new Error("Expected a dispatch claim");
+			expect(claim.input).toMatchObject({
+				sourceAsset: {
+					assetId: sourceAssetId,
+					transferUrl: "https://private.example/" + job.assets[0]!.asset.objectKey,
+				},
+				referenceAsset: {
+					assetId: referenceAssetId,
+					transferUrl: "https://private.example/" + job.assets[1]!.asset.objectKey,
+				},
+			});
+			expect(sign).toHaveBeenCalledTimes(2);
+			if (state === "swapped-before-send") await swap();
+			await expect(store.consumeSubmissionPermit(claim)).resolves.toBe(state === "approved");
+			await expect(store.consumeSubmissionPermit(claim)).resolves.toBe(false);
+		},
+	);
+
 	it("refuses a job edited during input authorization even when timestamps and public version are unchanged", async () => {
 		const { jobId } = await seedReservedJob("image-nano-banana-2-lite");
 		const workflowId = crypto.randomUUID();
@@ -5703,6 +5760,7 @@ async function claimFixtureOutboxEvent(id: string, workerId: string, now: Date) 
 async function seedReservedJob(
 	productKey: "image-fast" | "image-quality" | "image-nano-banana-2-lite" | "video-fast",
 	options?: {
+		pair?: boolean;
 		ownerId?: string;
 		credits?: bigint;
 		pricingSnapshot?: {
@@ -5722,6 +5780,10 @@ async function seedReservedJob(
 	const inputAssetId = productKey.startsWith("video")
 		? undefined
 		: await seedReadyImageInput(ownerId, suffix);
+	const referenceAssetId = options?.pair
+		? await seedReadyImageInput(ownerId, crypto.randomUUID())
+		: undefined;
+	const edit = referenceAssetId ? { kind: "ROOT" as const, rootAssetId: inputAssetId! } : undefined;
 	const account = await client.creditAccount.upsert({
 		where: { ownerType_ownerId: { ownerType: "USER", ownerId } },
 		create: { ownerType: "USER", ownerId },
@@ -5738,6 +5800,7 @@ async function seedReservedJob(
 					kind: "image-to-image",
 					prompt: "test",
 					sourceAssetId: inputAssetId!,
+					...(edit && referenceAssetId ? { referenceAssetId, editContext: edit } : {}),
 					skuKey: "nano-banana-2-lite-1k",
 					aspectRatio: "auto",
 				}
@@ -5799,7 +5862,12 @@ async function seedReservedJob(
 			submittedByUserId: ownerId,
 			quoteId: quote.id,
 			idempotencyKey: `task4-runtime:${suffix}`,
-			inputAssetIds: inputAssetId ? [inputAssetId] : [],
+			inputAssetIds: referenceAssetId
+				? [inputAssetId!, referenceAssetId]
+				: inputAssetId
+					? [inputAssetId]
+					: [],
+			...(edit ? { edit, expectedAssetModerationProvider: "test" } : {}),
 			expectedModerationRuleVersion: "TEST_ALLOW_RUNTIME_STORES_V1",
 			...(inputAssetId
 				? {

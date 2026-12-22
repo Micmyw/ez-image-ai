@@ -16,6 +16,18 @@ export const UserScalarFieldEnumSchema = z.enum(['id', 'name', 'email', 'emailVe
 
 export type UserScalarFieldEnum = z.infer<typeof UserScalarFieldEnumSchema>;
 
+// File: InviteRewardLinkScalarFieldEnum.schema.ts
+
+export const InviteRewardLinkScalarFieldEnumSchema = z.enum(['ownerId', 'code', 'firstBrowserHash', 'previousBrowserHash', 'latestBrowserHash', 'createdAt'])
+
+export type InviteRewardLinkScalarFieldEnum = z.infer<typeof InviteRewardLinkScalarFieldEnumSchema>;
+
+// File: InviteRewardRegistrationScalarFieldEnum.schema.ts
+
+export const InviteRewardRegistrationScalarFieldEnumSchema = z.enum(['inviteeId', 'inviterId', 'browserHash', 'rewardSlot', 'createdAt'])
+
+export type InviteRewardRegistrationScalarFieldEnum = z.infer<typeof InviteRewardRegistrationScalarFieldEnumSchema>;
+
 // File: GrowthEventScalarFieldEnum.schema.ts
 
 export const GrowthEventScalarFieldEnumSchema = z.enum(['id', 'sessionHash', 'userId', 'internal', 'name', 'path', 'source', 'medium', 'campaign', 'device', 'productKind', 'errorCategory', 'diagnostics', 'createdAt'])
@@ -779,6 +791,33 @@ export const UserSchema = z.object({
 });
 
 export type UserType = z.infer<typeof UserSchema>;
+
+
+// File: InviteRewardLink.schema.ts
+
+export const InviteRewardLinkSchema = z.object({
+  ownerId: z.string(),
+  code: z.string(),
+  firstBrowserHash: z.string(),
+  previousBrowserHash: z.string().nullish(),
+  latestBrowserHash: z.string().nullish(),
+  createdAt: z.date(),
+});
+
+export type InviteRewardLinkType = z.infer<typeof InviteRewardLinkSchema>;
+
+
+// File: InviteRewardRegistration.schema.ts
+
+export const InviteRewardRegistrationSchema = z.object({
+  inviteeId: z.string(),
+  inviterId: z.string(),
+  browserHash: z.string(),
+  rewardSlot: z.number().int().nullish(),
+  createdAt: z.date(),
+});
+
+export type InviteRewardRegistrationType = z.infer<typeof InviteRewardRegistrationSchema>;
 
 
 // File: GrowthEvent.schema.ts

@@ -37,6 +37,7 @@ const fixedPaths = new Set([
 	"/create",
 	"/try",
 	"/image-to-image",
+	"/reference-image-editor",
 	"/photo-to-coloring-page",
 	"/gta-6-wallpaper",
 	"/gta-loading-screen-generator",

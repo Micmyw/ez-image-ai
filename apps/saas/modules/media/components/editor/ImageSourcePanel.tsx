@@ -44,6 +44,10 @@ const uploadStatusLabels = {
 
 export function ImageSourcePanel({
 	pickerRef,
+	slot,
+	hideLibrary = false,
+	onLocalFileChange,
+	onSecondFile,
 	jobId,
 	onStartPortrait,
 	ownerId = null,
@@ -61,6 +65,10 @@ export function ImageSourcePanel({
 	presentation = "default",
 }: {
 	pickerRef?: RefObject<PhotoPicker | null>;
+	slot?: "primary" | "secondary";
+	hideLibrary?: boolean;
+	onLocalFileChange?: (file: File | null) => void;
+	onSecondFile?: (file: File) => void;
 	jobId?: string | null;
 	onStartPortrait?: () => void;
 	ownerId?: string | null;
@@ -80,6 +88,8 @@ export function ImageSourcePanel({
 	const t = useTranslations("media.editor.source");
 	const safety = useTranslations("media.safety");
 	const composer = useTranslations("studio.composer");
+	const slotLabel =
+		slot === "primary" ? "Main photo" : slot === "secondary" ? "Reference image" : undefined;
 	const [, sharePreview] = useContext(LocalReferencePreview);
 	const visible = usePageVisible();
 	const [pending, setPending] = useState(false);
@@ -170,14 +180,16 @@ export function ImageSourcePanel({
 		temporaryReference?.assetId === sourceAssetId ? temporaryReference : undefined;
 	const temporaryStatus = useTemporaryReferenceStatus({
 		ownerId,
-		jobId,
+		// Two-image admission needs a signed decision for each current asset. A
+		// previous job's primary status must not suppress polling for either slot.
+		jobId: slot ? undefined : jobId,
 		reference: currentTemporaryReference,
 		enabled: active && visible && !referenceExpired && !pending,
 	});
 	const temporaryPresentation = temporaryReferenceReviewPresentation(
 		temporaryStatus.data,
 		temporaryStatus.error,
-		temporaryStatus.readyInJob,
+		!slot && temporaryStatus.readyInJob,
 	);
 	const serverPreviewEnabled =
 		Boolean(ownerId) &&
@@ -208,10 +220,12 @@ export function ImageSourcePanel({
 			? terminalSafetyMessage(preview.error)
 			: null;
 	const readablePreview = !serverPreviewEnabled || preview.isError ? undefined : preview.data;
+	const canSubmitTemporary = slot
+		? Boolean(ownerId && !temporaryStatus.error && temporaryStatus.data?.status === "APPROVED")
+		: temporaryPresentation.canSubmit;
 	const ready = Boolean(
 		sourceAssetId &&
-		(readablePreview ||
-			(currentTemporaryReference && !referenceExpired && temporaryPresentation.canSubmit)) &&
+		(readablePreview || (currentTemporaryReference && !referenceExpired && canSubmitTemporary)) &&
 		!pending,
 	);
 	const previewUrl = replacing
@@ -224,10 +238,19 @@ export function ImageSourcePanel({
 			? currentLocalPreview.url
 			: undefined;
 	useEffect(() => {
-		if (!ownerId || !uploadedUrl) return;
+		if (slot === "secondary" || !ownerId || !uploadedUrl) return;
 		sharePreview({ ownerId, assetId: sourceAssetId, url: uploadedUrl });
 		return () => sharePreview(null);
-	}, [ownerId, sourceAssetId, uploadedUrl, sharePreview]);
+	}, [ownerId, sourceAssetId, uploadedUrl, sharePreview, slot]);
+	// Only the second slot can provide a normalized file to the local color sampler.
+	const localFile =
+		currentLocalPreview && (!safetyMessage || replacing) && !referenceExpired
+			? currentLocalPreview.file
+			: null;
+	useEffect(() => {
+		if (slot !== "secondary") return;
+		onLocalFileChange?.(localFile);
+	}, [localFile, onLocalFileChange, slot]);
 	const status = replacing
 		? uploadStatusLabels[currentLocalPreview.status]
 		: referenceExpired
@@ -248,12 +271,24 @@ export function ImageSourcePanel({
 
 	const placeholder =
 		currentTemporaryReference || referenceExpired || safetyMessage ? status : "preparing";
+	function statusText(key: typeof status | "preparing") {
+		if (slotLabel) {
+			if (key === "ready") return `${slotLabel} ready`;
+			if (key === "checking") return `Checking ${slotLabel.toLowerCase()}…`;
+			if (key === "uploadedForGeneration")
+				return "Safety review unavailable. Remove this image and try uploading it again later.";
+			if (key === "reviewStatusUnavailable")
+				return "Waiting for the safety review. Retry the upload if this persists.";
+		}
+		return t(key);
+	}
 	function replaceSource() {
 		if (!pickerRef?.current?.open()) removeSource();
 	}
 
 	const source = (
 		<div
+			data-source-slot={slot}
 			data-source-state={sourceAssetId || currentLocalPreview ? "selected" : "empty"}
 			className={
 				compact
@@ -262,15 +297,19 @@ export function ImageSourcePanel({
 			}
 		>
 			<div className="composer-reference-actions gap-3 flex flex-wrap items-center justify-between">
-				<h2 className={compact ? "sr-only" : "font-medium text-sm"}>{label ?? t("title")}</h2>
-				<Button
-					type="button"
-					size="sm"
-					variant="ghost"
-					render={(props) => <Link {...props} prefetch={false} href="/assets" />}
-				>
-					{presentation === "composer" ? composer("fromAssets") : t("chooseLibrary")}
-				</Button>
+				<h2 className={compact ? "sr-only" : "font-medium text-sm"}>
+					{label ?? slotLabel ?? t("title")}
+				</h2>
+				{!hideLibrary && slot !== "secondary" && (
+					<Button
+						type="button"
+						size="sm"
+						variant="ghost"
+						render={(props) => <Link {...props} prefetch={false} href="/assets" />}
+					>
+						{presentation === "composer" ? composer("fromAssets") : t("chooseLibrary")}
+					</Button>
+				)}
 			</div>
 			{(sourceAssetId || currentLocalPreview) && (
 				<div
@@ -286,7 +325,7 @@ export function ImageSourcePanel({
 							<img
 								data-clarity-mask="true"
 								src={previewUrl}
-								alt={t("selectedAlt")}
+								alt={slotLabel ?? t("selectedAlt")}
 								className="size-full object-contain"
 							/>
 						) : (
@@ -294,7 +333,7 @@ export function ImageSourcePanel({
 								className="p-3 text-xs flex size-full items-center justify-center text-center text-muted-foreground"
 								aria-live="polite"
 							>
-								{t(placeholder)}
+								{statusText(placeholder)}
 							</div>
 						)}
 					</div>
@@ -304,20 +343,22 @@ export function ImageSourcePanel({
 								className={compact ? "text-xs text-muted-foreground" : "font-medium text-sm"}
 								aria-live="polite"
 							>
-								{t(status)}
+								{statusText(status)}
 							</p>
 						)}
 						{!compact && <p className="mt-1 text-xs text-muted-foreground">{t("private")}</p>}
-						<Button
-							type="button"
-							size="sm"
-							variant="ghost"
-							className={presentation === "composer" ? "composer-remove-reference" : "mt-2"}
-							onClick={removeSource}
-							aria-label={t("remove")}
-						>
-							{presentation === "composer" ? <XIcon size={14} aria-hidden="true" /> : t("remove")}
-						</Button>
+						{(!slot || !pending) && (
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								className={presentation === "composer" ? "composer-remove-reference" : "mt-2"}
+								onClick={removeSource}
+								aria-label={slotLabel ? `Remove ${slotLabel.toLowerCase()}` : t("remove")}
+							>
+								{presentation === "composer" ? <XIcon size={14} aria-hidden="true" /> : t("remove")}
+							</Button>
+						)}
 					</div>
 				</div>
 			)}
@@ -343,6 +384,9 @@ export function ImageSourcePanel({
 					compact={compact}
 					presentation={presentation}
 					uploadLabel={uploadLabel}
+					slotLabel={slotLabel}
+					onSecondFile={slot === "primary" ? onSecondFile : undefined}
+					onDiscardLocalFile={slot && !sourceAssetId ? removeSource : undefined}
 					maximumImageBytes={maximumImageBytes}
 					onChange={updateUpload}
 					onPendingChange={updatePending}

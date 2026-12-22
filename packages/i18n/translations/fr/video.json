@@ -1,5 +1,6 @@
 {
 	"videoV1": {
+		"seedance26Frame": "Pour Seedance 2.6, chaque côté doit mesurer entre 301 et 5 999 pixels. Le grand côté doit mesurer moins de 2,5 fois le petit.",
 		"variant": "Variante du modèle",
 		"currentVariant": "Actuelle : {variant}",
 		"baseVariant": "Base : {variant}",

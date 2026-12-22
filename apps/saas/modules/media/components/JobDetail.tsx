@@ -14,6 +14,7 @@ import { useJob } from "../hooks/use-job";
 import { isEditorProductKey } from "../lib/editor-recovery";
 import { isPublicImageSkuKey } from "../lib/image-sku-selection";
 import { getJobPresentation } from "../lib/job-status";
+import { REFERENCE_EDITOR_PATH } from "../lib/tool-return-path";
 import { GenerationFailureNotice } from "./GenerationFailureNotice";
 import { GenerationQueueNotice } from "./GenerationQueueNotice";
 import { ModerationNotice } from "./ModerationNotice";
@@ -42,6 +43,7 @@ export function JobDetail({ jobId }: { jobId: string }) {
 	const aspectRatio =
 		editorProductKey && isImageAspectRatio(job.data.aspectRatio) ? job.data.aspectRatio : null;
 	const canReuse = Boolean(editorProductKey && skuKey && aspectRatio);
+	const reusePath = job.data.input?.referenceAssetId ? REFERENCE_EDITOR_PATH : "/create";
 	return (
 		<div>
 			<Link prefetch={false} href="/history" className="text-sm text-muted-foreground">
@@ -101,7 +103,11 @@ export function JobDetail({ jobId }: { jobId: string }) {
 						<Button
 							variant="primary"
 							render={(props) => (
-								<Link {...props} prefetch={false} href={`/create?reuseJob=${jobId}`} />
+								<Link
+									{...props}
+									prefetch={false}
+									href={`${reusePath}?reuseJob=${encodeURIComponent(jobId)}`}
+								/>
 							)}
 						>
 							{t("reuse")}

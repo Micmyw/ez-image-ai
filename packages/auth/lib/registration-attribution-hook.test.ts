@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
 	save: vi.fn(),
 	sendEmail: vi.fn(),
 	loginBonus: vi.fn(),
+	registerInvite: vi.fn(),
+	settleInvite: vi.fn(),
 	allowanceAllowed: true,
 	journeySave: vi.fn(),
 	logger: { error: vi.fn() },
@@ -34,6 +36,10 @@ vi.mock("@repo/database/auth", () => ({
 }));
 vi.mock("@repo/utils/free-eligibility", () => ({
 	canReceiveNewFreeAllowance: () => state.allowanceAllowed,
+}));
+vi.mock("@repo/database/media-invite-rewards", () => ({
+	recordInviteRegistration: state.registerInvite,
+	settleInviteReward: state.settleInvite,
 }));
 vi.mock("better-auth/adapters/prisma", async () => {
 	const { memoryAdapter } = await import("better-auth/adapters/memory");
@@ -60,10 +66,20 @@ vi.mock("@repo/notifications", () => ({ createWelcomeNotification: vi.fn() }));
 vi.mock("@repo/payments", () => ({ cancelProviderSubscription: vi.fn() }));
 
 import { runAnonymousBootstrapIdentity } from "./anonymous-boundary";
+import { writeInviteIntent } from "./invite-intent";
 
 const origin = "http://localhost:3000";
 const password = "isolated-test-password";
 let auth: typeof import("../auth").auth;
+
+function inviteCookies() {
+	const headers = new Headers();
+	writeInviteIntent("a".repeat(32), new Headers(), headers);
+	return headers
+		.getSetCookie()
+		.map((cookie) => cookie.split(";")[0])
+		.join("; ");
+}
 
 function sourceCookie(landingPath = "/blog/new-photo-ideas", consent = "true"): string {
 	return `consent=${consent}; consent_version=${ANALYTICS_CONSENT_VERSION}; ${ATTRIBUTION_COOKIE_NAME}=${encodeURIComponent(
@@ -156,6 +172,82 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 	});
 	afterAll(() => vi.unstubAllEnvs());
 	afterEach(() => vi.unstubAllGlobals());
+
+	it("binds a signed invitation once and settles after cross-device verification, independent of region or analytics", async () => {
+		state.allowanceAllowed = false;
+		const cookie = `consent=false; ${inviteCookies()}`;
+		const email = "invited-friend@example.test";
+		const response = await post(
+			"/sign-up/email",
+			{ email, password, name: "Friend", callbackURL: "/create" },
+			cookie,
+		);
+		expect(response.status).toBe(200);
+		const { user } = await response.json();
+		expect(state.registerInvite).toHaveBeenCalledExactlyOnceWith(
+			{
+				code: "a".repeat(32),
+				clickedAt: expect.any(Date),
+				browserHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+				inviteeId: user.id,
+			},
+			expect.anything(),
+		);
+		expect(state.settleInvite).not.toHaveBeenCalled();
+		expect(state.save).not.toHaveBeenCalled();
+		expect(
+			response.headers
+				.getSetCookie()
+				.some((item) => item.startsWith("ezpic_invite=") && item.includes("Max-Age=0")),
+		).toBe(true);
+		expect(
+			response.headers.getSetCookie().some((item) => item.startsWith("ezpic_invite_browser=")),
+		).toBe(false);
+
+		const verified = await auth.handler(new Request(latestMailUrl()));
+		expect(verified.status).toBe(302);
+		expect(new URL(verified.headers.get("location")!, origin).pathname).toBe("/create");
+		expect(state.settleInvite).toHaveBeenCalledExactlyOnceWith(user.id, expect.anything());
+		expect(state.loginBonus).not.toHaveBeenCalled();
+		await post("/sign-in/email", { email, password }, cookie);
+		expect(state.registerInvite).toHaveBeenCalledOnce();
+		expect(state.settleInvite).toHaveBeenCalledTimes(2);
+	});
+
+	it("never trusts invitation data from a request body, anonymous user or tampered cookie", async () => {
+		const cookie = inviteCookies();
+		await runAnonymousBootstrapIdentity("invited-guest@anonymous.invalid", () =>
+			post("/sign-in/anonymous", {}, cookie),
+		);
+		expect(state.settleInvite).not.toHaveBeenCalled();
+		await post(
+			"/sign-up/email",
+			{
+				email: "invalid-invite@example.test",
+				password,
+				name: "Invalid",
+				inviteCode: "a".repeat(32),
+			},
+			cookie.replace(/ezpic_invite=[a-f0-9]{32}/, `ezpic_invite=${"b".repeat(32)}`),
+		);
+		expect(state.registerInvite).not.toHaveBeenCalled();
+	});
+
+	it("keeps auth available on invite storage failures without logging credentials", async () => {
+		const error = new Error("private-invite-token");
+		state.registerInvite.mockRejectedValueOnce(error);
+		state.settleInvite.mockRejectedValueOnce(error);
+		await signup("invite-error@example.test", inviteCookies());
+		const verified = await auth.handler(new Request(latestMailUrl()));
+		expect(verified.status).toBe(302);
+		expect(state.logger.error).toHaveBeenCalledWith("Invite registration could not be saved", {
+			ctx: "inviteRegistration",
+		});
+		expect(state.logger.error).toHaveBeenCalledWith("Invite reward could not be settled", {
+			ctx: "inviteReward",
+		});
+		expect(JSON.stringify(state.logger.error.mock.calls)).not.toContain("private-invite-token");
+	});
 
 	it("snapshots actual email signup, clears its cookie, and ignores client-supplied attribution", async () => {
 		const response = await post(
@@ -258,6 +350,7 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 		const user = state.memory.user.find((candidate) => candidate.id === body.user.id)!;
 		user.twoFactorEnabled = true;
 		state.journeySave.mockClear();
+		state.settleInvite.mockClear();
 		const cookie = `${sourceCookie()}; ezpic_analytics_session=sha256:${"a".repeat(64)}`;
 		const pending = await post(
 			"/sign-in/email",
@@ -266,6 +359,7 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 		);
 		expect(await pending.json()).toMatchObject({ twoFactorRedirect: true });
 		expect(state.journeySave).not.toHaveBeenCalled();
+		expect(state.settleInvite).not.toHaveBeenCalled();
 		user.twoFactorEnabled = false;
 		await post("/sign-in/email", { email: "two-factor-journey@example.test", password }, cookie);
 		expect(state.journeySave).toHaveBeenCalledWith(
@@ -277,7 +371,16 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 			}),
 		);
 	});
-	it("returns the final session while optional diagnostics remain in the managed request lifetime", async () => {
+	it("includes a newly verified user with the administrator role", async () => {
+		const { body } = await signup("invited-admin@example.test", inviteCookies());
+		const user = state.memory.user.find((candidate) => candidate.id === body.user.id)!;
+		user.role = "admin";
+		const verified = await auth.handler(new Request(latestMailUrl()));
+		expect(verified.status).toBe(302);
+		expect(state.settleInvite).toHaveBeenCalledExactlyOnceWith(body.user.id, expect.anything());
+	});
+
+	it("returns the final session while invitation settlement and diagnostics remain in the managed request lifetime", async () => {
 		await signup("managed-journey@example.test");
 		await auth.handler(new Request(latestMailUrl()));
 		let release!: () => void;
@@ -285,6 +388,7 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 			release = resolve;
 		});
 		state.journeySave.mockImplementationOnce(() => pendingWrite);
+		state.settleInvite.mockImplementationOnce(() => pendingWrite);
 		const managed: Promise<unknown>[] = [];
 		const response = await runWithRequestDefer(
 			(work) => {
@@ -298,16 +402,17 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 				),
 		);
 		expect(response.status).toBe(200);
-		expect(managed).toHaveLength(1);
-		let completed = false;
-		void managed[0]!.then(() => {
-			completed = true;
-		});
+		expect(managed).toHaveLength(2);
+		let completed = 0;
+		for (const task of managed)
+			void task.then(() => {
+				completed++;
+			});
 		await Promise.resolve();
-		expect(completed).toBe(false);
+		expect(completed).toBe(0);
 		release();
 		await Promise.all(managed);
-		expect(completed).toBe(true);
+		expect(completed).toBe(2);
 	});
 
 	it("validates One Tap locally, preserves the guest, and attributes the final registered account", async () => {
@@ -340,12 +445,20 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 			});
 		});
 		vi.stubGlobal("fetch", fetch);
-		const cookie = `${sessionCookie(guest)}; ${sourceCookie("/blog/one-tap-entry")}; ezpic_analytics_session=sha256:${"b".repeat(64)}`;
+		const cookie = `${sessionCookie(guest)}; ${inviteCookies()}; ${sourceCookie("/blog/one-tap-entry")}; ezpic_analytics_session=sha256:${"b".repeat(64)}`;
 		const response = await post("/one-tap/callback", { idToken: token }, cookie);
 		expect(response.status).toBe(200);
 		const registered = (await response.json()).user as { id: string; isAnonymous?: boolean };
 		expect(registered.isAnonymous).not.toBe(true);
 		expect(registered.id).not.toBe(guestUser.id);
+		expect(state.registerInvite).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ inviteeId: registered.id }),
+			expect.anything(),
+		);
+		expect(state.settleInvite).toHaveBeenCalledExactlyOnceWith(registered.id, expect.anything());
+		expect(state.registerInvite.mock.invocationCallOrder[0]).toBeLessThan(
+			state.settleInvite.mock.invocationCallOrder[0]!,
+		);
 		expect(state.memory.user.some((candidate) => candidate.id === guestUser.id)).toBe(true);
 		expect(state.snapshots.get(registered.id)).toMatchObject({
 			landingPath: "/blog/one-tap-entry",
@@ -480,7 +593,7 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 	});
 
 	it("preserves the first touch across the actual OAuth redirect and snapshots its callback", async () => {
-		const cookie = sourceCookie("/blog/oauth-entry");
+		const cookie = `${sourceCookie("/blog/oauth-entry")}; ${inviteCookies()}`;
 		const requested = await post(
 			"/sign-in/social",
 			{ provider: "github", callbackURL: "/dashboard" },
@@ -528,6 +641,11 @@ describe("Better Auth registration attribution hooks with an isolated memory ada
 			new Request(callback, { headers: { cookie: `${oauthCookies}; ${cookie}` } }),
 		);
 		expect(completed.status).toBe(302);
+		expect(state.registerInvite).toHaveBeenCalledOnce();
+		expect(state.settleInvite).toHaveBeenCalledExactlyOnceWith(
+			state.registerInvite.mock.calls[0]![0].inviteeId,
+			expect.anything(),
+		);
 		expect(new URL(completed.headers.get("location") ?? "", origin).toString()).toBe(
 			`${origin}/dashboard`,
 		);

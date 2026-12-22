@@ -10,6 +10,7 @@ import type {
 	EditorRestoreNotice,
 	EditorRestoreState,
 } from "../lib/editor-recovery";
+import type { TemporaryReferenceReceipt } from "../lib/temporary-reference-upload";
 
 // Keep this split inside a client boundary so importing the server-side
 // RegisteredEditor does not add the signed-in editor to a visitor's bundle.
@@ -24,6 +25,8 @@ export const AccountInputPreparation = dynamic(() =>
 export function CreatorWorkspace(props: {
 	claimedDraft?: boolean;
 	initialDraft?: EditorDraftInput | null;
+	temporaryReference?: TemporaryReferenceReceipt;
+	secondaryReference?: TemporaryReferenceReceipt;
 	allowedProductKeys: EditorProductKey[];
 	allowedImageSkuKeys?: ImageSkuKey[];
 	restoreState: EditorRestoreState;

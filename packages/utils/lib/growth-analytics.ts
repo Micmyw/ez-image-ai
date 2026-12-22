@@ -1,4 +1,4 @@
-import { EZPIC_PRODUCT_KEYS, PLAN_IDS, type PaidPlanId } from "@repo/config/client";
+import { EZPIC_PRODUCT_KEYS, isPaidPlanId, PLAN_IDS, type PaidPlanId } from "@repo/config/client";
 import {
 	GENERATION_JOURNEY_OBSERVED,
 	generationJourneyObservationSchema,
@@ -15,6 +15,7 @@ import {
 	PORTRAIT_PACK_OBSERVED,
 	PORTRAIT_PACK_PLACEMENTS,
 } from "@repo/config/portrait-packs";
+import { PRICING_EVENT_NAMES, PRICING_EVENTS } from "@repo/config/pricing-events";
 import { z } from "zod";
 
 import { sendFirstPartyGrowthEvent } from "./conversion-transport";
@@ -51,6 +52,7 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"page_viewed",
 	"identity_observed",
 	"purchase_clicked",
+	...PRICING_EVENT_NAMES,
 	...STARTER_EVENT_NAMES,
 	"checkout_requested",
 	"checkout_redirected",
@@ -72,6 +74,7 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"preset_selected",
 	"example_prompt_selected",
 	"photo_example_selected",
+	"reference_look_applied",
 	"result_version_selected",
 	"photo_style_shared",
 	"photo_style_opened",
@@ -185,6 +188,7 @@ export const growthAnalyticsPropertiesSchema = z
 		homepageIdea: z.enum(HOMEPAGE_IDEA_KEYS).optional(),
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
+		referenceMode: z.enum(["background", "style", "lighting"]).optional(),
 		resultVersion: z.enum(["print", "variation"]).optional(),
 		starterEntry: z.enum(STARTER_ENTRIES).optional(),
 		homepagePlacement: z.enum(HOMEPAGE_IDEA_PLACEMENTS).optional(),
@@ -268,6 +272,19 @@ export const growthAnalyticsEventSchema = z
 		properties: growthAnalyticsPropertiesSchema.optional().default({}),
 	})
 	.strict()
+	.refine(({ name, properties }) => {
+		if (!PRICING_EVENT_NAMES.some((value) => name === value)) return true;
+		const selection = name === PRICING_EVENTS.plan;
+		return (
+			(!selection || isPaidPlanId(properties.plan)) &&
+			Object.keys(properties).every(
+				(key) =>
+					(selection && key === "plan") ||
+					key === "anonymousSessionHash" ||
+					Object.hasOwn(contentAttributionShape, key),
+			)
+		);
+	})
 	.refine(({ name, properties }) =>
 		isStarterEventName(name)
 			? Boolean(properties.starterEntry) &&
@@ -296,6 +313,14 @@ export const growthAnalyticsEventSchema = z
 		event.name === "public_image_tool_observed"
 			? Boolean(event.properties.imageTool) && !event.properties.generation
 			: !event.properties.imageTool,
+	)
+	.refine(({ name, properties }) =>
+		name === "reference_look_applied"
+			? Boolean(properties.referenceMode) &&
+				Object.keys(properties).every(
+					(key) => key === "referenceMode" || key === "anonymousSessionHash",
+				)
+			: properties.referenceMode === undefined,
 	)
 	.refine((event) =>
 		event.name === PORTRAIT_PACK_OBSERVED
@@ -631,14 +656,20 @@ export function createBrowserGrowthAnalyticsDispatcher(runtime: {
 			const enriched = growthAnalyticsEventSchema.parse({
 				...event,
 				properties: {
-					...context,
+					...(event.name === "reference_look_applied" ? {} : context),
 					...event.properties,
 					...(taskHash ? { task_hash: taskHash } : {}),
 					...(anonymousSessionHash ? { anonymousSessionHash } : {}),
 				},
 			});
-			// Keep this category inside the first-party report, off the window event bus.
-			if (event.properties.journey?.reason !== "nsfw_rejected")
+			// Keep detailed review outcomes inside the first-party report.
+			const reason = event.properties.generation?.reason;
+			if (
+				event.properties.journey?.reason !== "nsfw_rejected" &&
+				reason !== "content_rejected" &&
+				reason !== "review_required" &&
+				reason !== "safety_unavailable"
+			)
 				runtime.dispatch(EZPIC_GROWTH_EVENT_FIXTURE, enriched);
 			await runtime.sendExternal?.(enriched);
 			if (taskHash && event.name !== GENERATION_JOURNEY_OBSERVED)

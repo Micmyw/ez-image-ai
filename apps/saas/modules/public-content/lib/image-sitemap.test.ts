@@ -19,7 +19,7 @@ describe("public image sitemap", () => {
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", baseUrl);
 		const pageUrls = new Set(sitemap().map(({ url }) => url));
 		const entries = getPublicImageSitemapEntries(baseUrl);
-		expect(entries).toHaveLength(23);
+		expect(entries).toHaveLength(24);
 		expect(new Set(entries.map(({ url }) => url)).size).toBe(entries.length);
 		for (const entry of entries) {
 			expect(pageUrls.has(entry.url), entry.url).toBe(true);
@@ -44,6 +44,19 @@ describe("public image sitemap", () => {
 		expect(pages.find(({ url }) => url === baseUrl + href)?.images).toEqual(shots);
 		for (const shot of shots) {
 			expect(shot).not.toContain("-preview.webp");
+			expect(pages.filter(({ images }) => images.includes(shot))).toHaveLength(1);
+		}
+	});
+	it("lists all three screenshots only on the English reference image editor", () => {
+		const pages = getPublicImageSitemapEntries(baseUrl);
+		const shots = [
+			`${baseUrl}/images/image-tools/guides/image-to-image-pair.webp`,
+			`${baseUrl}/images/image-tools/guides/image-to-image-palette.webp`,
+			`${baseUrl}/images/image-tools/guides/image-to-image-prompt.webp`,
+		];
+		const editor = pages.find(({ url }) => url === `${baseUrl}/reference-image-editor`);
+		expect(editor?.images).toEqual(shots);
+		for (const shot of shots) {
 			expect(pages.filter(({ images }) => images.includes(shot))).toHaveLength(1);
 		}
 	});

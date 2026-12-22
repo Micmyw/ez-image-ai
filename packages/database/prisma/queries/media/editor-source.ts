@@ -1,4 +1,9 @@
-import { EZPIC_PRODUCT_KEYS } from "@repo/config";
+import {
+	EZPIC_PRODUCT_KEYS,
+	temporaryReferenceSchema,
+	type TemporaryReference,
+} from "@repo/config";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 
 import { Prisma } from "#prisma-runtime-client";
 
@@ -10,6 +15,7 @@ import {
 } from "./assets";
 import { imageEditSelection, imageJobSelection } from "./job-history";
 import { directReviewAttempt } from "./job-status";
+import { approvedReferencePairSql } from "./reference-pair";
 import { latestEvidence } from "./reviewed-asset";
 
 interface EditorOwner {
@@ -18,6 +24,13 @@ interface EditorOwner {
 }
 type Source = { id: string; status: "READY" | "VERIFYING"; mimeType: string; deletedAt: null };
 type Selection = { productKey: string; inputSnapshot: Record<string, unknown> };
+type ReusableInput = Selection & {
+	asset: Source | null;
+	referenceAsset: Source | null;
+	/** Server-only. Re-sign only the original, unexpired upload receipt. */
+	temporaryReference?: TemporaryReference;
+	referenceTemporary?: TemporaryReference;
+};
 
 const at = Prisma.sql`statement_timestamp()`;
 const source = Prisma.sql`json_build_object('id',asset.id,'status',asset.status,'mimeType',asset."mimeType",'deletedAt',null)`;
@@ -47,16 +60,79 @@ export async function getEditorReference(
 export async function getEditorJobInput(
 	input: EditorOwner & { jobId: string },
 	reader: SnapshotReader,
-) {
-	const [row] = await reader.$queryRaw<(Selection & { asset: Source | null })[]>`
-		SELECT job."productKey",${imageEditSelection} AS "inputSnapshot",${reference(input)} AS asset
+): Promise<ReusableInput | null> {
+	type Row = Selection & { asset: Source | null; receipts: Record<string, unknown> | null };
+	const [row] = await reader.$queryRaw<Row[]>`
+		SELECT job."productKey",${imageEditSelection} AS "inputSnapshot",${reference(input)} AS asset,
+			CASE WHEN job."inputSnapshot" ? 'referenceAssetId' THEN (
+				SELECT jsonb_strip_nulls(jsonb_build_object(
+					'temporaryReference', q."inputSnapshot"->'temporaryReference',
+					'referenceTemporary', q."inputSnapshot"->'referenceTemporary'))
+				FROM generation_quote q WHERE q.id=job."quoteId" AND q."ownerType"=job."ownerType"
+					AND q."ownerId"=job."ownerId" AND q."productKey"=job."productKey"
+					AND q."inputSnapshot"->>'sourceAssetId'=job."inputSnapshot"->>'sourceAssetId'
+					AND q."inputSnapshot"->>'referenceAssetId'=job."inputSnapshot"->>'referenceAssetId'
+			) END AS receipts
 		FROM generation_job job
 		LEFT JOIN media_asset asset ON asset.id=job."inputSnapshot"->>'sourceAssetId'
 		${latestEvidence}
 		WHERE job.id=${input.jobId} AND job."ownerType"='USER' AND job."ownerId"=${input.ownerId}
 			AND job."executionEngine"='legacy' AND job."productKey"=ANY(${[...EZPIC_PRODUCT_KEYS]}::text[])
 			AND job."inputSnapshot"->>'kind' IN ('image-to-image','text-to-image')`;
-	return row ?? null;
+	if (!row) return null;
+	const { receipts, ...selection } = row;
+	const { kind, sourceAssetId, referenceAssetId } = selection.inputSnapshot;
+	if (referenceAssetId === undefined) return { ...selection, referenceAsset: null };
+	if (
+		!receipts ||
+		kind !== "image-to-image" ||
+		!supportsReferencePair(row.productKey) ||
+		typeof sourceAssetId !== "string" ||
+		typeof referenceAssetId !== "string"
+	)
+		return null;
+	// The original approval may have expired or been revoked. Re-read both
+	// exact bindings in one snapshot before reissuing either private receipt.
+	let pair;
+	try {
+		pair = approvedReferencePairSql({
+			...input,
+			now: input.verification.now,
+			sourceAssetId,
+			referenceAssetId,
+			temporaryReference: receipts.temporaryReference,
+			referenceTemporary: receipts.referenceTemporary,
+		});
+	} catch {
+		return null;
+	}
+	const assets = await reader.$queryRaw<{ asset: Source; position: number }[]>`
+		SELECT ${source} AS asset, b.position FROM (
+			${pair.source} UNION ALL ${pair.reference}
+		) asset
+		JOIN generation_job_asset b ON b."jobId"=${input.jobId} AND b.role='INPUT'
+			AND b."assetId"=asset.id AND b."assetChecksum"=asset.checksum
+		WHERE ${supported} AND (SELECT count(*) FROM generation_job_asset
+			WHERE "jobId"=${input.jobId} AND role='INPUT')=2
+		ORDER BY b.position`;
+	if (
+		assets[0]?.position !== 0 ||
+		assets[0].asset.id !== sourceAssetId ||
+		assets[1]?.position !== 1 ||
+		assets[1].asset.id !== referenceAssetId
+	)
+		return null;
+	return {
+		...selection,
+		asset: assets[0].asset,
+		referenceAsset: assets[1].asset,
+		...(receipts.temporaryReference
+			? { temporaryReference: temporaryReferenceSchema.parse(receipts.temporaryReference) }
+			: {}),
+		...(receipts.referenceTemporary
+			? { referenceTemporary: temporaryReferenceSchema.parse(receipts.referenceTemporary) }
+			: {}),
+	};
 }
 
 // Read the owned output, its exact binding and the original controls together.

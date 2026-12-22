@@ -25,7 +25,9 @@ export const imageJobSelection = selectJobInput(
 	Prisma.sql`OR (k='prompt' AND job."inputSnapshot"->>'skuKey'=${MOTION_LAYERS.skuKey} AND v=to_jsonb(${MOTION_LAYERS.prompt}::text))`,
 );
 // Only an authorized edit timeline needs private instructions and the original reference.
-export const imageEditSelection = selectJobInput(Prisma.sql`OR k IN ('prompt','sourceAssetId')`);
+export const imageEditSelection = selectJobInput(
+	Prisma.sql`OR k IN ('prompt','sourceAssetId','referenceAssetId')`,
+);
 
 interface HistoryPage {
 	ownerId: string;

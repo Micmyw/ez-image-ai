@@ -191,6 +191,15 @@ export async function ImageToImagePage({
 							>
 								{t("guide.textToImage")}
 							</Link>
+							{locale === "en" && (
+								<Link
+									prefetch={false}
+									href="/reference-image-editor"
+									className="hover:text-white underline underline-offset-4"
+								>
+									Use a second image as a reference
+								</Link>
+							)}
 						</div>
 					</div>
 				</section>

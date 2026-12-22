@@ -1,13 +1,12 @@
 {
-	"metaTitle": "Seedance 2.6 – Ejemplos de vídeo y prompts editables",
-	"description": "Explora tres vídeos de Seedance 2.6, salta a cada escena y guarda un prompt con tiempos. Compara 2.6 y Flash o abre un borrador en Seedance 2.5.",
-	"lead": "Mira las transiciones, repite una escena y adapta el prompt.",
-	"status": "La generación con Seedance 2.6 aún no está disponible aquí.",
+	"metaTitle": "Seedance 2.6 – Generador de vídeo con IA, sonido y 4K",
+	"description": "Crea vídeos de 4 a 30 segundos con Seedance 2.6 a partir de texto o una imagen inicial. Prueba tres ejemplos, ajusta el sonido y revisa el coste en créditos.",
+	"lead": "Crea vídeos de 4 a 30 segundos a partir de texto o una foto, con sonido opcional y hasta 4K.",
 	"studio": {
 		"sample": "Ejemplo",
-		"examples": "Ejemplos de vídeo",
-		"prompts": "Prompts por escena",
-		"hint": "Pulsa un tiempo para ver la escena. Edita el texto de cada plano.",
+		"examples": "Vídeos y prompts",
+		"prompts": "Editar planos",
+		"hint": "Pulsa un tiempo para ver el plano. Usa un solo plano con tus ajustes o aplica la secuencia completa con sus tiempos y su formato.",
 		"jump": "Reproducir desde",
 		"scene": "Escena",
 		"retry": "Volver a cargar el vídeo",
@@ -18,12 +17,6 @@
 		"copied": "Copiado",
 		"download": "Guardar .txt",
 		"fallback": "Selecciona el prompt de abajo para copiarlo manualmente.",
-		"open": "Abrir en Seedance 2.5",
-		"note": "Solo un borrador. Consulta los créditos en el editor.",
-		"replace": "¿Quieres sustituir el borrador de vídeo de esta pestaña por tu prompt de Seedance 2.5? También se quitará la imagen inicial del borrador si la hay.",
-		"pending": "Hay una solicitud de vídeo pendiente o el borrador ha cambiado. Copia el prompt y revisa primero el editor de vídeo.",
-		"storage": "No se pudo abrir el borrador. Copia el prompt y pégalo en el editor de vídeo.",
-		"editor": "Editor de vídeo",
 		"runway": {
 			"title": "Cambios de pasarela",
 			"description": "Una modelo cubre el objetivo con seda violeta. La escena pasa del estudio a la playa y luego a la pasarela.",
@@ -32,7 +25,10 @@
 				"Retrocede mientras una modelo cubre el objetivo con seda violeta. Cuando la tela se retire, deja que aparezca una playa.",
 				"Sigue a una modelo de azul por la orilla. Mantén su ritmo cuando cruce una puerta roja.",
 				"Haz coincidir el paso con el de una modelo de negro y dorado en la pasarela. Abre el plano al oír los aplausos."
-			]
+			],
+			"prompt": "Una modelo cubre el objetivo con seda violeta. La tela cae y deja ver una playa. Sigue sus pasos mientras la arena se convierte en una pasarela.",
+			"topic": "De texto a vídeo",
+			"direction": "Une dos lugares con un solo gesto. La seda tapa el objetivo el tiempo justo para pasar del estudio a la playa."
 		},
 		"orbit": {
 			"title": "De gota a galaxia",
@@ -42,7 +38,10 @@
 				"Empieza dentro de una gota de agua. Retrocede hasta mostrar la hoja y una mariquita en el borde.",
 				"Pasa junto a un cervatillo y asciende por encima de las copas de los árboles. Deja que un río sinuoso guíe la mirada hacia el horizonte.",
 				"Sigue retrocediendo entre las nubes hasta encuadrar toda la Tierra. Funde la imagen con una espiral de estrellas al subir la música de cuerda."
-			]
+			],
+			"prompt": "Aleja la cámara desde una gota de rocío sobre una hoja. Sobrevuela un río sinuoso y atraviesa las nubes hasta que la Tierra se funda en una galaxia espiral.",
+			"topic": "De imagen a vídeo",
+			"direction": "Para lograr un movimiento similar, empieza con una foto en primer plano. Describe cómo se aleja la cámara y qué aparece en el encuadre."
 		},
 		"eye": {
 			"title": "El ojo en la ventana",
@@ -52,48 +51,110 @@
 				"En un restaurante tranquilo, los platos se estrellan contra el suelo. Sigue a una mujer que corre hacia la puerta.",
 				"Una masa translúcida irrumpe entre almacenes de ladrillo. Mantén la cámara baja mientras el agua salpica el cristal.",
 				"Mantén el plano de la mujer al levantar la vista. Inclina la cámara hacia el cielo y revela un inmenso ojo de color ámbar. Se apaga un retumbo grave."
-			]
-		}
+			],
+			"prompt": "Un vaso tiembla en la mesa de un restaurante. Un estruendo grave va en aumento. Sigue a una mujer hasta la ventana mientras un enorme ojo ámbar se abre sobre la ciudad.",
+			"topic": "Vídeo con sonido",
+			"direction": "Haz que el peligro se oiga antes de verlo. Activa el sonido y describe el silencio, el primer ruido y lo que acaba apareciendo."
+		},
+		"opening": "Probar una idea",
+		"placeholder": "Describe la escena, cómo se mueve la cámara y qué se oye…",
+		"firstFrame": "Añadir imagen inicial",
+		"replaceFrame": "Cambiar imagen",
+		"auto": "Auto",
+		"useShot": "Usar este plano",
+		"useAll": "Usar toda la secuencia",
+		"frame": "Inicio",
+		"usePrompt": "Usar prompt",
+		"viewShots": "Ver planos",
+		"close": "Cerrar",
+		"done": "Listo",
+		"clear": "Borrar prompt",
+		"back": "Volver al editor",
+		"generate": "Generar",
+		"signIn": "Inicia sesión para generar",
+		"unavailable": "Vista previa. Puedes editar y copiar prompts mientras no esté disponible la generación.",
+		"play": "Reproducir vistas previas",
+		"pause": "Pausar vistas previas",
+		"watch": "Ver ejemplo",
+		"browse": "Elige un fotograma para reproducir ese plano. Usa el prompt como punto de partida o edita la secuencia plano a plano."
 	},
-	"guide": "Cómo escribir un prompt para Seedance 2.6",
-	"intro": "Define el sujeto, un movimiento de cámara y un final claro para cada plano. Para unir dos planos, describe un detalle que siga visible después del corte.",
-	"tips": [
+	"faq": "Preguntas sobre Seedance 2.6",
+	"title": "Generador de vídeo con IA Seedance 2.6",
+	"faqGroups": [
 		{
-			"title": "Cambia el escenario",
-			"body": "Conserva la transición de seda del primer ejemplo. Sustituye la playa por un andén y usa la tela para ocultar el corte.",
-			"example": "La seda violeta llena el encuadre. Al caer, la misma modelo pisa un andén justo cuando llega un tren plateado."
+			"heading": "Primeros pasos",
+			"questions": [
+				{
+					"q": "¿Cómo puedo crear un vídeo con Seedance 2.6?",
+					"a": "Describe una escena o sube una imagen inicial en JPG, PNG o WebP y explica qué debe moverse. Elige de 4 a 30 segundos, el formato y la resolución. Inicia sesión, revisa los créditos y confirma. El vídeo aparecerá aquí y en tu historial de vídeos."
+				},
+				{
+					"q": "¿Este editor usa Seedance 2.6 o 2.6 Flash?",
+					"a": "Usa la versión estándar de Seedance 2.6, con resoluciones de 720p, 1080p y 4K. Si eliges Seedance 2.5 en el generador de vídeo, puedes usar 480p, 720p o 1080p."
+				},
+				{
+					"q": "¿Qué foto puedo usar como imagen inicial?",
+					"a": "Elige un archivo JPG, PNG o WebP que tengas permiso para usar. Cada lado debe medir entre 301 y 5999 píxeles. El lado largo debe medir menos de 2,5 veces lo que mide el corto. Una foto de 1920 × 1080 píxeles es válida."
+				},
+				{
+					"q": "¿Puedo alargar un vídeo o elegir el fotograma final?",
+					"a": "Aquí no puedes subir un vídeo ni fijar el fotograma final. Para continuar una escena, guarda un fotograma de tu propio vídeo, úsalo como imagen inicial y describe el siguiente movimiento. Obtendrás un clip independiente."
+				},
+				{
+					"q": "¿Cuánto puede durar un clip y qué formato elijo?",
+					"a": "Elige entre 4 y 30 segundos en pasos de un segundo. Prueba 9:16 para móviles, 16:9 para vídeo horizontal o 21:9 para una panorámica. También puedes elegir 1:1, 4:3, 3:4 o el formato automático."
+				}
+			]
 		},
 		{
-			"title": "Continúa la escena final",
-			"body": "Parte del último detalle visible. Elige una dirección y un sonido para los próximos segundos.",
-			"example": "Mantén el plano del ojo de color ámbar. Cuando se cierre, retrocede hasta enfocar la lluvia en la ventana. El retumbo da paso al sonido de una sola gota."
-		}
-	],
-	"compare": "Seedance 2.6, Flash y 2.5",
-	"about": "Seedance 2.6 es el modelo de vídeo de ByteDance para escenas de movimiento rápido, encuadres precisos y acciones sincronizadas. Las dos versiones 2.6 admiten de 4 a 30 segundos a 24 fps y referencias de texto, imagen, vídeo y audio.",
-	"columns": ["Modelo", "Resolución", "Cuándo usarlo"],
-	"versions": [
-		"Para planos detallados o un acabado en 4K. Permite editar, ampliar y definir el fotograma inicial y el final.",
-		"Para probar variaciones más rápido cuando basta con 1080p.",
-		"En el editor de EzImageAI, empieza con texto o una imagen inicial. Elige entre 4 y 30 segundos, con sonido opcional."
-	],
-	"faq": "Preguntas frecuentes",
-	"questions": [
-		{
-			"q": "¿Puedo generar un vídeo con Seedance 2.6 aquí?",
-			"a": "La generación con 2.6 y 2.6 Flash aún no está disponible en EzImageAI. Ver ejemplos, editar prompts y guardar el texto es gratis. Aún no hay un precio ni una fecha de apertura confirmados."
+			"heading": "Planos y sonido",
+			"questions": [
+				{
+					"q": "¿Cómo doy movimiento a una foto?",
+					"a": "Añade la imagen inicial y describe qué se mueve, qué permanece quieto y cómo se desplaza la cámara. Para un primer plano, prueba «Mantén la hoja enfocada mientras la gota se desliza hasta la punta. Aleja la cámara poco a poco hasta que aparezca el bosque»."
+				},
+				{
+					"q": "¿Seedance 2.6 genera vídeos con sonido?",
+					"a": "Sí. Activa «Audio» e indica cuándo empieza cada sonido. Prueba «Se oye un rumor grave que va en aumento y luego tiembla el vaso». Desactiva «Audio» si prefieres un vídeo mudo. Puedes añadir tu propia música después en un editor de vídeo."
+				},
+				{
+					"q": "¿Puedo aprovechar un solo plano de un ejemplo?",
+					"a": "Elige una miniatura, abre «Ver planos» y selecciona «Usar este plano». Conservarás tus ajustes. «Usar toda la secuencia» también aplica los tiempos y el formato del ejemplo. Revisa el nuevo coste antes de confirmar."
+				},
+				{
+					"q": "¿Cambia el vídeo al editar el prompt?",
+					"a": "El vídeo de ejemplo se mantiene. Cada prompt propone una forma de describir la acción. Puedes editar cada ejemplo por separado. Copia o descarga los cambios antes de salir de la página."
+				},
+				{
+					"q": "¿Cómo mantengo la continuidad de un personaje entre planos?",
+					"a": "Repite un detalle distintivo, como un abrigo azul, y mantén la dirección del movimiento. Si empiezas con una imagen, elige una donde se vean bien la cara y el vestuario."
+				}
+			]
 		},
 		{
-			"q": "¿Puedo usar estos prompts con Seedance 2.5?",
-			"a": "Sí. Abre un borrador para pasar el texto, la duración y la relación de aspecto al editor de 2.5, a 720p con sonido. Puedes cambiar los ajustes y consultar el coste antes de generar. Necesitas iniciar sesión y tener suficientes créditos."
-		},
-		{
-			"q": "¿Cambia el vídeo al editar el prompt?",
-			"a": "El vídeo de ejemplo se mantiene. Cada prompt propone una forma de describir la acción. Puedes editar cada ejemplo por separado. Copia o descarga los cambios antes de salir de la página."
-		},
-		{
-			"q": "¿Cómo mantengo la continuidad de un personaje entre planos?",
-			"a": "Repite un detalle distintivo, como un abrigo azul, y mantén la dirección del movimiento. Si empiezas con una imagen, elige una donde se vean bien la cara y el vestuario."
+			"heading": "Créditos y resultados",
+			"questions": [
+				{
+					"q": "¿Puedo probar Seedance 2.6 gratis?",
+					"a": "Ver los ejemplos, editar los prompts de cada plano y guardarlos como texto es gratis. Para generar un vídeo, inicia sesión con créditos suficientes para cubrir el coste indicado. El Image Pass solo sirve para imágenes."
+				},
+				{
+					"q": "¿De qué depende el coste en créditos?",
+					"a": "La duración y la resolución determinan el coste. Añadir una imagen inicial o sonido no cuesta más. Los planes anuales que cumplen los requisitos descuentan créditos a partir del quinto segundo. Probar, editar y guardar prompts es gratis."
+				},
+				{
+					"q": "¿Qué resolución elijo?",
+					"a": "Prueba la primera toma en 720p. Para ver más detalle, elige 1080p o 4K. Estos archivos MP4 pueden usar HEVC de 10 bits. Si tu navegador no reproduce el vídeo, descárgalo una vez aprobado y ábrelo con un reproductor compatible."
+				},
+				{
+					"q": "¿Qué hago si pierdo la conexión después de confirmar?",
+					"a": "Busca la tarea en «Historial de vídeos». Si la confirmación sigue pendiente en el editor, elige «Consultar la misma solicitud» para recuperarla antes de iniciar otro vídeo."
+				},
+				{
+					"q": "¿Puedo cerrar la página y descargar el vídeo más tarde?",
+					"a": "Sí. Una vez aceptada la solicitud, el vídeo se sigue procesando aunque cierres la página. Inicia sesión con la misma cuenta y abre «Historial de vídeos». Tras la aprobación, podrás reproducirlo y elegir «Descargar MP4»."
+				}
+			]
 		}
 	]
 }

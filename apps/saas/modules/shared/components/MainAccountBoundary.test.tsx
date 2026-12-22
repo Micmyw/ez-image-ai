@@ -73,6 +73,19 @@ describe("main account authentication boundary", () => {
 				"/create?authDraft=10000000-0000-4000-8000-000000000001&resume=text&model=image-gpt-image-2",
 		},
 		{
+			path: "/reference-image-editor" as const,
+			params: {
+				authDraft: "10000000-0000-4000-8000-000000000001",
+				resume: "text",
+				model: "image-gpt-image-2",
+				lang: "de",
+				mode: "video",
+				prompt: "private",
+			},
+			expected:
+				"/reference-image-editor?authDraft=10000000-0000-4000-8000-000000000001&resume=text&model=image-gpt-image-2",
+		},
+		{
 			path: "/image-to-image" as const,
 			params: {
 				lang: "fr",

@@ -90,6 +90,17 @@ const submission = {
 		aspectRatio: "auto" as const,
 	},
 };
+const pair = {
+	...submission,
+	input: {
+		...submission.input,
+		kind: "image-to-image" as const,
+		sourceAssetId: "primary-photo",
+		referenceAssetId: "style-photo",
+	},
+	temporaryReferenceToken: "private-primary-token",
+	referenceTemporaryToken: "private-reference-token",
+};
 const result = {
 	job: { id: "job-1", status: "QUEUED", version: 1, creditsReserved: "5" },
 	replayed: false,
@@ -135,6 +146,7 @@ describe("one-request generation", () => {
 	};
 	it.each([
 		"events",
+		"pair",
 		"queue",
 		"short queue",
 		"poll only",
@@ -171,25 +183,30 @@ describe("one-request generation", () => {
 						},
 					};
 				});
-				const request = renderGeneration().createGeneration.mutateAsync({
-					...submission,
-					temporaryReferenceToken: "private-token",
-					input: { ...submission.input, kind: "image-to-image", sourceAssetId: "asset" },
-				});
+				const request = renderGeneration().createGeneration.mutateAsync(
+					mode === "pair"
+						? pair
+						: {
+								...submission,
+								temporaryReferenceToken: "private-token",
+								input: { ...submission.input, kind: "image-to-image", sourceAssetId: "asset" },
+							},
+				);
 				if (mode === "unmounted") unmount();
 				await request;
 				const data = hooks.client!.getQueryData(key);
-				if (["queue", "events", "short queue", "no socket", "poll only"].includes(mode)) {
+				if (["queue", "events", "pair", "short queue", "no socket", "poll only"].includes(mode)) {
 					expect(data).toMatchObject({
-						firstReadAt: Date.now() + (mode === "queue" || mode === "events" ? 2000 : 750),
+						firstReadAt:
+							Date.now() + (mode === "queue" || mode === "events" || mode === "pair" ? 2000 : 750),
 						eventsEnabled,
 						status: "RESERVED",
-						input: { sourceAssetId: "asset" },
+						input: mode === "pair" ? pair.input : { sourceAssetId: "asset" },
 						inputReferenceState: "VERIFYING",
 						assets: [],
 						inputAssets: [],
 					});
-					expect(JSON.stringify(data)).not.toContain("private-token");
+					expect(JSON.stringify(data)).not.toContain("private-");
 				} else expect(data).toEqual(existing);
 				expect(hooks.client!.getQueryData(jobQueryKey(reserved.id, "owner-b"))).toBeUndefined();
 			} finally {
@@ -385,6 +402,81 @@ describe("one-request generation", () => {
 				idempotencyKey: api.createQuote.mock.calls[0]![0].preparation.idempotencyKey,
 			}),
 		);
+	});
+	it("binds both photos and both receipts to the prepared and submitted request", async () => {
+		const generation = renderGeneration();
+		const first = generation.prepareGeneration(pair);
+		const { referenceTemporaryToken, ...rest } = pair;
+		expect(generation.prepareGeneration({ referenceTemporaryToken, ...rest })).toBe(first);
+		await first;
+		const key = api.createQuote.mock.calls[0]![0].preparation.idempotencyKey;
+		expect(api.createQuote).toHaveBeenCalledExactlyOnceWith({
+			productKey: pair.productKey,
+			input: pair.input,
+			temporaryReferenceToken: pair.temporaryReferenceToken,
+			referenceTemporaryToken,
+			preparation: { expectedCredits: pair.expectedCredits, idempotencyKey: key },
+		});
+		await generation.createGeneration.mutateAsync(pair);
+		expect(api.submitGeneration).toHaveBeenCalledExactlyOnceWith({ ...pair, idempotencyKey: key });
+	});
+	it.each([
+		{ ...pair, input: { ...pair.input, referenceAssetId: "different-photo" } },
+		{ ...pair, referenceTemporaryToken: "new-reference-receipt" },
+		{ ...pair, temporaryReferenceToken: "new-primary-receipt" },
+		{
+			...pair,
+			input: {
+				...pair.input,
+				sourceAssetId: pair.input.referenceAssetId,
+				referenceAssetId: pair.input.sourceAssetId,
+			},
+			temporaryReferenceToken: pair.referenceTemporaryToken,
+			referenceTemporaryToken: pair.temporaryReferenceToken,
+		},
+	])("never reuses a prepared key for a changed photo role or receipt (%#)", async (edited) => {
+		const generation = renderGeneration();
+		await generation.prepareGeneration(pair);
+		await generation.prepareGeneration(edited);
+		await generation.createGeneration.mutateAsync(edited);
+		expect(api.createQuote).toHaveBeenCalledTimes(2);
+		const first = api.createQuote.mock.calls[0]![0].preparation.idempotencyKey;
+		const second = api.createQuote.mock.calls[1]![0].preparation.idempotencyKey;
+		expect(second).not.toBe(first);
+		expect(api.submitGeneration).toHaveBeenCalledExactlyOnceWith({
+			...edited,
+			idempotencyKey: second,
+		});
+	});
+	it("does not coalesce another pair or change an uncertain request before an explicit edit", async () => {
+		const generation = renderGeneration();
+		const edited = { ...pair, input: { ...pair.input, referenceAssetId: "different-photo" } };
+		const lost = Promise.withResolvers<typeof response>();
+		api.submitGeneration.mockReturnValueOnce(lost.promise);
+		const pending = expect(generation.createGeneration.mutateAsync(pair)).rejects.toThrow("lost");
+		const other = generation.createGeneration.mutateAsync(edited);
+		await flush();
+		lost.reject(new Error("lost"));
+		await pending;
+		await expect(other).resolves.toBeNull();
+		await expect(generation.createGeneration.mutateAsync(edited)).resolves.toBeNull();
+		await expect(generation.createGeneration.mutateAsync(submission)).resolves.toBeNull();
+		await generation.createGeneration.mutateAsync(pair);
+		expect(api.submitGeneration).toHaveBeenCalledTimes(2);
+		expect(api.submitGeneration.mock.calls[1]).toEqual(api.submitGeneration.mock.calls[0]);
+		generation.beginNewAction();
+		await generation.createGeneration.mutateAsync(edited);
+		expect(api.submitGeneration.mock.calls[2]![0].idempotencyKey).not.toBe(
+			api.submitGeneration.mock.calls[0]![0].idempotencyKey,
+		);
+	});
+	it("never forwards a stray reference receipt without its asset", async () => {
+		const generation = renderGeneration();
+		const invalid = { ...submission, referenceTemporaryToken: pair.referenceTemporaryToken };
+		await generation.prepareGeneration(invalid);
+		await expect(generation.createGeneration.mutateAsync(invalid)).resolves.toBeNull();
+		expect(api.createQuote).not.toHaveBeenCalled();
+		expect(api.submitGeneration).not.toHaveBeenCalled();
 	});
 	it("shares pending preparation with Generate and preserves the server identity", async () => {
 		let approve!: (value: typeof response.quote) => void;

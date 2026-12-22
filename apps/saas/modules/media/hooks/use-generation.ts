@@ -8,6 +8,7 @@ import {
 import { saasGrowthFunnel } from "@shared/lib/growth-analytics";
 import { orpcClient } from "@shared/lib/orpc-client";
 import {
+	hashKey,
 	type InfiniteData,
 	type QueryClient,
 	useMutation,
@@ -44,6 +45,7 @@ type GenerationSubmission = {
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	generationAccess?: "paid";
 	temporaryReferenceToken?: string;
+	referenceTemporaryToken?: string;
 };
 const REFUSAL_TTL = 15_000;
 
@@ -85,6 +87,7 @@ export function useGeneration({
 		expiresAt?: number;
 	} | null>(null);
 	const submittedKey = useRef<string | null>(null);
+	const pairInputKey = useRef<string | null>(null);
 	const pendingPromptChecks = useRef(new Map<string, Promise<Error | void>>());
 	if (currentOwner.current !== ownerId) {
 		// Invalidate immediately during the owner render, before an old request resumes.
@@ -95,6 +98,7 @@ export function useGeneration({
 		preparation.current = null;
 		pendingPromptChecks.current.clear();
 		submittedKey.current = null;
+		pairInputKey.current = null;
 	}
 	useEffect(() => {
 		currentOwner.current = ownerId;
@@ -106,7 +110,25 @@ export function useGeneration({
 	const creditAccount = useQuery(creditAccountQueryOptions(ownerId));
 	function preparationInputKey(submission: GenerationSubmission) {
 		const { journey: _, ...input } = submission;
-		return JSON.stringify([ownerId, parentJobId ?? null, input]);
+		// Compare both asset roles and their receipts regardless of property insertion order.
+		return hashKey([ownerId, parentJobId ?? null, input]);
+	}
+	function bindReferencePair(submission: GenerationSubmission) {
+		const paired =
+			submission.input.kind === "image-to-image" && Boolean(submission.input.referenceAssetId);
+		if (!paired && submission.referenceTemporaryToken !== undefined) return false;
+		const next = paired ? preparationInputKey(submission) : null;
+		if (next === pairInputKey.current) return true;
+		// An in-flight or uncertain admission may only coalesce/retry the same pair.
+		// The editor explicitly starts a new action for a deliberate replacement.
+		if (
+			pendingSubmission.current ||
+			submittedKey.current === action.current!.idempotencyKeyFor("submission")
+		)
+			return false;
+		if (preparation.current) beginNewAction();
+		pairInputKey.current = next;
+		return true;
 	}
 	function expireUnusedPreparation() {
 		if (
@@ -121,6 +143,7 @@ export function useGeneration({
 		if (!ownerId || currentOwner.current !== ownerId || pendingSubmission.current)
 			return Promise.resolve();
 		expireUnusedPreparation();
+		if (!bindReferencePair(submission)) return Promise.resolve();
 		const key = action.current!.idempotencyKeyFor("submission");
 		if (submittedKey.current === key) return Promise.resolve();
 		const inputKey = preparationInputKey(submission);
@@ -303,8 +326,9 @@ export function useGeneration({
 		mutateAsync: async (submission: GenerationSubmission, confirmDuplicate = false) => {
 			// Coalesce the mutation itself, including its balance and history refreshes.
 			if (!ownerId || currentOwner.current !== ownerId) return null;
-			if (pendingSubmission.current) return pendingSubmission.current;
 			expireUnusedPreparation();
+			if (!bindReferencePair(submission)) return null;
+			if (pendingSubmission.current) return pendingSubmission.current;
 			const pending = generationMutation.mutateAsync({
 				submission,
 				submissionOwner: ownerId,
@@ -327,7 +351,10 @@ export function useGeneration({
 		action.current!.invalidate();
 		preparation.current = null;
 		submittedKey.current = null;
-		if (!pendingSubmission.current) resetGeneration();
+		if (!pendingSubmission.current) {
+			pairInputKey.current = null;
+			resetGeneration();
+		}
 	}, [resetGeneration]);
 	return {
 		prepareGeneration,

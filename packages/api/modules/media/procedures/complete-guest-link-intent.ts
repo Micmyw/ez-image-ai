@@ -115,6 +115,7 @@ function claimedDraftCookiePath(header: string | null): string {
 		return "/create";
 	}
 	if (!effectReturn || effectReturn.length > 512) return "/create";
+	if (effectReturn === "/reference-image-editor") return effectReturn;
 	if (effectReturn === "/photo-to-figurine" || effectReturn.startsWith("/photo-to-figurine?")) {
 		const query = new URLSearchParams(effectReturn.slice("/photo-to-figurine".length));
 		if (

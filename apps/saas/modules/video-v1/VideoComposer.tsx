@@ -193,9 +193,11 @@ export function VideoComposer(props: {
 					{upload.status === "sealing" && <span>{t("sealing")}</span>}
 					{props.invalidFrame ? (
 						<p role="alert">
-							{locale === "en"
-								? "HappyWan needs a first frame with sides of 240–8,000 px and a maximum ratio of 8:1. Replace the image or change models."
-								: t("errors.invalidImage")}
+							{draft.productKey === "video-seedance-2-6"
+								? t("seedance26Frame")
+								: locale === "en"
+									? "HappyWan needs a first frame with sides of 240–8,000 px and a maximum ratio of 8:1. Replace the image or change models."
+									: t("errors.invalidImage")}
 						</p>
 					) : (
 						draft.inputAssetId && draft.mode === "image-to-video" && <span>{t("sealed")}</span>

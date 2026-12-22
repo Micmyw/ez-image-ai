@@ -24,6 +24,7 @@ export interface EditorDraftInput {
 		kind: "image-to-image" | "text-to-image";
 		prompt: string;
 		sourceAssetId?: string;
+		referenceAssetId?: string;
 		skuKey: ImageSkuKey;
 		aspectRatio?: ImageAspectRatio;
 		outputFormat?: ImageOutputFormat;

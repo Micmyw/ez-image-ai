@@ -149,6 +149,16 @@ describe("daily check-in on PostgreSQL", () => {
 		});
 	});
 
+	it.each([{ emailVerified: false }, { banned: true }])(
+		"rechecks the current account before issuing a reward",
+		async (data) => {
+			const ownerId = await user();
+			const status = await getDailyCheckIn(ownerId, db);
+			await db.user.update({ where: { id: ownerId }, data });
+			expect(await claimDailyCheckIn(ownerId, status.day, db)).toBeNull();
+			expect(await db.creditAccount.count({ where: { ownerId } })).toBe(0);
+		},
+	);
 	it("does not create an account for an anonymous or missing user", async () => {
 		for (const ownerId of [await user(true), crypto.randomUUID()]) {
 			const { day } = await getDailyCheckIn(ownerId, db);

@@ -196,6 +196,21 @@ test("the three public pages use local images and URLs and have no translated du
 	}
 });
 
+test("preparation guides link directly to the matching browser tools without JavaScript", async ({
+	request,
+}) => {
+	for (const [guide, tools] of [
+		["/docs/quick-start", ["/heic-to-jpg", "/compress-image"]],
+		["/blog/private-image-editing-workflow", ["/blur-image"]],
+	] as const) {
+		const response = await request.get(guide);
+		expect(response.status()).toBe(200);
+		const html = (await response.text()).replace(/<script[\s\S]*?<\/script>/g, "");
+		const article = html.match(/<article\b[\s\S]*?<\/article>/)?.[0];
+		for (const href of tools) expect(article).toContain(`href="${href}"`);
+	}
+});
+
 test("guides show real tool screenshots, support keyboard enlargement and keep edits during section jumps", async ({
 	page,
 }) => {

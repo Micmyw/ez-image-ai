@@ -145,6 +145,10 @@ describe("conversion panel evidence labels", () => {
 						paid: 0,
 					},
 				],
+				pricingActivity: [
+					{ action: "pricing_credits_clicked", events: 4, browsers: 2 },
+					{ action: "pricing_plan_selected", events: 3, browsers: 1 },
+				],
 				checkoutProducts: [
 					{ productKind: "IMAGE_PASS", clicked: 0, requested: 0, redirected: 0, failed: 0 },
 				],
@@ -191,6 +195,9 @@ describe("conversion panel evidence labels", () => {
 			expect(markup).toContain(labels.noObservations);
 			expect(markup).toContain("50.0%");
 			expect(markup).toContain(labels.sourceBasis);
+			expect(markup).toContain(labels.pricingActivity.pricing_credits_clicked);
+			expect(markup).toContain(labels.pricingActivity.pricing_plan_selected);
+			expect(markup).toContain(labels.pricingActivity.basis);
 			expect(markup).toContain(labels.INPUT_CONTENT_REJECTED);
 			expect(markup).toContain(labels.checkoutErrors.network);
 			expect(markup).toContain(labels.IMAGE_PASS);

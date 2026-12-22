@@ -29,6 +29,8 @@ import {
 } from "@repo/ai/media/rap-templates/transport";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
 	isHappyWanVideo,
 	VIDEO_VEO_TIER_CONTRACT_VERSION,
 } from "@repo/config/video-models";
@@ -158,11 +160,14 @@ function dependencies(
 	};
 }
 
-function assertHappyWanContract(snapshot: VideoInputSnapshot) {
-	const happyWan = "productKey" in snapshot && isHappyWanVideo(snapshot.productKey);
+function assertDedicatedKieContract(snapshot: VideoInputSnapshot) {
+	const key = "productKey" in snapshot ? snapshot.productKey : undefined;
+	const happyWan = isHappyWanVideo(key);
+	const seedance26 = key === SEEDANCE_26_VIDEO_KEY;
 	if (
 		happyWan !== (snapshot.modelContractVersion === HAPPYWAN_MODEL_CONTRACT_VERSION) ||
-		(happyWan &&
+		seedance26 !== (snapshot.modelContractVersion === SEEDANCE_26_MODEL_CONTRACT_VERSION) ||
+		((happyWan || seedance26) &&
 			(snapshot.videoEffectTemplate !== undefined ||
 				"requestKind" in snapshot ||
 				(snapshot.mode === "text-to-video" && snapshot.inputIdentity)))
@@ -503,7 +508,7 @@ export async function submitVideoAttempt(
 		: job.inputSnapshot) as unknown as VideoInputSnapshot;
 	readVideoTextSafetyProfile(snapshot);
 	// Finish all deterministic preparation before creating the irrevocable send fence.
-	assertHappyWanContract(snapshot);
+	assertDedicatedKieContract(snapshot);
 	const sand = isSandVideoOrder(snapshot);
 	const callbackBase = resolveVideoV1CallbackBaseUrl(deps.env);
 	if (!source && !sand && (!callbackBase || !deps.env.KIE_WEBHOOK_SECRET))
@@ -658,7 +663,7 @@ export async function confirmVideoProviderResult(
 	// Query routing comes from the immutable request and persisted attempt,
 	// never from callback/client fields or an unsigned result URL.
 	const productKey = "productKey" in snapshot ? snapshot.productKey : undefined;
-	assertHappyWanContract(snapshot);
+	assertDedicatedKieContract(snapshot);
 	const sand = isSandVideoOrder(snapshot);
 	const providerModelId =
 		source?.sourceTemplate.transport.modelId ??
@@ -667,7 +672,8 @@ export async function confirmVideoProviderResult(
 			: resolveKieVideoModelId(productKey ?? "video-kling-2-6-v1", snapshot.mode));
 	if (
 		attempt.providerModelId !== providerModelId ||
-		(isHappyWanVideo(productKey) && attempt.provider !== "kie") ||
+		((isHappyWanVideo(productKey) || productKey === SEEDANCE_26_VIDEO_KEY) &&
+			attempt.provider !== "kie") ||
 		sand !== (attempt.provider === "sand") ||
 		(source && attempt.provider !== source.sourceTemplate.transport.provider)
 	)

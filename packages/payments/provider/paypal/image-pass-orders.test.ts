@@ -2,6 +2,7 @@ import {
 	IMAGE_PASS_PAYPAL_SKU,
 	IMAGE_PASS_AMOUNT_MICROS,
 	LEGACY_IMAGE_PASS_PAYPAL_SKU,
+	THREE_IMAGE_PASS_PAYPAL_SKU,
 	LEGACY_IMAGE_PASS_AMOUNT_MICROS,
 } from "@repo/config/image-pass.server";
 import { describe, it, expect, vi } from "vitest";
@@ -49,11 +50,11 @@ describe("image-pass PayPal order boundary", () => {
 			priceId: IMAGE_PASS_PAYPAL_SKU,
 			currency: "USD",
 			amountMicros: IMAGE_PASS_AMOUNT_MICROS,
-			description: "3 successful images",
+			description: "5 successful images",
 			billingPlanId: "plan-1",
 			checkoutIntentId: "intent-1",
 			idempotencyKey: "attempt-1",
-			planKey: "image-pass-3",
+			planKey: "image-pass-5",
 			ownerType: "USER",
 			ownerId: "buyer",
 			submittedByUserId: "buyer",
@@ -76,7 +77,7 @@ describe("image-pass PayPal order boundary", () => {
 					purchase_units: [
 						expect.objectContaining({
 							custom_id: "intent-1",
-							reference_id: "image-pass-3",
+							reference_id: "image-pass-5",
 							amount: expect.objectContaining({ value: "2.99", currency_code: "USD" }),
 							items: [
 								expect.objectContaining({
@@ -92,15 +93,27 @@ describe("image-pass PayPal order boundary", () => {
 		);
 	});
 	it.each([
-		{ priceId: IMAGE_PASS_PAYPAL_SKU, amountMicros: IMAGE_PASS_AMOUNT_MICROS, amount: "2.99" },
+		{
+			priceId: IMAGE_PASS_PAYPAL_SKU,
+			amountMicros: IMAGE_PASS_AMOUNT_MICROS,
+			amount: "2.99",
+			units: 5,
+		},
+		{
+			priceId: THREE_IMAGE_PASS_PAYPAL_SKU,
+			amountMicros: IMAGE_PASS_AMOUNT_MICROS,
+			amount: "2.99",
+			units: 3,
+		},
 		{
 			priceId: LEGACY_IMAGE_PASS_PAYPAL_SKU,
 			amountMicros: LEGACY_IMAGE_PASS_AMOUNT_MICROS,
 			amount: "1.00",
+			units: 3,
 		},
 	])(
 		"replays the same order key and frozen $amount during safe creation recovery",
-		async ({ priceId, amountMicros, amount }) => {
+		async ({ priceId, amountMicros, amount, units }) => {
 			const request = vi.fn<PayPalHttpBoundary["request"]>().mockResolvedValue({
 				status: 201,
 				body: {
@@ -115,11 +128,11 @@ describe("image-pass PayPal order boundary", () => {
 					priceId,
 					currency: "USD",
 					amountMicros,
-					description: "3 successful images",
+					description: `${units} successful images`,
 					billingPlanId: "plan-1",
 					checkoutIntentId: "intent-1",
 					idempotencyKey: "attempt-1",
-					planKey: "image-pass-3",
+					planKey: `image-pass-${units}`,
 					ownerType: "USER",
 					ownerId: "buyer",
 					submittedByUserId: "buyer",

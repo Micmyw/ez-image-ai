@@ -142,6 +142,83 @@ describe("eligibility timing diagnostics", () => {
 });
 
 describe("generation authorization", () => {
+	it("requires two approved assets in the same owner preflight even for signed temporary images", async () => {
+		const first = {
+			v: 1 as const,
+			ownerId: "owner",
+			assetId: crypto.randomUUID(),
+			contentType: "image/png" as const,
+			bytes: 100,
+			checksum: "a".repeat(64),
+			createdAt: new Date(Date.now() - 1000).toISOString(),
+			expiresAt: "",
+		};
+		first.expiresAt = new Date(Date.parse(first.createdAt) + 86_400_000).toISOString();
+		const second = { ...first, assetId: crypto.randomUUID(), checksum: "b".repeat(64) };
+		const request = {
+			userId: "owner",
+			productKey: FREE_IMAGE_PRODUCT,
+			credits: 5n,
+			costMicros: 20_000n,
+			input: {
+				...IMAGE_EDIT_INPUT,
+				sourceAssetId: first.assetId,
+				referenceAssetId: second.assetId,
+				skuKey: "nano-banana-2-lite-1k" as const,
+				aspectRatio: "auto" as const,
+			},
+			routeGraphOptions: KIE_IMAGE_ROUTE_GRAPH,
+			temporaryReference: first,
+			referenceTemporary: second,
+		};
+		const both = {
+			creditDebt: 0n,
+			spendableCredits: 100n,
+			hasPaidCredits: false,
+			dailyCostMicros: 0n,
+			storageUsageBytes: 0n,
+			paidPlan: null,
+			disabled: false,
+			mimeType: "image/png",
+			byteSize: 100n,
+			width: 64,
+			height: 64,
+			referenceMimeType: "image/png",
+			referenceByteSize: 100n,
+			referenceWidth: 64,
+			referenceHeight: 64,
+		};
+		production.preflight.mockResolvedValueOnce(both);
+		await expect(assertGenerationAllowed(request)).resolves.toBeUndefined();
+		expect(production.preflight).toHaveBeenCalledWith(
+			expect.objectContaining({
+				ownerId: "owner",
+				sourceAssetId: first.assetId,
+				referenceAssetId: second.assetId,
+				verification: expect.objectContaining({
+					ruleVersion: expect.any(String),
+					policyVersion: expect.any(String),
+				}),
+				temporaryReference: first,
+				referenceTemporary: second,
+			}),
+			expect.anything(),
+		);
+		for (const [change, error] of [
+			[{ mimeType: null }, "ASSET_NOT_READY"],
+			[{ referenceMimeType: null }, "ASSET_NOT_READY"],
+			[{ referenceMimeType: "video/mp4" }, "IMAGE_INPUT_TYPE_UNSUPPORTED"],
+			[{ referenceByteSize: 50_000_000n }, "INPUT_TOO_LARGE"],
+			[{ height: 10_001, width: 10_001 }, "INPUT_TOO_LARGE"],
+			[{ referenceHeight: 10_001, referenceWidth: 10_001 }, "INPUT_TOO_LARGE"],
+		] as const) {
+			production.preflight.mockResolvedValueOnce({ ...both, ...change });
+			await expect(assertGenerationAllowed(request)).rejects.toThrow(error);
+		}
+		await expect(
+			assertGenerationAllowed({ ...request, referenceTemporary: first }),
+		).rejects.toThrow("TEMPORARY_REFERENCE_INVALID");
+	});
 	it.each([
 		["image/png", true, null],
 		["image/jpeg", true, null],

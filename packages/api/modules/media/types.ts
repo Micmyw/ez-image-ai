@@ -12,8 +12,19 @@ export const createQuoteInputSchema = z
 		input: mediaModelInputSchema,
 		parentJobId: z.string().min(1).max(128).optional(),
 		temporaryReferenceToken: z.string().min(1).max(2048).optional(),
+		referenceTemporaryToken: z.string().min(1).max(2048).optional(),
 	})
 	.superRefine((value, context) => {
+		if (
+			value.referenceTemporaryToken &&
+			(value.input.kind !== "image-to-image" || !value.input.referenceAssetId)
+		) {
+			context.addIssue({
+				code: "custom",
+				message: "A reference token requires a second image",
+				path: ["referenceTemporaryToken"],
+			});
+		}
 		if (isValidCurrentEzPicImageSelection(value.productKey, value.input)) return;
 		context.addIssue({
 			code: "custom",

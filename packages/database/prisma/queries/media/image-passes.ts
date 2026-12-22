@@ -1,6 +1,7 @@
 import { IMAGE_SKU_KEYS_BY_PRODUCT, resolvePlanEntitlement } from "@repo/config";
 import {
 	IMAGE_PASS_PUBLIC_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 	imagePassCoversSelection,
@@ -91,10 +92,14 @@ export async function assertImagePassAvailable(
 	// Keep historical quote compatibility; all new quotes use the same model-access policy.
 	const legacySheruAccess = usesLegacySheruAccess(input.skuKey, input.imagePassBenefitPolicy);
 	const requireModelAccess = input.requireModelAccess && !legacySheruAccess;
-	const expanded = isExpandedImagePassSelection(input.skuKey, input.imagePassBenefitPolicy);
+	const eligibility = imagePassUnitEligibility(
+		input.skuKey,
+		input.imagePassBenefitPolicy,
+		requireModelAccess,
+	);
 	const [unit] = await tx.$queryRaw<
 		Array<{ id: string; offerSnapshot: unknown }>
-	>`SELECT unit."id",g."offerSnapshot" FROM "image_pass_unit" unit JOIN "image_pass_grant" g ON g."id"=unit."grantId" WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE' AND unit."status"='AVAILABLE' AND ((g."offerSnapshot"->'allowedSkuKeys') ? ${String(input.skuKey)} OR (${expanded} AND g."offerSnapshot" @> ${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER)}::jsonb AND g."offerSnapshot"->'allowedSkuKeys'=${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER.allowedSkuKeys)}::jsonb)) AND (${!requireModelAccess} OR (g."offerSnapshot"->>'offerVersion'=${IMAGE_PASS_PUBLIC_OFFER.offerVersion} AND g."offerSnapshot"->>'subscriptionPolicy'='not-required')) LIMIT 1`;
+	>`SELECT unit."id",g."offerSnapshot" FROM "image_pass_unit" unit JOIN "image_pass_grant" g ON g."id"=unit."grantId" WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE' AND unit."status"='AVAILABLE' AND ${eligibility} LIMIT 1`;
 	if (
 		!unit ||
 		!imagePassCoversSelection({
@@ -147,10 +152,6 @@ export async function reserveImagePassForJobInTransaction(
 		outputFormat: record(job.inputSnapshot)?.outputFormat,
 	};
 	assertImagePassBenefitSelection(benefitSelection);
-	const expanded = isExpandedImagePassSelection(
-		benefitSelection.skuKey,
-		benefitSelection.imagePassBenefitPolicy,
-	);
 	if (!["RESERVED", "DISPATCH_QUEUED"].includes(job.status))
 		throw new Error("IMAGE_PASS_UNAVAILABLE");
 	// The selected unit itself must authorize the product. An earlier quote can
@@ -167,9 +168,14 @@ export async function reserveImagePassForJobInTransaction(
 		!usesLegacySheruAccess(snapshot?.skuKey, snapshot?.imagePassBenefitPolicy) &&
 		(!entitlement.allowedProducts.some((key) => key === job.productKey) ||
 			(snapshot?.requiresPaidImageAccess === true && !subscription));
+	const eligibility = imagePassUnitEligibility(
+		benefitSelection.skuKey,
+		benefitSelection.imagePassBenefitPolicy,
+		requireModelAccess,
+	);
 	const [unit] = await tx.$queryRaw<
 		Array<{ id: string; grantId: string; offerSnapshot: unknown }>
-	>`SELECT unit."id",unit."grantId",g."offerSnapshot" FROM "image_pass_unit" unit JOIN "image_pass_grant" g ON g."id"=unit."grantId" WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE' AND unit."status"='AVAILABLE' AND ((g."offerSnapshot"->'allowedSkuKeys') ? ${String(snapshot?.skuKey)} OR (${expanded} AND g."offerSnapshot" @> ${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER)}::jsonb AND g."offerSnapshot"->'allowedSkuKeys'=${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER.allowedSkuKeys)}::jsonb)) AND (${!requireModelAccess} OR (g."offerSnapshot"->>'offerVersion'=${IMAGE_PASS_PUBLIC_OFFER.offerVersion} AND g."offerSnapshot"->>'subscriptionPolicy'='not-required')) ORDER BY g."paidAt",g."id",unit."ordinal" LIMIT 1 FOR UPDATE OF unit,g`;
+	>`SELECT unit."id",unit."grantId",g."offerSnapshot" FROM "image_pass_unit" unit JOIN "image_pass_grant" g ON g."id"=unit."grantId" WHERE g."ownerId"=${input.ownerId} AND g."status"='ACTIVE' AND unit."status"='AVAILABLE' AND ${eligibility} ORDER BY g."paidAt",g."id",unit."ordinal" LIMIT 1 FOR UPDATE OF unit,g`;
 	if (
 		!unit ||
 		!imagePassCoversSelection({
@@ -427,10 +433,10 @@ export async function fulfillImagePassPurchaseInTransaction(
 		intent.ownerId !== intent.submittedByUserId ||
 		intent.productKind !== "IMAGE_PASS" ||
 		intent.interval !== "one-time" ||
-		intent.planKey !== "image-pass-3" ||
 		intent.providerOrderId !== input.providerOrderId ||
 		intent.status !== "PROVIDER_PENDING" ||
 		!isImagePassOfferSnapshot(intent.imagePassOfferSnapshot) ||
+		intent.planKey !== intent.imagePassOfferSnapshot.offerKey ||
 		!imagePassBillingPlanMatchesOffer(
 			{
 				provider: intent.planProvider,
@@ -455,7 +461,7 @@ export async function fulfillImagePassPurchaseInTransaction(
 	const purchaseId = crypto.randomUUID();
 	await tx.$executeRaw`INSERT INTO "purchase" ("id","provider","type","productKind","customerId","priceId","status","userId","createdAt","updatedAt","attribution") VALUES (${purchaseId},'paypal','ONE_TIME','IMAGE_PASS',${`paypal:image-pass:${input.providerPaymentId}`},${intent.providerPriceId},'completed',${intent.ownerId},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,${JSON.stringify(intent.attribution ?? null)}::jsonb)`;
 	await tx.$executeRaw`INSERT INTO "image_pass_grant" ("id","checkoutIntentId","purchaseId","ownerId","provider","providerOrderId","providerPaymentId","paidAmountMicros","currency","offerSnapshot","paidAt") VALUES (${grantId},${input.checkoutIntentId},${purchaseId},${intent.ownerId},'paypal',${input.providerOrderId},${input.providerPaymentId},${input.amountMicros},'USD',${JSON.stringify(intent.imagePassOfferSnapshot)}::jsonb,${input.occurredAt})`;
-	for (let ordinal = 1; ordinal <= 3; ordinal++) {
+	for (let ordinal = 1; ordinal <= intent.imagePassOfferSnapshot.units; ordinal++) {
 		const unitId = crypto.randomUUID();
 		await tx.$executeRaw`INSERT INTO "image_pass_unit" ("id","grantId","ordinal") VALUES (${unitId},${grantId},${ordinal})`;
 		await writeImagePassLedger(
@@ -680,7 +686,8 @@ export function assertImagePassBenefitSelection(input: {
 }): void {
 	if (
 		!imagePassCoversSelection({
-			offerSnapshot: IMAGE_PASS_PUBLIC_OFFER,
+			// This cohort is eligible for every benefit version, including historical quotes.
+			offerSnapshot: IMAGE_PASS_THREE_OFFER,
 			skuKey: input.skuKey,
 			benefitPolicy: input.imagePassBenefitPolicy,
 			outputFormat: input.outputFormat,
@@ -689,12 +696,25 @@ export function assertImagePassBenefitSelection(input: {
 		throw new Error("IMAGE_PASS_SELECTION_INVALID");
 }
 
-function isExpandedImagePassSelection(skuKey: unknown, policy: unknown): boolean {
-	return (
+/** Match only grants covered by this quote before FIFO selection and locking. */
+function imagePassUnitEligibility(skuKey: unknown, policy: unknown, requireModelAccess?: boolean) {
+	const expanded =
 		isImagePassBenefitPolicy(policy) &&
 		typeof skuKey === "string" &&
-		(policy.addedSkuKeys as readonly string[]).includes(skuKey)
-	);
+		(policy.addedSkuKeys as readonly string[]).includes(skuKey);
+	const includeFive =
+		expanded &&
+		"additionalEligibleOfferVersion" in policy &&
+		policy.additionalEligibleOfferVersion === IMAGE_PASS_PUBLIC_OFFER.offerVersion;
+	return Prisma.sql`
+		((g."offerSnapshot"->'allowedSkuKeys') ? ${String(skuKey)}
+		 OR (${expanded} AND (
+			g."offerSnapshot" @> ${JSON.stringify(IMAGE_PASS_THREE_OFFER)}::jsonb
+			OR (${includeFive} AND g."offerSnapshot" @> ${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER)}::jsonb))
+			AND g."offerSnapshot"->'allowedSkuKeys'=${JSON.stringify(IMAGE_PASS_PUBLIC_OFFER.allowedSkuKeys)}::jsonb))
+		AND (${!requireModelAccess} OR (
+			g."offerSnapshot"->>'offerVersion' IN (${IMAGE_PASS_THREE_OFFER.offerVersion}, ${IMAGE_PASS_PUBLIC_OFFER.offerVersion})
+			AND g."offerSnapshot"->>'subscriptionPolicy'='not-required'))`;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

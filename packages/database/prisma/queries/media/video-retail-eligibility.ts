@@ -1,6 +1,7 @@
 import { VIDEO_EFFECT_RETAIL_PRICE_VERSION } from "@repo/config/video-effects";
 import {
 	HAPPYWAN_RETAIL_PRICE_VERSION,
+	SEEDANCE_26_RETAIL_PRICE_VERSION,
 	MAGI_RETAIL_PRICE_VERSION,
 	VIDEO_ANNUAL_ELIGIBILITY_VERSION,
 	VIDEO_RETAIL_PRICE_VERSION,
@@ -116,6 +117,7 @@ export async function assertVideoRetailEligibility(
 		typeof retail !== "object" ||
 		!("version" in retail) ||
 		(retail.version !== VIDEO_RETAIL_PRICE_VERSION &&
+			retail.version !== SEEDANCE_26_RETAIL_PRICE_VERSION &&
 			retail.version !== HAPPYWAN_RETAIL_PRICE_VERSION &&
 			retail.version !== MAGI_RETAIL_PRICE_VERSION &&
 			retail.version !== VIDEO_EFFECT_RETAIL_PRICE_VERSION) ||

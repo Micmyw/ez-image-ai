@@ -27,6 +27,7 @@ import {
 	type GenerationRateLimitReceipt,
 } from "../lib/generation-authorization";
 import { openSubmission, readSubmissionQuote } from "../lib/generation-submission-identity";
+import { isReferencePair } from "../lib/public-generation-input";
 import { TextModerationError } from "../lib/public-moderation-reason";
 import { buildMediaQuote } from "../lib/quote";
 import { verifyTemporaryReference } from "../lib/temporary-reference-token";
@@ -109,6 +110,7 @@ export async function createQuoteForUser(
 		input: MediaModelInput;
 		parentJobId?: string;
 		temporaryReferenceToken?: string;
+		referenceTemporaryToken?: string;
 	},
 	dependencies: CreateQuoteDependencies = defaultDependencies,
 	submission: {
@@ -120,6 +122,18 @@ export async function createQuoteForUser(
 	},
 	timing: FlowTiming = createFlowTiming(),
 ): Promise<CreatedGenerationQuote> {
+	const referenceAssetId =
+		input.input.kind === "image-to-image" ? input.input.referenceAssetId : undefined;
+	if (referenceAssetId !== undefined && !isReferencePair(input.productKey, input.input))
+		throw new Error("MODEL_DISABLED");
+	const referenceTemporary = input.referenceTemporaryToken
+		? verifyTemporaryReference(
+				input.referenceTemporaryToken,
+				userId,
+				referenceAssetId ?? "",
+				dependencies.now(),
+			)
+		: undefined;
 	const temporaryReference = input.temporaryReferenceToken
 		? verifyTemporaryReference(
 				input.temporaryReferenceToken,
@@ -151,6 +165,7 @@ export async function createQuoteForUser(
 			costMicros: quote.costMicros,
 			input: input.input,
 			temporaryReference,
+			...(referenceTemporary ? { referenceTemporary } : {}),
 			routeGraphOptions,
 		}),
 	);
@@ -170,6 +185,7 @@ export async function createQuoteForUser(
 			submissionFingerprint: submission.fingerprint,
 			...(editContext ? { editContext } : {}),
 			...(temporaryReference ? { temporaryReference } : {}),
+			...(referenceTemporary ? { referenceTemporary } : {}),
 		},
 		pricingSnapshot: quote.pricingSnapshot,
 		expiresAt: new Date(dependencies.now().getTime() + 10 * 60_000),

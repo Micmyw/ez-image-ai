@@ -2,12 +2,12 @@ import { sqltag } from "@prisma/client/runtime/client";
 import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_LEGACY_OFFER,
+	IMAGE_PASS_THREE_OFFER,
 	IMAGE_PASS_STANDARD_OFFER,
 	type ImagePassOfferSnapshot,
 } from "@repo/config/image-pass";
 import {
-	IMAGE_PASS_PAYPAL_SKU,
-	LEGACY_IMAGE_PASS_PAYPAL_SKU,
+	imagePassOfferMerchantSku,
 	imagePassOfferAmountMicros,
 } from "@repo/config/image-pass.server";
 import { Pool, types } from "pg";
@@ -121,7 +121,7 @@ async function paymentFixture(snapshot: ImagePassOfferSnapshot = getImagePassOff
 	const amountMicros = imagePassOfferAmountMicros(snapshot);
 	if (amountMicros === null) throw new Error("INVALID_TEST_OFFER");
 	const legacy = amountMicros === 1_000_000n;
-	const merchantSku = legacy ? LEGACY_IMAGE_PASS_PAYPAL_SKU : IMAGE_PASS_PAYPAL_SKU;
+	const merchantSku = imagePassOfferMerchantSku(snapshot);
 	// Historical restricted offers use the original already-provisioned USD 1 plan.
 	const planSnapshot = legacy ? IMAGE_PASS_LEGACY_OFFER : snapshot;
 	await pool!.query(
@@ -129,12 +129,13 @@ async function paymentFixture(snapshot: ImagePassOfferSnapshot = getImagePassOff
 		[ownerId, `${suffix}@test.invalid`],
 	);
 	await pool!.query(
-		`INSERT INTO billing_plan (id,provider,"providerPriceId","productKind",name,"creditsPerPeriod","priceMicros",currency,metadata,"updatedAt") VALUES ($1,'paypal',$2,'IMAGE_PASS','image-pass-3',0,$3,'USD',$4,NOW()) ON CONFLICT (provider,"providerPriceId") DO NOTHING`,
+		`INSERT INTO billing_plan (id,provider,"providerPriceId","productKind",name,"creditsPerPeriod","priceMicros",currency,metadata,"updatedAt") VALUES ($1,'paypal',$2,'IMAGE_PASS',$5,0,$3,'USD',$4,NOW()) ON CONFLICT (provider,"providerPriceId") DO NOTHING`,
 		[
 			billingPlanId,
 			merchantSku,
 			amountMicros,
 			JSON.stringify({ imagePassOfferSnapshot: planSnapshot }),
+			snapshot.offerKey,
 		],
 	);
 	const plan = await pool!.query(
@@ -143,8 +144,15 @@ async function paymentFixture(snapshot: ImagePassOfferSnapshot = getImagePassOff
 	);
 	billingPlanId = plan.rows[0].id;
 	await pool!.query(
-		`INSERT INTO payment_checkout_intent (id,provider,"ownerType","ownerId","submittedByUserId","productKind","billingPlanId","planKey",interval,"idempotencyKey","providerOrderId",status,"imagePassOfferSnapshot","updatedAt") VALUES ($1,'paypal','USER',$2,$2,'IMAGE_PASS',$3,'image-pass-3','one-time',$1,$4,'PROVIDER_PENDING',$5,NOW())`,
-		[checkoutIntentId, ownerId, billingPlanId, providerOrderId, JSON.stringify(snapshot)],
+		`INSERT INTO payment_checkout_intent (id,provider,"ownerType","ownerId","submittedByUserId","productKind","billingPlanId","planKey",interval,"idempotencyKey","providerOrderId",status,"imagePassOfferSnapshot","updatedAt") VALUES ($1,'paypal','USER',$2,$2,'IMAGE_PASS',$3,$6,'one-time',$1,$4,'PROVIDER_PENDING',$5,NOW())`,
+		[
+			checkoutIntentId,
+			ownerId,
+			billingPlanId,
+			providerOrderId,
+			JSON.stringify(snapshot),
+			snapshot.offerKey,
+		],
 	);
 	return {
 		ownerId,
@@ -187,8 +195,13 @@ describe.skipIf(!enabled)("image-pass payment reducer real SQL", () => {
 	afterAll(async () => {
 		await pool?.end();
 	});
-	it.each([getImagePassOfferSnapshot(), IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER])(
-		"concurrent verified $offerVersion capture/webhook delivery grants three units exactly once",
+	it.each([
+		getImagePassOfferSnapshot(),
+		IMAGE_PASS_THREE_OFFER,
+		IMAGE_PASS_LEGACY_OFFER,
+		IMAGE_PASS_STANDARD_OFFER,
+	])(
+		"concurrent verified $offerVersion capture/webhook delivery grants $units units exactly once",
 		async (snapshot) => {
 			const f = await paymentFixture(snapshot);
 			const results = await Promise.all([
@@ -204,7 +217,7 @@ describe.skipIf(!enabled)("image-pass payment reducer real SQL", () => {
 			expect(
 				await transaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
 			).toMatchObject({
-				available: 3,
+				available: snapshot.units,
 				reserved: 0,
 				consumed: 0,
 				revoked: 0,
@@ -216,49 +229,53 @@ describe.skipIf(!enabled)("image-pass payment reducer real SQL", () => {
 			expect(grant.rows).toEqual([{ paidAmountMicros: f.amountMicros, offerSnapshot: snapshot }]);
 		},
 	);
-	it.each([getImagePassOfferSnapshot(), IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER])(
-		"rejects a capture from the wrong price cohort for $offerVersion",
-		async (snapshot) => {
-			const f = await paymentFixture(snapshot);
-			const wrongAmount = f.amountMicros === 1_000_000n ? 2_990_000n : 1_000_000n;
-			await expect(
-				transaction((tx) =>
-					applyImagePassPaymentFact({ ...paymentFact(f), amountMicros: wrongAmount }, tx),
-				),
-			).rejects.toThrow("IMAGE_PASS_PAYMENT_INVALID");
-			const rows = await pool!.query(
-				`SELECT count(*) FROM image_pass_grant WHERE "checkoutIntentId"=$1`,
-				[f.checkoutIntentId],
-			);
-			expect(rows.rows[0].count).toBe(0n);
-		},
-	);
-	it.each([getImagePassOfferSnapshot(), IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER])(
-		"accepts and replays a full refund at frozen $offerVersion price",
-		async (snapshot) => {
-			const f = await paymentFixture(snapshot);
-			await transaction((tx) => applyImagePassPaymentFact(paymentFact(f), tx));
-			const refund = {
-				provider: "paypal" as const,
-				providerEventId: `refund-${f.providerPaymentId}`,
-				providerPaymentId: f.providerPaymentId,
-				providerRefundId: `refund-${f.providerPaymentId}`,
-				amountMicros: f.amountMicros,
-				currency: "USD",
-				occurredAt: new Date(),
-			};
-			await transaction((tx) => tryApplyImagePassAdjustment(refund, tx));
-			await transaction((tx) => tryApplyImagePassAdjustment(refund, tx));
-			const rows = await pool!.query(
-				`SELECT adjustment."amountMicros" FROM image_pass_adjustment adjustment JOIN image_pass_grant g ON g.id=adjustment."grantId" WHERE g."checkoutIntentId"=$1`,
-				[f.checkoutIntentId],
-			);
-			expect(rows.rows).toEqual([{ amountMicros: f.amountMicros }]);
-			expect(
-				await transaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
-			).toMatchObject({ available: 0, revoked: 3 });
-		},
-	);
+	it.each([
+		getImagePassOfferSnapshot(),
+		IMAGE_PASS_THREE_OFFER,
+		IMAGE_PASS_LEGACY_OFFER,
+		IMAGE_PASS_STANDARD_OFFER,
+	])("rejects a capture from the wrong price cohort for $offerVersion", async (snapshot) => {
+		const f = await paymentFixture(snapshot);
+		const wrongAmount = f.amountMicros === 1_000_000n ? 2_990_000n : 1_000_000n;
+		await expect(
+			transaction((tx) =>
+				applyImagePassPaymentFact({ ...paymentFact(f), amountMicros: wrongAmount }, tx),
+			),
+		).rejects.toThrow("IMAGE_PASS_PAYMENT_INVALID");
+		const rows = await pool!.query(
+			`SELECT count(*) FROM image_pass_grant WHERE "checkoutIntentId"=$1`,
+			[f.checkoutIntentId],
+		);
+		expect(rows.rows[0].count).toBe(0n);
+	});
+	it.each([
+		getImagePassOfferSnapshot(),
+		IMAGE_PASS_THREE_OFFER,
+		IMAGE_PASS_LEGACY_OFFER,
+		IMAGE_PASS_STANDARD_OFFER,
+	])("accepts and replays a full refund at frozen $offerVersion price", async (snapshot) => {
+		const f = await paymentFixture(snapshot);
+		await transaction((tx) => applyImagePassPaymentFact(paymentFact(f), tx));
+		const refund = {
+			provider: "paypal" as const,
+			providerEventId: `refund-${f.providerPaymentId}`,
+			providerPaymentId: f.providerPaymentId,
+			providerRefundId: `refund-${f.providerPaymentId}`,
+			amountMicros: f.amountMicros,
+			currency: "USD",
+			occurredAt: new Date(),
+		};
+		await transaction((tx) => tryApplyImagePassAdjustment(refund, tx));
+		await transaction((tx) => tryApplyImagePassAdjustment(refund, tx));
+		const rows = await pool!.query(
+			`SELECT adjustment."amountMicros" FROM image_pass_adjustment adjustment JOIN image_pass_grant g ON g.id=adjustment."grantId" WHERE g."checkoutIntentId"=$1`,
+			[f.checkoutIntentId],
+		);
+		expect(rows.rows).toEqual([{ amountMicros: f.amountMicros }]);
+		expect(
+			await transaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
+		).toMatchObject({ available: 0, revoked: snapshot.units });
+	});
 	it.each([IMAGE_PASS_LEGACY_OFFER, IMAGE_PASS_STANDARD_OFFER])(
 		"does not raise the $offerVersion refund ceiling to the new price",
 		async (snapshot) => {
@@ -329,7 +346,7 @@ describe.skipIf(!enabled)("image-pass payment reducer real SQL", () => {
 			available: 0,
 			reserved: 0,
 			consumed: 0,
-			revoked: 3,
+			revoked: 5,
 		});
 		const credits = await pool!.query(`SELECT count(*) FROM credit_account WHERE "ownerId"=$1`, [
 			f.ownerId,

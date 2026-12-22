@@ -4,11 +4,12 @@ import {
 	getImagePassOfferSnapshot,
 	IMAGE_PASS_GPT_IMAGE_26_BENEFIT_POLICY,
 	IMAGE_PASS_LEGACY_OFFER,
+	IMAGE_PASS_THREE_OFFER,
+	IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
 	IMAGE_PASS_STANDARD_OFFER,
 } from "@repo/config/image-pass";
 import {
-	IMAGE_PASS_PAYPAL_SKU,
-	LEGACY_IMAGE_PASS_PAYPAL_SKU,
+	imagePassOfferMerchantSku,
 	imagePassOfferAmountMicros,
 } from "@repo/config/image-pass.server";
 import { Pool, types } from "pg";
@@ -97,7 +98,7 @@ function legacyOfferSnapshot() {
 /** Frozen historical offers keep their original money and model-access terms. */
 async function paymentFixture(
 	existingOwnerId?: string,
-	offer: "legacy" | "standard" | "current" = "current",
+	offer: "legacy" | "standard" | "three" | "five" = "three",
 ) {
 	const suffix = crypto.randomUUID();
 	const ownerId = existingOwnerId ?? `image-pass-owner-${suffix}`;
@@ -113,28 +114,37 @@ async function paymentFixture(
 						...IMAGE_PASS_STANDARD_OFFER,
 						allowedSkuKeys: [...IMAGE_PASS_STANDARD_OFFER.allowedSkuKeys],
 					}
-				: getImagePassOfferSnapshot();
+				: offer === "three"
+					? IMAGE_PASS_THREE_OFFER
+					: getImagePassOfferSnapshot();
 	const amountMicros = imagePassOfferAmountMicros(snapshot)!;
-	const providerPriceId =
-		offer === "current" ? IMAGE_PASS_PAYPAL_SKU : LEGACY_IMAGE_PASS_PAYPAL_SKU;
+	const providerPriceId = imagePassOfferMerchantSku(snapshot);
 	if (!existingOwnerId)
 		await pool!.query(
 			`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,'pass fixture',$2,true,NOW(),NOW())`,
 			[ownerId, `${suffix}@test.invalid`],
 		);
 	const plan = await pool!.query(
-		`INSERT INTO billing_plan (id,provider,"providerPriceId","productKind",name,"creditsPerPeriod","priceMicros",currency,metadata,"updatedAt") VALUES ($1,'paypal',$2,'IMAGE_PASS','image-pass-3',0,$4,'USD',$3,NOW()) ON CONFLICT (provider,"providerPriceId") DO UPDATE SET metadata=EXCLUDED.metadata RETURNING id`,
+		`INSERT INTO billing_plan (id,provider,"providerPriceId","productKind",name,"creditsPerPeriod","priceMicros",currency,metadata,"updatedAt") VALUES ($1,'paypal',$2,'IMAGE_PASS',$5,0,$4,'USD',$3,NOW()) ON CONFLICT (provider,"providerPriceId") DO UPDATE SET metadata=EXCLUDED.metadata RETURNING id`,
 		[
 			billingPlanId,
 			providerPriceId,
 			JSON.stringify({ imagePassOfferSnapshot: snapshot }),
 			amountMicros,
+			snapshot.offerKey,
 		],
 	);
 	billingPlanId = plan.rows[0].id;
 	await pool!.query(
-		`INSERT INTO payment_checkout_intent (id,provider,"ownerType","ownerId","submittedByUserId","productKind","billingPlanId","planKey",interval,"idempotencyKey","providerOrderId",status,"imagePassOfferSnapshot","updatedAt") VALUES ($1,'paypal','USER',$2,$2,'IMAGE_PASS',$3,'image-pass-3','one-time',$1,$4,'PROVIDER_PENDING',$5,NOW())`,
-		[checkoutIntentId, ownerId, billingPlanId, providerOrderId, JSON.stringify(snapshot)],
+		`INSERT INTO payment_checkout_intent (id,provider,"ownerType","ownerId","submittedByUserId","productKind","billingPlanId","planKey",interval,"idempotencyKey","providerOrderId",status,"imagePassOfferSnapshot","updatedAt") VALUES ($1,'paypal','USER',$2,$2,'IMAGE_PASS',$3,$6,'one-time',$1,$4,'PROVIDER_PENDING',$5,NOW())`,
+		[
+			checkoutIntentId,
+			ownerId,
+			billingPlanId,
+			providerOrderId,
+			JSON.stringify(snapshot),
+			snapshot.offerKey,
+		],
 	);
 	return {
 		ownerId,
@@ -241,7 +251,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 		await pool?.end();
 	});
 	it("reads multiple pass grants and credit lots in one owner snapshot without fan-out", async () => {
-		const f = await paymentFixture(undefined, "current");
+		const f = await paymentFixture(undefined, "three");
 		const ownerId = f.ownerId;
 		const balance = () => sqlTransaction((tx) => getImageFundingBalance(ownerId, tx));
 		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
@@ -289,8 +299,8 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			imagePass: { available: 0, availableSkuKeys: [], subscriptionFreeSkuKeys: [] },
 		});
 	});
-	it.each(["legacy", "standard", "current"] as const)(
-		"fulfills the frozen %s price as exactly three independent units and no ordinary credits",
+	it.each(["legacy", "standard", "three", "five"] as const)(
+		"fulfills the frozen %s price as the exact number of independent units and no ordinary credits",
 		async (offer) => {
 			const f = await paymentFixture(undefined, offer);
 			const result = await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
@@ -298,7 +308,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			expect(
 				await sqlTransaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
 			).toMatchObject({
-				available: 3,
+				available: offer === "five" ? 5 : 3,
 				reserved: 0,
 				consumed: 0,
 				revoked: 0,
@@ -504,7 +514,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 					grant.grantId,
 				])
 			).rows[0].offerSnapshot,
-		).toEqual(getImagePassOfferSnapshot());
+		).toEqual(IMAGE_PASS_THREE_OFFER);
 	});
 	it("releases a definitively failed GIF use and retains accepted reservation replay", async () => {
 		const f = await paymentFixture();
@@ -583,12 +593,12 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 	});
 	it("allows the same owner to buy again as a separate verified capture", async () => {
 		const first = await paymentFixture();
-		const second = await paymentFixture(first.ownerId);
+		const second = await paymentFixture(first.ownerId, "five");
 		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(first, tx));
 		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(second, tx));
 		expect(
 			await sqlTransaction((tx) => getImagePassBalance({ ownerId: first.ownerId }, tx)),
-		).toMatchObject({ available: 6, reserved: 0, consumed: 0, revoked: 0 });
+		).toMatchObject({ available: 8, reserved: 0, consumed: 0, revoked: 0 });
 	});
 	it("preserves the paid ledger while allowing account and purchase deletion", async () => {
 		const f = await paymentFixture();
@@ -671,7 +681,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 				reserveImagePassForJobInTransaction({ ownerId: legacy.ownerId, jobId }, tx),
 			),
 		).rejects.toThrow("IMAGE_PASS_INSUFFICIENT");
-		const current = await paymentFixture(legacy.ownerId, "current");
+		const current = await paymentFixture(legacy.ownerId, "three");
 		const newGrant = await sqlTransaction((tx) =>
 			fulfillImagePassPurchaseInTransaction(current, tx),
 		);
@@ -740,7 +750,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			),
 		).resolves.toEqual(first);
 	});
-	it.each(["legacy", "standard", "current"] as const)(
+	it.each(["legacy", "standard", "three", "five"] as const)(
 		"caps refunds at the frozen %s purchase amount",
 		async (offer) => {
 			const f = await paymentFixture(undefined, offer);
@@ -762,14 +772,18 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			);
 			expect(
 				await sqlTransaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
-			).toMatchObject({ available: 0, revoked: 3, subscriptionFreeSkuKeys: [] });
+			).toMatchObject({
+				available: 0,
+				revoked: offer === "five" ? 5 : 3,
+				subscriptionFreeSkuKeys: [],
+			});
 		},
 	);
-	it.each(["legacy", "current"] as const)(
+	it.each(["legacy", "three"] as const)(
 		"rejects a directly inserted %s grant with the other offer's amount",
 		async (offer) => {
 			const f = await paymentFixture(undefined, offer);
-			const snapshot = offer === "legacy" ? legacyOfferSnapshot() : getImagePassOfferSnapshot();
+			const snapshot = offer === "legacy" ? legacyOfferSnapshot() : IMAGE_PASS_THREE_OFFER;
 			const wrongAmount = offer === "legacy" ? 2_990_000n : 1_000_000n;
 			await expect(
 				pool!.query(
@@ -785,6 +799,50 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 					],
 				),
 			).rejects.toThrow("image_pass_grant_paid_offer_check");
+		},
+	);
+	it.each(["three", "five"] as const)(
+		"rejects swapping a %s-image checkout for the other USD 2.99 grant",
+		async (kind) => {
+			const f = await paymentFixture(undefined, kind);
+			const other = kind === "three" ? getImagePassOfferSnapshot() : IMAGE_PASS_THREE_OFFER;
+			await expect(
+				sqlTransaction(async (tx) => {
+					const id = crypto.randomUUID();
+					await tx.$executeRaw`INSERT INTO image_pass_grant (id,"checkoutIntentId","ownerId",provider,"providerOrderId","providerPaymentId","paidAmountMicros",currency,"offerSnapshot","paidAt")
+				VALUES (${id},${f.checkoutIntentId},${f.ownerId},'paypal',${f.providerOrderId},${f.providerPaymentId},2990000,'USD',${JSON.stringify(other)}::jsonb,now())`;
+					await tx.$executeRaw`INSERT INTO image_pass_unit (id,"grantId",ordinal)
+				SELECT ${id} || i::text, ${id}, i FROM generate_series(1,${other.units}::int) i`;
+				}),
+			).rejects.toThrow("IMAGE_PASS_CHECKOUT_OFFER_MISMATCH");
+		},
+	);
+	it.each(["three", "five"] as const)(
+		"checks the exact unit count at commit for a %s pack",
+		async (kind) => {
+			const f = await paymentFixture(undefined, kind);
+			const grant = await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
+			const extraOrdinal = kind === "three" ? 4 : 6;
+			await expect(
+				pool!.query('INSERT INTO image_pass_unit (id, "grantId", ordinal) VALUES ($1, $2, $3)', [
+					crypto.randomUUID(),
+					grant.grantId,
+					extraOrdinal,
+				]),
+			).rejects.toThrow(
+				kind === "three" ? "IMAGE_PASS_UNIT_COUNT_INVALID" : "image_pass_unit_ordinal_check",
+			);
+			const incomplete = await paymentFixture(undefined, kind);
+			await expect(
+				sqlTransaction(async (tx) => {
+					const id = crypto.randomUUID();
+					const snapshot = kind === "three" ? IMAGE_PASS_THREE_OFFER : getImagePassOfferSnapshot();
+					await tx.$executeRaw`INSERT INTO image_pass_grant (id,"checkoutIntentId","ownerId",provider,"providerOrderId","providerPaymentId","paidAmountMicros",currency,"offerSnapshot","paidAt")
+				VALUES (${id},${incomplete.checkoutIntentId},${incomplete.ownerId},'paypal',${incomplete.providerOrderId},${incomplete.providerPaymentId},2990000,'USD',${JSON.stringify(snapshot)}::jsonb,now())`;
+					await tx.$executeRaw`INSERT INTO image_pass_unit (id,"grantId",ordinal)
+				SELECT ${id} || i::text, ${id}, i FROM generate_series(1,${snapshot.units - 1}::int) i`;
+				}),
+			).rejects.toThrow("IMAGE_PASS_UNIT_COUNT_INVALID");
 		},
 	);
 	it("rejects a direct adjustment above the historical grant's paid amount", async () => {
@@ -804,36 +862,46 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			).rows[0].count,
 		).toBe(0n);
 	});
-	it("atomically admits only three of four concurrent jobs, without a credit reservation", async () => {
-		const f = await paymentFixture();
-		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
-		const jobs = await Promise.all(Array.from({ length: 4 }, () => jobFixture(f.ownerId)));
-		const results = await Promise.allSettled(
-			jobs.map((jobId) =>
-				sqlTransaction((tx) =>
-					reserveImagePassForJobInTransaction({ ownerId: f.ownerId, jobId }, tx),
+	it.each(["three", "five"] as const)(
+		"limits concurrent jobs to the %s-unit entitlement, without a credit reservation",
+		async (kind) => {
+			const f = await paymentFixture(undefined, kind);
+			const units = kind === "five" ? 5 : 3;
+			await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
+			const jobs = await Promise.all(
+				Array.from({ length: units + 1 }, () =>
+					jobFixture(f.ownerId, "RESERVED", "nano-banana-3-8k", {
+						policy: IMAGE_PASS_ALL_MODELS_BENEFIT_POLICY,
+					}),
 				),
-			),
-		);
-		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(3);
-		expect(
-			(results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason
-				.message,
-		).toBe("IMAGE_PASS_INSUFFICIENT");
-		expect(
-			await sqlTransaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
-		).toMatchObject({
-			available: 0,
-			reserved: 3,
-			consumed: 0,
-			revoked: 0,
-		});
-		const credits = await pool!.query(
-			`SELECT count(*) FROM credit_reservation WHERE "jobId"=ANY($1::text[])`,
-			[jobs],
-		);
-		expect(credits.rows[0].count).toBe(0n);
-	});
+			);
+			const results = await Promise.allSettled(
+				jobs.map((jobId) =>
+					sqlTransaction((tx) =>
+						reserveImagePassForJobInTransaction({ ownerId: f.ownerId, jobId }, tx),
+					),
+				),
+			);
+			expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(units);
+			expect(
+				(results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason
+					.message,
+			).toBe("IMAGE_PASS_INSUFFICIENT");
+			expect(
+				await sqlTransaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
+			).toMatchObject({
+				available: 0,
+				reserved: units,
+				consumed: 0,
+				revoked: 0,
+			});
+			const credits = await pool!.query(
+				`SELECT count(*) FROM credit_reservation WHERE "jobId"=ANY($1::text[])`,
+				[jobs],
+			);
+			expect(credits.rows[0].count).toBe(0n);
+		},
+	);
 	it("returns the same reservation on job replay and releases a known failure once", async () => {
 		const f = await paymentFixture();
 		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
@@ -944,7 +1012,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 		});
 	});
 	it("consumes exactly one real READY owned output once, leaving ordinary credit tables untouched", async () => {
-		const f = await paymentFixture();
+		const f = await paymentFixture(undefined, "five");
 		await sqlTransaction((tx) => fulfillImagePassPurchaseInTransaction(f, tx));
 		const jobId = await jobFixture(f.ownerId);
 		await sqlTransaction((tx) =>
@@ -971,7 +1039,7 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 		expect(
 			await sqlTransaction((tx) => getImagePassBalance({ ownerId: f.ownerId }, tx)),
 		).toMatchObject({
-			available: 2,
+			available: 4,
 			reserved: 0,
 			consumed: 1,
 			revoked: 0,
@@ -1134,16 +1202,16 @@ describe.skipIf(!enabled)("image-pass real PostgreSQL ledger", () => {
 			debt: 0n,
 			admitted: true,
 		},
-		{ offer: "current" as const, paid: false, premium: true, usage: 0n, debt: 0n, admitted: true },
+		{ offer: "three" as const, paid: false, premium: true, usage: 0n, debt: 0n, admitted: true },
 		{
-			offer: "current" as const,
+			offer: "three" as const,
 			paid: false,
 			premium: true,
 			usage: 3n * 1024n * 1024n * 1024n,
 			debt: 0n,
 			admitted: false,
 		},
-		{ offer: "current" as const, paid: false, premium: true, usage: 0n, debt: 1n, admitted: false },
+		{ offer: "three" as const, paid: false, premium: true, usage: 0n, debt: 1n, admitted: false },
 	])(
 		"retains funding, debt and storage policy for $offer passes: paid=$paid premium=$premium debt=$debt admitted=$admitted",
 		async ({ offer, paid, premium, usage, debt, admitted }) => {

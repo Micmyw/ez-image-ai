@@ -336,6 +336,18 @@ describe("durable provider dispatch waiting", () => {
 		});
 	});
 
+	it("keeps two-image editing outside the existing single-image guest trial", async () => {
+		const f = fixture(true);
+		Object.assign(f.job.inputSnapshot, {
+			kind: "image-to-image",
+			sourceAssetId: "asset_01J5ABCD1234EFGH5678JKLMNP",
+			referenceAssetId: "asset_01J5ABCD1234EFGH5678JKLMNQ",
+		});
+		await expect(f.store.claimDispatch({ jobId: f.job.id, version: 4 })).resolves.toBeNull();
+		expect(f.prepared).not.toHaveBeenCalled();
+		expect(f.consumeTrial).not.toHaveBeenCalled();
+	});
+
 	it("keeps a waiting guest's trial and risk reservation untouched", async () => {
 		const f = fixture(true);
 		f.job.dispatchEligibleAt = new Date(now.getTime() + 5_000);

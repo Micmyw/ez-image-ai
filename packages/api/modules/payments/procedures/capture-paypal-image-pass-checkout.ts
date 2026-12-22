@@ -50,6 +50,7 @@ export const capturePayPalImagePassCheckout = protectedProcedure
 			intent.provider !== "paypal" ||
 			intent.productKind !== "IMAGE_PASS" ||
 			!isImagePassOfferSnapshot(intent.imagePassOfferSnapshot) ||
+			intent.planKey !== intent.imagePassOfferSnapshot.offerKey ||
 			!imagePassBillingPlanMatchesOffer(intent.billingPlan, intent.imagePassOfferSnapshot)
 		) {
 			throw new ORPCError("NOT_FOUND");

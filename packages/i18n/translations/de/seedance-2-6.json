@@ -1,13 +1,12 @@
 {
-	"metaTitle": "Seedance 2.6 – Videobeispiele und editierbare Prompts",
-	"description": "Sieh dir drei Videos zu Seedance 2.6 an, springe zu einzelnen Szenen und speichere deinen Prompt mit Zeitangaben. Vergleiche 2.6, Flash und 2.5.",
-	"lead": "Sieh dir die Übergänge an, spiele einzelne Szenen ab und passe die Prompts an.",
-	"status": "Videos mit Seedance 2.6 kannst du hier noch nicht erstellen.",
+	"metaTitle": "Seedance 2.6 – KI-Videogenerator mit Ton und bis zu 4K",
+	"description": "Erstelle mit Seedance 2.6 aus Text oder einem Startbild ein Video von 4–30 Sekunden. Probiere Szenen aus drei Beispielen aus und prüfe die Kosten in Credits.",
+	"lead": "Erstelle aus Text oder einem Foto ein Video von 4 bis 30 Sekunden, mit optionalem Ton und bis zu 4K.",
 	"studio": {
 		"sample": "Beispiel",
-		"examples": "Videobeispiele",
-		"prompts": "Szenenprompts",
-		"hint": "Zur Wiedergabe auf die Zeit klicken. Bearbeite den Text direkt im Feld.",
+		"examples": "Videos und Prompts",
+		"prompts": "Szenen bearbeiten",
+		"hint": "Klicke auf eine Zeit, um die Szene abzuspielen. Nutze eine Szene mit deinen Einstellungen oder die gesamte Sequenz mit Zeitangaben und Bildformat.",
 		"jump": "Abspielen ab",
 		"scene": "Szene",
 		"retry": "Video erneut laden",
@@ -18,12 +17,6 @@
 		"copied": "Kopiert",
 		"download": ".txt speichern",
 		"fallback": "Markiere den Prompt unten und kopiere ihn manuell.",
-		"open": "In Seedance 2.5 öffnen",
-		"note": "Nur ein Entwurf. Prüfe die Credits im Videoeditor.",
-		"replace": "Den Videoentwurf in diesem Tab durch deinen Seedance 2.5-Prompt ersetzen? Auch ein eventuell vorhandenes Startbild wird aus dem Entwurf entfernt.",
-		"pending": "Es gibt eine offene Videoanfrage oder einen geänderten Entwurf. Kopiere deinen Prompt und prüfe zuerst den Videoeditor.",
-		"storage": "Der Entwurf konnte nicht geöffnet werden. Kopiere deinen Prompt in den Videoeditor.",
-		"editor": "Videoeditor",
 		"runway": {
 			"title": "Vom Strand zum Laufsteg",
 			"description": "Ein Model schwingt lila Seide vor die Kamera. Vom Studio geht es an den Strand und dann auf den Laufsteg.",
@@ -32,7 +25,10 @@
 				"Fahre rückwärts, während ein Model lila Seide vor die Kamera schwingt. Der Stoff gibt den Blick auf einen Strand frei.",
 				"Folge einem Model in Blau am Ufer entlang. Halte sein Tempo, während es durch eine rote Tür geht.",
 				"Wechsle im selben Schritt zu einem schwarz-goldenen Kleid auf dem Laufsteg. Zeige die Totale, als der Applaus einsetzt."
-			]
+			],
+			"prompt": "Ein Model schwingt violette Seide vor die Kamera. Der Stoff gibt den Blick auf einen Strand frei. Folge ihren Schritten, während der Sand zum Laufsteg wird.",
+			"topic": "Text zu Video",
+			"direction": "Verbinde zwei Orte mit einer Bewegung. Hier verdeckt der Seidenstoff das Objektiv genau lange genug für einen Schnitt vom Studio zum Strand."
 		},
 		"orbit": {
 			"title": "Vom Tropfen zur Galaxie",
@@ -42,7 +38,10 @@
 				"Beginne in einem Wassertropfen. Fahre zurück, bis ein Blatt und ein Marienkäfer an seinem Rand zu sehen sind.",
 				"Gleite an einem Rehkitz vorbei und steige über die Baumkronen. Ein gewundener Fluss lenkt den Blick in die Ferne.",
 				"Fahre weiter durch die Wolken zurück, bis die ganze Erde im Bild ist. Blende zu einer Sternenspirale über, während die Streicher anschwellen."
-			]
+			],
+			"prompt": "Fahre aus einem Tautropfen auf einem Blatt zurück. Gleite über einen Fluss und durch die Wolken, bis die Erde in einer Spiralgalaxie verschwindet.",
+			"topic": "Bild zu Video",
+			"direction": "Nutze für eine ähnliche Kamerafahrt eine Nahaufnahme als Startbild. Beschreibe, wie sich die Kamera entfernt und was dabei ins Bild kommt."
 		},
 		"eye": {
 			"title": "Das Auge am Fenster",
@@ -52,48 +51,110 @@
 				"In einem stillen Restaurant fällt klirrend Geschirr zu Boden. Folge einer Frau, die zur Tür rennt.",
 				"Eine durchsichtige Masse schießt zwischen Lagerhallen aus Backstein hindurch. Bleibe mit der Kamera tief, als Wasser gegen die Scheibe spritzt.",
 				"Halte die Frau im Bild, als sie aufblickt. Schwenke zum Himmel, wo ein riesiges bernsteinfarbenes Auge erscheint. Ein tiefes Grollen verklingt."
-			]
-		}
+			],
+			"prompt": "Ein Glas zittert auf einem Restauranttisch. Tiefes Grollen schwillt an. Folge einer Frau zum Fenster. Über der Stadt öffnet sich ein riesiges bernsteinfarbenes Auge.",
+			"topic": "Video mit Ton",
+			"direction": "Lass die Gefahr hörbar werden, bevor man sie sieht. Aktiviere den Ton und beschreibe die Stille, das erste Geräusch und den Moment der Enthüllung."
+		},
+		"opening": "Idee testen",
+		"placeholder": "Beschreibe die Szene, die Kamerabewegung und den Ton …",
+		"firstFrame": "Startbild hinzufügen",
+		"replaceFrame": "Bild ersetzen",
+		"auto": "Auto",
+		"useShot": "Szene übernehmen",
+		"useAll": "Ganze Sequenz übernehmen",
+		"frame": "Startbild",
+		"usePrompt": "Prompt nutzen",
+		"viewShots": "Szenen ansehen",
+		"close": "Schließen",
+		"done": "Fertig",
+		"clear": "Prompt löschen",
+		"back": "Zum Editor",
+		"generate": "Generieren",
+		"signIn": "Zum Erstellen anmelden",
+		"unavailable": "Vorschau. Du kannst die Prompts bearbeiten und kopieren, solange die Generierung nicht verfügbar ist.",
+		"play": "Vorschau abspielen",
+		"pause": "Vorschau pausieren",
+		"watch": "Beispiel ansehen",
+		"browse": "Wähle ein Bild, um die Szene abzuspielen. Übernimm den Prompt oder bearbeite die einzelnen Szenen."
 	},
-	"guide": "So schreibst du einen Prompt für Seedance 2.6",
-	"intro": "Lege für jede Einstellung ein Motiv, eine Kamerabewegung und ein klares Ende fest. Verbinde zwei Einstellungen durch ein Detail, das über den Schnitt hinweg sichtbar bleibt.",
-	"tips": [
+	"faq": "Fragen zu Seedance 2.6",
+	"title": "Seedance 2.6 KI-Videogenerator",
+	"faqGroups": [
 		{
-			"title": "Den Schauplatz wechseln",
-			"body": "Behalte die Seide aus dem ersten Beispiel bei. Ersetze den Strand durch einen Bahnsteig und verdecke den Schnitt mit dem Stoff.",
-			"example": "Lila Seide füllt das Bild. Als sie fällt, betritt dasselbe Model den Bahnsteig. Ein silberner Zug fährt ein."
+			"heading": "Erste Schritte",
+			"questions": [
+				{
+					"q": "Wie erstelle ich ein Video mit Seedance 2.6?",
+					"a": "Beschreibe eine Szene oder lade ein Startbild im Format JPG, PNG oder WebP hoch und beschreibe die Bewegung. Wähle 4–30 Sekunden, Bildformat und Auflösung. Melde dich an, prüfe die Credits und bestätige den Auftrag. Das Video erscheint hier und im Videoverlauf."
+				},
+				{
+					"q": "Ist das Seedance 2.6 oder 2.6 Flash?",
+					"a": "Dieser Editor nutzt die Standardversion von Seedance 2.6 mit 720p, 1080p und 4K. Im Videogenerator kannst du auch Seedance 2.5 wählen. Dort stehen 480p, 720p und 1080p zur Verfügung."
+				},
+				{
+					"q": "Welche Fotos eignen sich als Startbild?",
+					"a": "Wähle eine JPG-, PNG- oder WebP-Datei, die du verwenden darfst. Jede Seite muss 301 bis 5.999 Pixel lang sein. Die längere Seite muss kürzer als das 2,5-Fache der kürzeren sein. Ein Foto mit 1920 × 1080 Pixeln passt."
+				},
+				{
+					"q": "Kann ich ein Video verlängern oder ein Endbild festlegen?",
+					"a": "Hier kannst du weder ein Video hochladen noch ein Endbild festlegen. Für eine Anschlussszene kannst du ein Standbild aus deinem eigenen Video als Startbild verwenden. Beschreibe die nächste Bewegung. So entsteht ein separater Clip."
+				},
+				{
+					"q": "Wie lang darf der Clip sein und welches Format passt?",
+					"a": "Wähle 4 bis 30 Sekunden in Sekundenschritten. Probiere 9:16 für das Smartphone, 16:9 für Querformat oder 21:9 für eine Panoramaaufnahme. Auch 1:1, 4:3, 3:4 und die automatische Auswahl sind möglich."
+				}
+			]
 		},
 		{
-			"title": "Das Ende fortsetzen",
-			"body": "Greife das letzte sichtbare Detail auf. Gib für die nächsten Sekunden eine Bewegung und ein Geräusch vor.",
-			"example": "Bleibe auf dem bernsteinfarbenen Auge. Als es sich schließt, fahre zurück zum Regen auf der Scheibe. Das Grollen weicht dem Klang eines einzelnen Tropfens."
-		}
-	],
-	"compare": "Seedance 2.6, Flash und 2.5",
-	"about": "Seedance 2.6 ist das Videomodell von ByteDance für schnelle Bewegungen, präzise Bildausschnitte und zeitlich abgestimmte Aktionen. Für beide 2.6-Versionen sind 4–30 Sekunden bei 24 Bildern pro Sekunde sowie Text, Bilder, Videos und Ton als Referenzen angegeben.",
-	"columns": ["Modell", "Auflösung", "Einsatz"],
-	"versions": [
-		"Für detailreiche Aufnahmen oder eine Ausgabe in 4K. Unterstützt Bearbeitung, Fortsetzung sowie Start- und Endbild.",
-		"Für schnelle Varianten, wenn 1080p ausreicht.",
-		"Starte im EzImageAI-Editor mit Text oder einem Startbild. Wähle 4–30 Sekunden und bei Bedarf Ton."
-	],
-	"faq": "Häufige Fragen",
-	"questions": [
-		{
-			"q": "Kann ich hier ein Video mit Seedance 2.6 erstellen?",
-			"a": "Die Videogenerierung mit 2.6 und 2.6 Flash ist auf EzImageAI noch nicht verfügbar. Beispiele ansehen, Prompts bearbeiten und Texte speichern ist kostenlos. Preis und Starttermin stehen noch nicht fest."
+			"heading": "Kamera und Ton",
+			"questions": [
+				{
+					"q": "Wie bringe ich Bewegung in ein Foto?",
+					"a": "Füge ein Startbild ein und beschreibe, was sich bewegt, was stillsteht und wohin die Kamera fährt. Probiere bei einer Nahaufnahme „Das Blatt bleibt scharf, während der Tropfen zur Spitze gleitet. Die Kamera fährt langsam zurück und zeigt den Wald.“"
+				},
+				{
+					"q": "Kann Seedance 2.6 das Video mit Ton erzeugen?",
+					"a": "Ja. Schalte „Audio“ ein und gib an, wann ein Geräusch einsetzen soll. Zum Beispiel „Ein tiefes Grollen wird lauter, dann beginnt das Glas zu zittern.“ Für einen stummen Clip schaltest du „Audio“ aus. Eigene Musik kannst du später im Schnitt hinzufügen."
+				},
+				{
+					"q": "Kann ich eine einzelne Szene aus einem Beispiel übernehmen?",
+					"a": "Wähle ein Vorschaubild, öffne „Szenen ansehen“ und wähle „Szene übernehmen“. Deine Einstellungen bleiben erhalten. „Ganze Sequenz übernehmen“ übernimmt auch die Zeitangaben und das Bildformat. Prüfe vor dem Bestätigen die neuen Kosten."
+				},
+				{
+					"q": "Ändert sich das Video, wenn ich den Prompt bearbeite?",
+					"a": "Das Beispiel bleibt unverändert. Die Prompts sind Vorschläge, wie du die Handlung beschreiben kannst. Du kannst jedes Beispiel getrennt bearbeiten. Kopiere oder speichere deine Texte, bevor du die Seite verlässt."
+				},
+				{
+					"q": "Wie bleibt eine Figur über mehrere Szenen hinweg erkennbar?",
+					"a": "Wiederhole ein markantes Detail wie einen blauen Mantel und behalte die Bewegungsrichtung bei. Wähle als Startbild eine Aufnahme, auf der Gesicht und Kleidung gut zu erkennen sind."
+				}
+			]
 		},
 		{
-			"q": "Kann ich die Prompts mit Seedance 2.5 verwenden?",
-			"a": "Ja. Öffne einen Entwurf, um Text, Dauer und Seitenverhältnis in den 2.5-Editor zu übernehmen. Voreingestellt sind 720p mit Ton. Du kannst die Einstellungen ändern und die Kosten prüfen. Zum Erstellen brauchst du eine Anmeldung und genügend Credits."
-		},
-		{
-			"q": "Ändert sich das Video, wenn ich den Prompt bearbeite?",
-			"a": "Das Beispiel bleibt unverändert. Die Prompts sind Vorschläge, wie du die Handlung beschreiben kannst. Du kannst jedes Beispiel getrennt bearbeiten. Kopiere oder speichere deine Texte, bevor du die Seite verlässt."
-		},
-		{
-			"q": "Wie bleibt eine Figur über mehrere Szenen hinweg erkennbar?",
-			"a": "Wiederhole ein markantes Detail wie einen blauen Mantel und behalte die Bewegungsrichtung bei. Wähle als Startbild eine Aufnahme, auf der Gesicht und Kleidung gut zu erkennen sind."
+			"heading": "Credits und Ergebnisse",
+			"questions": [
+				{
+					"q": "Kann ich Seedance 2.6 kostenlos ausprobieren?",
+					"a": "Du kannst die Beispiele kostenlos ansehen, die Szenentexte bearbeiten und als Textdatei speichern. Für ein neues Video brauchst du ein Konto mit ausreichend Credits für den angezeigten Preis. Der Image Pass gilt nur für Bilder."
+				},
+				{
+					"q": "Wovon hängen die Kosten ab?",
+					"a": "Dauer und Auflösung bestimmen die Anzahl der Credits. Startbild und Ton kosten nichts extra. Bei berechtigten Jahresabos ist jede weitere Sekunde nach den ersten vier günstiger. Prompts ausprobieren, bearbeiten und speichern ist kostenlos."
+				},
+				{
+					"q": "Welche Auflösung eignet sich für mein Video?",
+					"a": "Teste die Szene in 720p. Für mehr Details wähle 1080p oder 4K. Diese MP4-Dateien können 10-Bit-HEVC verwenden. Falls dein Browser das Video nicht abspielt, lade es nach der Freigabe herunter und öffne es mit einem kompatiblen Player."
+				},
+				{
+					"q": "Was passiert bei einem Verbindungsabbruch nach der Bestätigung?",
+					"a": "Sieh zuerst im Videoverlauf nach, ob dein Auftrag dort erscheint. Falls die Bestätigung im Editor noch aussteht, wähle „Dieselbe Anfrage prüfen“, bevor du ein weiteres Video startest."
+				},
+				{
+					"q": "Kann ich die Seite schließen und das Video später herunterladen?",
+					"a": "Ja. Sobald dein Auftrag angenommen wurde, läuft er auch bei geschlossener Seite weiter. Melde dich mit demselben Konto an und öffne den Videoverlauf. Nach der Freigabe kannst du das Video abspielen und „MP4 herunterladen“ wählen."
+				}
+			]
 		}
 	]
 }

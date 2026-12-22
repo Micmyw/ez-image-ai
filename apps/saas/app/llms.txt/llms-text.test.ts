@@ -9,6 +9,18 @@ import { buildLlmsText } from "./llms-text";
 import { GET } from "./route";
 
 describe("EzImageAI llms.txt", () => {
+	it("describes the English reference editor and its two-image workflow", () => {
+		const url = new URL("/reference-image-editor", getBaseUrl()).href;
+		const pages = buildLlmsText()
+			.split("\n")
+			.filter((line) => line.includes(url));
+		expect(pages).toHaveLength(1);
+		expect(pages[0]).toContain(`[Reference Image Editor](${url})`);
+		expect(pages[0]).toContain("a second image as a reference");
+		expect(pages[0]).toContain("Sign in to generate with both images");
+		expect(pages[0]).toContain("ready-to-use prompt");
+	});
+
 	it("publishes a plain-text product description with absolute links", async () => {
 		const response = GET();
 		const body = await response.text();
@@ -23,9 +35,10 @@ describe("EzImageAI llms.txt", () => {
 		expect(body).toContain(`[HappyWan AI video generator](${new URL("/happywan", origin).href})`);
 		expect(body).toContain("HappyWan and HappyWan Prime");
 		expect(body).toContain(
-			`[Seedance 2.6 video examples and prompts](${new URL("/seedance-2-6", origin).href})`,
+			`[Seedance 2.6 AI video generator](${new URL("/seedance-2-6", origin).href})`,
 		);
-		expect(body).toContain("Seedance 2.6 generation is unavailable");
+		expect(body).toContain("Seedance 2.6 videos from text or a first frame");
+		expect(body).not.toContain("Seedance 2.6 generation is unavailable");
 		expect(body).toContain(
 			`[MAGI-2 video examples and prompts](${new URL("/magi-2", origin).href})`,
 		);

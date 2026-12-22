@@ -187,7 +187,7 @@ describe("article presentation", () => {
 			name: "EzImageAI Editorial Team",
 		});
 		expect(data["@graph"][0].datePublished).toBe("2026-09-05");
-		expect(data["@graph"][0].dateModified).toBe("2026-09-22");
+		expect(data["@graph"][0].dateModified).toBe("2026-12-22");
 		expect(data["@graph"][0].url).toBe(
 			"https://ezimageai.test/blog/private-image-editing-workflow",
 		);

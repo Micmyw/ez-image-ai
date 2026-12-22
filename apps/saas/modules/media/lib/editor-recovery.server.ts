@@ -1,4 +1,13 @@
-import { getImageSkuSelectionContract, parseImageSelection, type ImageSkuKey } from "@repo/config";
+import { isReferencePair } from "@repo/api/modules/media/lib/public-generation-input";
+import { signTemporaryReference } from "@repo/api/modules/media/lib/temporary-reference-token";
+import {
+	assertTemporaryReferenceUsable,
+	getImageSkuSelectionContract,
+	parseImageSelection,
+	type ImageSkuKey,
+	type TemporaryReference,
+} from "@repo/config";
+import { supportsReferencePair } from "@repo/config/reference-image-editor";
 
 import {
 	type EditorDraftInput,
@@ -6,6 +15,7 @@ import {
 	type EditorRecoveryResult,
 	isEditorProductKey,
 } from "./editor-recovery";
+import type { TemporaryReferenceReceipt } from "./temporary-reference-upload";
 
 interface RecoveryCandidate {
 	productKey: string | null;
@@ -17,6 +27,26 @@ interface RecoverySourceAsset {
 	status: string;
 	mimeType: string;
 	deletedAt: Date | null;
+}
+
+interface RecoveredReceipts {
+	temporaryReference?: TemporaryReferenceReceipt;
+	secondaryReference?: TemporaryReferenceReceipt;
+}
+
+function recoverableAsset(asset: RecoverySourceAsset | null, id: string | undefined) {
+	return (
+		asset &&
+		asset.id === id &&
+		!asset.deletedAt &&
+		["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) &&
+		["READY", "VERIFYING"].includes(asset.status)
+	);
+}
+
+function restoreReceipt(reference: TemporaryReference, ownerId: string, assetId: string) {
+	assertTemporaryReferenceUsable(reference, ownerId, assetId);
+	return { assetId, expiresAt: reference.expiresAt, token: signTemporaryReference(reference) };
 }
 
 export function buildEditAgainRecoveryCandidate(
@@ -46,27 +76,61 @@ export function resolveEditorRecovery(input: {
 	requested: boolean;
 	candidate: RecoveryCandidate | null;
 	sourceAsset: RecoverySourceAsset | null;
+	referencePair?: {
+		ownerId: string;
+		referenceAsset: RecoverySourceAsset | null;
+		temporaryReference?: TemporaryReference;
+		referenceTemporary?: TemporaryReference;
+	};
 	allowedProductKeys: EditorProductKey[];
 	allowedImageSkuKeys?: ImageSkuKey[];
-}): EditorRecoveryResult {
+}): EditorRecoveryResult & RecoveredReceipts {
 	if (!input.requested) return { initialDraft: null, restoreState: "idle", notice: null };
 	if (!input.candidate) return unavailableRecovery();
 	const draft = normalizedDraft(input.candidate);
 	if (!draft) return unavailableRecovery();
-	if (draft.input.kind === "image-to-image") {
-		const asset = input.sourceAsset;
+	const pair = input.referencePair;
+	if (pair && !supportsReferencePair(draft.productKey)) return unavailableRecovery();
+	if (
+		draft.input.kind === "image-to-image" &&
+		!recoverableAsset(input.sourceAsset, draft.input.sourceAssetId)
+	)
+		return unavailableRecovery();
+	const receipts: RecoveredReceipts = {};
+	const snapshot = input.candidate.input;
+	if (snapshot.referenceAssetId !== undefined) {
+		// Only the owner-checked job query returns both current bindings. Never
+		// turn a missing, revoked or still-pending second image into a single edit.
 		if (
-			!asset ||
-			draft.input.sourceAssetId !== asset.id ||
-			asset.deletedAt ||
-			!["image/jpeg", "image/png", "image/webp"].includes(asset.mimeType) ||
-			!["READY", "VERIFYING"].includes(asset.status)
+			!pair ||
+			!isReferencePair(draft.productKey, snapshot) ||
+			input.sourceAsset?.status !== "READY" ||
+			pair.referenceAsset?.status !== "READY" ||
+			!recoverableAsset(pair.referenceAsset, snapshot.referenceAssetId)
 		)
 			return unavailableRecovery();
+		try {
+			if (pair.temporaryReference)
+				receipts.temporaryReference = restoreReceipt(
+					pair.temporaryReference,
+					pair.ownerId,
+					snapshot.sourceAssetId,
+				);
+			if (pair.referenceTemporary)
+				receipts.secondaryReference = restoreReceipt(
+					pair.referenceTemporary,
+					pair.ownerId,
+					snapshot.referenceAssetId,
+				);
+		} catch {
+			return unavailableRecovery();
+		}
+		draft.input.referenceAssetId = snapshot.referenceAssetId;
 	}
 
 	return {
 		initialDraft: draft,
+		...receipts,
 		restoreState:
 			draft.input.kind === "image-to-image" && input.sourceAsset?.status === "VERIFYING"
 				? "verifying"

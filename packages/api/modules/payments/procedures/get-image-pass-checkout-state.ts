@@ -34,7 +34,7 @@ export const getImagePassCheckoutState = protectedProcedure
 				offerVersion: z.string(),
 				amount: z.string(),
 				currency: z.literal("USD"),
-				units: z.literal(3),
+				units: z.literal([3, 5]),
 			}),
 		}),
 	)
@@ -49,6 +49,7 @@ export const getImagePassCheckoutState = protectedProcedure
 			intent.provider !== "paypal" ||
 			intent.productKind !== "IMAGE_PASS" ||
 			!isImagePassOfferSnapshot(intent.imagePassOfferSnapshot) ||
+			intent.planKey !== intent.imagePassOfferSnapshot.offerKey ||
 			!imagePassBillingPlanMatchesOffer(intent.billingPlan, intent.imagePassOfferSnapshot)
 		) {
 			throw new ORPCError("NOT_FOUND");

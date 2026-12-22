@@ -55,6 +55,9 @@ export const generationDiagnosticsSchema = z
 			.enum([
 				"input_required",
 				"policy_rejected",
+				"content_rejected",
+				"review_required",
+				"safety_unavailable",
 				"insufficient_credits",
 				"capacity",
 				"unavailable",
@@ -81,7 +84,9 @@ export function textLengthBucket(length: number): GenerationDiagnostics["textLen
 /** Maps application error keys only; never accepts an exception or provider message. */
 export function generationErrorCategory(key: string): NonNullable<GenerationDiagnostics["reason"]> {
 	if (/prompt|imageRequired|invalidImage|imageTooLarge/i.test(key)) return "input_required";
-	if (/content|safety|moderation/i.test(key)) return "policy_rejected";
+	if (key === "contentNotAllowed") return "content_rejected";
+	if (key === "contentReviewRequired") return "review_required";
+	if (key === "safetyUnavailable") return "safety_unavailable";
 	if (/insufficient/i.test(key)) return "insufficient_credits";
 	if (/busy|limit/i.test(key)) return "capacity";
 	if (/network|upload/i.test(key)) return "network";

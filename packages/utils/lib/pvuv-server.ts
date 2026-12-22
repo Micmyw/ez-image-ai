@@ -1,3 +1,4 @@
+import type { GrowthAnalyticsProperties } from "./growth-analytics";
 import { PVUV_ORIGIN, PVUV_SITE, type StarterActionName, type StarterEntry } from "./pvuv";
 
 type PvuvEvent = { key: string; timestamp: number } & (
@@ -23,8 +24,14 @@ type PvuvEvent = { key: string; timestamp: number } & (
 			visitorId?: string;
 			props: {
 				example: "product_background" | "portrait_lighting" | "watercolor";
-				entry: "homepage" | "image_to_image";
+				entry: "homepage" | "image_to_image" | "reference_image_editor";
 			};
+	  }
+	| {
+			name: "reference_look_applied";
+			userId?: never;
+			visitorId: string;
+			props: { reference_mode: NonNullable<GrowthAnalyticsProperties["referenceMode"]> };
 	  }
 	| {
 			name: "result_version_selected";

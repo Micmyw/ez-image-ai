@@ -26,7 +26,7 @@ describe("registered daily check-in", () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		vi.mocked(auth.api.getSession).mockResolvedValue({
-			user: { id: "owner" },
+			user: { id: "owner", emailVerified: true },
 			session: { id: "session" },
 		} as never);
 		vi.mocked(read).mockResolvedValue(today);
@@ -35,7 +35,10 @@ describe("registered daily check-in", () => {
 	it("separates reading from claiming and uses the session owner", async () => {
 		const ctx = request();
 		await runWithCloudflareFreeEligibility("US", async () => {
-			expect(await call(getDailyCheckIn, owner, ctx)).toEqual(today);
+			expect(await call(getDailyCheckIn, owner, ctx)).toEqual({
+				...today,
+				loginAllowance: "eligible",
+			});
 			expect(read).toHaveBeenCalledWith("owner", { readOnly: true });
 			expect(grant).not.toHaveBeenCalled();
 			expect(await call(claimDailyCheckIn, input, ctx)).toMatchObject({
@@ -60,19 +63,36 @@ describe("registered daily check-in", () => {
 			expect(grant).not.toHaveBeenCalled();
 		},
 	);
-	it.each(["IN", undefined])(
-		"uses trusted registered allowance eligibility for %s",
-		async (country) => {
+	it.each([
+		["IN", "excluded"],
+		[undefined, "unverified"],
+	])(
+		"allows verified accounts to earn in %s without granting a welcome gift",
+		async (country, loginAllowance) => {
 			const ctx = request();
 			ctx.context.headers.set("CF-IPCountry", "US");
 			await runWithCloudflareFreeEligibility(country, async () => {
-				expect(await call(getDailyCheckIn, owner, ctx)).toBeNull();
-				expect(await call(claimDailyCheckIn, input, ctx)).toBeNull();
+				expect(await call(getDailyCheckIn, owner, ctx)).toEqual({ ...today, loginAllowance });
+				expect(grant).not.toHaveBeenCalled();
+				expect(await call(claimDailyCheckIn, input, ctx)).toMatchObject({
+					checkedIn: true,
+					loginAllowance,
+				});
+				expect(grant).toHaveBeenCalledExactlyOnceWith("owner", today.day, db);
 			});
-			expect(read).not.toHaveBeenCalled();
-			expect(grant).not.toHaveBeenCalled();
 		},
 	);
+	it.each([
+		{ user: { id: "owner", emailVerified: false }, session: {} },
+		{ user: { id: "owner", emailVerified: true, banned: true }, session: {} },
+		{ user: { id: "owner", emailVerified: true }, session: { impersonatedBy: "admin" } },
+	])("does not issue or advertise rewards to an ineligible session", async (session) => {
+		vi.mocked(auth.api.getSession).mockResolvedValue(session as never);
+		expect(await call(getDailyCheckIn, owner, request())).toBeNull();
+		expect(await call(claimDailyCheckIn, input, request())).toBeNull();
+		expect(read).not.toHaveBeenCalled();
+		expect(grant).not.toHaveBeenCalled();
+	});
 	it("rejects changed owners and client-supplied reward amounts", async () => {
 		await runWithCloudflareFreeEligibility("US", async () => {
 			await expect(

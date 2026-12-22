@@ -15,6 +15,7 @@ import {
 	type PlanId,
 	type ProductModelKey,
 } from "@repo/config";
+import { referencePairInputError } from "@repo/config/reference-image-editor";
 import { getSnapshotReader } from "@repo/database/client";
 import { readGenerationPreflight } from "@repo/database/media-generation-preflight";
 import { loadImageAdminTestSkuKeys } from "@repo/database/media-image-admin-test-access";
@@ -27,9 +28,11 @@ import {
 } from "@repo/database/media-image-passes";
 import { canReceiveNewFreeAllowance } from "@repo/utils/free-eligibility";
 
+import { currentMediaAssetVerificationBoundary } from "./asset-authorization";
 import { grantMissingLoginBonus } from "./free-plan-credits";
 import { generationEligibilityRejection } from "./generation-eligibility-reason";
 import { resolvePlanAccess } from "./plan-entitlement";
+import { isReferencePair } from "./public-generation-input";
 import { publicToolPrompt } from "./public-tool-prompt";
 import { enforceMediaRateLimit } from "./rate-limit";
 import { maximumMediaStorageBytes } from "./storage-limits";
@@ -75,6 +78,15 @@ export interface GenerationAccessSnapshot {
 	sourceAssetReady: boolean;
 	sourceAssetBytes: bigint | null;
 	sourceAssetMimeType?: string;
+	/** Ordered, server-read metadata for two approved image bindings. */
+	pairAssets?: readonly [PairAsset, PairAsset];
+}
+
+interface PairAsset {
+	mimeType: string | null;
+	byteSize: bigint | null;
+	width: number | null;
+	height: number | null;
 }
 
 export interface GenerationAuthorizationInput {
@@ -89,6 +101,7 @@ export interface GenerationAuthorizationInput {
 	rateLimitReceipt?: GenerationRateLimitReceipt;
 	/** Server-verified receipt; never populated from unvalidated request metadata. */
 	temporaryReference?: TemporaryReference;
+	referenceTemporary?: TemporaryReference;
 	userId: string;
 	productKey: ProductModelKey;
 	credits: bigint;
@@ -117,8 +130,16 @@ const productionDependencies: GenerationAuthorizationDependencies = {
 		const reader = getSnapshotReader();
 		const now = new Date();
 		const sourceAssetId = "sourceAssetId" in input.input ? input.input.sourceAssetId : undefined;
+		const referenceAssetId =
+			input.input.kind === "image-to-image" ? input.input.referenceAssetId : undefined;
 		if (input.temporaryReference)
 			assertTemporaryReferenceUsable(input.temporaryReference, input.userId, sourceAssetId ?? "");
+		if (input.referenceTemporary)
+			assertTemporaryReferenceUsable(
+				input.referenceTemporary,
+				input.userId,
+				referenceAssetId ?? "",
+			);
 		const graph = input.routeGraphOptions;
 		const access = await readGenerationPreflight(
 			{
@@ -130,19 +151,28 @@ const productionDependencies: GenerationAuthorizationDependencies = {
 					? { loginBonusBelow: input.credits }
 					: {}),
 				checkProduct: graph ? undefined : input.productKey,
-				sourceAssetId: input.temporaryReference ? undefined : sourceAssetId,
+				sourceAssetId: input.temporaryReference && !referenceAssetId ? undefined : sourceAssetId,
+				...(referenceAssetId
+					? {
+							referenceAssetId,
+							temporaryReference: input.temporaryReference,
+							referenceTemporary: input.referenceTemporary,
+							verification: currentMediaAssetVerificationBoundary(now),
+						}
+					: {}),
 			},
 			reader,
 		);
 		const planAccess = resolvePlanAccess(access.paidPlan);
-		const sourceAsset = input.temporaryReference
-			? {
-					mimeType: input.temporaryReference.contentType,
-					byteSize: BigInt(input.temporaryReference.bytes),
-				}
-			: access.mimeType
-				? { mimeType: access.mimeType, byteSize: access.byteSize }
-				: null;
+		const sourceAsset =
+			input.temporaryReference && !referenceAssetId
+				? {
+						mimeType: input.temporaryReference.contentType,
+						byteSize: BigInt(input.temporaryReference.bytes),
+					}
+				: access.mimeType
+					? { mimeType: access.mimeType, byteSize: access.byteSize }
+					: null;
 		const skuKey = "skuKey" in input.input ? input.input.skuKey : undefined;
 		const planIncludesSelection = planIncludesImageSelection(
 			planAccess.entitlement,
@@ -190,6 +220,24 @@ const productionDependencies: GenerationAuthorizationDependencies = {
 			sourceAssetReady: isUsableGenerationSourceAsset(input.input, sourceAsset),
 			sourceAssetMimeType: sourceAsset?.mimeType,
 			sourceAssetBytes: sourceAsset?.byteSize ?? null,
+			...(referenceAssetId
+				? {
+						pairAssets: [
+							{
+								mimeType: access.mimeType,
+								byteSize: access.byteSize,
+								width: access.width,
+								height: access.height,
+							},
+							{
+								mimeType: access.referenceMimeType,
+								byteSize: access.referenceByteSize,
+								width: access.referenceWidth,
+								height: access.referenceHeight,
+							},
+						] as const,
+					}
+				: {}),
 		};
 	},
 };
@@ -234,6 +282,11 @@ export async function assertGenerationAllowed(
 		throw generationEligibilityRejection("PRICE_CHANGED");
 	}
 	const paidTool = input.requiresPaidImageAccess || Boolean(publicToolPrompt(input.input.prompt));
+	const hasPair =
+		input.input.kind === "image-to-image" && input.input.referenceAssetId !== undefined;
+	if (hasPair && !isReferencePair(input.productKey, input.input))
+		throw generationEligibilityRejection("MODEL_DISABLED");
+	if (!hasPair && input.referenceTemporary) throw new Error("TEMPORARY_REFERENCE_INVALID");
 	let access = await dependencies.loadAccess(input, paidTool);
 	// Only a missing lifetime receipt can change a short balance. The locked
 	// grant rechecks ownership and the receipt before writing.
@@ -290,6 +343,19 @@ export async function assertGenerationAllowed(
 		getImageProductSelectionContract(input.productKey)?.maximumInputBytes ??
 			entitlement.maximumInputBytes,
 	);
+	if (hasPair) {
+		if (!access.pairAssets) throw generationEligibilityRejection("ASSET_NOT_READY");
+		for (const asset of access.pairAssets) {
+			if (!asset.mimeType || asset.byteSize == null)
+				throw generationEligibilityRejection("ASSET_NOT_READY");
+			const issue = referencePairInputError(input.productKey, asset);
+			if (issue === "REFERENCE_PAIR_UNSUPPORTED")
+				throw generationEligibilityRejection("MODEL_DISABLED");
+			if (issue === "IMAGE_INPUT_TYPE_UNSUPPORTED") throw generationEligibilityRejection(issue);
+			if (issue || asset.byteSize > BigInt(maximumInputBytes))
+				throw generationEligibilityRejection("INPUT_TOO_LARGE");
+		}
+	}
 	if (
 		"sourceAssetId" in input.input &&
 		(access.sourceAssetBytes === null || access.sourceAssetBytes > BigInt(maximumInputBytes))

@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import {
 	getImagePassOfferSnapshot,
 	isImagePassOfferSnapshot,
+	type ImagePassOfferSnapshot,
 	IMAGE_PASS_PUBLIC_OFFER,
 } from "@repo/config/image-pass";
 import {
@@ -73,7 +74,7 @@ export const createImagePassCheckout = protectedProcedure
 			db,
 		);
 		if (trustedIntent) {
-			if (!isTrustedImagePassIntent(trustedIntent, provider, packKey, user.id)) {
+			if (!isTrustedImagePassIntent(trustedIntent, provider, user.id)) {
 				throw new ORPCError("CONFLICT");
 			}
 			if (
@@ -133,7 +134,10 @@ export const createImagePassCheckout = protectedProcedure
 				{ intentId: checkoutIntent.intent.id, ...owner },
 				db,
 			);
-			if (!isTrustedImagePassIntent(trustedIntent, provider, packKey, user.id)) {
+			if (
+				!isTrustedImagePassIntent(trustedIntent, provider, user.id) ||
+				trustedIntent.planKey !== packKey
+			) {
 				throw new ORPCError("CONFLICT");
 			}
 			if (
@@ -149,6 +153,7 @@ export const createImagePassCheckout = protectedProcedure
 		}
 
 		const providerIntent = trustedIntent;
+		const offer = providerIntent.imagePassOfferSnapshot;
 		const diagnosticIdentity = { intentId: providerIntent.id, actorUserId: user.id };
 		const customer = await getPaymentCustomer(provider, owner, db);
 		const checkoutOptions = {
@@ -156,7 +161,7 @@ export const createImagePassCheckout = protectedProcedure
 			priceId: providerIntent.billingPlan.providerPriceId,
 			currency: providerIntent.billingPlan.currency,
 			amountMicros: providerIntent.billingPlan.priceMicros,
-			description: "EzImageAI 3 successful images",
+			description: `EzImageAI ${offer.units} successful images`,
 			billingPlanId: providerIntent.billingPlanId,
 			checkoutIntentId: providerIntent.id,
 			idempotencyKey: providerIntent.idempotencyKey,
@@ -252,17 +257,16 @@ async function resolveImagePassCheckoutOwner(
 function isTrustedImagePassIntent(
 	intent: Awaited<ReturnType<typeof getPaymentCheckoutIntentForOwner>>,
 	provider: "paypal",
-	packKey: string,
 	submittedByUserId: string,
-): intent is NonNullable<typeof intent> {
+): intent is NonNullable<typeof intent> & { imagePassOfferSnapshot: ImagePassOfferSnapshot } {
 	return Boolean(
 		intent &&
 		intent.provider === provider &&
 		intent.submittedByUserId === submittedByUserId &&
 		intent.productKind === "IMAGE_PASS" &&
-		intent.planKey === packKey &&
 		intent.interval === "one-time" &&
 		isImagePassOfferSnapshot(intent.imagePassOfferSnapshot) &&
+		intent.planKey === intent.imagePassOfferSnapshot.offerKey &&
 		intent.billingPlanId === intent.billingPlan.id &&
 		imagePassBillingPlanMatchesOffer(intent.billingPlan, intent.imagePassOfferSnapshot),
 	);

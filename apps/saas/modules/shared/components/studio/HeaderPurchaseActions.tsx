@@ -2,9 +2,11 @@
 
 import { useSessionQuery } from "@auth/lib/api";
 import { creditAccountOwnerId, creditAccountQueryOptions } from "@media/lib/credit-account-query";
+import { EarnCreditsButton } from "@payments/components/CreditRewardsProvider";
 import { useUpgrade } from "@payments/components/upgrade-context";
 import { usePaymentAction } from "@payments/hooks/use-payment-action";
 import { calculateAnnualPlanPricing } from "@payments/lib/annual-plan-pricing";
+import { trackPricingSelection } from "@payments/lib/conversion";
 import { defaultUpgradeSelection, upgradeHref } from "@payments/lib/upgrade-selection";
 import { PLAN_ENTITLEMENTS } from "@repo/config/client";
 import { LocaleSwitch } from "@shared/components/LocaleSwitch";
@@ -47,6 +49,7 @@ export function HeaderPurchaseActions({
 						event.preventDefault();
 						return;
 					}
+					trackPricingSelection("navigation");
 					if (openUpgrade && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
 						event.preventDefault();
 						openUpgrade(defaultUpgradeSelection);
@@ -58,13 +61,20 @@ export function HeaderPurchaseActions({
 				{savings && <span className="studio-upgrade-saving">−{savings.savingsPercent}%</span>}
 			</Link>
 			<LocaleSwitch className="studio-language" disabled={Boolean(payment.action)} />
+			{registered && showCredits && ownerId && (
+				<EarnCreditsButton ownerId={ownerId} disabled={Boolean(payment.action)} />
+			)}
 			{registered && showCredits && (
 				<button
 					type="button"
 					className="studio-header-credits"
 					data-test="header-credits"
 					disabled={Boolean(payment.action)}
-					onClick={() => openUpgrade?.({ ...defaultUpgradeSelection, view: "credit-packs" })}
+					onClick={() => {
+						if (!openUpgrade || payment.action) return;
+						trackPricingSelection("credits");
+						openUpgrade({ ...defaultUpgradeSelection, view: "credit-packs" });
+					}}
 					aria-label={
 						balance !== undefined
 							? t("creditsLabel", { credits: balance })

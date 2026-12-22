@@ -252,6 +252,30 @@ describe("official video model capabilities", () => {
 		]);
 		expect(getVideoModel("video-veo-3-1-pro")!.status).toBe("blocked");
 	});
+	it("allows only fixed duration text or a sealed first frame for Seedance 2.6", () => {
+		const key = "video-seedance-2-6";
+		const defaults = getVideoModel(key)!.defaults["text-to-video"]!;
+		expect(defaults).toEqual({ duration: 5, resolution: "720p", aspectRatio: "16:9", sound: true });
+		const input = {
+			...defaults,
+			productKey: key,
+			mode: "text-to-video",
+			prompt: "A door swings open",
+		};
+		for (const patch of [
+			{ duration: -1 },
+			{ duration: 3 },
+			{ duration: 31 },
+			{ resolution: "480p" },
+			{ mode: "image-to-video" },
+			{ inputAssetId: "asset" },
+			{ reference_video_urls: ["video"] },
+			{ last_frame_url: "image" },
+			{ mode: "video-to-video" },
+			{ productKey: "video-seedance-2-6-flash" },
+		])
+			expect(videoModelInputSchema.safeParse({ ...input, ...patch }).success).toBe(false);
+	});
 	it("caps provider-long prompts at the actual text moderation UTF-16 limit", () => {
 		const model = getVideoModel("video-seedance-2-5")!;
 		expect(model.maxPromptCodePoints).toBe(10000);

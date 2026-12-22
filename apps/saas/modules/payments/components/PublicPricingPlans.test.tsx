@@ -3,6 +3,7 @@ import React from "react";
 import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("../hooks/use-pricing-exposure", () => ({ usePricingExposure: () => undefined }));
 vi.mock("@auth/lib/api", () => ({ useSessionQuery: () => ({ data: null, isPending: false }) }));
 vi.mock("next/dynamic", async () => ({
 	default: (await import("next/dist/shared/lib/app-dynamic")).default,
@@ -22,6 +23,7 @@ const translations: Record<string, string> = {
 	"pricing.concurrentEdits": "{count} concurrent edits",
 	"pricing.creditExpiry": "Credits refresh monthly and unused credits do not roll over.",
 	"pricing.creditPacks": "Credit Packs",
+	"pricing.creditPackReview": "Your selection",
 	"pricing.creditPackTitle": "{credits} Credits",
 	"pricing.creditPackValidity": "Valid for {months} months",
 	"pricing.editHistory": "Private edit history",
@@ -304,6 +306,24 @@ describe("PublicPricingPlans", () => {
 		expect(markup).not.toContain('data-testid="credit-pack-recovery-');
 		expect(markup).not.toContain("Buy credits");
 		expect(markup).toContain('data-test="public-pricing-credit-packs-tab"');
+	});
+
+	it("restores the chosen credit pack first, with its live payment option checked for review", async () => {
+		const stream = await renderToReadableStream(
+			<PublicPricingPlans
+				locale="en"
+				initialPack={{ packKey: "credits-5000", provider: "waffo" }}
+			/>,
+		);
+		await stream.allReady;
+		const markup = await new Response(stream).text();
+		expect(markup).toMatch(/data-test="public-pricing-credit-packs-tab"/);
+		expect(markup.match(/data-pack-key="[^"]+"/g)?.[0]).toBe('data-pack-key="credits-5000"');
+		expect(markup.match(/data-restored-pack="true"/g)).toHaveLength(1);
+		expect(markup).toContain("Your selection");
+		expect(markup.match(/<input[^>]*value="waffo"[^>]*>/)?.[0]).toContain("checked");
+		expect(markup.match(/<input[^>]*value="paypal"[^>]*>/)?.[0]).not.toContain("checked");
+		expect(markup.match(/data-test="public-credit-pack"/g)).toHaveLength(4);
 	});
 
 	it("renders all four one-time credit packs with the subscriber bonus and only PayPal or Waffo when selected", async () => {

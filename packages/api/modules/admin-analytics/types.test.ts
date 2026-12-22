@@ -8,6 +8,13 @@ import { conversionOutputSchema } from "./conversion-types";
 import { adminAnalyticsFunnelInputSchema, adminAnalyticsReportInputSchema } from "./types";
 
 describe("admin analytics operation contracts", () => {
+	it("accepts only known pricing actions and aggregate counts", () => {
+		const schema = conversionOutputSchema.shape.pricingActivity;
+		const row = { action: "pricing_credit_packs_selected", events: 4, browsers: 2 };
+		expect(schema.parse([{ ...row, sessionHash: "private" }])).toEqual([row]);
+		expect(schema.safeParse([{ ...row, action: "arbitrary" }]).success).toBe(false);
+		expect(schema.parse(undefined)).toEqual([]);
+	});
 	it("keeps only aggregate review counts for a headline variant", () => {
 		const schema =
 			conversionOutputSchema.shape.experiments.element.shape.variants.element.shape.nsfw;

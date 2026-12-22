@@ -24,16 +24,18 @@ import {
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { type ComponentType, type ReactNode, useState } from "react";
+import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
+import { usePricingExposure } from "../hooks/use-pricing-exposure";
 import { useStarterExposure } from "../hooks/use-starter-exposure";
 import {
 	calculateAnnualBillingPrice,
 	calculateAnnualPlanPricing,
 	hasCompleteAnnualBilling,
 } from "../lib/annual-plan-pricing";
-import { trackStarterClick } from "../lib/conversion";
+import { trackPricingSelection, trackStarterClick } from "../lib/conversion";
+import { takeCreditPackSelection, type CreditPackSelection } from "../lib/credit-pack-selection";
 import { upgradeHref } from "../lib/upgrade-selection";
 import { useUpgrade } from "./upgrade-context";
 
@@ -57,6 +59,7 @@ export function PublicPricingPlans({
 	headingLevel = 2,
 	locale,
 	initialView,
+	initialPack,
 	starterEntry = "pricing_page",
 	hideViewToggle = false,
 	active = true,
@@ -65,23 +68,47 @@ export function PublicPricingPlans({
 	headingLevel?: 2 | 3;
 	locale: string;
 	initialView?: PricingView;
+	initialPack?: CreditPackSelection;
 	starterEntry?: "homepage_pricing" | "create_pricing" | "pricing_page";
 	hideViewToggle?: boolean;
 	active?: boolean;
 }) {
 	const t = useTranslations();
-	const [selectedView, setSelectedView] = useState<PricingView | undefined>(initialView);
+	const [restoredPack, setRestoredPack] = useState(initialPack);
+	const [selectedView, setSelectedView] = useState<PricingView | undefined>(
+		initialPack ? "credit-packs" : initialView,
+	);
 	const [earlyChoice, setEarlyChoice] = useState(false);
 	const experiment = useGrowthExperiment(
 		"pricing-default-v1",
-		!initialView && !hideViewToggle && !earlyChoice,
+		!initialView && !restoredPack && !hideViewToggle && !earlyChoice,
 	);
 	const view = selectedView ?? (experiment.variant === "monthly" ? "month" : "year");
 	const setView = (next: PricingView) => {
+		if (next !== view) trackPricingSelection(next);
 		if (!experiment.variant) setEarlyChoice(true);
 		setSelectedView(next);
 	};
-	const [creditPacksOpened, setCreditPacksOpened] = useState(initialView === "credit-packs");
+	const [creditPacksOpened, setCreditPacksOpened] = useState(selectedView === "credit-packs");
+	useEffect(() => {
+		if (initialPack || hideViewToggle) return;
+		const restore = () => {
+			const selection = takeCreditPackSelection();
+			if (!selection) return;
+			setRestoredPack(selection);
+			setEarlyChoice(true);
+			setSelectedView("credit-packs");
+			setCreditPacksOpened(true);
+		};
+		restore();
+		window.addEventListener("pageshow", restore);
+		window.addEventListener("popstate", restore);
+		return () => {
+			window.removeEventListener("pageshow", restore);
+			window.removeEventListener("popstate", restore);
+		};
+	}, [initialPack, hideViewToggle]);
+	const pricingExposure = usePricingExposure(active && !hideViewToggle);
 	const openUpgrade = useUpgrade();
 	const payment = usePaymentAction();
 	const exposure = useStarterExposure(starterEntry, active && !payment.action);
@@ -113,15 +140,27 @@ export function PublicPricingPlans({
 	const showingCreditPacks = view === "credit-packs";
 	const subscriptionId = `${hideViewToggle ? "upgrade" : "public"}-subscription-pricing`;
 	const creditPackId = `${hideViewToggle ? "upgrade" : "public"}-credit-pack-pricing`;
+	const packs = restoredPack
+		? [...PUBLIC_CREDIT_PACKS].sort(
+				(a, b) =>
+					Number(b.packKey === restoredPack.packKey) - Number(a.packKey === restoredPack.packKey),
+			)
+		: PUBLIC_CREDIT_PACKS;
 	const creditPackCards = (
 		<div className="credit-pack-grid mt-3 gap-3 md:grid-cols-2 xl:grid-cols-4 grid">
-			{PUBLIC_CREDIT_PACKS.map((pack) => (
+			{packs.map((pack) => (
 				<article
 					key={pack.packKey}
 					data-pack-key={pack.packKey}
 					data-test="public-credit-pack"
-					className="border-white/9 bg-white/[0.035] p-5 hover:-translate-y-1 hover:bg-white/[0.055] flex min-h-[23rem] flex-col rounded-[1.5rem] border shadow-[inset_0_1px_0_rgba(255,255,255,0.035)] transition hover:border-[#a98bff]/35 hover:shadow-[0_24px_60px_-42px_rgba(136,100,255,0.9)] motion-reduce:transform-none"
+					data-restored-pack={pack.packKey === restoredPack?.packKey ? "true" : undefined}
+					className="data-[restored-pack=true]:border-violet-300 data-[restored-pack=true]:bg-violet-400/10 border-white/9 bg-white/[0.035] p-5 hover:-translate-y-1 hover:bg-white/[0.055] flex min-h-[23rem] flex-col rounded-[1.5rem] border shadow-[inset_0_1px_0_rgba(255,255,255,0.035)] transition hover:border-[#a98bff]/35 hover:shadow-[0_24px_60px_-42px_rgba(136,100,255,0.9)] motion-reduce:transform-none"
 				>
+					{pack.packKey === restoredPack?.packKey && (
+						<p className="mb-2 text-sm font-semibold text-violet-200">
+							{t("pricing.creditPackReview")}
+						</p>
+					)}
 					<div className="gap-2 text-white flex items-center">
 						<span className="size-8 inline-flex items-center justify-center rounded-xl border border-[#b79cff]/20 bg-[#b79cff]/10">
 							<CoinsIcon className="size-4 text-[#c7b8ff]" aria-hidden="true" />
@@ -164,7 +203,9 @@ export function PublicPricingPlans({
 							{t("pricing.creditPackValidity", { months: pack.expiryMonths })}
 						</li>
 					</ul>
-					{creditPacksOpened && <CreditPackCheckoutActions packKey={pack.packKey} />}
+					{creditPacksOpened && (
+						<CreditPackCheckoutActions packKey={pack.packKey} locale={locale} />
+					)}
 				</article>
 			))}
 		</div>
@@ -175,6 +216,7 @@ export function PublicPricingPlans({
 			<div className="border-white/9 p-3 sm:p-5 lg:p-7 overflow-hidden rounded-[2.25rem] border bg-[radial-gradient(circle_at_50%_-12rem,rgba(151,116,255,0.18),transparent_31rem),linear-gradient(145deg,rgba(29,20,42,0.98),rgba(20,14,30,0.98))] shadow-[0_36px_110px_-70px_rgba(141,104,255,0.95),inset_0_1px_0_rgba(255,255,255,0.055)]">
 				<div className="flex justify-center" hidden={hideViewToggle}>
 					<fieldset
+						ref={pricingExposure}
 						disabled={Boolean(payment.action)}
 						className="border-white/10 p-1 min-w-0 inline-flex max-w-full overflow-x-auto rounded-full border bg-[#0f0a17]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
 					>
@@ -391,6 +433,7 @@ export function PublicPricingPlans({
 											}
 											if (planId === "starter" && view === "month")
 												trackStarterClick(starterEntry, event.currentTarget);
+											else trackPricingSelection("plan", planId);
 											experiment.trackClick();
 											setView(view);
 											if (
@@ -449,7 +492,10 @@ export function PublicPricingPlans({
 						})}
 					</div>
 					{creditPacksOpened ? (
-						<CreditPackPaymentOptions active={active && showingCreditPacks}>
+						<CreditPackPaymentOptions
+							active={active && showingCreditPacks}
+							initialPack={restoredPack}
+						>
 							{creditPackCards}
 						</CreditPackPaymentOptions>
 					) : (

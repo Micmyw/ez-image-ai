@@ -35,7 +35,7 @@ import {
 } from "@media/lib/paid-template-selection";
 import { useToolComposer } from "@media/lib/tool-composer-context";
 import { useToolPrompt, useToolPromptBinding } from "@media/lib/tool-prompt-context";
-import { imageToolReturnHref } from "@media/lib/tool-return-path";
+import { imageToolReturnHref, REFERENCE_EDITOR_PATH } from "@media/lib/tool-return-path";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import {
 	savePaidTemplatePurchase,
@@ -54,6 +54,10 @@ import {
 	GUEST_UPLOAD_MAX_BYTES,
 	isGuestTrialModel,
 } from "@repo/config/guest-trial";
+import {
+	DEFAULT_REFERENCE_IMAGE_PRODUCT,
+	supportsReferencePair,
+} from "@repo/config/reference-image-editor";
 import { Alert, AlertDescription } from "@repo/ui/components/alert";
 import { Button } from "@repo/ui/components/button";
 import { Textarea } from "@repo/ui/components/textarea";
@@ -86,6 +90,7 @@ import {
 	type FormEvent,
 	useCallback,
 	useEffect,
+	useEffectEvent,
 	useMemo,
 	useRef,
 	useState,
@@ -127,6 +132,7 @@ import {
 } from "../lib/prompt-selection";
 import { useGuestUploadPreparation } from "../lib/use-guest-upload-preparation";
 import { useShowcasePrompt } from "../lib/use-showcase-prompt";
+import { ReferencePair, appendReferenceExample } from "./ReferencePair";
 
 import dockStyles from "@media/components/editor/EditorDock.module.css";
 
@@ -185,25 +191,29 @@ function LandingGeneratorWorkspace({
 	const effectEditor = useEffectEditor();
 	const workspace = useGenerationMode();
 	const resultReveal = useResultReveal(workspace?.mode !== "video");
+	const toolPrompt = useToolPrompt();
+	const referencePair = toolPrompt?.returnPath === REFERENCE_EDITOR_PATH;
 	const [inlineGuestTrial, setInlineGuestTrial] = useState<"start" | "resume" | null>(null);
 	const [inlineDraft, setInlineDraft] = useState<InlineGuestDraft>();
 	useEffect(() => {
 		if (
 			!startEmpty &&
+			!referencePair &&
 			!new URLSearchParams(window.location.search).has("authDraft") &&
 			shouldRestoreInlineGuestTrial()
 		) {
 			// Resuming the editor must preserve an existing Generate click.
 			setInlineGuestTrial((current) => current ?? "resume");
 		}
-	}, [startEmpty]);
+	}, [startEmpty, referencePair]);
 	async function saveSignInDraft(destination: URL) {
-		if (!selectedProduct || !selectedSku || (!prompt.trim() && !file)) return;
+		if (!selectedProduct || !selectedSku || (!prompt.trim() && !file && !referenceFile)) return;
 		destination.searchParams.set("model", selectedProduct.key);
 		const { saveAuthDraft, applyAuthDraftToDestination } =
 			await import("@auth/lib/auth-draft-storage");
 		const saved = await saveAuthDraft({
 			file: sourceFileRef.current ?? file,
+			...(referencePair ? { referenceFile } : {}),
 			values: {
 				productKey: selectedProduct.key,
 				prompt,
@@ -224,16 +234,21 @@ function LandingGeneratorWorkspace({
 			actionRef: journeyAction.current?.id,
 		});
 		applyAuthDraftToDestination(destination, saved.id);
-		const origin = new URL(window.location.href);
-		applyAuthDraftToDestination(origin, saved.id);
-		window.history.replaceState(window.history.state, "", `${origin.pathname}${origin.search}`);
+		try {
+			const origin = new URL(window.location.href);
+			applyAuthDraftToDestination(origin, saved.id);
+			window.history.replaceState(window.history.state, "", `${origin.pathname}${origin.search}`);
+		} catch {
+			// The saved ID is already in the login destination. Browser history is optional.
+		}
 	}
 	useGeneratorSignInDraft(saveSignInDraft);
 	const isEffectEditor = Boolean(effectEditor);
 	const effectPreset = effectEditor?.selectedPreset;
 	const effect = effectEditor?.effect;
 	const guestDraft = effectEditor?.guestDraft;
-	const toolPrompt = useToolPrompt();
+
+	const [reviewLook, setReviewLook] = useState(false);
 	const presetOnly = toolPrompt?.presetOnly === true;
 	const paidTemplate =
 		effect?.generationAccess === "paid" || toolPrompt?.generationAccess === "paid";
@@ -268,7 +283,11 @@ function LandingGeneratorWorkspace({
 	const studio = useTranslations("studio");
 	const composer = useTranslations("studio.composer");
 	const imageToImage = useTranslations("imageToImage");
-	const referenceLabel = requireReference ? imageToImage("referenceLabel") : t("reference");
+	const referenceLabel = referencePair
+		? "Main photo · required"
+		: requireReference
+			? imageToImage("referenceLabel")
+			: t("reference");
 	const uploadLabel = requireReference ? referenceLabel : `${referenceLabel}: ${t("uploadLabel")}`;
 	const generatorRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -280,13 +299,22 @@ function LandingGeneratorWorkspace({
 		GuestCapabilityPresentation | "checking" | "failed"
 	>("checking");
 	const [textDraftError, setTextDraftError] = useState(false);
+	const [draftFailure, setDraftFailure] = useState<"signIn" | "restore" | null>(null);
+	const [copyStatus, setCopyStatus] = useState<"copied" | "manual" | null>(null);
+	const [restoreAttempt, setRestoreAttempt] = useState(0);
 	const requestedModel = useRequestedImageModel();
 	const outputFormatFromUrl = useRequestedImageOutputFormat();
 	const requestedOutputFormat = rasterOnly ? undefined : outputFormatFromUrl;
 	const [selectedProductKey, setSelectedProductKey] = useState<GuestProductKey | null>(
 		effectPreset?.productKey ??
 			initialProductKey ??
-			(requestedModel && isEditorProductKey(requestedModel) ? requestedModel : null),
+			(requestedModel &&
+			isEditorProductKey(requestedModel) &&
+			(!referencePair || supportsReferencePair(requestedModel))
+				? requestedModel
+				: referencePair
+					? DEFAULT_REFERENCE_IMAGE_PRODUCT
+					: null),
 	);
 	const selectionSource = useRef<"implicit" | "explicit">(
 		effectPreset || initialProductKey || requestedModel || requestedOutputFormat
@@ -296,6 +324,20 @@ function LandingGeneratorWorkspace({
 	const [selectedSkuKey, setSelectedSkuKey] = useState<ImageSkuKey | null>(
 		effectPreset?.parameters.skuKey ?? null,
 	);
+	const secondInput = useRef<HTMLInputElement>(null);
+	const [referenceFile, setReferenceFile] = useState<File | null>(null);
+	const [referenceError, setReferenceError] = useState<string>();
+	const [referencePreview, setReferencePreview] = useState<string>();
+	const [resumeSignIn, setResumeSignIn] = useState(false);
+	const [referencePreparing, setReferencePreparing] = useState(false);
+	const referenceRevision = useRef(0);
+	const chooseReferenceRef = useRef<(file: File | null) => void>(() => {});
+	useEffect(() => {
+		if (!referenceFile) return;
+		const preview = URL.createObjectURL(referenceFile);
+		setReferencePreview(preview);
+		return () => URL.revokeObjectURL(preview);
+	}, [referenceFile]);
 	const [retainedFile, setFile] = useState<File | null>(null);
 	const [preparingFile, setPreparingFile] = useState(false);
 	const file = referenceSuspended ? null : retainedFile;
@@ -328,6 +370,7 @@ function LandingGeneratorWorkspace({
 		effectPreset?.prompt ?? toolPrompt?.initialPrompt ?? (startEmpty ? "" : examplePrompt),
 	);
 	const prompt = presetOnly ? toolPrompt.initialPrompt : editablePrompt;
+	useEffect(() => setCopyStatus(null), [prompt]);
 	const [editableRatio, setAspectRatio] = useState<ImageAspectRatio>(
 		effectPreset?.parameters.aspectRatio ??
 			toolPrompt?.initialAspectRatio ??
@@ -369,9 +412,9 @@ function LandingGeneratorWorkspace({
 		[disabledProducts],
 	);
 	const availabilityStatus =
-		preparingFile && !referenceSuspended
+		(preparingFile || referencePreparing) && !referenceSuspended
 			? "checking"
-			: file && typeof guestAvailability === "string"
+			: !referencePair && file && typeof guestAvailability === "string"
 				? guestAvailability
 				: "ready";
 	const stage =
@@ -397,6 +440,7 @@ function LandingGeneratorWorkspace({
 		// selection once, through the same checks as a later change event.
 		input.dataset.ready = "";
 		const picked = input.files?.[0];
+		if (input.multiple && input.files?.[1]) chooseReferenceRef.current(input.files[1]);
 		if (picked) {
 			input.value = "";
 			void chooseFileRef.current(picked);
@@ -411,7 +455,12 @@ function LandingGeneratorWorkspace({
 		if (startEmpty || authDraftRestored.current || draftInteractionRevision.current) return;
 		authDraftRestored.current = true;
 		const destination = new URL(window.location.href);
-		const id = destination.searchParams.get("authDraft");
+		const ids = destination.searchParams.getAll("authDraft");
+		if (ids.length > 1) {
+			setDraftFailure("restore");
+			return;
+		}
+		const id = ids[0] ?? null;
 		if (!id && !hasAuthDraftPointer()) return;
 		const revision = draftInteractionRevision.current;
 		let active = true;
@@ -428,7 +477,7 @@ function LandingGeneratorWorkspace({
 				if (revision !== draftInteractionRevision.current) return;
 				if (!saved) {
 					if (id) {
-						setTextDraftError(true);
+						setDraftFailure("restore");
 						void trackGenerationJourney({ stage: "draft_restore_failed", reason: "unavailable" });
 					}
 					return;
@@ -454,20 +503,21 @@ function LandingGeneratorWorkspace({
 					frameCount: values.frameCount,
 					frameDurationMs: values.frameDurationMs,
 				});
+				if (referencePair && saved.referenceFile) chooseReferenceRef.current(saved.referenceFile);
 				const restored = !saved.file || (await chooseFileRef.current(saved.file));
 				if (restored) void trackGenerationJourney({ stage: "draft_restored", draftRef: saved.id });
 			})
 			.catch(() => {
-				if (active) {
+				if (active && revision === draftInteractionRevision.current) {
 					finished = true;
-					setTextDraftError(true);
+					if (id) setDraftFailure("restore");
 				}
 			});
 		return () => {
 			active = false;
 			if (!finished) authDraftRestored.current = false;
 		};
-	}, [startEmpty, paidTemplate]);
+	}, [startEmpty, paidTemplate, referencePair, restoreAttempt]);
 
 	useEffect(() => {
 		if (!isEffectEditor)
@@ -545,7 +595,7 @@ function LandingGeneratorWorkspace({
 	]);
 
 	useEffect(() => {
-		if (isEffectEditor || isToolComposer || presetOnly) return;
+		if (isEffectEditor || isToolComposer || presetOnly || referencePair) return;
 		const generator = generatorRef.current;
 		if (!generator) return;
 		const page = generator.closest(".studio-home, [data-image-to-image-page]");
@@ -579,7 +629,7 @@ function LandingGeneratorWorkspace({
 		for (const example of examples) observer.observe(example);
 
 		return () => observer.disconnect();
-	}, [isEffectEditor, isToolComposer, presetOnly]);
+	}, [isEffectEditor, isToolComposer, presetOnly, referencePair]);
 
 	useEffect(() => {
 		if (!isDockExpanded) return;
@@ -616,12 +666,26 @@ function LandingGeneratorWorkspace({
 			event.preventDefault();
 
 			draftInteractionRevision.current += 1;
-			setPrompt(detail.prompt);
+			const next = referencePair
+				? appendReferenceExample(
+						promptRef.current?.value ?? "",
+						detail.prompt,
+						promptRef.current?.maxLength ?? 10000,
+					)
+				: detail.prompt;
+			if (next === null) return;
+			setPrompt(next);
 			if (detail.photo && (!file || mustReplaceReference || detail.photo === "replace"))
 				openReferencePicker();
 			const selection = detail.selection;
 			const parsed = selection && parseImageSelection(selection.productKey, selection);
-			if (selection && parsed && isEditorProductKey(selection.productKey) && !paidTemplate) {
+			if (
+				selection &&
+				parsed &&
+				isEditorProductKey(selection.productKey) &&
+				!paidTemplate &&
+				(!referencePair || supportsReferencePair(selection.productKey))
+			) {
 				selectionSource.current = "explicit";
 				setSelectedProductKey(selection.productKey);
 				setSelectedSkuKey(parsed.skuKey);
@@ -659,7 +723,15 @@ function LandingGeneratorWorkspace({
 			);
 		}
 		return stop;
-	}, [paidTemplate, presetOnly, file, mustReplaceReference, inlineGuestTrial, openReferencePicker]);
+	}, [
+		paidTemplate,
+		presetOnly,
+		file,
+		mustReplaceReference,
+		inlineGuestTrial,
+		openReferencePicker,
+		referencePair,
+	]);
 
 	useEffect(() => {
 		const field = promptRef.current;
@@ -678,7 +750,7 @@ function LandingGeneratorWorkspace({
 
 	const selectedContract = getImageProductSelectionContract(selectedProductKey ?? "");
 	const maximumBytes = Math.min(
-		GUEST_UPLOAD_MAX_BYTES,
+		referencePair ? 25 * 1024 * 1024 : GUEST_UPLOAD_MAX_BYTES,
 		selectedContract?.maximumInputBytes ?? Number.MAX_SAFE_INTEGER,
 	);
 	const maximumMegabytes = Math.round(maximumBytes / 1024 / 1024);
@@ -686,6 +758,7 @@ function LandingGeneratorWorkspace({
 	const availableProducts = useMemo(
 		() =>
 			(usesUpload ? uploadProducts : textProducts)
+				.filter((product) => !referencePair || supportsReferencePair(product.key))
 				.map((product) =>
 					rasterOnly
 						? { ...product, skuMatrix: constrainImageSpecMatrixToRaster(product.skuMatrix) }
@@ -701,17 +774,17 @@ function LandingGeneratorWorkspace({
 						: product,
 				)
 				.filter((product) => !paidTemplate || product.skuMatrix.cells.length > 0),
-		[usesUpload, uploadProducts, paidTemplate, rasterOnly],
+		[usesUpload, uploadProducts, paidTemplate, rasterOnly, referencePair],
 	);
 	useEffect(() => {
-		if (isEffectEditor) return;
+		if (isEffectEditor || referencePair) return;
 		setSelectedProductKey((current) =>
 			resolveLandingProductSelection(availableProducts, current, current === requestedModel, {
 				hasSource: hasSelection,
 				selectionSource: selectionSource.current,
 			}),
 		);
-	}, [availableProducts, isEffectEditor, requestedModel, hasSelection]);
+	}, [availableProducts, isEffectEditor, requestedModel, hasSelection, referencePair]);
 	const localizedProducts = useMemo(
 		() =>
 			localizeLandingProducts(
@@ -764,6 +837,7 @@ function LandingGeneratorWorkspace({
 		capability?.reason === "REGION_EXCLUDED" || capability?.reason === "REGION_UNVERIFIED";
 	const allowanceReason = hasSelection && !paidTemplate ? capability?.reason : null;
 	const accountRequired =
+		referencePair ||
 		regionRequiresAccount ||
 		allowanceReason === "TRIAL_USED" ||
 		allowanceReason === "ACCOUNT_REQUIRED";
@@ -784,9 +858,11 @@ function LandingGeneratorWorkspace({
 	const displayedCredits = selectedSku
 		? getImageGenerationCredits({ skuKey: selectedSku.skuKey, ...controlValues })
 		: undefined;
-	const capabilityUsable = file
-		? Boolean(capability?.enabled && uploadProducts.length)
-		: (usesUpload ? uploadProducts : textProducts).length > 0;
+	const capabilityUsable = referencePair
+		? availableProducts.length > 0
+		: file
+			? Boolean(capability?.enabled && uploadProducts.length)
+			: (usesUpload ? uploadProducts : textProducts).length > 0;
 	const guestPreparation = useGuestUploadPreparation({
 		file: retainedFile,
 		enabled: Boolean(
@@ -951,6 +1027,7 @@ function LandingGeneratorWorkspace({
 	const screenRatioUnavailable =
 		lockAspectRatio && Boolean(selectedSku) && !selectedSku?.aspectRatios.includes(aspectRatio);
 	const canSubmit =
+		(!referencePair || Boolean(referenceFile)) &&
 		disabledReason === null &&
 		!uploadLimited &&
 		!effectSelectionUnavailable &&
@@ -1024,13 +1101,16 @@ function LandingGeneratorWorkspace({
 		(stage === "ready" && !capabilityUsable);
 	const retryChallenge =
 		!uploadLimited && disabledReason === "verification" && turnstileToken === null;
-	const buttonAction = needsReferenceUpload
-		? () => openReferencePicker()
-		: canRetryCapability
-			? retryCapability
-			: retryChallenge
-				? resetChallenge
-				: undefined;
+	const needsSecond = referencePair && file && !referenceFile && stage === "ready";
+	const buttonAction = needsSecond
+		? () => secondInput.current?.click()
+		: needsReferenceUpload
+			? () => openReferencePicker()
+			: canRetryCapability
+				? retryCapability
+				: retryChallenge
+					? resetChallenge
+					: undefined;
 
 	async function checkGuestCapability(revision: number, retry = false) {
 		setGuestAvailability("checking");
@@ -1054,6 +1134,32 @@ function LandingGeneratorWorkspace({
 		void checkGuestCapability(++fileSelectionRevision.current, true);
 	}
 
+	async function chooseReference(next: File | null) {
+		if (!referencePair) return;
+		const revision = ++referenceRevision.current;
+		draftInteractionRevision.current += 1;
+		journeyAction.current = null;
+		setReferenceFile(null);
+		setReferencePreview(undefined);
+		setReferenceError(undefined);
+		setReferencePreparing(Boolean(next));
+		if (!next) return;
+		try {
+			const error = imageSelectionError(next, maximumBytes);
+			if (error) throw new Error(error);
+			const { prepareGuestPhoto } = await loadGuestUploadClient();
+			const prepared = await prepareGuestPhoto(next, maximumBytes, { checksum: false });
+			await checkPairPreview(prepared);
+			if (revision === referenceRevision.current) setReferenceFile(prepared);
+		} catch (error) {
+			if (revision === referenceRevision.current)
+				setReferenceError(fileErrorMessage(error, t, maximumMegabytes));
+		} finally {
+			if (revision === referenceRevision.current) setReferencePreparing(false);
+		}
+	}
+	chooseReferenceRef.current = chooseReference;
+
 	async function chooseFile(nextFile: File): Promise<boolean> {
 		draftInteractionRevision.current += 1;
 		const revision = ++fileSelectionRevision.current;
@@ -1072,12 +1178,15 @@ function LandingGeneratorWorkspace({
 			// Overlap verification and allowance with file preparation. Until the
 			// prepared File exists this selection cannot submit a text-only job.
 			setPreparingFile(true);
-			if (GUEST_TURNSTILE_SITE_KEY) resetChallenge();
-			void checkGuestCapability(revision);
+			if (!referencePair) {
+				if (GUEST_TURNSTILE_SITE_KEY) resetChallenge();
+				void checkGuestCapability(revision);
+			}
 			const { prepareGuestPhoto } = await loadGuestUploadClient();
 			const preparedFile = await prepareGuestPhoto(nextFile, maximumBytes, {
-				checksum: !deferPreparation,
+				checksum: !referencePair && !deferPreparation,
 			});
+			if (referencePair) await checkPairPreview(preparedFile);
 			if (revision !== fileSelectionRevision.current) return false;
 
 			uploadAttemptKey.current = createAttemptKey();
@@ -1103,6 +1212,7 @@ function LandingGeneratorWorkspace({
 
 	function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
 		const nextFile = event.target.files?.[0];
+		if (referencePair && event.target.files?.[1]) void chooseReference(event.target.files[1]);
 		const portrait = portraitOnPick.current;
 		portraitOnPick.current = false;
 		if (nextFile)
@@ -1128,6 +1238,8 @@ function LandingGeneratorWorkspace({
 		if (isBusy) return;
 		const nextFile = event.dataTransfer.files.item(0);
 		if (!nextFile) return;
+		if (referencePair && event.dataTransfer.files[1])
+			void chooseReference(event.dataTransfer.files[1]);
 		void chooseFile(nextFile);
 	}
 
@@ -1185,12 +1297,25 @@ function LandingGeneratorWorkspace({
 		setSubmitError(undefined);
 	}
 
-	async function continueWithAccount() {
+	async function continueWithAccount(purchase?: PaidTemplatePurchase) {
 		setTextDraftError(false);
+		setDraftFailure(null);
+		setCopyStatus(null);
 		try {
+			if (
+				paidTemplate &&
+				purchase &&
+				purchaseEffectId &&
+				!savePaidTemplatePurchase(window.sessionStorage, {
+					effectId: purchaseEffectId,
+					presetId: purchasePresetId,
+					purchase,
+				})
+			)
+				throw new Error("PAID_TEMPLATE_STORAGE_UNAVAILABLE");
 			const returnPath =
 				effectEditor?.getReturnPath("resume") ??
-				imageToolReturnHref(toolPrompt, { resume: "text" });
+				imageToolReturnHref(toolPrompt, { resume: referencePair ? "workspace" : "text" });
 			let redirectTo: string;
 			if (workspace) redirectTo = await workspace.prepareSignIn(returnPath);
 			else {
@@ -1199,25 +1324,46 @@ function LandingGeneratorWorkspace({
 				redirectTo = `${destination.pathname}${destination.search}`;
 			}
 			window.location.assign(`/login?${new URLSearchParams({ redirectTo })}`);
+			return true;
 		} catch {
-			setTextDraftError(true);
+			setDraftFailure("signIn");
+			return false;
 		}
 	}
+	function signInFromHeader() {
+		if (submissionInFlight.current) return;
+		if (preparingFile || referencePreparing || reviewLook) {
+			setResumeSignIn(true);
+			return;
+		}
+		if (!selectedProduct || !selectedSku) {
+			setDraftFailure("signIn");
+			return;
+		}
+		submissionInFlight.current = true;
+		void continueWithAccount().finally(() => {
+			submissionInFlight.current = false;
+		});
+	}
+
 	useToolDraftSignIn(
-		presetOnly && !inlineGuestTrial && Boolean(file)
-			? () => {
-					if (submissionInFlight.current) return;
-					if (!selectedProduct || !selectedSku) {
-						setTextDraftError(true);
-						return;
-					}
-					submissionInFlight.current = true;
-					void continueWithAccount().finally(() => {
-						submissionInFlight.current = false;
-					});
-				}
+		!inlineGuestTrial &&
+			workspace?.mode !== "video" &&
+			((!toolPrompt && !isEffectEditor && Boolean(file || preparingFile || prompt.trim())) ||
+				(presetOnly && Boolean(file)) ||
+				(referencePair &&
+					Boolean(
+						file || prompt || referenceFile || preparingFile || referencePreparing || reviewLook,
+					)))
+			? signInFromHeader
 			: null,
 	);
+	const finishHeaderSignIn = useEffectEvent(signInFromHeader);
+	useEffect(() => {
+		if (!resumeSignIn || preparingFile || referencePreparing || reviewLook) return;
+		setResumeSignIn(false);
+		if (!fileError && !referenceError) finishHeaderSignIn();
+	}, [resumeSignIn, preparingFile, referencePreparing, reviewLook, fileError, referenceError]);
 
 	function changeModel(key: string, skuKey?: string) {
 		const next = localizedProducts.find((product) => product.key === key);
@@ -1248,6 +1394,7 @@ function LandingGeneratorWorkspace({
 	) {
 		event.preventDefault();
 		if (
+			reviewLook ||
 			effectSelectionUnavailable ||
 			submissionInFlight.current ||
 			stage === "checking" ||
@@ -1286,8 +1433,10 @@ function LandingGeneratorWorkspace({
 		}
 		if (accountRequired && !paidTemplate) {
 			if (!canSubmit) return;
+			if (referencePair) setStage("handoff");
 			submissionInFlight.current = true;
 			await continueWithAccount();
+			if (referencePair) setStage("ready");
 			submissionInFlight.current = false;
 			return;
 		}
@@ -1306,57 +1455,10 @@ function LandingGeneratorWorkspace({
 		if (!file) {
 			if (!canSubmit || !selectedProduct || !selectedSku) return;
 			submissionInFlight.current = true;
-			setTextDraftError(false);
 			setStage("handoff");
-			try {
-				if (
-					paidTemplate &&
-					purchase &&
-					purchaseEffectId &&
-					!savePaidTemplatePurchase(window.sessionStorage, {
-						effectId: purchaseEffectId,
-						presetId: purchasePresetId,
-						purchase,
-					})
-				)
-					throw new Error("PAID_TEMPLATE_STORAGE_UNAVAILABLE");
-				const { writeEditorUpgradeDraft } = await import("@payments/lib/editor-upgrade");
-				const saved = writeEditorUpgradeDraft(window.sessionStorage, {
-					draft: {
-						productKey: selectedProduct.key,
-						input: {
-							kind: "text-to-image",
-							prompt,
-							skuKey: selectedSku.skuKey,
-							aspectRatio,
-							...controlValues,
-						},
-					},
-					parentJobId: null,
-					sourceReady: false,
-				});
-				if (!saved) {
-					submissionInFlight.current = false;
-					setTextDraftError(true);
-					setStage("ready");
-					return;
-				}
-				const redirectTo =
-					effectEditor?.getReturnPath("resume") ??
-					imageToolReturnHref(toolPrompt, { resume: "text", model: selectedProduct.key });
-				let restoredDestination: string;
-				if (workspace) restoredDestination = await workspace.prepareSignIn(redirectTo);
-				else {
-					const destination = new URL(redirectTo, window.location.origin);
-					await saveSignInDraft(destination);
-					restoredDestination = `${destination.pathname}${destination.search}`;
-				}
-				window.location.assign(
-					`/login?${new URLSearchParams({ redirectTo: restoredDestination })}`,
-				);
-			} catch {
+			// Login and checkout must not overwrite each other's saved work.
+			if (!(await continueWithAccount(purchase))) {
 				submissionInFlight.current = false;
-				setTextDraftError(true);
 				setStage("ready");
 			}
 			return;
@@ -1506,43 +1608,55 @@ function LandingGeneratorWorkspace({
 		(submitError === "reviewPending" ||
 			submitError === "reviewUnknown" ||
 			submitError === "claimPending");
-	const actionLabel = mustReplaceReference
-		? t("replaceImage")
-		: needsReferenceUpload
-			? composer("addReference")
-			: stage === "checking"
-				? t("states.checking")
-				: canRetryCapability
-					? t("actions.retryAvailability")
-					: retryChallenge || (stage === "failed" && selectedProduct)
-						? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
-						: ((!file && !requireReference) || accountRequired) && !paidTemplate
-							? file
-								? t("actions.signInPhoto")
-								: studio("generation.signIn")
-							: paidTemplate
-								? composer("generate")
-								: !selectedGuestTrial
-									? t("actions.quality")
-									: t(
-											allowanceReason === "TRIAL_AVAILABLE"
-												? "actions.standard"
-												: "actions.continuePhoto",
-										);
+	const actionLabel = needsSecond
+		? "Add reference"
+		: referencePair && canSubmit
+			? "Sign in to edit"
+			: mustReplaceReference
+				? t("replaceImage")
+				: needsReferenceUpload
+					? referencePair
+						? "Add main photo"
+						: composer("addReference")
+					: stage === "checking"
+						? t("states.checking")
+						: canRetryCapability
+							? t("actions.retryAvailability")
+							: retryChallenge || (stage === "failed" && selectedProduct)
+								? t(retryingPreparedDraft ? "actions.retrySubmission" : "actions.retry")
+								: ((!file && !requireReference) || accountRequired) && !paidTemplate
+									? file
+										? t("actions.signInPhoto")
+										: studio("generation.signIn")
+									: paidTemplate
+										? composer("generate")
+										: !selectedGuestTrial
+											? t("actions.quality")
+											: t(
+													allowanceReason === "TRIAL_AVAILABLE"
+														? "actions.standard"
+														: "actions.continuePhoto",
+												);
 	const stageLabel = presetOnly && stage === "ready" ? null : t(`states.${stage}`);
-	const statusLabel = screenRatioUnavailable
-		? screenCopy("unsupportedRatio")
-		: submitError === "rateLimit"
-			? stageLabel
-			: !file && canSubmit
-				? studio("generation.textHint")
-				: disabledReason && disabledReason !== "busy"
-					? t(
-							presetOnly && disabledReason === "unavailable"
-								? "states.unavailable"
-								: `guidance.${disabledReason}`,
-						)
-					: stageLabel;
+	const statusLabel = needsSecond
+		? "Choose a reference or try the sample."
+		: referencePair && canSubmit
+			? "Both images are ready."
+			: referencePair && disabledReason === "source"
+				? "Choose both images together or add them one at a time."
+				: screenRatioUnavailable
+					? screenCopy("unsupportedRatio")
+					: submitError === "rateLimit"
+						? stageLabel
+						: !file && canSubmit
+							? studio("generation.textHint")
+							: disabledReason && disabledReason !== "busy"
+								? t(
+										presetOnly && disabledReason === "unavailable"
+											? "states.unavailable"
+											: `guidance.${disabledReason}`,
+									)
+								: stageLabel;
 	const promptContract = selectedContract;
 	const maximumPromptLength = promptContract?.maximumPromptLength ?? 10_000;
 	const showCharacterCount = prompt.length >= maximumPromptLength * 0.9;
@@ -1681,7 +1795,11 @@ function LandingGeneratorWorkspace({
 							<PlusIcon className="size-5" aria-hidden="true" />
 						</span>
 						<span className="max-w-24 text-sm font-semibold leading-5 text-white">
-							{requireReference ? referenceLabel : composer("addReference")}
+							{referencePair
+								? "Add photo"
+								: requireReference
+									? referenceLabel
+									: composer("addReference")}
 						</span>
 						<span className="max-w-36 leading-4 md:block hidden text-[0.68rem] text-[#94889f]">
 							{t("fileHint", { megabytes: maximumMegabytes })}
@@ -1692,6 +1810,7 @@ function LandingGeneratorWorkspace({
 			<input
 				ref={attachSourceInput}
 				id="landing-source-image"
+				multiple={referencePair}
 				type="file"
 				accept={IMAGE_FILE_ACCEPT}
 				aria-label={referenceLabel}
@@ -1725,7 +1844,8 @@ function LandingGeneratorWorkspace({
 		guestAvailability === "checking"
 			? !deferPreparation
 			: capability?.enabled && uploadProducts.length > 0 && (!accountRequired || paidTemplate);
-	const challenge = hasSelection &&
+	const challenge = !referencePair &&
+		hasSelection &&
 		!mustReplaceReference &&
 		!uploadLimited &&
 		GUEST_TURNSTILE_SITE_KEY &&
@@ -1762,6 +1882,65 @@ function LandingGeneratorWorkspace({
 				}}
 			/>
 		);
+	function draftAlert(placement: "landing" | "floating") {
+		if (!draftFailure) return null;
+		const restoring = draftFailure === "restore";
+		if (restoring && draftInteractionRevision.current) return null;
+		const returnPath = effectEditor?.getReturnPath() ?? imageToolReturnHref(toolPrompt);
+		return (
+			<div className="mt-2 px-3 py-2 text-sm text-amber-100 bg-black/20 rounded-xl" role="alert">
+				<p>{studio(restoring ? "draftRecovery.missing" : "draftRecovery.unsaved")}</p>
+				<div className="gap-x-4 font-medium flex flex-wrap items-center">
+					<button
+						type="button"
+						className="min-h-11 underline underline-offset-4"
+						disabled={isBusy}
+						onClick={() => {
+							if (restoring) {
+								if (draftInteractionRevision.current) return;
+								authDraftRestored.current = false;
+								setDraftFailure(null);
+								setRestoreAttempt((attempt) => attempt + 1);
+							} else if (paidTemplate) setPaidDialogOpen(true);
+							else signInFromHeader();
+						}}
+					>
+						{studio("draftRecovery.retry")}
+					</button>
+					{!restoring && prompt.trim() && !presetOnly && (
+						<button
+							type="button"
+							className="min-h-11 underline underline-offset-4"
+							onClick={async () => {
+								try {
+									await navigator.clipboard.writeText(prompt);
+									setCopyStatus("copied");
+								} catch {
+									const field = placement === "floating" ? floatingPromptRef : promptRef;
+									field.current?.focus();
+									field.current?.select();
+									setCopyStatus("manual");
+								}
+							}}
+						>
+							{studio("draftRecovery.copy")}
+						</button>
+					)}
+					{!restoring && (
+						<a
+							href={`/login?${new URLSearchParams({ redirectTo: returnPath })}`}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="min-h-11 inline-flex items-center underline underline-offset-4"
+						>
+							{studio("draftRecovery.newTab")}
+						</a>
+					)}
+				</div>
+				{!restoring && copyStatus && <output>{studio(`draftRecovery.${copyStatus}`)}</output>}
+			</div>
+		);
+	}
 	function submitAlert(placement: "landing" | "floating") {
 		if (!submitError) return null;
 		return (
@@ -1811,7 +1990,7 @@ function LandingGeneratorWorkspace({
 				size="lg"
 				data-test={`${placement}-generate`}
 				className="h-11 min-h-11 gap-2 px-4 text-sm text-white focus-visible:outline-violet-200 ml-auto rounded-lg bg-[#6c4dff] hover:bg-[#7d63ff]"
-				disabled={!buttonAction && !canSubmit}
+				disabled={reviewLook || (!buttonAction && !canSubmit)}
 				loading={isBusy}
 				aria-describedby={
 					retryingPreparedDraft || mustReplaceReference || retryChallenge
@@ -1894,7 +2073,7 @@ function LandingGeneratorWorkspace({
 							{effects("reselectReference")}
 						</output>
 					)}
-					{textDraftError && (
+					{textDraftError && !draftFailure && (
 						<output className="mb-3 text-sm text-amber-200 block">
 							{studio("storageUnavailable")}
 						</output>
@@ -1913,7 +2092,91 @@ function LandingGeneratorWorkspace({
 								: "gap-1.5 sm:gap-2 sm:grid-cols-[7.5rem_minmax(0,1fr)] md:grid-cols-[8.5rem_minmax(0,1fr)] bg-black/10 p-1.5 grid grid-cols-[4.75rem_minmax(0,1fr)] rounded-[1.3rem]"
 						}
 					>
-						{toolPrompt?.allowReference !== false && referencePanel}
+						{toolPrompt?.allowReference !== false &&
+							(referencePair ? (
+								<ReferencePair
+									onReviewChange={setReviewLook}
+									primary={referencePanel}
+									secondary={
+										<div className="ref-picker">
+											<button
+												type="button"
+												className="ref-choose"
+												aria-label={referenceFile ? "Replace reference" : "Choose reference image"}
+												disabled={isBusy}
+												onClick={() => secondInput.current?.click()}
+												onDragOver={(event) => event.preventDefault()}
+												onDrop={(event) => {
+													event.preventDefault();
+													const picked = event.dataTransfer.files[0];
+													if (!isBusy && picked) void chooseReference(picked);
+												}}
+												onPaste={(event) => {
+													const picked = event.clipboardData.files[0];
+													if (!isBusy && picked) {
+														event.preventDefault();
+														void chooseReference(picked);
+													}
+												}}
+											>
+												{referencePreview && <img src={referencePreview} alt="" />}
+												<span>
+													{!referenceFile && <PlusIcon size={15} aria-hidden="true" />}
+													{referencePreparing
+														? "Reading…"
+														: referenceFile
+															? "Replace"
+															: "Add reference"}
+												</span>
+											</button>
+											<input
+												type="file"
+												ref={secondInput}
+												hidden
+												data-look-input=""
+												accept={IMAGE_FILE_ACCEPT}
+												disabled={isBusy}
+												onChange={(event) => {
+													const picked = event.target.files?.[0];
+													event.target.value = "";
+													if (picked) void chooseReference(picked);
+												}}
+											/>
+											{(referenceFile || referencePreparing) && (
+												<button
+													type="button"
+													className="ref-remove"
+													disabled={isBusy}
+													aria-label="Remove reference"
+													onClick={() => void chooseReference(null)}
+												>
+													<XIcon size={16} aria-hidden="true" />
+												</button>
+											)}
+											{referenceError && (
+												<p className="ref-error" role="alert">
+													{referenceError}
+												</p>
+											)}
+										</div>
+									}
+									onSample={chooseReference}
+									onMainSample={chooseFile}
+									referenceFile={referenceFile}
+									hasReference={Boolean(referenceFile || referencePreparing)}
+									prompt={prompt}
+									disabled={isBusy}
+									maximumLength={maximumPromptLength}
+									hasSource={hasSelection}
+									onPromptChange={(value) => {
+										draftInteractionRevision.current += 1;
+										setPrompt(value);
+										setSubmitError(undefined);
+									}}
+								/>
+							) : (
+								referencePanel
+							))}
 
 						{!toolComposer && !presetOnly && (
 							<>
@@ -1952,7 +2215,13 @@ function LandingGeneratorWorkspace({
 										maxLength={maximumPromptLength}
 										value={prompt}
 										disabled={isBusy}
-										placeholder={usesUpload ? composer("editHint") : composer("createHint")}
+										placeholder={
+											referencePair
+												? "Select a style above or describe your edit."
+												: usesUpload
+													? composer("editHint")
+													: composer("createHint")
+										}
 										className="min-h-36 p-4 pb-9 sm:p-5 sm:pb-9 md:min-h-[9.5rem] text-base leading-7 resize-none border-0 bg-transparent text-[#f6f2fb] shadow-none placeholder:text-[#a99db2] focus-visible:ring-0"
 										onChange={(event) => {
 											draftInteractionRevision.current += 1;
@@ -2019,6 +2288,7 @@ function LandingGeneratorWorkspace({
 
 					{unavailableHelp}
 					{challenge}
+					{draftAlert("landing")}
 					{submitAlert("landing")}
 				</form>
 			</div>
@@ -2037,7 +2307,12 @@ function LandingGeneratorWorkspace({
 				>
 					{statusLabel}
 				</output>
-				{!paidTemplate && selectedProduct && capabilityUsable && (
+				{referencePair && (
+					<span>
+						Both images upload privately after sign-in. Only starting the edit uses credits.
+					</span>
+				)}
+				{!referencePair && !paidTemplate && selectedProduct && capabilityUsable && (
 					<span className="gap-1.5 inline-flex items-center" data-generation-guidance="">
 						<SparklesIcon className="size-3.5 text-[#b79cff]" aria-hidden="true" />
 						{!file && !requireReference
@@ -2051,7 +2326,7 @@ function LandingGeneratorWorkspace({
 									: null}
 					</span>
 				)}
-				{(file || requireReference) && (
+				{!referencePair && (file || requireReference) && (
 					<span className="gap-1.5 sm:ml-auto inline-flex items-center">
 						<LockKeyholeIcon className="size-3.5 text-emerald-300" aria-hidden="true" />
 						{t("temporaryResult")}
@@ -2204,6 +2479,7 @@ function LandingGeneratorWorkspace({
 										{fileError}
 									</p>
 								)}
+								{draftAlert("floating")}
 								{submitAlert("floating")}
 							</form>
 						) : (
@@ -2263,6 +2539,19 @@ function LandingGeneratorWorkspace({
 			)}
 		</>
 	);
+}
+
+// Validate the local preview before carrying a pair across sign-in. A file's
+// extension and browser-reported content type alone do not prove it decodes.
+async function checkPairPreview(file: File) {
+	const image = new window.Image();
+	const url = URL.createObjectURL(file);
+	try {
+		image.src = url;
+		await image.decode();
+	} finally {
+		URL.revokeObjectURL(url);
+	}
 }
 
 function fileErrorMessage(

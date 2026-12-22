@@ -1,6 +1,7 @@
 "use client";
 
 import { ProgressProvider } from "@bprogress/next/app";
+import { CreditRewardsProvider } from "@payments/components/CreditRewardsProvider";
 import { UpgradeProvider } from "@payments/components/UpgradeProvider";
 import { Suspense, type PropsWithChildren, useEffect, useState } from "react";
 
@@ -18,7 +19,9 @@ export function ClientProviders({ children }: PropsWithChildren) {
 			delay={250}
 		>
 			<PurchaseAttribution />
-			<UpgradeProvider>{children}</UpgradeProvider>
+			<UpgradeProvider>
+				<CreditRewardsProvider>{children}</CreditRewardsProvider>
+			</UpgradeProvider>
 			<SessionTracking />
 		</ProgressProvider>
 	);

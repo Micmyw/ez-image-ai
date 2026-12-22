@@ -47,11 +47,13 @@ function ExampleImage({
 	version,
 	alt,
 	thumbnail = false,
+	priority = false,
 }: {
 	itemKey: ImageExampleKey;
 	version: "before" | "after";
 	alt: string;
 	thumbnail?: boolean;
+	priority?: boolean;
 }) {
 	const asset = artwork[`${itemKey}-${version}`];
 	return (
@@ -62,14 +64,22 @@ function ExampleImage({
 			width={asset.width}
 			height={asset.height}
 			alt={alt}
-			loading="lazy"
+			loading={priority ? "eager" : "lazy"}
 			decoding="async"
 			draggable={false}
 		/>
 	);
 }
 
-function ImageComparison({ item, labels }: { item: ImageExample; labels: ImageExampleLabels }) {
+function ImageComparison({
+	item,
+	labels,
+	priority,
+}: {
+	item: ImageExample;
+	labels: ImageExampleLabels;
+	priority: boolean;
+}) {
 	const [position, setPosition] = useState(50);
 	const source = artwork[`${item.key}-before`];
 	const modes = [
@@ -105,12 +115,22 @@ function ImageComparison({ item, labels }: { item: ImageExample; labels: ImageEx
 						width: `min(100%, calc(var(--image-edit-stage-height) * ${source.width / source.height}))`,
 					}}
 				>
-					<ExampleImage itemKey={item.key} version="after" alt={item.afterAlt} />
+					<ExampleImage
+						itemKey={item.key}
+						version="after"
+						alt={item.afterAlt}
+						priority={priority}
+					/>
 					<div
 						className="image-edit-original-layer"
 						style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
 					>
-						<ExampleImage itemKey={item.key} version="before" alt={item.beforeAlt} />
+						<ExampleImage
+							itemKey={item.key}
+							version="before"
+							alt={item.beforeAlt}
+							priority={priority}
+						/>
 					</div>
 					<div
 						className="image-edit-divider"
@@ -146,11 +166,15 @@ function ImageComparison({ item, labels }: { item: ImageExample; labels: ImageEx
 export function ImageToImageExamples({
 	items,
 	labels,
+	referenceEditor = false,
 }: {
 	items: ImageExample[];
 	labels: ImageExampleLabels;
+	referenceEditor?: boolean;
 }) {
-	const [selected, setSelected] = useState<ImageExampleKey>("background");
+	const [selected, setSelected] = useState<ImageExampleKey>(
+		referenceEditor ? "style" : "background",
+	);
 	const [applied, setApplied] = useState<ImageExampleKey | null>(null);
 	const tabRefs = useRef<Array<HTMLAnchorElement | null>>([]);
 	const editorReady = useSyncExternalStore(subscribePhotoEditor, hasPhotoEditor, () => false);
@@ -209,7 +233,7 @@ export function ImageToImageExamples({
 			id="image-to-image-examples"
 			aria-labelledby="image-to-image-prompts"
 		>
-			<div className="image-edit-section-heading">
+			<div className={referenceEditor ? "sr-only" : "image-edit-section-heading"}>
 				<div>
 					<p className="image-edit-eyebrow">
 						<ImageIcon size={15} aria-hidden="true" />
@@ -256,15 +280,27 @@ export function ImageToImageExamples({
 					tabIndex={0}
 					className="image-edit-panel"
 				>
-					<ImageComparison item={item} labels={labels} />
+					<ImageComparison
+						item={item}
+						labels={labels}
+						priority={referenceEditor && item.key === "style"}
+					/>
 					<article className="image-edit-example-copy">
 						<span className="image-edit-example-category">{item.label}</span>
 						<h3>{item.title}</h3>
-						<p className="image-edit-example-description">{item.body}</p>
-						<div className="image-edit-prompt-card">
-							<p>{labels.prompt}</p>
-							<blockquote>{item.prompt}</blockquote>
-						</div>
+						{!referenceEditor && <p className="image-edit-example-description">{item.body}</p>}
+						{referenceEditor ? (
+							<details className="image-edit-prompt-card">
+								<summary>{labels.prompt}</summary>
+								<p>{item.body}</p>
+								<blockquote>{item.prompt}</blockquote>
+							</details>
+						) : (
+							<div className="image-edit-prompt-card">
+								<p>{labels.prompt}</p>
+								<blockquote>{item.prompt}</blockquote>
+							</div>
+						)}
 						<button
 							type="button"
 							className="image-edit-use-prompt"

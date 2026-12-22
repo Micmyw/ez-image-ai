@@ -1,10 +1,23 @@
 export const publicChangelogEntries = [
 	{
+		date: "2026-12-22",
+		title: "Seedance 2.6 videos, photo editing and new ways to earn credits",
+		changes: [
+			"Start with text or one opening image. Choose 4–30 seconds, an aspect ratio and up to 4K resolution, with optional sound.",
+			"Use a single shot or a full sequence from the examples. Check the credit cost and confirm on the same page.",
+			"New $2.99 image packs cover five successful images without a subscription. Earlier orders keep their original quantity.",
+			"Verified accounts in every region can check in for 2 credits a day and 4 on every third consecutive day. Open Earn credits beside your balance or see how many more credits you need in the editor.",
+			"Invite up to five new friends for 5 credits each. Each friend needs to register through your link within seven days and verify their account.",
+			"Resume your draft after signing in. If your browser cannot save it, retry or copy your prompt before leaving the editor. You can also refresh a missing preview without generating another image.",
+			"Use a second photo to guide the style, background or lighting of your main photo in the reference image editor.",
+			"Set a file size target for each photo in Compress Image or HEIC to JPG. In Blur Image, inspect each marked area at full size and cover any readable text before saving the PNG.",
+		],
+	},
+	{
 		date: "2026-12-16",
 		title: "Plan a video with Seedance 2.6 examples",
 		changes: [
 			"Watch three examples, jump to a moment and rewrite the prompt for each shot. Copy your full prompt or save it as a text file in English, German, Spanish or French.",
-			"Seedance 2.6 generation is unavailable here. You can open the prompt as a Seedance 2.5 draft and review the cost in the video editor.",
 		],
 	},
 	{

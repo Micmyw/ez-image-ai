@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Check, Copy, Download } from "lucide-react";
+import { Clapperboard, Check, Copy, Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { StudioCopy } from "./messages.server";
@@ -11,23 +11,21 @@ import styles from "./studio.module.css";
 type Props = {
 	clip: Clip;
 	locale: string;
-	owner: string | null;
+	apply: () => void;
+	locked: boolean;
 	copy: StudioCopy;
 	prompt: string;
 };
 
-export function PromptActions({ clip, locale, owner, copy, prompt }: Props) {
-	const [notice, setNotice] = useState<
-		"copied" | "fallback" | "pending" | "storage" | "opening" | null
-	>(null);
+export function PromptActions({ clip, locale, apply, locked, copy, prompt }: Props) {
+	const [notice, setNotice] = useState<"copied" | "fallback" | null>(null);
 	const request = useRef<symbol | null>(null);
-	const editor = "/create?mode=video" + (locale === "en" ? "" : "&lang=" + locale);
 	useEffect(() => {
 		setNotice(null);
 		return () => {
 			request.current = null;
 		};
-	}, [prompt, owner]);
+	}, [prompt]);
 	useEffect(() => {
 		if (notice !== "copied") return;
 		const timeout = window.setTimeout(() => setNotice(null), 2200);
@@ -56,28 +54,10 @@ export function PromptActions({ clip, locale, owner, copy, prompt }: Props) {
 		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 
-	async function openDraft() {
-		if (!owner || !prompt) return;
-		const current = Symbol();
-		request.current = current;
-		setNotice("opening");
-		try {
-			const { saveSeedanceDraft } = await import("./draft");
-			if (request.current !== current) return;
-			const result = saveSeedanceDraft(sessionStorage, owner, clip, prompt, () =>
-				window.confirm(copy.replace),
-			);
-			if (result === "saved") window.location.assign(editor);
-			else setNotice(result === "pending" ? "pending" : null);
-		} catch {
-			if (request.current === current) setNotice("storage");
-		}
-	}
-
 	return (
 		<div className={styles.actions}>
 			<div className={styles.exports}>
-				<button type="button" disabled={!prompt || notice === "opening"} onClick={copyPrompt}>
+				<button type="button" disabled={!prompt} onClick={copyPrompt}>
 					{notice === "copied" ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
 					<span aria-live="polite">{notice === "copied" ? copy.copied : copy.copy}</span>
 				</button>
@@ -99,22 +79,17 @@ export function PromptActions({ clip, locale, owner, copy, prompt }: Props) {
 						/>
 					</>
 				)}
-				{(notice === "pending" || notice === "storage") && (
-					<p>
-						{copy[notice]} <a href={editor}>{copy.editor}</a>
-					</p>
-				)}
 			</div>
 			<button
 				type="button"
 				className={styles.open}
-				onClick={openDraft}
-				disabled={!prompt || !owner || notice === "opening"}
+				onClick={apply}
+				disabled={!prompt || locked}
+				data-test="seedance-use-all"
 			>
-				{copy.open}
-				<ArrowRight size={16} aria-hidden />
+				<Clapperboard size={16} aria-hidden />
+				{copy.useAll} · {clip.seconds} s
 			</button>
-			<p>{copy.note}</p>
 		</div>
 	);
 }

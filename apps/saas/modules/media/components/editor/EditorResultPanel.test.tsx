@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	jobQuery: {} as Record<string, unknown>,
+	buttons: new Map<string, () => void>(),
 	useQuery: vi.fn(),
 	getAssetAccessUrl: vi.fn(),
 	ownerId: "owner-1",
@@ -21,10 +22,15 @@ vi.mock("@repo/ui/components/button", () => ({
 	Button: ({
 		children,
 		render,
+		onClick,
 	}: {
 		children: React.ReactNode;
 		render?: (props: { children: React.ReactNode }) => React.ReactNode;
-	}) => (render ? render({ children }) : <button>{children}</button>),
+		onClick?: () => void;
+	}) => {
+		if (typeof children === "string" && onClick) mocks.buttons.set(children, onClick);
+		return render ? render({ children }) : <button>{children}</button>;
+	},
 }));
 vi.mock("@repo/ui/components/progress", () => ({ Progress: () => <div /> }));
 vi.mock("@shared/lib/orpc-client", () => ({
@@ -445,10 +451,66 @@ describe("EditorResultPanel", () => {
 	});
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mocks.buttons.clear();
 		mocks.ownerId = "owner-1";
 		mocks.useQuery.mockReturnValue({ data: undefined, isError: false });
 		mocks.jobQuery = { data: imageJob(), isError: false, error: null, refetch: vi.fn() };
 	});
+
+	it("puts the authorized result and download before secondary actions and the receipt", () => {
+		const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+		expect(html).toContain("data-result-preview");
+		expect(html.indexOf("data-result-preview")).toBeLessThan(html.indexOf("Download"));
+		expect(html.indexOf("Download")).toBeLessThan(html.indexOf("Edit again"));
+		expect(html.indexOf("Download")).toBeLessThan(html.indexOf("creditSummarySucceeded"));
+	});
+
+	it("offers a private preview refresh instead of waiting forever when a URL is missing", () => {
+		const job = imageJob();
+		const refetch = vi.fn().mockResolvedValue({ data: job });
+		const onNew = vi.fn();
+		mocks.jobQuery = { data: { ...job, assets: [{ ...job.assets[0], preview: null }] }, refetch };
+		const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={onNew} />);
+		expect(html).toContain("refreshExplanation");
+		expect(html).toContain("Download");
+		expect(html).not.toMatch(/Loading|aria-busy="true"|private.test/);
+		expect(refetch).not.toHaveBeenCalled();
+		mocks.buttons.get("reloadPreview")!();
+		expect(refetch).toHaveBeenCalledOnce();
+		expect(onNew).not.toHaveBeenCalled();
+		expect(mocks.getAssetAccessUrl).not.toHaveBeenCalled();
+	});
+
+	it("does not offer preview renewal past the visibility deadline", () => {
+		const job = imageJob();
+		job.assets[0]!.visibleUntil = "2000-01-01T00:00:00Z";
+		mocks.jobQuery = { data: job, refetch: vi.fn() };
+		const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+		expect(html).toContain("comparisonUnavailable");
+		expect(html).not.toMatch(/reloadPreview|private.test/);
+	});
+
+	it("can refresh an interrupted status read without starting another job", () => {
+		const refetch = vi.fn();
+		const onNew = vi.fn();
+		mocks.jobQuery = { isError: true, isEnabled: true, error: new TypeError("network"), refetch };
+		const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={onNew} />);
+		expect(html).toContain("refreshExplanation");
+		expect(html).not.toMatch(/network|Download/);
+		mocks.buttons.get("refreshStatus")!();
+		expect(refetch).toHaveBeenCalledOnce();
+		expect(onNew).not.toHaveBeenCalled();
+	});
+
+	it.each(["NOT_FOUND", "UNAUTHORIZED", "FORBIDDEN"])(
+		"does not offer a status refresh after %s",
+		(code) => {
+			mocks.jobQuery = { isError: true, isEnabled: true, error: { code }, refetch: vi.fn() };
+			const html = renderToStaticMarkup(<EditorResultPanel jobId="job-1" onNew={vi.fn()} />);
+			expect(html).toContain("This edit is unavailable");
+			expect(html).not.toMatch(/refreshStatus|Download/);
+		},
+	);
 
 	it.each([
 		["a legacy product", "video-fast", "video/mp4", "video/mp4"],

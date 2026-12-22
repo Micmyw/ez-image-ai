@@ -1,5 +1,6 @@
 import { GENERATION_JOURNEY_OBSERVED } from "@repo/config/generation-journey";
 import { PORTRAIT_PACK_OBSERVED } from "@repo/config/portrait-packs";
+import { PRICING_EVENTS } from "@repo/config/pricing-events";
 import type { GrowthAnalyticsEvent } from "@repo/utils/lib/growth-analytics";
 import { isStarterEventName } from "@repo/utils/lib/pvuv";
 
@@ -8,10 +9,13 @@ export function growthDiagnosticProjection(
 	event: GrowthAnalyticsEvent,
 ): Record<string, string | number | boolean> | null {
 	const properties = event.properties;
+	if (event.name === PRICING_EVENTS.plan && properties.plan) return { plan: properties.plan };
 	if (isStarterEventName(event.name) && properties.starterEntry)
 		return { starterEntry: properties.starterEntry };
 	if (event.name === "photo_example_selected" && properties.photoExample)
 		return { example: properties.photoExample };
+	if (event.name === "reference_look_applied" && properties.referenceMode)
+		return { referenceMode: properties.referenceMode };
 	if (event.name === "result_version_selected" && properties.resultVersion)
 		return { version: properties.resultVersion };
 	if (event.name === GENERATION_JOURNEY_OBSERVED && properties.journey) {

@@ -2,6 +2,8 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { applyVideoInternalFunding } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
+	SEEDANCE_26_VIDEO_KEY,
+	SEEDANCE_26_MODEL_CONTRACT_VERSION,
 	HAPPYWAN_VIDEO_KEYS,
 	isHappyWanVideo,
 	MAGI_MODEL_CONTRACT_VERSION,
@@ -188,7 +190,8 @@ describe("video V1 admission isolated PostgreSQL", () => {
 	}
 	async function modelQuoteFixture(
 		selection: VideoModelSelection,
-		dimensions = isHappyWanVideo(selection.productKey)
+		dimensions = selection.productKey === SEEDANCE_26_VIDEO_KEY ||
+		isHappyWanVideo(selection.productKey)
 			? { width: 640, height: 480 }
 			: { width: 100, height: 100 },
 	) {
@@ -2536,11 +2539,13 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			expect(quote).toMatchObject({
 				productKey: selection.productKey,
 				catalogVersion:
-					selection.productKey === MAGI_VIDEO_KEY
-						? MAGI_MODEL_CONTRACT_VERSION
-						: isHappyWanVideo(selection.productKey)
-							? HAPPYWAN_MODEL_CONTRACT_VERSION
-							: VIDEO_MODEL_CATALOG_VERSION,
+					selection.productKey === SEEDANCE_26_VIDEO_KEY
+						? SEEDANCE_26_MODEL_CONTRACT_VERSION
+						: selection.productKey === MAGI_VIDEO_KEY
+							? MAGI_MODEL_CONTRACT_VERSION
+							: isHappyWanVideo(selection.productKey)
+								? HAPPYWAN_MODEL_CONTRACT_VERSION
+								: VIDEO_MODEL_CATALOG_VERSION,
 				moderationDecision: "PENDING_VIDEO_WORKFLOW",
 				moderationProvider: "video-workflow-v1",
 				moderationReasonCode: "PENDING_VIDEO_WORKFLOW",
@@ -2584,6 +2589,26 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			).rejects.toThrow("VIDEO_INPUT_NOT_AVAILABLE");
 		},
 	);
+	it("checks the Seedance 2.6 first frame against server-side dimensions", async () => {
+		for (const dimensions of [
+			{ width: 300, height: 500 },
+			{ width: 6000, height: 3200 },
+			{ width: 400, height: 1000 },
+		])
+			await expect(
+				modelQuoteFixture(
+					{
+						productKey: SEEDANCE_26_VIDEO_KEY,
+						mode: "image-to-video",
+						duration: 5,
+						resolution: "720p",
+						aspectRatio: "adaptive",
+						sound: true,
+					},
+					dimensions,
+				),
+			).rejects.toThrow("VIDEO_INPUT_NOT_AVAILABLE");
+	});
 	it.each(HAPPYWAN_VIDEO_KEYS)(
 		"%s validates first-frame dimensions in the database before admission",
 		async (productKey) => {
