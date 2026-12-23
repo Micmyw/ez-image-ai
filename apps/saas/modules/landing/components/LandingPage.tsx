@@ -66,6 +66,30 @@ export async function LandingPage({
 	const faqKeys = workspace ? CREATE_FAQ_KEYS : HOME_FAQ_KEYS;
 	const imageTitle = () => {
 		if (workspace) return t("studio.tools.title");
+		if (locale === "en" && !editor) {
+			return (
+				<span className="photo-headline">
+					<span className="photo-free">Free</span>{" "}
+					{t.rich("home.imageEditorHero.promptTitle", {
+						accent: (children) => (
+							<em>
+								{children}
+								<svg aria-hidden="true" viewBox="0 0 168 24" fill="none">
+									<path
+										d="M2 19C32 5 105 1 150 11C103 6 41 11 5 22Q0 23 2 19Z"
+										fill="currentColor"
+									/>
+									<path
+										d="M156 1Q157 11 167 13Q157 14 154 24Q154 14 144 12Q154 11 156 1Z"
+										fill="currentColor"
+									/>
+								</svg>
+							</em>
+						),
+					})}
+				</span>
+			);
+		}
 		const accent = (children: ReactNode) => <span className="text-[#b79cff]">{children}</span>;
 		const promptTitle = t.rich("home.imageEditorHero.promptTitle", { accent });
 		// English uses the v2 prompt headline from first paint, without new experiment exposures.

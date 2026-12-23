@@ -189,20 +189,31 @@ describe("LandingPage hero hierarchy", () => {
 		const hero = markup.match(/<section id="image-editor"[\s\S]*?<\/section>/)?.[0] ?? "";
 		const faq = markup.match(/<section id="faq"[\s\S]*?<\/section>/)?.[0] ?? "";
 
-		expect(headingText).toBe("AI Image Editor With a Prompt");
+		expect(headingText).toBe("Free AI Image Editor With a Prompt");
 		expect(markup).not.toMatch(/no restrictions/i);
 		expect(markup.match(/data-image-pass-banner/g)).toHaveLength(1);
 		expect(markup.indexOf("data-image-pass-banner")).toBeGreaterThan(
 			markup.indexOf('id="pricing"'),
 		);
-		expect(heading).toContain('class="text-[#b79cff]"');
-		expect(heading.match(/text-\[#b79cff\]/g)).toHaveLength(1);
-		expect(hero).toContain("Upload a photo. Use a quick edit or write your own prompt.");
+		expect(hero).toContain("Pick a style and add your photo. One free edit for eligible guests.");
 		expect(hero.match(/<p(?:\s|>)/g)).toHaveLength(1);
 		expect(faq).toContain("How does prompt-based photo editing work?");
 		expect(faq).toContain("flexible prompt editing");
 		expect(faq).toContain("model capabilities, and plan limits still apply");
 		expect(faq).not.toMatch(/no restrictions|unrestricted|uncensored/i);
+	});
+	it("keeps the guest offer off account and video headings", async () => {
+		const account = await renderLandingPage({ editor: <div /> });
+		expect(account.match(/<h1[\s\S]*?<\/h1>/)?.[0].replace(/<[^>]*>/g, "")).toBe(
+			"AI Image Editor With a Prompt",
+		);
+		navigation.search = "mode=video";
+		const video = await renderLandingPage();
+		expect(video.match(/<h1[\s\S]*?<\/h1>/)?.[0]).toContain(videoMessages.videoV1.title);
+		for (const html of [account, video]) {
+			expect(html).not.toContain("photo-free");
+			expect(html).not.toContain("One free edit for eligible guests.");
+		}
 	});
 	it.each(["en", "de", "es", "fr"] as const)(
 		"renders the localized heading and the content-policy reminder in %s",
@@ -212,7 +223,10 @@ describe("LandingPage hero hierarchy", () => {
 			const markup = await renderLandingPage();
 			const heading = markup.match(/<h1[\s\S]*?<\/h1>/)?.[0] ?? "";
 			const hero = messages.home.imageEditorHero;
-			const title = (locale === "en" ? hero.promptTitle : hero.title).replace(/<\/?accent>/g, "");
+			const title = (locale === "en" ? `Free ${hero.promptTitle}` : hero.title).replace(
+				/<\/?accent>/g,
+				"",
+			);
 			expect(heading.replace(/<[^>]*>/g, "")).toBe(renderToStaticMarkup(<>{title}</>));
 			expect(markup).toContain(
 				renderToStaticMarkup(<>{messages.faq.items.restrictions.question}</>),

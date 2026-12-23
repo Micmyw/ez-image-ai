@@ -1522,7 +1522,7 @@ test("keeps the English prompt headline for both previous homepage headline grou
 			].map(([name, value]) => ({ name: name!, value: value!, url: baseUrl })),
 		);
 		await page.goto("/");
-		const title = "AI Image Editor With a Prompt";
+		const title = "Free AI Image Editor With a Prompt";
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
 		await expect(page).toHaveTitle("AI Image Editor — Prompt Editing | EzImageAI");
 		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
@@ -1534,26 +1534,57 @@ test("keeps the English prompt headline for both previous homepage headline grou
 		await showcase.getByRole("button", { name: "Close previews" }).click();
 		await expect(showcase).toBeHidden();
 		await expect(
-			page.getByText("Upload a photo. Use a quick edit or write your own prompt."),
+			page.getByText("Pick a style and add your photo. One free edit for eligible guests."),
 		).toBeVisible();
 		await expect(page.locator('[data-test="content-policy-reminder"]')).toContainText(
 			"Adult / NSFW content is prohibited",
 		);
 		await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
-		await page.locator("[data-portrait]").screenshot({
-			path: test.info().outputPath(`headline-${arm}.png`),
-		});
+		for (const width of arm === "control" ? [390, 320, 540, 840, 841, 1440] : [390]) {
+			await page.setViewportSize({ width, height: width < 540 ? 844 : 900 });
+			const intro = page.locator("#image-editor h1 + p");
+			const picker = page.getByRole("button", { name: "Orbit", exact: true });
+			const editor = page.locator('[data-test="landing-generator"]');
+			const [copy, controls, form] = await Promise.all(
+				[intro, picker, editor].map((el) => el.boundingBox()),
+			);
+			expect(copy!.y + copy!.height).toBeLessThan(Math.min(controls!.y, form!.y));
+			expect(form!.y).toBeLessThan(550);
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+				true,
+			);
+			await page.screenshot({ path: test.info().outputPath(`headline-${arm}-${width}.png`) });
+		}
+		await page.setViewportSize({ width: 390, height: 844 });
+		if (arm === "control") {
+			const reel = page.locator("[data-portrait]");
+			const apply = reel.getByRole("button", { name: "Use my photo" });
+			const colors = new Set<string>();
+			for (const look of ["Below the surface", "Crimson sky", "Orbit"]) {
+				await reel.getByRole("button", { name: look, exact: true }).click();
+				await expect(apply).toBeEnabled();
+				await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+				colors.add(await apply.evaluate((el) => getComputedStyle(el).backgroundColor));
+				await reel.screenshot({
+					path: test.info().outputPath(`portrait-${look}.png`),
+					animations: "disabled",
+				});
+			}
+			expect(colors.size).toBe(3);
+		}
 		await page.reload();
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
 		expect(logged).toEqual([]);
 	}
 	await page.setViewportSize({ width: 1366, height: 900 });
-	await expect(page.getByRole("heading", { level: 1 })).toHaveText("AI Image Editor With a Prompt");
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Free AI Image Editor With a Prompt",
+	);
 	await page.goto("/?lang=de");
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText("KI-Bildeditor mit Texteingabe");
 	await page.goto("/create");
-	await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(
+	await expect(page.getByRole("heading", { level: 1 })).not.toContainText(
 		"AI Image Editor With a Prompt",
 	);
 });
@@ -1689,7 +1720,7 @@ test.describe("consolidated public routes", () => {
 			if (path === "/") {
 				const html = await response!.text();
 				const initialHeading = html.match(/<h1(?:\s|>)[\s\S]*?<\/h1>/)?.[0] ?? "";
-				expect(initialHeading.replace(/<[^>]*>/g, "")).toMatch(/^AI Image Editor With a Prompt$/);
+				expect(initialHeading.replace(/<[^>]*>/g, "")).toBe("Free AI Image Editor With a Prompt");
 				expect(html).not.toMatch(/no restrictions/i);
 				expect(html).toContain("flexible prompt editing");
 				expect(html).toContain("How does prompt-based photo editing work?");
@@ -1714,7 +1745,7 @@ test.describe("consolidated public routes", () => {
 					const intro = page.locator("#image-editor h1 ~ p");
 					await expect(intro).toHaveCount(1);
 					await expect(intro).toHaveText(
-						"Upload a photo. Use a quick edit or write your own prompt.",
+						"Pick a style and add your photo. One free edit for eligible guests.",
 					);
 					await expect(intro).toBeVisible();
 					expect(

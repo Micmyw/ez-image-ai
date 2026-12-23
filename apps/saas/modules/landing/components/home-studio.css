@@ -320,6 +320,96 @@
 	}
 }
 
+/* The English photo title picks up the colors of the selected portrait. */
+[data-home-studio] .studio-hero:has(.photo-headline) {
+	--portrait-mark: #ffce83;
+	--portrait-ink: #d1baff;
+	--portrait-shade: #0b0a1575;
+	&:has([data-look="reef"]) {
+		--portrait-mark: #89f3da;
+		--portrait-ink: #b7ebff;
+	}
+	&:has([data-look="ink"]) {
+		--portrait-mark: #ffac9c;
+		--portrait-ink: #ffcfca;
+	}
+}
+[data-home-studio] .photo-headline {
+	display: block;
+	font-weight: 700;
+	letter-spacing: -0.045em;
+	word-spacing: 0.045em;
+	line-height: 1.08;
+	text-wrap: wrap;
+}
+[data-home-studio] .photo-headline > .photo-free {
+	display: inline-block;
+	position: relative;
+	isolation: isolate;
+	font: inherit;
+	font-size: 0.75em;
+	letter-spacing: -0.045em;
+	line-height: 1.22;
+	vertical-align: 0.08em;
+	padding: 0 0.29em 0.08em 0.22em;
+	color: #191320;
+	transform: rotate(-5deg);
+	text-shadow: none;
+}
+.photo-free::before {
+	content: "";
+	position: absolute;
+	z-index: -1;
+	inset: 0 -0.04em;
+	background: var(--portrait-mark);
+	clip-path: polygon(3% 4%, 99% 0, 97% 16%, 100% 15%, 96% 93%, 0 100%, 2% 78%, 0 78%);
+}
+.photo-headline em {
+	position: relative;
+	display: table;
+	color: var(--portrait-ink);
+	font-family: Georgia, "Times New Roman", serif;
+	font-weight: 400;
+	font-size: 1.1em;
+	line-height: 1.08;
+	letter-spacing: -0.043em;
+	word-spacing: normal;
+}
+.photo-headline em svg {
+	position: absolute;
+	width: 51%;
+	right: -5%;
+	top: 91%;
+	color: var(--portrait-mark);
+}
+[data-home-studio] .studio-title:has(.photo-headline) + p {
+	margin-top: clamp(24px, 2.35vw, 38px);
+	color: #e3deec;
+}
+@media (max-width: 840px) {
+	[data-home-studio] .studio-hero > .container > div:has(> .studio-title .photo-headline) {
+		width: 56%;
+		padding-block: 19px 105px;
+		align-self: start;
+	}
+	[data-home-studio] .photo-headline {
+		font-size: clamp(21px, 7vw, 52px);
+	}
+	[data-home-studio] .photo-headline > .photo-free {
+		display: table;
+		font-size: 0.66em;
+		margin-bottom: 0.48em;
+	}
+	[data-home-studio] .studio-title:has(.photo-headline) + p {
+		margin-top: clamp(15px, 4.4vw, 28px);
+		max-width: 25ch;
+		text-wrap: balance;
+		color: #fcf9ff;
+		font-size: clamp(12px, 3.26vw, 16px);
+		line-height: 1.45;
+	}
+}
+
 /* Only the two shared image workspaces use this paired layout. */
 @property --image-rim-angle {
 	syntax: "<angle>";

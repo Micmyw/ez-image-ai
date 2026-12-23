@@ -109,7 +109,7 @@
 .strip button[aria-pressed="true"] {
 	box-shadow:
 		0 0 0 2px #101015,
-		0 0 0 4px white;
+		0 0 0 4px var(--portrait-mark, white);
 }
 .strip img {
 	width: 100%;
@@ -118,6 +118,7 @@
 	object-position: 68% center;
 }
 .apply {
+	background: var(--portrait-mark, #f8f6fc);
 	padding: 12px 20px;
 	border-radius: 999px;
 	min-width: 0;
@@ -217,7 +218,7 @@
 	.screen::after {
 		background:
 			linear-gradient(to top, #101015, #1010158a 29%, transparent 60%),
-			linear-gradient(to right, #0b0a15cc, #0b0a154d 53%, transparent 74%);
+			linear-gradient(to right, #0b0a15cc, var(--portrait-shade, #0b0a154d) 53%, transparent 74%);
 	}
 	.deck {
 		left: var(--home-inset);

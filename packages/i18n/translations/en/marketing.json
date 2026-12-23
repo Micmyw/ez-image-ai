@@ -691,7 +691,7 @@
 		"imageEditorHero": {
 			"eyebrow": "Prompt-based image editing",
 			"title": "AI Image Editor <accent>No Restrictions</accent>",
-			"subtitle": "Upload a photo. Use a quick edit or write your own prompt.",
+			"subtitle": "Pick a style and add your photo. One free edit for eligible guests.",
 			"private": "Private source images",
 			"draftOnly": "Create from text or an image",
 			"promptTitle": "AI Image Editor <accent>With a Prompt</accent>"
