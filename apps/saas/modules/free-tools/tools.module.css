@@ -128,6 +128,22 @@
 	max-width: 405px;
 	text-wrap: pretty;
 }
+.startFormat {
+	margin-top: 18px;
+	width: min(100%, 382px);
+}
+.startFormat .field {
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 18px;
+	font-size: 13px;
+}
+.startFormat select {
+	min-width: 0;
+}
+.startFormat + .startingPoints {
+	margin-top: 12px;
+}
 .startingPoints {
 	margin-top: 20px;
 	width: min(100%, 382px);
@@ -164,6 +180,54 @@
 .startingPoints button[aria-pressed="true"] {
 	background: var(--soft);
 	box-shadow: inset 0 0 0 1px var(--accent);
+}
+.customLimit {
+	min-width: 0;
+	flex: 1.25 0 82px;
+	max-width: 98px;
+	text-align: center;
+	color-scheme: dark;
+	border: 1px solid #ffffff50;
+	border-radius: 10px;
+	background: #141220;
+	font-size: 16px;
+	appearance: textfield;
+}
+.customLimit::-webkit-inner-spin-button,
+.customLimit::-webkit-outer-spin-button {
+	appearance: none;
+	margin: 0;
+}
+.customLimit::placeholder {
+	color: var(--muted);
+	font-size: 13px;
+}
+.customLimit:focus,
+.customLimit:not(:placeholder-shown) {
+	border-color: var(--accent);
+}
+.strictLimit {
+	display: flex;
+	gap: 8px;
+	min-height: 42px;
+	align-items: center;
+	flex-wrap: wrap;
+	cursor: pointer;
+	font-size: 13px;
+	margin-top: 6px;
+}
+.strictLimit input {
+	accent-color: var(--accent);
+	width: 17px;
+	height: 17px;
+}
+.strictLimit span {
+	color: var(--muted);
+	margin-left: auto;
+	font-size: 12px;
+}
+.strictLimit:has(:checked) span {
+	color: var(--accent);
 }
 .importArea {
 	margin: 20px 0 14px;
@@ -1353,6 +1417,17 @@
 	}
 }
 @media (max-width: 355px) {
+	.startingPoints button {
+		font-size: 12px;
+		padding-inline: 3px;
+	}
+	.strictLimit {
+		justify-content: center;
+		gap: 2px 7px;
+	}
+	.strictLimit span {
+		margin-left: 0;
+	}
 	.controls .segments button,
 	.controls .segments button:has(svg, i),
 	.controls .presets button {
@@ -1360,6 +1435,9 @@
 	}
 	.toolbar {
 		gap: 4px;
+	}
+	.toolbar:has(.filename) {
+		gap: 12px;
 	}
 	.toolbar button:has(svg:only-child) {
 		min-width: 26px;

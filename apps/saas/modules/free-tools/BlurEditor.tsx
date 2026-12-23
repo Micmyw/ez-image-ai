@@ -30,6 +30,8 @@ import {
 	clamp,
 	type Edit,
 	type Effect,
+	faceEllipse,
+	isReviewArea,
 	type Mark,
 	photoRenderer,
 	type Point,
@@ -100,16 +102,19 @@ export function BlurEditor({
 	const [loaded, setLoaded] = useState<Loaded>();
 	const [error, setError] = useState("");
 	const [saving, setSaving] = useState(false);
+	const [background, setBackground] = useState(initialIntent === "background");
 	const [shape, setShape] = useState<Exclude<Shape, "whole">>(
 		initialIntent === "text"
 			? "rectangle"
-			: sampleFace || initialIntent === "face"
+			: sampleFace || initialIntent === "face" || background
 				? "ellipse"
 				: "brush",
 	);
 	const [effect, setEffect] = useState<Effect>(initialIntent === "text" ? "cover" : "blur");
 	const [strength, setStrength] = useState(65);
 	const [size, setSize] = useState(initialIntent === "background" ? 6 : 12);
+	const [tapSize, setTapSize] = useState(24);
+	const [focusSize, setFocusSize] = useState(56);
 	const [history, setHistory] = useState<Edit[]>(sampleFace ? [sampleMark] : []);
 	const [count, setCount] = useState(history.length);
 	const lastEdit = history[count - 1];
@@ -119,7 +124,10 @@ export function BlurEditor({
 	const canUndo = lastEdit && (!reviewing || "coverIndex" in lastEdit);
 	const canRedo = nextEdit && (!reviewing || "coverIndex" in nextEdit);
 	const marks = useMemo(() => resolveMarks(history, count), [history, count]);
-	const areas = marks.flatMap((mark, index) => (mark.shape === "whole" ? [] : [{ mark, index }]));
+	const focus = marks.find((mark) => mark.background);
+	const areas = marks.flatMap((mark, index) => (isReviewArea(mark) ? [{ mark, index }] : []));
+	const activeStrength = background && focus ? focus.strength : strength;
+	const activeSize = background ? (focus?.tapCenter ? focus.size : focusSize) : tapSize;
 	const current = Math.max(0, Math.min(areaIndex ?? 0, areas.length - 1));
 	const area = areas[current];
 	const bounds = useMemo(
@@ -220,7 +228,14 @@ export function BlurEditor({
 	function start(at: Point) {
 		if (!loaded || original || saving) return;
 		if (shape !== "brush") setAnchor(at);
-		drawing.current = { effect, shape, strength, size, points: [at] };
+		drawing.current = {
+			effect,
+			shape,
+			strength: activeStrength,
+			size,
+			points: [at],
+			...(background ? { background: true } : {}),
+		};
 		update(at);
 	}
 	function update(at: Point) {
@@ -256,6 +271,25 @@ export function BlurEditor({
 		if (!mark) return;
 		cancelAnimationFrame(frame.current);
 		drawing.current = null;
+		if (loaded && (mark.shape === "ellipse" || mark.background)) {
+			const [from, to] = mark.points;
+			const area = canvas.current!.getBoundingClientRect();
+			// Allow for a little movement while lifting a finger.
+			if (
+				from &&
+				to &&
+				Math.hypot((to.x - from.x) * area.width, (to.y - from.y) * area.height) <= 5
+			) {
+				const { width, height } = loaded.source;
+				add({
+					...mark,
+					tapCenter: from,
+					size: activeSize,
+					points: faceEllipse(from, activeSize, width, height),
+				});
+				return;
+			}
+		}
 		if (
 			mark.shape !== "brush" &&
 			(mark.points[0]!.x === mark.points[1]!.x || mark.points[0]!.y === mark.points[1]!.y)
@@ -264,6 +298,36 @@ export function BlurEditor({
 			return;
 		}
 		add(mark);
+	}
+	function updateSelection(mark: Mark, changes: Partial<Mark>) {
+		const next = { ...mark, ...changes };
+		// Adjusting an earlier focus after drawing another area is a new edit.
+		if (lastMark !== mark) add(next);
+		else setHistory([...history.slice(0, count - 1), next]);
+	}
+	function changeTapSize(value: number) {
+		if (background) setFocusSize(value);
+		else setTapSize(value);
+		const mark = background ? focus : lastMark;
+		if (
+			!loaded ||
+			!mark?.tapCenter ||
+			mark.effect !== effect ||
+			Boolean(mark.background) !== background
+		)
+			return;
+		const { width, height } = loaded.source;
+		updateSelection(mark, {
+			size: value,
+			points: faceEllipse(mark.tapCenter, value, width, height),
+		});
+	}
+	function selectMode(outside: boolean) {
+		if (outside === background) return;
+		setBackground(outside);
+		setShape(outside && focus?.shape === "rectangle" ? "rectangle" : "ellipse");
+		setEffect("blur");
+		setStrength(outside && focus ? focus.strength : 65);
 	}
 	function onKey(event: KeyboardEvent<HTMLCanvasElement>) {
 		if (original || saving || event.ctrlKey || event.metaKey) return;
@@ -304,7 +368,15 @@ export function BlurEditor({
 		setCount(next);
 		setOriginal(false);
 		const edit = history[next - 1];
-		if (edit && "effect" in edit && edit.effect === effect) setStrength(edit.strength);
+		if (
+			edit &&
+			"effect" in edit &&
+			edit.effect === effect &&
+			Boolean(edit.background) === background
+		) {
+			setStrength(edit.strength);
+			if (edit.tapCenter && !background) setTapSize(edit.size);
+		}
 	}
 	function historyKey(event: KeyboardEvent<HTMLDivElement>) {
 		if (reviewing && event.key === "Escape" && !saving) {
@@ -501,11 +573,15 @@ export function BlurEditor({
 				<p className={styles.note} id="draw-help" hidden={reviewing}>
 					{original
 						? "Viewing the original. Choose Show edits to continue."
-						: shape === "brush"
-							? initialIntent === "background" && effect === "blur"
-								? "Brush around the subject. Start along the edges, then widen the brush for the background."
-								: "Paint over the parts you want to hide."
-							: "Drag from one corner of the area to the opposite corner."}
+						: background
+							? focus
+								? "Tap or drag again to move the clear area. Undo restores the previous one."
+								: "Tap the subject or drag around it. Everything outside the shape will blur."
+							: shape === "brush"
+								? "Paint over the parts you want to edit."
+								: shape === "ellipse"
+									? "Tap each face to place an oval, or drag from corner to corner."
+									: "Drag from one corner of the area to the opposite corner."}
 					<span className={keyboard && !original ? undefined : "sr-only"}>
 						{" "}
 						Use arrow keys to move and Enter to start or finish. Escape cancels.
@@ -560,10 +636,21 @@ export function BlurEditor({
 									<Square size={14} fill="currentColor" />
 									{area.mark.effect === "cover" ? "Solid cover applied" : "Cover this area"}
 								</button>
+								{areas.length > 1 && (
+									<button
+										type="button"
+										className={styles.secondary}
+										disabled={areas.every(({ mark }) => mark.effect === "cover")}
+										onClick={() => add({ coverIndex: "all" })}
+									>
+										Cover all areas
+									</button>
+								)}
 							</>
 						)}
 						<p className={styles.note}>
-							{!area && "Only whole-image effects are applied. "}
+							{focus && "The subject selection controls background blur only. "}
+							{!area && !focus && "Only whole-image effects are applied. "}
 							Check names, faces and edges before sharing. Blur and pixelation may leave details
 							readable.
 							{area && " Cover keeps the same outline. Undo restores the previous effect."}
@@ -575,53 +662,63 @@ export function BlurEditor({
 							<SlidersHorizontal size={18} />
 							Effect
 						</h2>
-						<fieldset className={styles.segments} aria-label="Effect">
-							{effects.map(([value, label]) => (
-								<button
-									key={value}
-									type="button"
-									aria-pressed={effect === value}
-									onClick={() => {
-										setEffect(value);
-										if (lastMark?.effect === value) setStrength(lastMark.strength);
-									}}
-								>
-									<i className={styles.swatch} data-effect={value} aria-hidden />
-									{label}
-								</button>
-							))}
+						<fieldset className={styles.segments} aria-label="Editing mode">
+							<button type="button" aria-pressed={!background} onClick={() => selectMode(false)}>
+								Edit areas
+							</button>
+							<button type="button" aria-pressed={background} onClick={() => selectMode(true)}>
+								Blur background
+							</button>
 						</fieldset>
+						{!background && (
+							<fieldset className={styles.segments} aria-label="Effect">
+								{effects.map(([value, label]) => (
+									<button
+										key={value}
+										type="button"
+										aria-pressed={effect === value}
+										onClick={() => {
+											setEffect(value);
+											if (lastMark?.effect === value && !lastMark.background) {
+												setStrength(lastMark.strength);
+												if (lastMark.tapCenter) setTapSize(lastMark.size);
+											}
+										}}
+									>
+										<i className={styles.swatch} data-effect={value} aria-hidden />
+										{label}
+									</button>
+								))}
+							</fieldset>
+						)}
 						<fieldset className={styles.segments} aria-label="Selection shape">
-							{shapes.map(([value, label, Icon]) => (
-								<button
-									key={value}
-									type="button"
-									aria-pressed={shape === value}
-									onClick={() => setShape(value)}
-								>
-									<Icon size={16} />
-									{label}
-								</button>
-							))}
+							{shapes
+								.filter(([value]) => !background || value !== "brush")
+								.map(([value, label, Icon]) => (
+									<button
+										key={value}
+										type="button"
+										aria-pressed={shape === value}
+										onClick={() => setShape(value)}
+									>
+										<Icon size={16} />
+										{label}
+									</button>
+								))}
 						</fieldset>
 						{effect !== "cover" && (
 							<label className={styles.field}>
 								<span>
-									Strength <output>{strength}%</output>
+									Strength <output>{activeStrength}%</output>
 								</span>
 								<ToolSlider
 									label="Strength"
-									value={strength}
+									value={activeStrength}
 									onChange={(value) => {
 										setStrength(value);
-										if (lastMark?.effect === effect)
-											setHistory(
-												history
-													.slice(0, count)
-													.map((entry, i) =>
-														i === count - 1 ? { ...lastMark, strength: value } : entry,
-													),
-											);
+										const mark = background ? focus : lastMark;
+										if (mark?.effect === effect && Boolean(mark.background) === background)
+											updateSelection(mark, { strength: value });
 									}}
 								/>
 							</label>
@@ -634,15 +731,33 @@ export function BlurEditor({
 								<ToolSlider label="Brush size" min={1} max={55} value={size} onChange={setSize} />
 							</label>
 						)}
-						<button
-							type="button"
-							className={styles.secondary}
-							onClick={() => add({ effect, shape: "whole", strength, size, points: [] })}
-						>
-							<Scan size={17} /> Apply to whole image
-						</button>
+						{(background ? !focus || focus.tapCenter : shape === "ellipse") && (
+							<label className={styles.field}>
+								<span>
+									{background ? "Focus size" : "Tap size"} <output>{activeSize}%</output>
+								</span>
+								<ToolSlider
+									label={background ? "Focus size" : "Tap size"}
+									min={3}
+									max={95}
+									value={activeSize}
+									onChange={changeTapSize}
+								/>
+							</label>
+						)}
+						{!background && (
+							<button
+								type="button"
+								className={styles.secondary}
+								onClick={() => add({ effect, shape: "whole", strength, size, points: [] })}
+							>
+								<Scan size={17} /> Apply to whole image
+							</button>
+						)}
 						<p className={styles.note}>
-							Use Cover for sensitive text. Solid covers stay on top of other effects.
+							{background
+								? "For a custom outline, choose Edit areas and paint with the Brush."
+								: "Use Cover for sensitive text. Solid covers stay on top of other effects."}
 						</p>
 						<button
 							ref={reviewButton}

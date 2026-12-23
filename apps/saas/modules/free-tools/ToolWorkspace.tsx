@@ -16,8 +16,16 @@ import { useEffect, useRef, useState } from "react";
 import type { ToolId } from "./catalog";
 import { Comparison } from "./Comparison";
 import { examplePath, examples } from "./examples";
+import { FormatPicker, formatLabels } from "./ExportControls";
+import type { OutputType } from "./files";
 import { validateBatch } from "./files";
-import { targetLabel, targetPresets } from "./presets";
+import {
+	invalidTargetMessage,
+	targetBytes,
+	targetLabel,
+	targetPresets,
+	validTarget,
+} from "./presets";
 import { ToolMark } from "./ToolMark";
 
 import styles from "./tools.module.css";
@@ -36,7 +44,7 @@ const accept = {
 const nextEdit = {
 	compress: "Want to change what’s in the photo?",
 	blur: "Want to replace the entire background?",
-	heic: "Want to edit your new JPG with a prompt?",
+	heic: "Want to edit your converted photo with a prompt?",
 };
 
 const blurIntents = {
@@ -70,7 +78,15 @@ export function ToolWorkspace({
 	const [dragging, setDragging] = useState(false);
 	const [opening, setOpening] = useState(false);
 	const [problem, setProblem] = useState("");
-	const [start, setStart] = useState<StartingPoint | null>(null);
+	const [preset, setPreset] = useState<StartingPoint | null>(null);
+	const [customKB, setCustomKB] = useState("");
+	const [strict, setStrict] = useState(false);
+	const [format, setFormat] = useState<OutputType | "same">(
+		tool === "heic" ? "image/jpeg" : "same",
+	);
+	const title = tool === "heic" ? `HEIC to ${formatLabels[format]}` : name;
+	const start = customKB ? Number(customKB) : preset;
+	const invalidLimit = typeof start === "number" && !validTarget(start);
 	const picker = useRef<HTMLInputElement>(null);
 	const choose = useRef<HTMLButtonElement>(null);
 	const bench = useRef<HTMLDivElement>(null);
@@ -82,7 +98,7 @@ export function ToolWorkspace({
 		tool === "blur" ? ["face", "text", "background"] : targetPresets[tool];
 
 	function select(incoming: File[]) {
-		if (!incoming.length) return;
+		if (!incoming.length || invalidLimit) return;
 		const batch = [...files, ...incoming];
 		const invalid = validateBatch(batch, tool);
 		if (invalid) {
@@ -209,15 +225,25 @@ export function ToolWorkspace({
 								<ToolMark tool={tool} className={styles.mark} />
 								Free browser tool
 							</div>
-							<ToolHeading name={name} />
+							<ToolHeading name={title} />
 							<p className={styles.subtitle}>{subtitle}</p>
-							<fieldset className={styles.startingPoints}>
+							{tool !== "blur" && (
+								<div className={styles.startFormat}>
+									<FormatPicker
+										value={format}
+										heic={tool === "heic"}
+										onChange={setFormat}
+										disabled={opening}
+									/>
+								</div>
+							)}
+							<fieldset className={styles.startingPoints} disabled={opening}>
 								<legend>
 									{tool === "blur"
 										? "Choose a starting tool"
 										: tool === "heic"
-											? "JPG size limit per photo"
-											: "Target size per image"}
+											? `${formatLabels[format]} size limit per photo`
+											: "Target per image (KB)"}
 									<span> · Optional</span>
 								</legend>
 								<div>
@@ -225,17 +251,55 @@ export function ToolWorkspace({
 										<button
 											key={value}
 											type="button"
-											aria-pressed={start === value}
-											onClick={() => setStart(start === value ? null : value)}
+											aria-pressed={preset === value}
+											onClick={() => {
+												setCustomKB("");
+												setPreset(preset === value ? null : value);
+											}}
 										>
 											{typeof value === "number" ? targetLabel(value) : blurIntents[value]}
 										</button>
 									))}
+									{tool !== "blur" && (
+										<input
+											type="number"
+											inputMode="numeric"
+											aria-label="Custom limit in KB"
+											aria-invalid={invalidLimit}
+											placeholder="Custom"
+											className={styles.customLimit}
+											min={1}
+											max={25000}
+											value={customKB}
+											onChange={(event) => {
+												setPreset(null);
+												setCustomKB(event.target.value);
+											}}
+										/>
+									)}
 								</div>
+								{tool !== "blur" &&
+									typeof start === "number" &&
+									(invalidLimit ? (
+										<p className={styles.warning} role="alert">
+											{invalidTargetMessage}
+										</p>
+									) : (
+										<label className={styles.strictLimit}>
+											<input
+												type="checkbox"
+												checked={strict}
+												onChange={(event) => setStrict(event.target.checked)}
+											/>
+											Strictly under {start} KB
+											<span>Max {targetBytes(start, strict).toLocaleString("en-US")} bytes</span>
+										</label>
+									))}
 							</fieldset>
 							<div className={styles.importArea}>
 								<button
 									ref={choose}
+									disabled={invalidLimit}
 									className={styles.primary}
 									type="button"
 									onClick={() => picker.current?.click()}
@@ -264,7 +328,11 @@ export function ToolWorkspace({
 								before={examplePath(example.before)}
 								after={examplePath(example.after)}
 								left={example.left}
-								right={start === null ? example.right : "Example"}
+								right={
+									start === null && (tool === "heic" ? format === "image/jpeg" : format === "same")
+										? example.right
+										: "Example"
+								}
 								width={example.width}
 								height={example.height}
 								alt={example.alt}
@@ -283,7 +351,7 @@ export function ToolWorkspace({
 									{tool === "compress" ? (
 										<>
 											<TrendingDown size={18} />{" "}
-											{start === null ? "61% smaller" : "Sample · 160 KB"}
+											{start === null && format === "same" ? "61% smaller" : "Sample · 160 KB"}
 										</>
 									) : tool === "blur" ? (
 										<>
@@ -293,11 +361,13 @@ export function ToolWorkspace({
 									) : (
 										<>
 											<FileImage size={18} />{" "}
-											{start === null ? "JPG · 90% quality" : "Sample · 90% JPG"}
+											{start === null && format === "image/jpeg"
+												? "JPG · 90% quality"
+												: "Sample · 90% JPG"}
 										</>
 									)}
 								</span>
-								<button type="button" onClick={openDemo} disabled={opening}>
+								<button type="button" onClick={openDemo} disabled={opening || invalidLimit}>
 									{opening ? (
 										<>
 											Opening… <LoaderCircle className={styles.spin} size={15} />
@@ -322,7 +392,7 @@ export function ToolWorkspace({
 				<>
 					<div className={styles.activeTitle}>
 						<ToolMark tool={tool} className={styles.mark} />
-						<ToolHeading name={name} />
+						<ToolHeading name={title} />
 						<span>
 							<LockKeyhole size={14} /> On your device
 						</span>
@@ -338,7 +408,10 @@ export function ToolWorkspace({
 						<BatchEditor
 							files={files}
 							tool={tool}
+							initialFormat={format}
+							onFormatChange={setFormat}
 							initialTargetKB={typeof start === "number" ? start : null}
+							initialStrict={strict && typeof start === "number"}
 							onChange={change}
 							onAdd={() => picker.current?.click()}
 						/>

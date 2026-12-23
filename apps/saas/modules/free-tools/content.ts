@@ -41,39 +41,39 @@ export function screenshotUrl(shot: GuideShot) {
 
 export const toolContent: Record<ToolId, Content> = {
 	compress: {
-		title: "Compress Image to 100 KB, 200 KB or a Custom Size",
+		title: "Compress Image to 50 KB, 100 KB, 200 KB or a Custom Limit",
 		description:
-			"Compress JPG, PNG or WebP files to a target in KB. Check each result against your limit, allow resizing only when needed and download a photo or ZIP. No uploads.",
+			"Compress or convert JPG, PNG and WebP in your browser. Set a KB limit and maximum width or height, check the exact bytes and save up to 10 images as a ZIP.",
 		subtitle:
-			"Fit a JPG, PNG or WebP to a form’s file limit. Keep the original dimensions unless you allow resizing.",
+			"Fit a form’s KB and pixel limits. Keep the original format or switch between JPG, PNG and WebP.",
 		guide: [
 			{
 				id: "target-size",
 				link: "Size in KB",
 				heading: "How to compress an image to 100 KB",
-				lead: "A photo can be the right width and height and still be too large for a form. If the limit says 100 KB, start with Target size. Compress Image will look for a smaller file at the same pixel dimensions. You can try the entire process with the kingfisher photo above.",
+				lead: "This tool counts 100 KB as 100,000 bytes. For a form that says “under 100 KB”, select 100 KB and check “Strictly under”. The maximum is then 99,999 bytes per image.",
 				points: [
 					[
 						"Choose an original.",
-						"Click “Choose images”, drop a photo onto the tool or paste a screenshot. To follow this example, select “Try this photo”. The original JPG is 418 KB and measures 1,440 × 960 pixels.",
+						"Drop in a photo, paste a screenshot or choose “Try this photo” for the 418 KB kingfisher JPG.",
 					],
 					[
 						"Set the limit.",
-						"Leave Output format set to “Same as original”. Select “Target size” and choose the 100 KB preset. For a different limit, enter the number alone in the “Target per image (KB)” box.",
+						"Keep “Same as original” and select Target size. Choose 100 KB or enter your own limit in “Target per image (KB)”. For 1 MB, enter 1000.",
 					],
 					[
 						"Check the result.",
-						"Read the new file size under the preview. Drag the divider across the bird’s eye and the fine feathers along its neck. Use the 2.5× magnifier to inspect those edges. Changes are easier to spot there than in the distant trees.",
+						"Drag the divider across the bird’s eye. Use the 2.5× magnifier to check the feathers along its neck. Read the exact byte count below the preview.",
 					],
 					[
 						"Save the smaller copy.",
-						"Select “Download image”. Look for kingfisher-compressed.jpg in Downloads. When you attach a photo to the form, check the filename and size once more. Your original stays in its folder.",
+						"Select “Download image”. Attach kingfisher-compressed.jpg to the form and keep the original for future edits.",
 					],
 				],
 				shot: {
-					file: "compress-image-to-100kb",
-					width: 1560,
-					height: 1045,
+					file: "compress-100kb-strict",
+					width: 1740,
+					height: 1223,
 					alt: "Compress Image with a 100 KB target and a 99 KB kingfisher JPG in the comparison window.",
 					caption:
 						"The 418 KB JPG came down to 99 KB. Both sides of the divider show the same 1,440 × 960 image.",
@@ -86,36 +86,36 @@ export const toolContent: Record<ToolId, Content> = {
 						["100 KB", "100", "99,242 bytes"],
 						["200 KB", "200", "196,718 bytes"],
 					],
-					note: "All three downloads started with the same JPG. Results vary by browser. The 100 KB setting left 758 bytes to spare. The larger 200 KB allowance can help retain detail if the form permits it.",
+					note: "All three downloads started with the same JPG. Results vary by browser. The middle file came in 758 bytes below 100 KB. If the form allows 200 KB, try that setting for finer detail.",
 				},
 				notes: [
 					[
-						"How do I set a limit in megabytes?",
-						"To compress image files to 1 MB, enter 1000. For 2 MB, enter 2000. The tool counts 1,000 bytes per kilobyte. If a website says “under 1 MB” and rejects a borderline file, try 950 KB to leave room. A separate width or height requirement needs a resize.",
+						"How to fit a photo inside 600 × 600 pixels",
+						"Open Resize and enter 600 in both Max width (px) and Max height (px). The 1,440 × 960 kingfisher fits at 600 × 400. A portrait with the same proportions fits at 400 × 600. The editor preserves the aspect ratio and never enlarges smaller images.",
 					],
 					[
 						"When a smaller target is out of reach",
-						"To compress an image to 50 KB, enter 50. If the warning shows extra bytes, check whether the form also sets a minimum width. If smaller dimensions are allowed, turn on “Resize only if needed”. Compare the new width and height with the form’s requirements before saving. Otherwise try WebP if the form accepts it.",
+						"If a 50 KB result is still too large, check for a minimum width on the form. “Resize only if needed” lets the editor shrink the image further. Leave it off when the pixel dimensions must stay fixed.",
 					],
 				],
 			},
 			{
 				id: "image-quality",
 				link: "Formats",
-				heading: "How to compress an image and keep small text clear",
-				lead: "A tight file size limit can make small text hard to read. If you have room to choose, try the Quality slider in Compress Image. Start at 80% and compare the original with the result. The percentage controls how much detail the encoder keeps. It does not mean the file will be 80% smaller. Open both files at the same zoom. A small preview can hide blocky edges that become obvious when you enlarge an image to read a label.",
+				heading: "Which format keeps a transparent background?",
+				lead: "Check the edges of the backpack in this example. The checkerboard marks transparent pixels. Converting WebP to JPG fills them with white, which can leave a white box around a product on a dark page.",
 				points: [
 					[
 						"JPG for photographs.",
-						"Look at skin, hair and smooth skies. Increase Quality if blocks form around edges or the sky breaks into stripes. Save each attempt from the original photo to avoid adding another round of JPEG compression.",
+						"Choose JPG when a form requires JPEG. Start at 80% quality and check faces and lettering. Increase quality if sharp edges look blocky.",
 					],
 					[
 						"PNG for sharp artwork.",
-						"When you compress PNG images, a lower quality setting reduces the number of colors while keeping transparency. Check thin lettering, brand colors and gradients. A flat logo can look unchanged even when a shaded illustration starts showing bands.",
+						"Choose PNG for a transparent logo. Lower quality reduces the color palette while retaining transparency. Check fine lettering and gradients at full size.",
 					],
 					[
 						"WebP for smaller web images.",
-						"WebP can keep transparent edges and often reduces image file size. Confirm that the destination accepts WebP before changing formats, especially for applications that list only JPG and PNG.",
+						"Convert PNG to WebP to try a smaller file with transparent edges. Confirm the destination accepts WebP before sending it.",
 					],
 				],
 				shot: {
@@ -129,11 +129,11 @@ export const toolContent: Record<ToolId, Content> = {
 				notes: [
 					[
 						"When the original wins",
-						"A file that has already been optimized can grow when encoded again. When the file format stays the same, Compress Image keeps whichever version is smaller. If both sizes match, it keeps the original. “Download original” gives you that unchanged file. A requested format change still produces the chosen format.",
+						"When the format and dimensions can stay the same, the editor keeps the original if encoding it again would save no space. Look for “Download original”. A format change or a required resize can make the result larger.",
 					],
 					[
 						"Compare two files at the same setting",
-						"To compare formats, compress an image from its original file each time. At 80% quality, the kingfisher photo saved as a 160 KB JPG and a 102 KB WebP. Both retained the same dimensions. Check the feather detail in each before deciding. Here, WebP cut the image file size further, but even that version was just over a 100 KB limit.",
+						"At 80% quality the kingfisher saved as a 160 KB JPG and a 102 KB WebP at the same dimensions. Both exceeded 100 KB. Choose Target size when a site checks the number of bytes.",
 					],
 				],
 			},
@@ -141,7 +141,7 @@ export const toolContent: Record<ToolId, Content> = {
 				id: "compress-images",
 				link: "Batch",
 				heading: "Compress images in a batch and save a ZIP",
-				lead: "Suppose you need three product photos under 200 KB each. You can compress image files together and inspect the one with the most detail first. A busy background can take more space than a plain backdrop even when two images have identical dimensions.",
+				lead: "For a product gallery, give every image the same maximum width and KB limit. Check the busiest scene first. It can take more space than a plain backdrop at the same dimensions.",
 				points: [
 					[
 						"Build the batch.",
@@ -149,15 +149,15 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Choose one setting.",
-						"Select Target size and choose the 200 KB preset for this example. That allowance applies to each image separately. If you need the entire set under 200 KB, set a smaller target per image and check the total above the file list.",
+						"Choose 200 KB in Target size. The limit applies to each photo separately. For a gallery with a width limit, open Resize, enter Max width and leave Max height blank.",
 					],
 					[
 						"Review the list.",
-						"Select a filename in Compress Image to see its preview. Look for an original kept unchanged or a result above target. Use the remove button beside a photo if it needs different settings, then compress that image on its own.",
+						"Select a filename to inspect its preview and dimensions. If one photo needs different settings, remove it and process it separately.",
 					],
 					[
 						"Download the ready images.",
-						"When processing ends, compare the number on Download ZIP with the number you selected. The archive includes successful results. You can also download a single image from the preview without saving the full set.",
+						"Check the number on Download ZIP. The archive includes successful results. You can also save one image from its preview.",
 					],
 				],
 				shot: {
@@ -168,19 +168,33 @@ export const toolContent: Record<ToolId, Content> = {
 					caption:
 						"On a phone, scroll below the settings to check each file. Here all three photos are ready.",
 				},
+				table: {
+					heading: "Quick settings for a batch",
+					columns: ["Preset", "Per image", "Long edge"],
+					rows: [
+						["Form · JPG", "Under 200 KB", "Original"],
+						["Web · WebP", "Under 300 KB", "Up to 1,280 px"],
+						["Share · JPG", "Under 1 MB", "Up to 1,920 px"],
+					],
+					note: "These shortcuts appear after you choose images. Each turns on “Strictly under”. Check the format, dimensions and byte limit before saving.",
+				},
 				notes: [
 					[
 						"Check the size of the ZIP",
-						"A ZIP keeps images together for one download. Most of the space savings come from reducing image file size before packing. If the email attachment is still too large, lower the target or send smaller groups. The combined results can total up to 100 MB.",
+						"A ZIP adds a little overhead. Check the archive itself against an email attachment limit. Lower the target or send smaller groups if needed. The combined image results can total up to 100 MB.",
 					],
 					[
 						"Keep the best version",
-						"Open a saved image at its intended size and check the details a viewer needs. If you compress an image of a receipt, read the smallest number. For a product photo, inspect the edges. If either looks soft, return to Compress Image with the original and raise the quality before trying again.",
+						"Read the smallest number on a receipt or inspect the label on a product. If either looks soft, start again from the original and raise the quality.",
 					],
 				],
 			},
 		],
 		faq: [
+			[
+				"How do I keep every image under a file size limit?",
+				"Enter the limit in KB and check “Strictly under”. A file exactly at the limit counts as too large. The tool checks the bytes for each image and disables ZIP downloads if any result is too large. Check the flagged photos before saving. The ZIP has its own combined size.",
+			],
 			[
 				"Can I compress an image to exactly 100 KB?",
 				"Target size aims for a file at or below the limit. A 99 KB image is a successful result. Extra bytes are never added just to hit a round number.",
@@ -190,8 +204,12 @@ export const toolContent: Record<ToolId, Content> = {
 				"Re-encoding a JPG can remove detail. Compare the result at full size. If you need every original pixel unchanged, keep the source file.",
 			],
 			[
-				"Why is my image still too wide after compression?",
-				"The KB target controls file size. By default Compress Image keeps the original dimensions. “Resize only if needed” scales both sides proportionally when compression alone misses the limit. If a form requires exactly 600 × 600 pixels, crop and resize to that square first.",
+				"Can I make a photo exactly 600 × 600 pixels?",
+				"The width and height fields set maximums. To get an exact square, start with a square photo at least 600 pixels across. Crop a rectangular image first. Set both limits to 600 and leave “Resize only if needed” off.",
+			],
+			[
+				"Can I convert JPG to PNG to get a transparent background?",
+				"JPG has no transparency to recover. Both PNG and WebP can preserve transparent areas that already exist in the source. JPG turns those areas white.",
 			],
 			[
 				"Does image compression remove photo metadata?",
@@ -204,17 +222,17 @@ export const toolContent: Record<ToolId, Content> = {
 		],
 	},
 	blur: {
-		title: "Blur Image Online – Blur Faces or Cover Text in a Screenshot",
+		title: "Blur Image Online – Blur Faces and Backgrounds or Hide Text",
 		description:
-			"Blur faces, pixelate a selection or hide private text with a solid cover. Review each marked area at full size before downloading a PNG. No upload or sign-in.",
+			"Blur faces, soften the background around a subject or hide text with a solid cover. Review marked areas at full size and save a PNG in your browser.",
 		subtitle:
-			"Mark faces, text or part of a photo by hand. Review each area at full size before saving your PNG.",
+			"Tap a face to blur it, keep a subject sharp against a soft background or cover private text before sharing.",
 		guide: [
 			{
 				id: "blur-a-face",
 				link: "Faces",
 				heading: "How to blur a face in a photo",
-				lead: "You can blur faces at the edge of a group photo while keeping everyone in the center sharp. Start with an ellipse around the first person you want to hide. Blur Image lets you choose each area by hand, so you can leave a nearby face, sign or costume untouched.",
+				lead: "Select “Blur faces” before opening a group photo. Tap the center of each face you want to hide. The oval stays where you place it, so you can keep nearby faces sharp. For a close-up, drag an ellipse around the face instead.",
 				points: [
 					[
 						"Open the photo.",
@@ -222,7 +240,7 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Outline the face.",
-						"Select Blur and Ellipse. Imagine a box around the face. Drag from just above the top left corner of that box to just below the opposite corner. The ellipse should include the forehead, cheeks and chin.",
+						"With Blur and Ellipse selected, tap a face. Use Tap size to fit the oval around the forehead, cheeks and chin. It changes the last oval you tapped and sets the size for the next tap. You can also drag from corner to corner to draw a custom oval.",
 					],
 					[
 						"Adjust the strength.",
@@ -230,16 +248,16 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Compare and save.",
-						"Select “Original” to check the unedited photo, then “Show edits” to return. Choose “Download PNG”. Open the saved image at full size to check the edges of each selection before sharing.",
+						"Select “Review PNG” and step through each marked area at full size. If a face is still recognizable, choose “Cover this area” to apply a solid patch. Look for any missed faces before you download the PNG.",
 					],
 				],
 				shot: {
-					file: "blur-a-face",
-					width: 1560,
-					height: 1011,
+					file: "blur-face-ellipse",
+					width: 1740,
+					height: 1260,
 					alt: "Blur Image editor with an ellipse softening the face in a street portrait at 65% strength.",
 					caption:
-						"The example uses Ellipse at 65%. The scarf and the buildings remain sharp outside the face blur.",
+						"The ellipse softens the face at 65% strength. The scarf and the street outside the oval keep their original detail.",
 				},
 				table: {
 					heading: "Which selection fits the image?",
@@ -249,16 +267,16 @@ export const toolContent: Record<ToolId, Content> = {
 						["Rectangle", "Text, plates or a screen", "First and last characters"],
 						["Brush", "A reflection or uneven outline", "Gaps between strokes"],
 					],
-					note: "A shape controls where the edit lands. Blur, Pixelate and Cover control what happens inside it.",
+					note: "Edit areas applies the effect inside each mark. Blur background keeps one selected region in focus and softens the area around it.",
 				},
 				notes: [
 					[
 						"How to blur faces in a group",
-						"Draw a separate ellipse for each person. Use smaller selections for people farther from the camera. When two people overlap, use a small Brush along the shared edge. Undo removes the last selection. In the editor, Ctrl+Z or Command+Z does the same. In a class photo, start at the left of the back row and work across. Repeat for each row. This makes it easier to spot someone standing between two taller people.",
+						"In a class photo, work across the back row first. Tap each face, then adjust Tap size for anyone farther away. Check for people standing between rows. Use a small Brush along overlapping edges.",
 					],
 					[
 						"When a face blur is not enough",
-						"A name tag, school logo or reflection can identify someone even after you blur a face. Scan the background too. If you blur text in the background or on a badge, look at it again at full size. For a stronger visual block, choose Cover and draw over the entire identifying area.",
+						"A name tag, school logo or reflection can still identify someone. Use Cover over the whole detail and inspect the result at full size.",
 					],
 				],
 			},
@@ -266,11 +284,11 @@ export const toolContent: Record<ToolId, Content> = {
 				id: "blur-text",
 				link: "Text",
 				heading: "How to blur text in a screenshot",
-				lead: "Suppose you’re sharing a support ticket with a colleague. You need the error message to stay readable and the customer’s details to disappear. A soft blur can draw attention away from a label, but a reader may still recognize letters. In Blur Image, use Cover for an address, account number or private message.",
+				lead: "A support ticket may show a useful error next to a private email address. Blur or pixelation can leave letters recognizable. Use Cover to hide the address while leaving the error readable.",
 				points: [
 					[
 						"Choose a rectangle.",
-						"Choose “Hide text” before pasting a screenshot to start with Rectangle and Cover. If the image is already open, choose those two controls in the editor. Start a little above and to the left of the first character.",
+						"Choose “Hide text” before pasting the screenshot. If it is already open, choose Edit areas, Cover and Rectangle.",
 					],
 					[
 						"Include the whole line.",
@@ -282,7 +300,7 @@ export const toolContent: Record<ToolId, Content> = {
 					],
 					[
 						"Review the saved view.",
-						"Open Review PNG. Use Next area to inspect each selection. If a blurred word is still readable, choose Cover this area to replace that effect with a solid block. Check the corners and edges. If any letters extend beyond the block, go back to editing and draw a larger rectangle.",
+						"Open Review PNG and use Next area to inspect each mark. Choose Cover this area for one readable word. If letters extend past its edges, go back to editing and draw a larger rectangle.",
 					],
 				],
 				shot: {
@@ -295,54 +313,54 @@ export const toolContent: Record<ToolId, Content> = {
 				},
 				notes: [
 					[
-						"Can I blur text and cover a name in the same image?",
-						"Yes. Draw a solid block over the name first. You can then soften the area around that block or pixelate a second area. Solid covers stay on top of later effects. To remove one, use Undo until you reach that edit. Redo restores a step if you went back too far.",
+						"Cover several names in one step",
+						"With at least two areas marked, choose Review PNG and then Cover all areas. This turns the marked shapes and brush strokes into solid covers. It leaves background blur and whole-image effects alone. One Undo restores the previous effects.",
 					],
 					[
 						"Review the exported screenshot",
-						"When you blur an image, Download PNG saves a copy at the original pixel dimensions. Open the file outside the editor and zoom in. Look for fragments of letters just above and below each block. The dot on an “i” or the tail of a “g” can fall outside a selection that looked fine at phone size. Check the filename too. A name in the filename is visible to the recipient even when the picture looks clean.",
+						"Download PNG keeps the original pixel dimensions. Open the file and zoom in around each block. The dot on an “i” or the tail of a “g” can peek out. Check the filename for personal information too.",
 					],
 				],
 			},
 			{
 				id: "pixelate-image",
-				link: "Pixelate",
-				heading: "Pixelate an image or blur the background by hand",
-				lead: "A blur blends nearby colors. Pixelate breaks the selected area into visible blocks. Compare both on the same portrait to see how the effect changes the mood. For a soft background behind a title, you can also blur an image from edge to edge.",
+				link: "Background",
+				heading: "How to blur a background and keep a face sharp",
+				lead: "Keep the face in focus and soften the busy street in one tap. The oval fades gradually at the edges. For a sharp border around a product or a screen, use a rectangle.",
 				points: [
 					[
-						"Pixelate a face.",
-						"Open the portrait example and undo the first edit. Select Pixelate and Ellipse, then drag around the face. Move Strength to change the block size. Large blocks hide more detail, but the colors and outline may still be recognizable.",
+						"Place the focus area.",
+						"Choose “Soften background” before opening a photo. Tap the subject to keep an oval sharp. Adjust Focus size to include the hair and scarf, then set Strength for the street behind them.",
 					],
 					[
-						"Blur part of an image.",
-						"Choose Brush and set a size that fits the area. The circle under your pointer shows the brush width. Use short strokes near the edge so Undo removes only a small part of your work. A larger brush helps fill open areas such as sky or pavement.",
+						"Draw a custom shape.",
+						"Drag an Ellipse around a portrait or a Rectangle around a product. A new focus area replaces the previous one. Choose Undo to bring it back.",
 					],
 					[
-						"Blur image backgrounds.",
-						"Work around the person or object you want to keep sharp. Start with a narrow brush near hair and shoulders, then increase Brush size as you move away. If you want to blur faces in the background too, switch to Ellipse for those small areas. You draw the boundary yourself.",
+						"Follow an uneven outline.",
+						"For loose hair or two people standing apart, undo the focus area and choose Edit areas, Blur and Brush. Paint the background in short strokes. Use a small brush near the shoulders.",
 					],
 					[
-						"Soften the entire photo.",
-						"Choose Blur and click “Apply to whole image”. Adjust Strength until text stands out against the background. If you want the foreground sharp again, undo the whole image effect and brush over just the background.",
+						"Check the edges.",
+						"Look for a ring of sharp street detail around the subject. Tighten the oval or use the brush to soften the gap.",
 					],
 				],
 				shot: {
-					file: "pixelate-image-mobile",
-					width: 742,
-					height: 1568,
-					alt: "Mobile Blur Image controls with Pixelate and Ellipse selected over a face in the portrait.",
+					file: "blur-background-focus",
+					width: 537,
+					height: 1370,
+					alt: "Mobile editor with Blur background and Ellipse selected. The face stays in focus and the street is blurred.",
 					caption:
-						"On a phone, Pixelate replaces the smooth face blur with blocks. The selection stays local to the face.",
+						"The clear oval covers the face and part of the scarf. Focus size is 56% and the background strength is 65%.",
 				},
 				notes: [
 					[
-						"How to blur faces on a phone",
-						"Open Blur Image in your browser and select a JPG, PNG or WebP photo. Scroll beside the picture to reach the controls. Dragging on the image makes a mark. To blur a face in a small photo, draw slightly beyond the outline. Tap Undo to correct a misplaced mark.",
+						"How to pixelate an image on a phone",
+						"To hide a face with blocks, choose Edit areas, Pixelate and Ellipse. Drag around the face. Raise Strength for larger blocks.",
 					],
 					[
-						"Choose the right version to share",
-						"When you blur an image for a slide, check that the smallest text stays legible against the softened background. A pixelated image can make an edit obvious to the viewer. For information that must stay unreadable, use Cover. Save the edited copy. When you share the photo, check the attachment preview and make sure you selected the edited PNG.",
+						"Make a background for a slide",
+						"Choose Edit areas, Blur and “Apply to whole image”. Adjust Strength until the busy edges soften. Check your smallest text against the saved PNG in the slide.",
 					],
 				],
 			},
@@ -354,7 +372,11 @@ export const toolContent: Record<ToolId, Content> = {
 			],
 			[
 				"Can I blur faces automatically?",
-				"You select each face manually. To blur a face without touching someone right beside it, start with an ellipse and use a small brush along the edge.",
+				"You choose each face by hand. Select “Blur faces” and tap each one. Check the full photo for reflections and people in the background before sharing.",
+			],
+			[
+				"Does background blur automatically trace the subject?",
+				"No. You choose the outline by hand. Blur background protects one ellipse or rectangle. Use the Brush in Edit areas to work around a more complex shape.",
 			],
 			[
 				"How do I blur text in a photo with the keyboard?",
@@ -371,75 +393,123 @@ export const toolContent: Record<ToolId, Content> = {
 		],
 	},
 	heic: {
-		title: "HEIC to JPG Converter – Set a Size Limit for iPhone Photos",
+		title: "HEIC to JPG Converter – Also Save as PNG or WebP",
 		description:
-			"Convert HEIC or HEIF to JPG in your browser. Set a target file size for each iPhone photo or adjust quality, then download a single JPG or a ZIP for free.",
+			"Convert HEIC or HEIF to JPG, PNG or WebP in your browser. Rotate iPhone photos, set pixel and KB limits, then download one file or a ZIP of up to 10 images.",
 		subtitle:
-			"Turn iPhone photos into JPGs for forms or email. Set a limit per photo or choose the quality for a whole batch.",
+			"Turn iPhone photos into JPGs for forms and email, or choose PNG or WebP. Rotate individual photos before saving.",
 		guide: [
 			{
 				id: "convert-heic",
 				link: "One photo",
 				heading: "How to convert HEIC to JPG online",
-				lead: "A photo opens on your iPhone, but the application form asks for a JPG. Use the converter above to make a compatible copy. Start with the original HEIC file and keep it for later edits. The new JPG is the copy you’ll attach to the form.",
+				lead: "If a form rejects your iPhone photo, start with the HEIC or HEIF original. JPG is the default output. Changing the filename alone leaves the photo data in its original format.",
 				points: [
 					[
 						"Select the original.",
-						"Click “Choose HEIC photos” or drop your HEIC or HEIF file onto the converter. To see the steps before choosing a personal photo, select “Try this photo”. It opens the railway example in the HEIC to JPG converter.",
+						"Choose a local HEIC or HEIF file, drop it here or select “Try this photo” to open the railway example. Your photos stay in the browser.",
 					],
 					[
-						"Wait for the preview.",
-						"Your browser may need to load a decoder the first time it opens your HEIC file. Your iPhone photos stay on your device. Once the preview appears, check that the picture is upright and the whole frame is visible.",
+						"Check the orientation.",
+						"If the horizon is sideways, use Rotate left or Rotate right to turn this photo 90 degrees.",
 					],
 					[
 						"Choose a quality setting.",
-						"Start with Detail at 90% for a photo with fine lines. The bars under the preview compare the original file size with the new JPG size. A larger result can still be a successful conversion.",
+						"Try Detail at 90% and inspect the railings at 2.5×. If the form specifies a file size, switch to Target size and enter the limit in KB.",
 					],
 					[
 						"Save the JPG file.",
-						"Select Download JPG, then open the saved copy before attaching it. If both files have the same base name, look for the .jpg extension in the download folder.",
+						"Choose Download JPG. Open the .jpg copy and check the orientation before attaching it to the form.",
 					],
 				],
 				shot: {
-					file: "heic-to-jpg-converter",
-					width: 1560,
-					height: 935,
+					file: "heic-convert-jpg",
+					width: 1740,
+					height: 1184,
 					alt: "HEIC to JPG converter preview of the railway photo at 90% quality with original and output sizes.",
 					caption:
 						"The railway HEIC file is 134 KB. At 90% quality the JPG is 202 KB and keeps the original 960 × 540 pixels.",
 				},
+				table: {
+					heading: "Which format should I choose?",
+					columns: ["Save as", "Best fit", "Watch for"],
+					rows: [
+						["JPG", "Forms and email", "Fine detail at low quality"],
+						["PNG", "Artwork or text", "Larger photo files"],
+						["WebP", "Web pages", "Site support"],
+					],
+					note: "Use Output format to change the whole batch. For two formats, save one set, switch formats and save again.",
+				},
 				notes: [
 					[
-						"HEIC, HEIF and JPG explained",
-						"HEIF is a file format that can hold images and other information. HEIC is a common extension for iPhone photos saved in that format. JPEG is widely accepted by forms, print services and older image viewers. A JPG file and a JPEG file use the same image format.",
+						"Why is the JPG larger than the HEIC?",
+						"HEIC can store a detailed photo in fewer bytes than a high-quality JPG. If you need a smaller attachment, choose Target size and enter the limit from your form.",
+					],
+				],
+			},
+			{
+				id: "heic-to-png",
+				link: "PNG",
+				heading: "How to convert HEIC to PNG or WebP",
+				lead: "Use the same photo for two jobs. Save a full-color PNG to mark up in an editor, then make a lighter WebP for a web page. You can switch formats without opening the file again.",
+				points: [
+					[
+						"Choose PNG.",
+						"Select PNG in Output format. Choose Quality and leave it at 100% to keep the decoded colors. A KB limit can reduce the number of colors.",
 					],
 					[
-						"Why renaming a file doesn’t work",
-						"Changing “railway.heic” to “railway.jpg” changes the name but leaves the photo data untouched. The same viewer may still refuse to open it. A HEIC to JPG converter reads the picture and saves its pixels in JPEG format, so the receiving app can open the new copy.",
+						"Fit the layout.",
+						"For a 640 px column, open Resize and enter 640 in Max width (px). Leave Max height (px) blank. The 960 × 540 railway photo fits at 640 × 360.",
+					],
+					[
+						"Download the PNG.",
+						"Use Reset size first if you need the original dimensions. Save this copy before changing the format.",
+					],
+					[
+						"Make a WebP copy.",
+						"Choose WebP and keep the same limits. Compare the file size and inspect the railings on the bridge. Download WebP when the detail looks right.",
+					],
+				],
+				shot: {
+					file: "heic-convert-png",
+					width: 1740,
+					height: 1380,
+					alt: "HEIC to PNG editor with a 640 pixel width limit and the resulting 640 by 360 railway photograph.",
+					caption:
+						"Setting only the width keeps the original proportions. The train and lighthouse both stay in the frame.",
+				},
+				notes: [
+					[
+						"HEIC to PNG for repeated edits",
+						"PNG avoids another round of JPEG compression. It cannot restore detail already lost in the original.",
+					],
+					[
+						"HEIC to WebP for a website",
+						"The Web preset targets less than 300 KB with a 1,280 px maximum edge. For an existing 640 px layout, switch only Output format to keep your width limit.",
 					],
 				],
 			},
 			{
 				id: "batch-conversion",
 				link: "Batch",
-				heading: "Convert HEIC to JPG in batches on Windows or Mac",
-				lead: "When you copy iPhone photos to a computer, a folder may contain a mix of HEIC files and JPGs. Sort by file type first. Keep any existing JPGs aside and select the photos that still need conversion. You can work in a browser even if the file manager shows blank thumbnails.",
+				heading: "Batch convert HEIC photos on Windows or Mac",
+				lead: "A camera folder can contain both HEIC and JPG files. Sort by file type in File Explorer or Finder, then select only the HEIC and HEIF originals. In this batch, the existing JPG is the one file that failed.",
 				points: [
 					[
-						"Start with one photo.",
-						"On Windows, select your HEIC file in File Explorer. On a Mac, find the original in Finder. Drag it into the converter. Save the first JPG file and open it in the program you plan to use. If you cannot tell the files apart, open Properties on Windows or Get Info on a Mac. Check the file type. You can leave the HEIC original in its folder.",
+						"Test one photo.",
+						"Save a sample in the format you need. Open it in the app or form that rejected the original.",
 					],
 					[
 						"Add the remaining photos.",
-						"Choose Add photos and select the rest of the batch. You can convert up to 10 photos at a time, with a maximum of 25 MB each and 80 MB combined. Each photo must fit within 26 megapixels and 8,192 pixels per side.",
+						"Choose Add photos for a batch of up to 10. Allow up to 25 MB per input and 80 MB combined. Each original must fit within 26 megapixels and 8,192 pixels per side.",
 					],
 					[
 						"Review individual results.",
-						"Click a filename to preview that photo. The quality setting applies to the batch. If a single portrait needs higher quality than the others, save that photo separately. A later change to Quality will process the entire list again, including that portrait.",
+						"Select a filename to rotate just that photo. The batch shares one output format, pixel limits and quality or KB target. Each picture keeps its own rotation.",
 					],
 					[
 						"Download the ZIP.",
-						"Before you download, check how many photos finished converting. Click Download ZIP and extract the folder. Open a landscape and a portrait to check their orientation. The combined results can total up to 100 MB.",
+						"Check the count on Download ZIP. The archive contains the successful conversions. Duplicate names get a number so both copies survive. The combined image results can total up to 100 MB.",
 					],
 				],
 				shot: {
@@ -453,11 +523,11 @@ export const toolContent: Record<ToolId, Content> = {
 				notes: [
 					[
 						"What if one HEIC file fails?",
-						"Select the failed row to read the error message. Make sure you have the full photo on your computer. If your iPhone photos are stored in the cloud, download the original file before trying again. Remove the failed item, save the other results and try the original on its own. Some HEIF files use an unsupported encoding.",
+						"Open the failed row and check the file type. If the original is in cloud storage, download the full file and try it on its own. Some HEIF encodings need a different decoder.",
 					],
 					[
-						"When photos have identical names",
-						"Two phones can both produce a file called IMG_0001.HEIC. When you convert HEIC to JPG in a batch, the ZIP gives the second JPG file a number so you can keep both copies. Compare both photos before renaming them for a shared album.",
+						"Fit landscape and portrait photos in the same space",
+						"Open Resize and set both pixel limits to 640. The 960 × 540 railway image fits at 640 × 360. Turn it a quarter turn and it fits at 360 × 640. The converter keeps the aspect ratio without cropping or enlarging smaller photos.",
 					],
 				],
 			},
@@ -465,23 +535,23 @@ export const toolContent: Record<ToolId, Content> = {
 				id: "jpg-quality",
 				link: "iPhone",
 				heading: "How to convert HEIC to JPG on iPhone",
-				lead: "If a website on your phone rejects a photo, open the converter in your browser and tap “Choose HEIC photos”. Pick the original from your photo library or Files. If the picker supplies a JPG automatically, check that copy first. It may already meet the site’s requirements.",
+				lead: "Pick the original from Photos or Files. If your iPhone supplies a JPG automatically, check that copy first. It may already meet the site’s requirements.",
 				points: [
 					[
 						"Find the saved copy.",
-						"Tap Download JPG once the preview is ready. Check the browser’s download list or the Downloads folder in Files. The JPG file may appear there even if it does not appear in your camera roll.",
+						"Tap Download JPG. Check the browser’s download list or the Downloads folder in Files if the copy is missing from Photos.",
 					],
 					[
 						"Fit a file size limit.",
-						"For a form that accepts up to 150 KB, select Target size and enter 150. For a 1 MB limit enter 1000. The limit applies to each JPG, so check each row before downloading a ZIP. When a file is too large, allow resizing only if the form accepts smaller dimensions.",
+						"For “under 150 KB”, select Target size, enter 150 and check “Strictly under”. The maximum is 149,999 bytes per photo. For a 1 MB limit, enter 1000.",
 					],
 					[
 						"Check fine detail.",
-						"Use the 2.5× magnifier to check the railings and the small train windows. On your own photo, inspect faces, signs or lettering. If the details look soft, raise Quality slightly and check the new size before saving.",
+						"Inspect faces and lettering. If the result looks soft, try a larger KB target if the form permits it.",
 					],
 					[
 						"Keep the HEIC original.",
-						"The converter creates one still JPG file from each photo. If you want motion from a Live Photo, portrait depth or the original color information, keep the source in your photo library.",
+						"Each download is a still image. Keep the original for Live Photo motion, portrait depth or the original color information.",
 					],
 				],
 				shot: {
@@ -505,16 +575,28 @@ export const toolContent: Record<ToolId, Content> = {
 				notes: [
 					[
 						"Why a JPG can take more space",
-						"HEIC often stores the same scene more efficiently than JPEG. Converting a photo for compatibility can increase its size, especially at high quality. Choose Target size to check the JPG against a limit during conversion. The converter works from the original HEIC each time you adjust the setting. You can change back to Quality to compare fine details before saving.",
+						"HEIC often stores a scene more efficiently than JPEG. The railway JPG at 90% takes more space than its HEIC source. At 80%, it fits a 150 KB form while keeping all 960 × 540 pixels.",
 					],
 					[
 						"How to save future iPhone photos as JPEG",
-						"On a supported iPhone, open Settings, tap Camera, then Formats and choose Most Compatible. This changes how the camera saves new pictures. It does not convert HEIC files already in your library. For an existing photo, use the HEIC to JPG converter to make a sharing copy.",
+						"On a supported iPhone, open Settings, tap Camera, then Formats and choose Most Compatible. This changes how the camera saves new pictures. Existing HEIC files still need conversion.",
 					],
 				],
 			},
 		],
 		faq: [
+			[
+				"Can I convert HEIF to PNG or WebP?",
+				"Yes, if your browser or the local decoder can read the image inside the HEIF file. Choose PNG or WebP in Output format. JPG is selected by default and uses the same format as JPEG.",
+			],
+			[
+				"Why is Download ZIP disabled after I set a KB limit?",
+				"With “Strictly under” selected, one result at or above the limit blocks the ZIP. Check the flagged photo. Allow “Resize only if needed” if smaller dimensions are acceptable, or remove that photo and save it separately.",
+			],
+			[
+				"How do I fix a sideways JPG after converting a HEIC?",
+				"Select the photo and choose Rotate left or Rotate right below the preview. Two quarter turns correct an upside-down photo. Download the JPG again. The saved pixels include the rotation, so the receiving app does not need an orientation tag.",
+			],
 			[
 				"Is the HEIC to JPG converter free?",
 				"Yes. The converter runs in your browser without an account, upload, watermark or credit charge. You can process another batch after saving the current one.",
@@ -526,10 +608,6 @@ export const toolContent: Record<ToolId, Content> = {
 			[
 				"Will the JPG file keep my date and location?",
 				"Do not rely on the JPG to preserve camera metadata, location or capture time. Keep the HEIC file if those details matter.",
-			],
-			[
-				"Does this work with HEIF files?",
-				"Yes, when the browser or local decoder supports the image inside the file. A HEIF container can hold different types of image data.",
 			],
 			[
 				"Can I convert a Live Photo to JPG?",

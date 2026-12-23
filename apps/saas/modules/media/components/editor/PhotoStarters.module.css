@@ -1,0 +1,54 @@
+.choices {
+	display: flex;
+	gap: 4px;
+	margin-top: 8px;
+	container-type: inline-size;
+}
+
+.choices button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: 44px;
+	padding-inline: 14px;
+	font-size: 13px;
+	font-weight: 550;
+	color: #d8d1e7;
+	border-radius: 12px;
+	border: 1px solid transparent;
+}
+
+.choices button:hover:not(:disabled) {
+	background: #ffffff0d;
+}
+
+.choices button[aria-pressed="true"] {
+	color: #f3ecff;
+	background: #b79cff21;
+	border-color: #b79cff70;
+}
+
+.choices button:focus-visible {
+	outline: 2px solid #c6affe;
+	outline-offset: 1px;
+}
+
+.choices button:disabled {
+	opacity: 0.65;
+}
+
+@container (width < 420px) {
+	.choices button {
+		flex: 1;
+		gap: 4px;
+		padding-inline: 2px;
+		font-size: 12px;
+	}
+}
+
+@container (width < 300px) {
+	.choices button svg {
+		display: none;
+	}
+}

@@ -9,6 +9,7 @@ import {
 	FileImage,
 	LoaderCircle,
 	Plus,
+	RotateCcw,
 	RotateCw,
 	SlidersHorizontal,
 	X,
@@ -18,15 +19,24 @@ import { useEffect, useRef, useState } from "react";
 import { release, saveFile } from "./canvas";
 import { Comparison } from "./Comparison";
 import { type Processed, processPhoto, type Settings } from "./compress";
-import { formatBytes, MAX_RESULT_BYTES, readableError, ToolError } from "./files";
-import { targetLabel, targetPresets } from "./presets";
+import { ExportPresets, formatLabels, FormatPicker, SizeOptions } from "./ExportControls";
+import { formatBytes, MAX_RESULT_BYTES, readableError, ToolError, type OutputType } from "./files";
+import {
+	invalidEdgeMessage,
+	invalidTargetMessage,
+	targetBytes,
+	targetLabel,
+	targetPresets,
+	validEdge,
+	validTarget,
+} from "./presets";
 import { ToolSlider } from "./ToolSlider";
 
 import batchStyles from "./batch.module.css";
 import styles from "./tools.module.css";
 
 type Outcome = { output: Processed } | { error: string };
-type Batch = { settings: Settings; files: File[]; rows: Outcome[] };
+type Batch = { settings: Settings; files: File[]; rows: Outcome[]; rotations: Map<File, number> };
 
 function useBlobUrl(blob?: Blob) {
 	const [current, setCurrent] = useState<string>();
@@ -53,12 +63,14 @@ function Result({
 	output,
 	heic,
 	targetKB,
+	strict,
 	resizeIfNeeded,
 }: {
 	file: File;
 	output: Processed;
 	heic: boolean;
 	targetKB: number | null;
+	strict: boolean;
 	resizeIfNeeded: boolean;
 }) {
 	const original = useBlobUrl(heic || output.keptOriginal ? undefined : file);
@@ -66,7 +78,7 @@ function Result({
 	const single = heic || output.keptOriginal;
 	const largest = Math.max(file.size, output.blob.size);
 	const outType = output.name.split(".").at(-1)?.toUpperCase();
-	const excess = targetKB === null ? 0 : output.blob.size - targetKB * 1000;
+	const excess = targetKB === null ? 0 : output.blob.size - targetBytes(targetKB, strict);
 	return (
 		<>
 			<div className={styles.preview}>
@@ -77,7 +89,11 @@ function Result({
 						left="Original"
 						right="Result"
 						alt={
-							heic ? "Converted JPG" : output.keptOriginal ? "Original photo" : "Processed photo"
+							heic
+								? `Converted ${formatLabels[output.blob.type as OutputType] ?? outType}`
+								: output.keptOriginal
+									? "Original photo"
+									: "Processed photo"
 						}
 						width={output.width}
 						height={output.height}
@@ -111,7 +127,7 @@ function Result({
 					{output.width} × {output.height} px
 				</p>
 			)}
-			{output.keptOriginal && (
+			{output.keptOriginal && !(strict && excess > 0) && (
 				<p className={styles.note}>
 					The original is already as small or smaller. Download it unchanged or choose another
 					format.
@@ -121,11 +137,15 @@ function Result({
 				<p className={styles.warning}>
 					Above target by {excess.toLocaleString("en-US")} {excess === 1 ? "byte" : "bytes"}.{" "}
 					{resizeIfNeeded ? "Try a larger limit." : "Allow resizing or choose a larger limit."}
+					{strict && " Download is disabled until this file fits."}
 				</p>
 			) : (
 				targetKB !== null && (
 					<p className={styles.targetMet}>
-						<CheckCircle2 size={16} /> Within the {targetKB} KB limit
+						<CheckCircle2 size={16} />
+						{strict
+							? `${output.blob.size.toLocaleString("en-US")} bytes · Under ${targetKB} KB`
+							: `Within the ${targetKB} KB limit`}
 					</p>
 				)
 			)}
@@ -145,9 +165,11 @@ function Presets({
 	const target = settings.targetKB !== null;
 	const choices = target
 		? targetPresets[heic ? "heic" : "compress"]
-		: heic
-			? [70, 80, 90]
-			: [60, 80, 92];
+		: settings.format === "image/png"
+			? [60, 80, 100]
+			: heic
+				? [70, 80, 90]
+				: [60, 80, 92];
 	const labels = ["Smaller", "Balanced", "Detail"];
 	return (
 		<fieldset
@@ -175,19 +197,32 @@ export function BatchEditor({
 	onChange,
 	onAdd,
 	initialTargetKB = null,
+	initialStrict = false,
+	initialFormat = tool === "heic" ? "image/jpeg" : "same",
+	onFormatChange,
 }: {
 	tool: "compress" | "heic";
 	files: File[];
 	onChange: (files: File[]) => void;
 	onAdd: () => void;
 	initialTargetKB?: number | null;
+	initialStrict?: boolean;
+	initialFormat?: OutputType | "same";
+	onFormatChange: (format: OutputType | "same") => void;
 }) {
 	const heic = tool === "heic";
 	const [settings, setSettings] = useState<Settings>({
-		quality: heic ? 90 : 80,
-		format: "same",
+		quality: initialFormat === "image/png" ? 100 : heic ? 90 : 80,
+		format: initialFormat,
 		targetKB: initialTargetKB,
+		strict: initialStrict,
 	});
+	const format = settings.format ?? (heic ? "image/jpeg" : "same");
+	const formatName = formatLabels[format];
+	const invalidSize = !validEdge(settings.maxWidth) || !validEdge(settings.maxHeight);
+	const invalidLimit = settings.targetKB !== null && !validTarget(settings.targetKB);
+	const settingsError = invalidSize ? invalidEdgeMessage : invalidLimit ? invalidTargetMessage : "";
+	const [rotations, setRotations] = useState(new Map<File, number>());
 	const [batch, setBatch] = useState<Batch>();
 	const [index, setIndex] = useState(0);
 	const [packing, setPacking] = useState(false);
@@ -196,14 +231,22 @@ export function BatchEditor({
 	const currentBatch = useRef<AbortController | null>(null);
 	const singleHeic = heic && files.length === 1 ? files[0] : undefined;
 	const decoded = useRef<HTMLCanvasElement | null>(null);
-	const results = useRef(new WeakMap<File, { settings: Settings; output: Processed }>());
+	const results = useRef(
+		new WeakMap<File, { settings: Settings; turns: number; output: Processed }>(),
+	);
 	const active = Math.min(files.length - 1, index);
 	const file = files[active]!;
-	const rows = batch?.settings === settings && batch.files === files ? batch.rows : [];
+	const rows =
+		batch?.settings === settings && batch.files === files && batch.rotations === rotations
+			? batch.rows
+			: [];
 	const current = rows[active];
 	const finished = rows.length === files.length;
 	const completed = rows.flatMap((row) => ("output" in row ? [row.output] : []));
 	const missedTarget = completed.some((output) => output.missedTarget);
+	const readyCount = settings.strict
+		? completed.filter((output) => !output.missedTarget).length
+		: completed.length;
 	const selected = current && "output" in current ? current.output : undefined;
 	// Keep the preview in place as a slider moves, but never let a user
 	// download a file from an earlier quality setting or another selection.
@@ -225,6 +268,7 @@ export function BatchEditor({
 		currentBatch.current = controller;
 		setPacking(false);
 		setZipError("");
+		if (settingsError) return () => controller.abort();
 		async function run() {
 			if (signal.aborted) return;
 			const outcomes: Outcome[] = [];
@@ -233,20 +277,28 @@ export function BatchEditor({
 				if (signal.aborted) return;
 				try {
 					const cached = results.current.get(item);
+					const turns = rotations.get(item) ?? 0;
 					const output =
-						cached?.settings === settings
+						cached?.settings === settings && cached.turns === turns
 							? cached.output
-							: await processPhoto(item, tool, settings, signal, singleHeic ? decoded : undefined);
+							: await processPhoto(
+									item,
+									tool,
+									settings,
+									signal,
+									singleHeic ? decoded : undefined,
+									turns,
+								);
 					if (signal.aborted) return;
 					if (bytes + output.blob.size > MAX_RESULT_BYTES)
 						throw new ToolError("The results exceed 100 MB. Split the batch or lower the quality.");
-					results.current.set(item, { settings, output });
+					results.current.set(item, { settings, turns, output });
 					bytes += output.blob.size;
 					outcomes.push({ output });
 				} catch (error) {
 					outcomes.push({ error: readableError(error) });
 				}
-				if (!signal.aborted) setBatch({ settings, files, rows: [...outcomes] });
+				if (!signal.aborted) setBatch({ settings, files, rows: [...outcomes], rotations });
 			}
 		}
 		const timer = window.setTimeout(() => {
@@ -257,11 +309,18 @@ export function BatchEditor({
 			window.clearTimeout(timer);
 			controller.abort();
 		};
-	}, [files, settings, tool, singleHeic]);
+	}, [files, settings, tool, singleHeic, rotations, settingsError]);
 
 	async function downloadAll() {
 		const signal = currentBatch.current?.signal;
-		if (!signal || signal.aborted) return;
+		if (
+			!signal ||
+			signal.aborted ||
+			!finished ||
+			!completed.length ||
+			(settings.strict && missedTarget)
+		)
+			return;
 		setPacking(true);
 		setZipError("");
 		try {
@@ -279,7 +338,20 @@ export function BatchEditor({
 	}
 
 	function change(update: Partial<Settings>) {
-		setSettings({ ...settings, ...update });
+		if (update.format) onFormatChange(update.format);
+		setSettings((previous) => ({
+			...previous,
+			...(update.format && update.format !== previous.format
+				? { quality: update.format === "image/png" ? 100 : heic ? 90 : 80 }
+				: {}),
+			...update,
+		}));
+	}
+
+	function rotate(direction: -1 | 1) {
+		const next = new Map(rotations);
+		next.set(file, ((rotations.get(file) ?? 0) + direction + 4) % 4);
+		setRotations(next);
 	}
 
 	return (
@@ -299,15 +371,31 @@ export function BatchEditor({
 					</button>
 				</div>
 				{preview ? (
-					<div className={styles.result} aria-busy={!selected} key={active}>
+					<div className={styles.result} aria-busy={!selected && !settingsError} key={active}>
 						<Result
 							file={file}
 							output={preview}
 							heic={heic}
 							targetKB={selected ? settings.targetKB : null}
+							strict={!!settings.strict}
 							resizeIfNeeded={!!batch?.settings.resizeIfNeeded}
 						/>
-						{!selected && (
+						{heic && (
+							<fieldset
+								className={batchStyles.rotation}
+								disabled={!selected || packing}
+								aria-label="Rotate this photo"
+							>
+								<button type="button" onClick={() => rotate(-1)}>
+									<RotateCcw size={16} /> Rotate left
+								</button>
+								<output aria-label="Rotation">{(rotations.get(file) ?? 0) * 90}°</output>
+								<button type="button" onClick={() => rotate(1)}>
+									<RotateCw size={16} /> Rotate right
+								</button>
+							</fieldset>
+						)}
+						{!selected && !settingsError && (
 							<span className={styles.refresh}>
 								<LoaderCircle className={styles.spin} size={16} /> Updating…
 							</span>
@@ -315,7 +403,9 @@ export function BatchEditor({
 					</div>
 				) : (
 					<div className={styles.placeholder}>
-						{current && "error" in current ? (
+						{settingsError ? (
+							"Check your export settings."
+						) : current && "error" in current ? (
 							<>
 								<p role="alert">{current.error}</p>
 								<button type="button" onClick={() => change({})}>
@@ -334,27 +424,14 @@ export function BatchEditor({
 			<div className={styles.controls}>
 				<h2>
 					<SlidersHorizontal size={18} />
-					{heic ? "JPG settings" : "Compression"}
+					{files.length > 1 ? `Export all ${files.length} photos` : "Export settings"}
 				</h2>
-				{!heic && (
-					<>
-						<label className={styles.field}>
-							Output format
-							<select
-								value={settings.format}
-								onChange={(event) => change({ format: event.target.value as Settings["format"] })}
-							>
-								<option value="same">Same as original</option>
-								<option value="image/webp">WebP</option>
-								<option value="image/jpeg">JPG</option>
-								<option value="image/png">PNG</option>
-							</select>
-						</label>
-						{settings.format === "image/jpeg" && (
-							<p className={styles.note}>Transparent areas will be white.</p>
-						)}
-					</>
+				<ExportPresets settings={settings} onChange={change} />
+				<FormatPicker value={format} heic={heic} onChange={(format) => change({ format })} />
+				{!heic && format === "image/jpeg" && (
+					<p className={styles.note}>Transparent areas will be white.</p>
 				)}
+				<SizeOptions settings={settings} onChange={change} />
 				<fieldset className={styles.segments} aria-label="Compression method">
 					<button
 						type="button"
@@ -391,6 +468,7 @@ export function BatchEditor({
 							Target per image (KB)
 							<input
 								type="number"
+								inputMode="numeric"
 								min={1}
 								max={25000}
 								step={1}
@@ -398,20 +476,30 @@ export function BatchEditor({
 								onChange={(event) => change({ targetKB: Number(event.target.value) })}
 							/>
 						</label>
-						<ToolSlider
-							min={1}
-							max={Math.min(
-								25_000,
-								Math.max(
-									1000,
-									...files.map((item) => Math.ceil(item.size / 1000)),
-									settings.targetKB,
-								),
-							)}
-							label="Target size in KB"
-							value={settings.targetKB}
-							onChange={(targetKB) => change({ targetKB })}
-						/>
+						<div className={batchStyles.targetRow}>
+							<ToolSlider
+								min={1}
+								max={Math.min(
+									25_000,
+									Math.max(
+										1000,
+										...files.map((item) => Math.ceil(item.size / 1000)),
+										settings.targetKB,
+									),
+								)}
+								label="Target size in KB"
+								value={settings.targetKB}
+								onChange={(targetKB) => change({ targetKB })}
+							/>
+							<label className={batchStyles.strict}>
+								<input
+									type="checkbox"
+									checked={!!settings.strict}
+									onChange={(event) => change({ strict: event.target.checked })}
+								/>
+								Strictly under
+							</label>
+						</div>
 					</div>
 				)}
 				{settings.targetKB !== null &&
@@ -427,30 +515,48 @@ export function BatchEditor({
 							Resize only if needed
 						</label>
 					)}
+				{settingsError && (
+					<p role="alert" className={styles.warning}>
+						{settingsError}
+					</p>
+				)}
 				<p className={styles.note}>
 					{settings.targetKB !== null
 						? settings.resizeIfNeeded
-							? "Only photos above the limit can shrink. Check the new dimensions before saving."
-							: "We’ll try to reach this size without resizing the image."
-						: heic
-							? "Lower the quality for smaller files. Each photo becomes one still JPG."
-							: "Lower quality saves space. PNG keeps transparency and uses fewer colors."}
+							? "Photos over the limit can shrink further. Check the final dimensions."
+							: settings.maxHeight || settings.maxWidth
+								? "The byte limit won’t shrink the image beyond your pixel settings."
+								: "We’ll try to reach this size without resizing the image."
+						: format === "image/png"
+							? "100% keeps full color. Lower values use fewer colors for a smaller PNG."
+							: heic || format !== "same"
+								? `Lower the quality for smaller files. Each photo becomes one still ${formatName}.`
+								: "Lower quality saves space. PNG keeps transparency and uses fewer colors."}
+					{format === "image/png" &&
+						settings.targetKB !== null &&
+						" A size limit can reduce PNG colors."}
 				</p>
-				<div className={styles.actions}>
+				<div className={`${styles.actions} ${batchStyles.downloads}`}>
 					<button
 						type="button"
 						className={styles.primary}
-						disabled={!selected || packing}
+						disabled={!selected || packing || (settings.strict && selected.missedTarget)}
 						onClick={() => selected && saveFile(selected.blob, selected.name)}
 					>
 						<Download size={18} />{" "}
-						{preview?.keptOriginal ? "Download original" : heic ? "Download JPG" : "Download image"}
+						{preview?.keptOriginal
+							? "Download original"
+							: heic
+								? `Download ${formatName}`
+								: "Download image"}
 					</button>
 					{files.length > 1 && (
 						<button
 							type="button"
 							className={styles.secondary}
-							disabled={!finished || !completed.length || packing}
+							disabled={
+								!finished || !completed.length || packing || (settings.strict && missedTarget)
+							}
 							onClick={downloadAll}
 						>
 							<FileArchive size={18} />{" "}
@@ -462,14 +568,19 @@ export function BatchEditor({
 			</div>
 			<div className={styles.queue}>
 				<output className={files.length === 1 ? "sr-only" : styles.note}>
-					{finished
-						? `${completed.length} of ${files.length} ready${files.length > 1 && completed.length < files.length ? ". Review failed files below." : ""}`
-						: `Processing ${rows.length + 1} of ${files.length}`}
+					{settingsError
+						? "Waiting for valid settings"
+						: finished
+							? `${readyCount} of ${files.length} ready${files.length > 1 && completed.length < files.length ? ". Review failed files below." : ""}`
+							: `Processing ${rows.length + 1} of ${files.length}`}
 				</output>
 				{files.length > 1 && finished && completed.length > 0 && (
 					<span className={styles.total}>
 						{formatBytes(completed.reduce((sum, output) => sum + output.blob.size, 0))} total
-						{missedTarget && " · Check sizes above target"}
+						{missedTarget &&
+							(settings.strict
+								? " · ZIP disabled until all images fit"
+								: " · Check sizes above target")}
 					</span>
 				)}
 				{files.length > 1 && (
@@ -504,6 +615,11 @@ export function BatchEditor({
 										aria-label={`Remove photo ${i + 1}`}
 										onClick={() => {
 											setIndex(i < active ? active - 1 : active);
+											if (rotations.has(item)) {
+												const remaining = new Map(rotations);
+												remaining.delete(item);
+												setRotations(remaining);
+											}
 											onChange(files.filter((_, j) => j !== i));
 										}}
 									>

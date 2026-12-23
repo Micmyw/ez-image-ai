@@ -3,6 +3,7 @@
 import { hasAuthDraftPointer } from "@auth/lib/auth-draft-pointer";
 import { config } from "@config";
 import { ComposerHeader } from "@media/components/editor/ComposerHeader";
+import { PhotoStarters } from "@media/components/editor/PhotoStarters";
 import { PromptIdeas } from "@media/components/editor/PromptIdeas";
 import { ImageModelSelector } from "@media/components/ImageModelSelector";
 import {
@@ -33,6 +34,7 @@ import {
 	isPaidTemplateSelection,
 	paidTemplateSpecMatrix,
 } from "@media/lib/paid-template-selection";
+import { photoStarters, supportsPhotoStarters } from "@media/lib/photo-starters";
 import { useToolComposer } from "@media/lib/tool-composer-context";
 import { useToolPrompt, useToolPromptBinding } from "@media/lib/tool-prompt-context";
 import { imageToolReturnHref, REFERENCE_EDITOR_PATH } from "@media/lib/tool-return-path";
@@ -81,9 +83,10 @@ import {
 	SparklesIcon,
 	XIcon,
 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import Image from "next/image";
+import { usePathname } from "next/navigation";
 import {
 	type ChangeEvent,
 	type DragEvent,
@@ -208,11 +211,15 @@ function LandingGeneratorWorkspace({
 	}, [startEmpty, referencePair]);
 	async function saveSignInDraft(destination: URL) {
 		if (!selectedProduct || !selectedSku || (!prompt.trim() && !file && !referenceFile)) return;
+		const automaticPhotoPrompt =
+			file && promptOwner.current === "automatic" && prompt === photoStarters[0].prompt;
+		const original = sourceFileRef.current ?? file;
 		destination.searchParams.set("model", selectedProduct.key);
 		const { saveAuthDraft, applyAuthDraftToDestination } =
 			await import("@auth/lib/auth-draft-storage");
 		const saved = await saveAuthDraft({
-			file: sourceFileRef.current ?? file,
+			file: original,
+			...(automaticPhotoPrompt ? { automaticPhotoPrompt: true as const } : {}),
 			...(referencePair ? { referenceFile } : {}),
 			values: {
 				productKey: selectedProduct.key,
@@ -265,6 +272,11 @@ function LandingGeneratorWorkspace({
 	const effects = useTranslations("effects.editor");
 	const toolComposer = useToolComposer();
 	const isToolComposer = Boolean(toolComposer);
+	const supportsStarters =
+		supportsPhotoStarters(usePathname(), useLocale()) &&
+		!isToolComposer &&
+		!toolPrompt &&
+		!isEffectEditor;
 	const referenceSuspended = toolPrompt?.suspendReference === true;
 	const rasterOnly = toolPrompt?.rasterOnly === true;
 	const lockAspectRatio = toolPrompt?.lockAspectRatio === true;
@@ -364,11 +376,22 @@ function LandingGeneratorWorkspace({
 	const [previewUrl, setPreviewUrl] = useState<string>();
 	useEffect(() => {
 		if (!initialFile || startEmpty || fileSelectionRevision.current) return;
-		void chooseFileRef.current(initialFile);
+		void chooseFileRef.current(initialFile, false);
 	}, [initialFile, startEmpty]);
-	const [editablePrompt, setPrompt] = useState(
+	const [editablePrompt, writePrompt] = useState(
 		effectPreset?.prompt ?? toolPrompt?.initialPrompt ?? (startEmpty ? "" : examplePrompt),
 	);
+	// A cleared or restored instruction is intentional, even while a photo is decoding.
+	const promptOwner = useRef<"empty" | "automatic" | "user">(editablePrompt ? "user" : "empty");
+	const setPrompt = useCallback((value: string) => {
+		promptOwner.current = "user";
+		writePrompt(value);
+	}, []);
+	function removeAutomaticPrompt() {
+		if (promptOwner.current !== "automatic") return;
+		promptOwner.current = "empty";
+		writePrompt("");
+	}
 	const prompt = presetOnly ? toolPrompt.initialPrompt : editablePrompt;
 	useEffect(() => setCopyStatus(null), [prompt]);
 	const [editableRatio, setAspectRatio] = useState<ImageAspectRatio>(
@@ -432,7 +455,9 @@ function LandingGeneratorWorkspace({
 	const uploadAttemptKey = useRef<string | null>(null);
 	const submissionInFlight = useRef(false);
 	const fileSelectionRevision = useRef(0);
-	const chooseFileRef = useRef<(file: File) => Promise<boolean>>(async () => false);
+	const chooseFileRef = useRef<(file: File, suggest?: boolean) => Promise<boolean>>(
+		async () => false,
+	);
 	const attachSourceInput = useCallback((input: HTMLInputElement | null) => {
 		inputRef.current = input;
 		if (!input) return;
@@ -489,13 +514,15 @@ function LandingGeneratorWorkspace({
 				) {
 					setPrompt(values.prompt);
 					setAspectRatio(values.aspectRatio);
-					if (saved.file) await chooseFileRef.current(saved.file);
+					if (saved.file) await chooseFileRef.current(saved.file, false);
 					return;
 				}
 				selectionSource.current = "explicit";
 				setSelectedProductKey(values.productKey);
 				setSelectedSkuKey(values.skuKey);
 				setPrompt(values.prompt);
+				if (saved.file && saved.automaticPhotoPrompt && values.prompt === photoStarters[0].prompt)
+					promptOwner.current = "automatic";
 				setAspectRatio(values.aspectRatio);
 				setControlValues({
 					outputFormat: values.outputFormat,
@@ -504,7 +531,7 @@ function LandingGeneratorWorkspace({
 					frameDurationMs: values.frameDurationMs,
 				});
 				if (referencePair && saved.referenceFile) chooseReferenceRef.current(saved.referenceFile);
-				const restored = !saved.file || (await chooseFileRef.current(saved.file));
+				const restored = !saved.file || (await chooseFileRef.current(saved.file, false));
 				if (restored) void trackGenerationJourney({ stage: "draft_restored", draftRef: saved.id });
 			})
 			.catch(() => {
@@ -517,7 +544,7 @@ function LandingGeneratorWorkspace({
 			active = false;
 			if (!finished) authDraftRestored.current = false;
 		};
-	}, [startEmpty, paidTemplate, referencePair, restoreAttempt]);
+	}, [startEmpty, paidTemplate, referencePair, restoreAttempt, setPrompt]);
 
 	useEffect(() => {
 		if (!isEffectEditor)
@@ -551,7 +578,7 @@ function LandingGeneratorWorkspace({
 			setTextDraftError(true);
 		}
 		setEffectDraftReady(true);
-	}, [guestDraft, effect, effectPreset, paidTemplate]);
+	}, [guestDraft, effect, effectPreset, paidTemplate, setPrompt]);
 	useEffect(() => {
 		if (
 			!guestDraft ||
@@ -663,9 +690,6 @@ function LandingGeneratorWorkspace({
 				return;
 			}
 			if (detail.photo && !inputRef.current) return;
-			event.preventDefault();
-
-			draftInteractionRevision.current += 1;
 			const next = referencePair
 				? appendReferenceExample(
 						promptRef.current?.value ?? "",
@@ -674,6 +698,8 @@ function LandingGeneratorWorkspace({
 					)
 				: detail.prompt;
 			if (next === null) return;
+			event.preventDefault();
+			draftInteractionRevision.current += 1;
 			setPrompt(next);
 			if (detail.photo && (!file || mustReplaceReference || detail.photo === "replace"))
 				openReferencePicker();
@@ -700,7 +726,8 @@ function LandingGeneratorWorkspace({
 			}
 			setSubmitError(undefined);
 			requestAnimationFrame(() => {
-				promptRef.current?.focus({ preventScroll: true });
+				if (detail.photo !== "if-empty" || !window.matchMedia("(max-width: 600px)").matches)
+					promptRef.current?.focus({ preventScroll: true });
 				const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 				document.getElementById("image-editor")?.scrollIntoView({
 					behavior: prefersReducedMotion ? "auto" : "smooth",
@@ -731,6 +758,7 @@ function LandingGeneratorWorkspace({
 		inlineGuestTrial,
 		openReferencePicker,
 		referencePair,
+		setPrompt,
 	]);
 
 	useEffect(() => {
@@ -739,7 +767,7 @@ function LandingGeneratorWorkspace({
 			draftInteractionRevision.current += 1;
 			setPrompt(field.value);
 		}
-	}, []);
+	}, [setPrompt]);
 
 	useEffect(
 		() => () => {
@@ -1160,7 +1188,7 @@ function LandingGeneratorWorkspace({
 	}
 	chooseReferenceRef.current = chooseReference;
 
-	async function chooseFile(nextFile: File): Promise<boolean> {
+	async function chooseFile(nextFile: File, suggest = true): Promise<boolean> {
 		draftInteractionRevision.current += 1;
 		const revision = ++fileSelectionRevision.current;
 		guestPreparation.invalidate();
@@ -1193,6 +1221,10 @@ function LandingGeneratorWorkspace({
 			sourceFileRef.current = nextFile;
 			setPreparingFile(false);
 			setFile(preparedFile);
+			if (suggest && supportsStarters && promptOwner.current === "empty") {
+				promptOwner.current = "automatic";
+				writePrompt(photoStarters[0].prompt);
+			}
 			setRejectedReference(null);
 			setStage((current) => (current === "failed" ? "ready" : current));
 			setReselectReference(false);
@@ -1203,6 +1235,7 @@ function LandingGeneratorWorkspace({
 			if (revision !== fileSelectionRevision.current) return false;
 			fileSelectionRevision.current += 1;
 			setPreparingFile(false);
+			removeAutomaticPrompt();
 			setGuestAvailability("checking");
 			setFileError(fileErrorMessage(error, t, maximumMegabytes));
 			return false;
@@ -1215,10 +1248,15 @@ function LandingGeneratorWorkspace({
 		if (referencePair && event.target.files?.[1]) void chooseReference(event.target.files[1]);
 		const portrait = portraitOnPick.current;
 		portraitOnPick.current = false;
-		if (nextFile)
-			void chooseFile(nextFile).then((ready) => {
-				if (ready && portrait) setPrompt(photoPrompts("magazinePortrait"));
-			});
+		if (nextFile) {
+			const pending = chooseFile(nextFile, !portrait);
+			const revision = draftInteractionRevision.current;
+			if (portrait)
+				void pending.then((ready) => {
+					if (ready && revision === draftInteractionRevision.current)
+						setPrompt(photoPrompts("magazinePortrait"));
+				});
+		}
 		event.target.value = "";
 	}
 
@@ -1245,6 +1283,7 @@ function LandingGeneratorWorkspace({
 
 	function clearFile() {
 		guestPreparation.invalidate();
+		removeAutomaticPrompt();
 		setPreparingFile(false);
 		draftInteractionRevision.current += 1;
 		fileSelectionRevision.current += 1;
@@ -2192,6 +2231,7 @@ function LandingGeneratorWorkspace({
 											: composer(`ideas.${key}.label`),
 									)}
 									onSelect={(suggestion) => {
+										draftInteractionRevision.current += 1;
 										setPrompt(suggestion);
 										promptRef.current?.focus({ preventScroll: true });
 									}}
@@ -2238,6 +2278,17 @@ function LandingGeneratorWorkspace({
 						)}
 					</div>
 
+					{supportsStarters && file && (
+						<PhotoStarters
+							value={prompt}
+							disabled={isBusy}
+							onChange={(next) => {
+								draftInteractionRevision.current += 1;
+								setPrompt(next);
+								setSubmitError(undefined);
+							}}
+						/>
+					)}
 					{toolComposer?.afterReference}
 					{toolComposer?.summary}
 					<div

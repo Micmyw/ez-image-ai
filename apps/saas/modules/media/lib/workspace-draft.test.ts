@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { photoStarters } from "./photo-starters";
 import {
 	clearScopedWorkspaceDraftsForOwner,
 	loadWorkspaceDraft,
@@ -29,6 +30,18 @@ const draft: WorkspaceDraft = {
 };
 
 describe("workspace continuity across account and checkout navigation", () => {
+	it.each(["/", "/create", "/image-to-image"])(
+		"keeps automatic photo ownership separate from the text on %s",
+		(path) => {
+			const store = storage();
+			const manual = { ...draft, values: { ...draft.values, prompt: photoStarters[0].prompt } };
+			const automatic = { ...manual, automaticPhotoPrompt: true as const };
+			expect(saveWorkspaceDraft(store, "owner", automatic, 1000, path)).toBe(true);
+			expect(loadWorkspaceDraft(store, "owner", 1001, path)).toEqual(automatic);
+			expect(saveWorkspaceDraft(store, "owner", manual, 1002, path)).toBe(true);
+			expect(loadWorkspaceDraft(store, "owner", 1003, path)).toEqual(manual);
+		},
+	);
 	it("persists a single pending login file only on the two-image editor", () => {
 		const store = storage();
 		const path = "/reference-image-editor";

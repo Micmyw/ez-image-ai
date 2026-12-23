@@ -3,6 +3,7 @@ import { renderToReadableStream } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+const language = vi.hoisted(() => ({ locale: "en" }));
 vi.mock("@auth/lib/server", () => ({ getSession: session }));
 vi.mock("next/headers", () => ({
 	headers: async () => new Headers({ "x-next-intl-locale": "en" }),
@@ -10,7 +11,7 @@ vi.mock("next/headers", () => ({
 vi.mock("@shared/lib/base-url", () => ({ getBaseUrl: () => "https://ezimageai.test" }));
 vi.mock("next-intl/server", () => ({
 	getTranslations: async () => (key: string) => key,
-	getLocale: async () => "en",
+	getLocale: async () => language.locale,
 }));
 vi.mock("@shared/components/studio/StudioShell", () => ({
 	StudioShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -43,7 +44,51 @@ vi.mock("../../public-content/components/PublicFooterLinks", () => ({
 import { ImageToImagePage } from "./ImageToImagePage";
 
 describe("image-to-image page streaming", () => {
-	beforeEach(() => session.mockReset());
+	beforeEach(() => {
+		session.mockReset();
+		language.locale = "en";
+	});
+
+	it("keeps the English single-photo editor distinct from the two-photo tool", async () => {
+		session.mockResolvedValue(null);
+		const stream = await renderToReadableStream(await ImageToImagePage({}));
+		const html = await new Response(stream).text();
+		expect(html).toContain("data-single-image-editor");
+		expect(html.match(/<h1\b/g)).toHaveLength(1);
+		expect(html).toContain("Image to Image <em>AI Generator</em>");
+		expect(html).toContain("AI image to image generator");
+		expect(html).toContain("first upload adds an editable suggestion");
+		expect(html).toContain("leave the photo out and sign in");
+		expect(html).toContain('href="/reference-image-editor"');
+		expect(html.indexOf('href="/reference-image-editor"')).toBeLessThan(
+			html.indexOf("data-guest-editor"),
+		);
+		expect(html).not.toContain("how.steps.upload");
+		for (const key of ["portrait", "background", "style"]) {
+			expect(html).toContain(`data-edit-exercise="${key}"`);
+			for (const version of ["before", "after"])
+				expect(html).toContain(`src="/images/image-to-image/${key}-${version}-`);
+		}
+		for (const prompt of ["lighting", "product", "watercolor"]) {
+			expect(html).toContain(`Use the ${prompt} prompt`);
+		}
+	});
+
+	it.each(["de", "es", "fr"])(
+		"preserves the localized steps and guidance in %s",
+		async (locale) => {
+			language.locale = locale;
+			session.mockResolvedValue(null);
+			const stream = await renderToReadableStream(await ImageToImagePage({}));
+			const html = await new Response(stream).text();
+			expect(html).toContain("how.steps.upload.title");
+			expect(html).toContain("guide.body");
+			expect(html).toContain("faq.definition.question");
+			expect(html).not.toMatch(
+				/data-single-image-editor|data-edit-exercise|reference-image-editor/,
+			);
+		},
+	);
 
 	it("streams public copy and examples while the account session is still pending", async () => {
 		let finishSession!: (value: unknown) => void;
@@ -66,7 +111,7 @@ describe("image-to-image page streaming", () => {
 			reader = stream.getReader();
 			const decoder = new TextDecoder();
 			let shell = "";
-			while (!shell.includes('id="image-to-image-examples"')) {
+			while (!shell.includes("Public examples")) {
 				const chunk = await reader.read();
 				if (chunk.done) break;
 				shell += decoder.decode(chunk.value, { stream: true });

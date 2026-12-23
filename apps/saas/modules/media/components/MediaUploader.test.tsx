@@ -43,6 +43,7 @@ vi.mock("react-dropzone", () => ({
 		return {
 			getInputProps: () => ({}),
 			getRootProps: () => ({}),
+			open: vi.fn(),
 			isDragActive: false,
 		};
 	},
@@ -73,6 +74,25 @@ describe("EzImageAI media uploader", () => {
 		vi.clearAllMocks();
 		dropzoneState.item = null;
 		dropzoneState.discard = undefined;
+	});
+	it("reports a single manual photo after validation and before upload, excluding samples and explicit examples", () => {
+		const picker = { current: null as PhotoPicker | null };
+		const file = new File(["photo"], "photo.jpg", { type: "image/jpeg" });
+		const onPhotoSelected = vi.fn();
+		const applyExample = vi.fn();
+		renderToStaticMarkup(
+			<MediaUploader pickerRef={picker} onPhotoSelected={onPhotoSelected} onChange={vi.fn()} />,
+		);
+		dropzoneState.onDrop([new File(["text"], "notes.txt", { type: "text/plain" })], []);
+		picker.current?.selectFile?.(file);
+		expect(picker.current?.open(applyExample)).toBe(true);
+		dropzoneState.onDrop([file], []);
+		expect(applyExample).toHaveBeenCalledOnce();
+		expect(onPhotoSelected).not.toHaveBeenCalled();
+		dropzoneState.upload.mockClear();
+		dropzoneState.onDrop([file], []);
+		expect(onPhotoSelected).toHaveBeenCalledOnce();
+		expect(onPhotoSelected).toHaveBeenCalledBefore(dropzoneState.upload);
 	});
 	it("loads a sample through normal image validation without replacing a manual selection", () => {
 		const picker = { current: null as PhotoPicker | null };

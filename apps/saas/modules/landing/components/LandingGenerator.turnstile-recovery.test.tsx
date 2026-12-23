@@ -6,6 +6,9 @@ import * as guestDraft from "../../effects/lib/editor-guest-draft";
 const harness = vi.hoisted(() => {
 	process.env.NEXT_PUBLIC_GUEST_TURNSTILE_SITE_KEY = "test-turnstile-site-key";
 	return {
+		example: "Preserve this guest edit",
+		path: "/",
+		locale: "en",
 		cursor: 0,
 		deferGuestUpload: false,
 		states: [] as unknown[],
@@ -97,7 +100,11 @@ vi.mock("react", async (importOriginal) => {
 		},
 	};
 });
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("next-intl", () => ({
+	useLocale: () => harness.locale,
+	useTranslations: () => (key: string) => key,
+}));
+vi.mock("next/navigation", () => ({ usePathname: () => harness.path }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@tanstack/react-query")>()),
 	useQueryClient: () => harness.queryClient,
@@ -149,7 +156,7 @@ vi.mock("../../media/lib/generation-mode-context", () => ({
 	useToolDraftSignIn: harness.toolSignIn,
 }));
 vi.mock("../lib/use-showcase-prompt", () => ({
-	useShowcasePrompt: () => "Preserve this guest edit",
+	useShowcasePrompt: () => harness.example,
 }));
 vi.mock("../lib/guest-draft-client", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/guest-draft-client")>()),
@@ -162,6 +169,7 @@ vi.mock("../lib/guest-draft-client", async (importOriginal) => ({
 
 import { ImageOutputSettings } from "@media/components/ImageOutputSettings";
 import { imageCatalog } from "@media/lib/image-catalog";
+import { photoStarters } from "@media/lib/photo-starters";
 import { PaidTemplateDialog } from "@payments/components/PaidTemplateDialog";
 import { readPaidTemplatePurchase } from "@payments/lib/paid-template-purchase";
 import { Button } from "@repo/ui/components/button";
@@ -191,6 +199,9 @@ describe("LandingGenerator verification feedback", () => {
 	});
 	beforeEach(() => {
 		vi.clearAllMocks();
+		harness.example = "Preserve this guest edit";
+		harness.path = "/";
+		harness.locale = "en";
 		harness.upload.mockReset();
 		harness.deferGuestUpload = false;
 		harness.queryClient.fetchQuery.mockImplementation(
@@ -230,6 +241,80 @@ describe("LandingGenerator verification feedback", () => {
 		harness.toolPrompt = null;
 		harness.toolComposer = null;
 		harness.getCapability.mockResolvedValue(withProducts(product.key));
+	});
+	it.each(["/", "/create", "/image-to-image"])(
+		"prefills only a new photo on %s and never submits on its own",
+		async (path) => {
+			harness.example = "";
+			harness.path = path;
+			const value = () => findElement(renderWorkspace(false), Textarea)?.props.value;
+			expect(value()).toBe("");
+			choosePhoto(renderWorkspace(false), source);
+			await vi.waitFor(() => expect(value()).toBe(photoStarters[0].prompt));
+			expect(harness.upload).not.toHaveBeenCalled();
+			removePhoto(renderWorkspace(false));
+			expect(value()).toBe("");
+		},
+	);
+	it("submits the untouched edit with its prepared photo only after Generate", async () => {
+		harness.example = "";
+		choosePhoto(renderWorkspace(false), source);
+		await vi.waitFor(() =>
+			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
+				photoStarters[0].prompt,
+			),
+		);
+		callback<(key: string) => void>(
+			renderWorkspace(false),
+			harness.modelSelector,
+			"onChange",
+		)(product.key);
+		callback<(token: string) => void>(renderWorkspace(false), Turnstile, "onToken")("photo-token");
+		harness.upload.mockResolvedValueOnce({ handoff: "SESSION_READY", sourceAssetId: "asset" });
+		expect(harness.upload).not.toHaveBeenCalled();
+		callback<(event: { preventDefault: () => void }) => void>(
+			renderWorkspace(false),
+			"form",
+			"onSubmit",
+		)({ preventDefault: vi.fn() });
+		await vi.waitFor(() => expect(harness.rememberInline).toHaveBeenCalledOnce());
+		expect(harness.upload).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				checkpoint: expect.objectContaining({ preparedFile: source }),
+				prompt: photoStarters[0].prompt,
+			}),
+		);
+	});
+	it.each(["", "My instruction"])(
+		"keeps an intentional edit of %j during file preparation",
+		async (value) => {
+			harness.example = "";
+			const tree = renderWorkspace(false);
+			choosePhoto(tree, source);
+			callback<(event: { target: { value: string } }) => void>(
+				tree,
+				Textarea,
+				"onChange",
+			)({ target: { value } });
+			await vi.waitFor(() =>
+				expect(
+					findElement(renderWorkspace(false), "button", (p) => p["aria-label"] === "removeImage"),
+				).toBeDefined(),
+			);
+			removePhoto(renderWorkspace(false));
+			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(value);
+		},
+	);
+	it("does not add an English instruction to a translated editor", async () => {
+		harness.locale = "de";
+		harness.example = "";
+		choosePhoto(renderWorkspace(false), source);
+		await vi.waitFor(() =>
+			expect(
+				findElement(renderWorkspace(false), "button", (p) => p["aria-label"] === "removeImage"),
+			).toBeDefined(),
+		);
+		expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe("");
 	});
 	it("loads only the photo code on a picker click and retries a failed import on selection", async () => {
 		const tree = renderWorkspace(false);

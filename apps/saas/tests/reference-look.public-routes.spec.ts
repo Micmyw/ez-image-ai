@@ -87,6 +87,7 @@ test("mode changes update only the preset and do not wait for sample analysis", 
 });
 
 test("one sample action fills both empty slots without starting a job", async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto("/reference-image-editor");
 	await expect(page.locator("#landing-source-image[data-ready]")).toBeAttached({ timeout: 30000 });
 	await page.getByRole("button", { name: "Try sample pair", exact: true }).click();
@@ -94,6 +95,24 @@ test("one sample action fills both empty slots without starting a job", async ({
 	await expect(page.locator("#landing-edit-prompt")).toHaveValue(referencePrompts.style);
 	await expect(page.locator('[data-test="landing-generate"]')).toContainText("Sign in to edit");
 	await expect(page).toHaveURL(/reference-image-editor$/);
+	await expect(page.locator(".ref-analysis")).toContainText("contrast");
+	await page.addStyleTag({ content: "nextjs-portal {visibility: hidden;}" });
+	await page.screenshot({ path: test.info().outputPath("reference-390.png") });
+	const prompt = page.locator("#landing-edit-prompt");
+	const note = " Keep the beak sharp.";
+	await prompt.fill(referencePrompts.style + note);
+	await page.locator("#image-example-tab-background").click();
+	await page.locator("#image-example-background .image-edit-use-prompt").click();
+	await expect(prompt).toHaveValue(new RegExp("Preserve the product finish"));
+	await expect(prompt).toHaveValue(/Keep the beak sharp/);
+	await expect(page.locator(".ref-modes [aria-pressed=true]")).toHaveText(/Background/);
+	await expect(page.locator(".ref-slots img")).toHaveCount(2);
+	await page
+		.locator(".ref-guide")
+		.getByRole("button", { name: /Add this detail/ })
+		.click();
+	await expect(prompt).toHaveValue(/moss on the branch/);
+	await expect(page.locator(".ref-guide a:has(img)")).toHaveCount(3);
 });
 
 test("the French image editor keeps the existing single photo input", async ({ page }) => {

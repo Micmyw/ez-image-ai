@@ -16,9 +16,9 @@ import { allowsHomepageShowcaseQuery } from "../modules/landing/lib/homepage-sho
 import { publicPagePath, type PublicMetadataProps } from "../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../modules/public-content/lib/metadata";
 
-const title = `AI Image Editor No Restrictions — Prompt Editing | ${config.appName}`;
+const title = `${config.appName} – AI Image Editor with Prompts`;
 const description =
-	"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.";
+	"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.";
 
 export async function generateMetadata(props: PublicMetadataProps) {
 	const { searchParams } = props ?? {};

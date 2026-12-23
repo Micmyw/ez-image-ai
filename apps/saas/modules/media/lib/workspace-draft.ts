@@ -24,6 +24,8 @@ import {
 export interface WorkspaceDraft {
 	/** Suppress automatic work on an unchanged submission. Never authorizes a job. */
 	submitted?: true;
+	/** Only an untouched, picker-supplied instruction should disappear with its photo. */
+	automaticPhotoPrompt?: true;
 	/** Browser-local capsule ID only; never a media authorization token. */
 	authDraftId?: string;
 	/** Restoring a partial upload must not revive a discarded file in the other slot. */
@@ -87,6 +89,7 @@ const storedDraftSchema = z
 			),
 		parentJobId: z.string().min(1).max(128).nullable(),
 		submitted: z.literal(true).optional(),
+		automaticPhotoPrompt: z.literal(true).optional(),
 		temporaryReference: temporaryReferenceReceiptSchema.optional(),
 		secondaryReference: temporaryReferenceReceiptSchema.optional(),
 		fundingSource: z.enum(["CREDITS", "IMAGE_PASS"]).optional(),
@@ -125,6 +128,7 @@ export function saveWorkspaceDraft(
 			values: draft.values,
 			parentJobId: draft.parentJobId,
 			submitted: draft.submitted,
+			automaticPhotoPrompt: draft.automaticPhotoPrompt,
 			temporaryReference: draft.temporaryReference,
 			secondaryReference: draft.secondaryReference,
 			fundingSource: draft.fundingSource,
@@ -196,6 +200,7 @@ export function loadWorkspaceDraft(
 			values: data.values,
 			parentJobId: data.parentJobId,
 			...(data.submitted && { submitted: true as const }),
+			...(data.automaticPhotoPrompt && { automaticPhotoPrompt: true as const }),
 			...(data.authDraftId ? { authDraftId: data.authDraftId } : {}),
 			...(data.authDraftSlot ? { authDraftSlot: data.authDraftSlot } : {}),
 			...(data.fundingSource ? { fundingSource: data.fundingSource } : {}),

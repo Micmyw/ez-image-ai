@@ -11,7 +11,7 @@ test.beforeEach(async ({ context, baseURL }) => {
 	]);
 });
 
-test("text starts with the cover tool and the background preset starts with the blur brush", async ({
+test("text starts with the cover tool and background starts with an oval focus area", async ({
 	page,
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -19,7 +19,7 @@ test("text starts with the cover tool and the background preset starts with the 
 	const button = (name: string) => page.locator("#tool").getByRole("button", { name, exact: true });
 	for (const [intent, effect, shape] of [
 		["Hide text", "Cover", "Rectangle"],
-		["Soften background", "Blur", "Brush"],
+		["Soften background", "Blur background", "Ellipse"],
 	] as const) {
 		await expect(button(intent)).toBeEnabled({ timeout: 30_000 });
 		await button(intent).click();

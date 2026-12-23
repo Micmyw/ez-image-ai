@@ -1,14 +1,41 @@
 import { encode, readPhoto, release, surface } from "./canvas";
-import { type OutputType, resultName, ToolError } from "./files";
+import { type OutputType, type SourceType, resultName, ToolError } from "./files";
+import {
+	invalidEdgeMessage,
+	invalidTargetMessage,
+	targetBytes,
+	validEdge,
+	validTarget,
+} from "./presets";
 
 export type Settings = {
-	format: OutputType | "same";
+	format?: OutputType | "same";
 	quality: number;
 	targetKB: number | null;
+	maxWidth?: number | null;
+	maxHeight?: number | null;
+	strict?: boolean;
 	resizeIfNeeded?: boolean;
 };
 
 type Dimensions = { width: number; height: number };
+
+export function outputFormat(type: SourceType, format?: Settings["format"]): OutputType {
+	if (format && format !== "same") return format;
+	return type === "image/heic" ? "image/jpeg" : type;
+}
+
+export function boundDimensions(
+	{ width, height }: Dimensions,
+	{ maxWidth, maxHeight }: Pick<Settings, "maxWidth" | "maxHeight">,
+): Dimensions {
+	if (!validEdge(maxWidth) || !validEdge(maxHeight)) throw new ToolError(invalidEdgeMessage);
+	const scale = Math.min(1, (maxWidth ?? width) / width, (maxHeight ?? height) / height);
+	return {
+		width: Math.max(1, Math.round(width * scale)),
+		height: Math.max(1, Math.round(height * scale)),
+	};
+}
 
 export type Processed = {
 	blob: Blob;
@@ -37,38 +64,57 @@ export function quantizeColors(bytes: Uint8ClampedArray, quality: number) {
 
 async function renderPhoto(
 	source: HTMLCanvasElement,
+	type: SourceType,
 	output: OutputType,
 	{ width, height }: Dimensions,
+	turns: number,
 	quality: number,
+	target: number | null,
 	signal: AbortSignal,
 ) {
 	signal.throwIfAborted();
-	const resized = width !== source.width || height !== source.height;
-	const quantize = output === "image/png" && quality !== 100;
-	if (!resized && !quantize) return encode(source, output, quality / 100);
-
-	// A downsized PNG reuses the resizing surface for quantization. Always
-	// sample the original, including when retrying at a lower resolution.
-	const dest = surface(width, height, resized && quantize);
-	try {
-		if (resized) {
-			dest.imageSmoothingQuality = "high";
-			dest.drawImage(source, 0, 0, width, height);
-			if (!quantize) return await encode(dest.canvas, output, quality / 100);
+	const flatten = output === "image/jpeg" && type !== "image/jpeg";
+	const transform = !!turns || flatten || width !== source.width || height !== source.height;
+	const quantize = output === "image/png" && (target !== null || quality !== 100);
+	// Only one work surface, even for a rotated 26 MP photo. Never fill the
+	// cached HEIC itself: a later PNG or WebP export may need its transparency.
+	const dest = transform || quantize ? surface(width, height, transform && quantize) : null;
+	function draw(ctx: CanvasRenderingContext2D) {
+		ctx.resetTransform();
+		if (flatten) {
+			ctx.fillStyle = "white";
+			ctx.fillRect(0, 0, width, height);
+		} else if (quantize) {
+			ctx.clearRect(0, 0, width, height);
 		}
-		const pixels = resized ? dest : source.getContext("2d")!;
-		// Limit the temporary readback even for large PNGs and yield to input.
+		if (turns === 1) ctx.setTransform(0, 1, -1, 0, width, 0);
+		else if (turns === 2) ctx.setTransform(-1, 0, 0, -1, width, height);
+		else if (turns === 3) ctx.setTransform(0, -1, 1, 0, 0, height);
+		ctx.imageSmoothingQuality = "high";
+		ctx.drawImage(source, 0, 0, turns % 2 ? height : width, turns % 2 ? width : height);
+	}
+	async function render(level: number) {
+		signal.throwIfAborted();
+		if (!quantize || !dest) return encode(dest?.canvas ?? source, output, level / 100);
+		// Redraw a transformed PNG before quantizing each candidate. A previous
+		// color reduction must not affect the next quality level.
+		if (transform) draw(dest);
+		const pixels = transform ? dest : source.getContext("2d")!;
 		const rows = Math.max(1, Math.floor(1_048_576 / width));
 		for (let y = 0; y < height; y += rows) {
 			signal.throwIfAborted();
 			const strip = pixels.getImageData(0, y, width, Math.min(height - y, rows));
-			quantizeColors(strip.data, quality);
+			quantizeColors(strip.data, level);
 			dest.putImageData(strip, 0, y);
 			if (y + rows < height) await new Promise((resolve) => setTimeout(resolve, 0));
 		}
-		return await encode(dest.canvas, "image/png");
+		return encode(dest.canvas, "image/png");
+	}
+	try {
+		if (dest && !quantize) draw(dest);
+		return target === null ? await render(quality) : await fitToSize(target, render);
 	} finally {
-		release(dest.canvas);
+		if (dest) release(dest.canvas);
 	}
 }
 
@@ -120,47 +166,46 @@ export async function processPhoto(
 	settings: Settings,
 	signal: AbortSignal,
 	singleHeic?: { current: HTMLCanvasElement | null },
+	turns = 0,
 ): Promise<Processed> {
 	const { targetKB } = settings;
-	if (targetKB !== null && (!Number.isInteger(targetKB) || targetKB < 1 || targetKB > 25_000))
-		throw new ToolError("Choose a whole number between 1 and 25,000 KB.");
-	const target = targetKB === null ? null : targetKB * 1000;
+	if (targetKB !== null && !validTarget(targetKB)) throw new ToolError(invalidTargetMessage);
+	const target = targetKB === null ? null : targetBytes(targetKB, settings.strict);
 	const { canvas, type } = singleHeic?.current
 		? { canvas: singleHeic.current, type: "image/heic" as const }
 		: await readPhoto(file, tool, signal);
 	try {
 		signal.throwIfAborted();
-		const { width, height } = canvas;
-		const output =
-			type === "image/heic" ? "image/jpeg" : settings.format === "same" ? type : settings.format;
-		if (output === "image/jpeg" && type !== output && !singleHeic?.current) {
-			const ctx = canvas.getContext("2d")!;
-			ctx.globalCompositeOperation = "destination-over";
-			ctx.fillStyle = "white";
-			ctx.fillRect(0, 0, width, height);
-		}
-		// One HEIC only ever produces JPG. Keep its decoded pixels for quality
-		// changes, never retain an entire batch or flatten a reusable PNG.
+		const output = outputFormat(type, settings.format);
 		if (singleHeic && type === "image/heic") singleHeic.current = canvas;
-		const original = { width, height };
-		const render = (size: Dimensions) => (quality: number) =>
-			renderPhoto(canvas, output, size, quality, signal);
-		const fullSize =
-			target === null
-				? await render(original)(settings.quality)
-				: type === output && file.size <= target
-					? file
-					: await fitToSize(target, render(original));
-		let candidate = { ...original, blob: fullSize };
-		if (target !== null && settings.resizeIfNeeded && fullSize.size > target) {
-			candidate = await fitByResizing(candidate, target, (size) => fitToSize(target, render(size)));
+		const rotation = ((turns % 4) + 4) % 4;
+		const original =
+			rotation % 2
+				? { width: canvas.height, height: canvas.width }
+				: { width: canvas.width, height: canvas.height };
+		const size = boundDimensions(original, settings);
+		const canKeep =
+			type === output &&
+			!rotation &&
+			size.width === original.width &&
+			size.height === original.height;
+		const render = (bounds: Dimensions) =>
+			renderPhoto(canvas, type, output, bounds, rotation, settings.quality, target, signal);
+		const blob = canKeep && target !== null && file.size <= target ? file : await render(size);
+		let candidate = { ...size, blob };
+		if (target !== null && settings.resizeIfNeeded && blob.size > target) {
+			candidate = await fitByResizing(candidate, target, render);
 		}
-		const keptOriginal = type === output && candidate.blob.size >= file.size;
-		const result = keptOriginal ? { ...original, blob: file } : candidate;
+		const resized = candidate.width !== original.width || candidate.height !== original.height;
+		const keptOriginal = canKeep && !resized && candidate.blob.size >= file.size;
+		// The filename and File.type can disagree with the inspected image.
+		const result = keptOriginal
+			? { ...original, blob: file.type === output ? file : file.slice(0, file.size, output) }
+			: candidate;
 		return {
 			...result,
 			name: resultName(file.name, output, keptOriginal ? "original" : tool),
-			resizedFrom: result.width !== width || result.height !== height ? original : undefined,
+			resizedFrom: resized ? original : undefined,
 			keptOriginal,
 			missedTarget: target !== null && result.blob.size > target,
 		};

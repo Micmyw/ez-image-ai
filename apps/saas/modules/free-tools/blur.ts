@@ -7,19 +7,47 @@ export type Mark = {
 	effect: Effect;
 	shape: Shape;
 	points: Point[];
+	tapCenter?: Point;
+	/** Blur outside a single subject selection, beneath all ordinary edits. */
+	background?: true;
 	strength: number;
 	size: number;
 };
 
+// Size the oval against the shorter side, independent of the on-screen zoom.
+// At an edge let the canvas clip it rather than moving its center off the face.
+export function faceEllipse(center: Point, size: number, width: number, height: number) {
+	const radius = (Math.min(width, height) * size) / 200;
+	const dx = radius / width;
+	const dy = (radius * 1.25) / height;
+	return [
+		{ x: center.x - dx, y: center.y - dy },
+		{ x: center.x + dx, y: center.y + dy },
+	];
+}
+
 // A conversion occupies one undo step but does not add another area to review.
-export type Edit = Mark | { coverIndex: number };
+export type Edit = Mark | { coverIndex: number | "all" };
+
+export function isReviewArea(mark: Mark) {
+	return !mark.background && mark.shape !== "whole";
+}
 
 export function resolveMarks(history: readonly Edit[], count: number) {
 	const marks: Mark[] = [];
+	let focusIndex = -1;
 	for (const edit of history.slice(0, count)) {
 		if ("coverIndex" in edit) {
-			const mark = marks[edit.coverIndex];
-			if (mark && mark.shape !== "whole") marks[edit.coverIndex] = { ...mark, effect: "cover" };
+			const indexes = edit.coverIndex === "all" ? marks.keys() : [edit.coverIndex];
+			for (const index of indexes) {
+				const mark = marks[index];
+				if (mark && isReviewArea(mark)) marks[index] = { ...mark, effect: "cover" };
+			}
+		} else if (edit.background) {
+			// Reposition the same clear window. Combining two inverted masks
+			// would blur both subjects when the windows do not overlap.
+			if (focusIndex === -1) focusIndex = marks.length;
+			marks[focusIndex] = edit;
 		} else marks.push(edit);
 	}
 	return marks;
@@ -181,7 +209,47 @@ function paint(ctx: CanvasRenderingContext2D, mark: Mark, fill: string | CanvasP
 		if (mark.shape === "ellipse")
 			ctx.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
 		else ctx.rect(x, y, w, h);
-		ctx.fill();
+		if (mark.background) {
+			ctx.rect(0, 0, width, height);
+			ctx.fill("evenodd");
+		} else ctx.fill();
+	}
+}
+
+// Cut the sharp center out of the blurred background, then put the original
+// behind it. The output itself serves as the mask, leaving the cache intact.
+function paintSoftFocus(
+	ctx: CanvasRenderingContext2D,
+	source: HTMLCanvasElement,
+	blurred: HTMLCanvasElement,
+	mark: Mark,
+) {
+	const [a, b] = mark.points;
+	if (!a || !b) return;
+	const { width, height } = source;
+	const rx = (Math.abs(b.x - a.x) * width) / 2;
+	const ry = (Math.abs(b.y - a.y) * height) / 2;
+	if (rx < 0.5 || ry < 0.5) return;
+	ctx.save();
+	try {
+		ctx.globalCompositeOperation = "copy";
+		ctx.drawImage(blurred, 0, 0);
+		ctx.translate(((a.x + b.x) * width) / 2, ((a.y + b.y) * height) / 2);
+		ctx.scale(rx, ry);
+		// The same normalized feather applies to the preview and the full PNG.
+		const fade = ctx.createRadialGradient(0, 0, 0.85, 0, 0, 1.32);
+		fade.addColorStop(0, "#000");
+		fade.addColorStop(0.2, "rgba(0,0,0,0.9)");
+		fade.addColorStop(0.8, "rgba(0,0,0,0.1)");
+		fade.addColorStop(1, "transparent");
+		ctx.globalCompositeOperation = "destination-out";
+		ctx.fillStyle = fade;
+		ctx.fillRect(-1.32, -1.32, 2.64, 2.64);
+		ctx.resetTransform();
+		ctx.globalCompositeOperation = "destination-over";
+		ctx.drawImage(source, 0, 0);
+	} finally {
+		ctx.restore();
 	}
 }
 
@@ -194,25 +262,38 @@ export function photoRenderer(source: HTMLCanvasElement, target: HTMLCanvasEleme
 	let lastKey = "";
 	return {
 		draw(marks: readonly Mark[], stroke?: Mark) {
+			// A moved focus area must recover the original pixels underneath
+			// the previous background blur. Other strokes can reuse the preview.
+			const overlay = stroke?.background ? undefined : stroke;
 			// During a stroke, reuse the committed preview. Recomputing every
 			// previous blur on every pointer move makes mixed edits stutter.
-			if (stroke && !snapshot) {
+			if (overlay && !snapshot) {
 				const copy = surface(target.width, target.height);
 				copy.drawImage(target, 0, 0);
 				snapshot = copy.canvas;
-			} else if (!stroke && snapshot) {
+			} else if (!overlay && snapshot) {
 				release(snapshot);
 				snapshot = undefined;
 			}
 			ctx.clearRect(0, 0, target.width, target.height);
 			ctx.drawImage(snapshot ?? source, 0, 0);
-			for (const mark of stroke ? [stroke] : marks) {
+			const focus = stroke?.background ? stroke : marks.find((mark) => mark.background);
+			const edits = overlay
+				? [overlay]
+				: focus
+					? [focus, ...marks.filter((m) => !m.background)]
+					: marks;
+			for (const mark of edits) {
 				if (mark.effect === "cover") continue;
 				const key = mark.effect + mark.strength;
 				if (!layer || key !== lastKey) {
 					if (layer) release(layer);
 					layer = buildEffect(source, mark);
 					lastKey = key;
+				}
+				if (mark.background && mark.shape === "ellipse" && mark.effect === "blur") {
+					paintSoftFocus(ctx, source, layer, mark);
+					continue;
 				}
 				const pattern = ctx.createPattern(layer, "no-repeat");
 				if (!pattern) throw new Error("Image effect unavailable");

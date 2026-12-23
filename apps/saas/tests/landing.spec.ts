@@ -8,6 +8,7 @@ import {
 	HOMEPAGE_SHOWCASE_KEYS,
 	HOMEPAGE_SHOWCASE_MEDIA,
 } from "../modules/landing/lib/homepage-showcase";
+import { photoStarters } from "../modules/media/lib/photo-starters";
 import { mockGuestChallenge } from "./fixtures/guest-challenge";
 import { disabledExcept } from "./fixtures/image-availability";
 import { expectNoAdvertising, watchAdFreeBrowsing } from "./helpers/ad-free-browsing";
@@ -812,6 +813,69 @@ test("the production homepage excludes account tools, charts, and documentation 
 	await page.screenshot({ path: testInfo.outputPath("documentation-desktop.png") });
 });
 
+test("mobile photo starters keep Generate in reach without opening the keyboard or submitting", async ({
+	page,
+	context,
+	baseURL,
+}, testInfo) => {
+	test.setTimeout(110_000);
+	await context.addCookies([{ name: "consent", value: "false", url: baseURL! }]);
+	await page.route("**/api/media/guest-capability", (route) =>
+		route.fulfill({ json: { ...capability, reason: "TRIAL_AVAILABLE" } }),
+	);
+	const submitted: string[] = [];
+	await page.route(
+		/\/api\/(media\/guest-drafts\/upload-completions|rpc\/media\/submitGuestGeneration)/,
+		(route) => {
+			submitted.push(route.request().method());
+			return route.abort();
+		},
+	);
+	for (const [path, width] of [
+		["/", 390],
+		["/create", 320],
+		["/image-to-image", 375],
+	] as const) {
+		await page.setViewportSize({ width, height: width === 320 ? 640 : 844 });
+		await page.goto(path, { waitUntil: "domcontentloaded" });
+		const input = page.locator("#landing-source-image");
+		const prompt = page.locator("#landing-edit-prompt");
+		const generate = page.locator('[data-test="landing-generate"]');
+		await expect(input).toHaveAttribute("data-ready", /.*/);
+		await expect(prompt).toHaveValue("");
+		await input.setInputFiles("public/images/image-tools/kingfisher.jpg");
+		const choices = page.getByRole("group", { name: "Quick photo edits" });
+		await expect(prompt).toHaveValue(photoStarters[0].prompt);
+		expect(await prompt.evaluate((node) => node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+		await expect(prompt).not.toBeFocused();
+		await expect(generate).toBeEnabled();
+		await expect(generate).toBeInViewport({ ratio: 1 });
+		await expect(choices.getByRole("button", { name: "Enhance" })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		await page.addStyleTag({ content: "nextjs-portal { visibility: hidden; }" });
+		await page.screenshot({ path: testInfo.outputPath(`photo-editor-${width}.png`) });
+		await choices.getByRole("button", { name: "Soft light" }).click();
+		await expect(prompt).toHaveValue(photoStarters[1].prompt);
+		await expect(prompt).not.toBeFocused();
+		await expect(generate).toBeEnabled();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+			true,
+		);
+		await prompt.fill("Keep the blue feathers");
+		await expect(choices).toHaveCount(0);
+		await input.setInputFiles(pngFile("second.png"));
+		await expect(prompt).toHaveValue("Keep the blue feathers");
+		await prompt.fill("");
+		await expect(generate).toBeDisabled();
+		await expect(choices).toBeVisible();
+		await choices.getByRole("button", { name: "Backdrop" }).click();
+		await expect(prompt).toHaveValue(photoStarters[2].prompt);
+	}
+	expect(submitted).toEqual([]);
+});
+
 test("the reference and prompt fields stay aligned before and after choosing a photo", async ({
 	page,
 }) => {
@@ -1188,7 +1252,7 @@ test("the public root exposes the image editor before authentication", async ({ 
 	await page.goto("/");
 
 	await expect(page).toHaveURL(/\/$/);
-	await expect(page).toHaveTitle(/AI Image Editor No Restrictions/i);
+	await expect(page).toHaveTitle(/EzImageAI – AI Image Editor with Prompts/i);
 	const canonical = await page.locator('link[rel="canonical"]').getAttribute("href");
 	expect(canonical).not.toBeNull();
 	expect(new URL(canonical!).origin).toBe(new URL(page.url()).origin);
@@ -1455,8 +1519,7 @@ test("the landing generator supports model and SKU choice plus drop, replace, an
 			/sign in to use gpt image 2 with subscription credits, purchased credits or an eligible image pass/i,
 		),
 	).toBeVisible();
-	await expect(page.getByText(/describe the image you want to continue/i)).toBeVisible();
-
+	await expect(page.locator("#landing-edit-prompt")).toHaveValue(photoStarters[0].prompt);
 	await page.locator("#landing-source-image").setInputFiles(pngFile("replacement-source.png"));
 	await expect(
 		page.getByRole("img", { name: /preview of replacement-source\.png/i }),

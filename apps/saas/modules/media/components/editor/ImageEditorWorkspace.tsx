@@ -223,6 +223,8 @@ export function ImageEditorWorkspace({
 							initialDraft: {
 								productKey,
 								submitted: "submitted" in saved ? saved.submitted : undefined,
+								automaticPhotoPrompt:
+									"automaticPhotoPrompt" in saved ? saved.automaticPhotoPrompt : undefined,
 								input: {
 									...input,
 									kind: input.sourceAssetId ? "image-to-image" : "text-to-image",
@@ -291,6 +293,7 @@ export function ImageEditorWorkspace({
 			fundingSource?: "CREDITS" | "IMAGE_PASS",
 			submitted?: true,
 			secondaryReference?: TemporaryReferenceReceipt,
+			automaticPhotoPrompt?: true,
 		) => {
 			if (!user?.id || user.isAnonymous) return;
 			try {
@@ -301,6 +304,7 @@ export function ImageEditorWorkspace({
 						{
 							values,
 							submitted,
+							automaticPhotoPrompt,
 							parentJobId: workspace.parentJobId,
 							temporaryReference,
 							secondaryReference,
@@ -393,7 +397,9 @@ export function ImageEditorWorkspace({
 					return current.initialSecondaryFile
 						? { ...current, initialSecondaryFile: undefined }
 						: current;
-				if (pair && current.initialReferenceFile)
+				// The file change also triggers persistence when the discarded upload
+				// never received an asset ID and the form values did not change.
+				if (current.initialReferenceFile)
 					return { ...current, initialReferenceFile: undefined, parentJobId: null };
 				return current.parentJobId ? { ...current, parentJobId: null } : current;
 			});

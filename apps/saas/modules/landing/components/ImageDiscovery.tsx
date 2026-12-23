@@ -56,6 +56,12 @@ const tools = [
 		href,
 		free: true as const,
 	})),
+	{
+		id: "reference" as const,
+		label: "Reference Image Editor",
+		href: "/reference-image-editor",
+		free: false as const,
+	},
 	...imageDestinations.map(({ preview, href }) => ({
 		id: preview,
 		label: labels[preview],
@@ -152,12 +158,24 @@ function ToolShelf() {
 										width={440}
 										height={330}
 										src={
-											id === "animation" && playGif
-												? "/images/models/gpt-image-2-6/origami-hummingbird.gif"
-												: toolCover(id)
+											id === "reference"
+												? "/images/image-to-image/style-before-320.7ef513af5300.webp"
+												: id === "animation" && playGif
+													? "/images/models/gpt-image-2-6/origami-hummingbird.gif"
+													: toolCover(id)
 										}
 										onError={id === "animation" ? () => setPlayGif(false) : undefined}
 									/>
+									{id === "reference" && (
+										<img
+											className={styles.reference}
+											src="/images/models/variants/nano-mouse-tea-640.f98e2fa7a38db6a7.webp"
+											alt=""
+											width={88}
+											height={88}
+											loading="lazy"
+										/>
+									)}
 									{free && (
 										<>
 											<span className={styles.free}>

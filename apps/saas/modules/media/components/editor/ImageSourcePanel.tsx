@@ -58,6 +58,7 @@ export function ImageSourcePanel({
 	onChange,
 	onReadyChange,
 	onPendingChange,
+	onPhotoSelected,
 	maximumImageBytes,
 	compact = false,
 	label,
@@ -79,6 +80,7 @@ export function ImageSourcePanel({
 	onChange: (assetId: string, reference?: TemporaryReferenceReceipt, request?: AbortSignal) => void;
 	onReadyChange: (ready: boolean) => void;
 	onPendingChange?: (pending: PendingUpload) => void;
+	onPhotoSelected?: () => void;
 	maximumImageBytes?: number;
 	compact?: boolean;
 	label?: string;
@@ -393,7 +395,12 @@ export function ImageSourcePanel({
 					uploadLabel={uploadLabel}
 					slotLabel={slotLabel}
 					onSecondFile={slot === "primary" ? onSecondFile : undefined}
-					onDiscardLocalFile={slot && !sourceAssetId ? removeSource : undefined}
+					onPhotoSelected={onPhotoSelected}
+					onDiscardLocalFile={
+						(slot || onPhotoSelected || initialReferenceFile) && !sourceAssetId
+							? removeSource
+							: undefined
+					}
 					maximumImageBytes={maximumImageBytes}
 					onChange={updateUpload}
 					onPendingChange={updatePending}

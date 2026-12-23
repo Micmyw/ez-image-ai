@@ -7,6 +7,8 @@ import type { ReferencePair } from "../../landing/components/ReferencePair";
 
 const state = vi.hoisted(() => ({
 	ownerId: "owner-a",
+	locale: "en",
+	examplePrompt: "A paper landscape",
 	mode: "image" as "image" | "video",
 	loaded: true,
 	passAvailable: 3 as number | undefined,
@@ -107,7 +109,7 @@ vi.mock("@auth/hooks/use-session", () => ({
 	useSession: () => ({ loaded: state.loaded, user: { id: state.ownerId } }),
 }));
 vi.mock("next-intl", () => ({
-	useLocale: () => "en",
+	useLocale: () => state.locale,
 	useTranslations: () => (key: string) => key,
 }));
 vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: state.push }) }));
@@ -125,7 +127,7 @@ vi.mock("../lib/tool-prompt-context", () => ({
 	useToolPromptBinding: state.toolBinding,
 }));
 vi.mock("../../landing/lib/use-showcase-prompt", () => ({
-	useShowcasePrompt: () => "A paper landscape",
+	useShowcasePrompt: () => state.examplePrompt,
 }));
 vi.mock("../hooks/use-page-visible", () => ({ usePageVisible: () => state.pageVisible }));
 vi.mock("../lib/generation-mode-context", () => ({
@@ -173,9 +175,11 @@ import {
 } from "@payments/lib/paid-template-purchase";
 
 import { resolveEditorAllowedProductKeys } from "../lib/editor-recovery";
+import { photoStarters } from "../lib/photo-starters";
 import { temporaryReferenceReviewPresentation } from "../lib/temporary-reference-review";
 import { loadWorkspaceDraft } from "../lib/workspace-draft";
 import type { ImageSourcePanel } from "./editor/ImageSourcePanel";
+import { PhotoStarters } from "./editor/PhotoStarters";
 import { PromptPanel } from "./editor/PromptPanel";
 import { GenerationForm } from "./GenerationForm";
 import { ImageFundingSelector, type ImageFundingSource } from "./ImageFundingSelector";
@@ -309,6 +313,8 @@ function renderPaid() {
 }
 beforeEach(() => {
 	state.ownerId = "owner-a";
+	state.locale = "en";
+	state.examplePrompt = "A paper landscape";
 	state.mode = "image";
 	state.pageVisible = true;
 	state.loaded = true;
@@ -361,6 +367,164 @@ afterEach(() => {
 	unmount();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+describe("signed-in photo starters", () => {
+	beforeEach(() => {
+		state.examplePrompt = "";
+		state.values.prompt = "";
+	});
+	function editor(options: Partial<React.ComponentProps<typeof GenerationForm>> = {}) {
+		const view = render(vi.fn(), null, undefined, options);
+		const prompt = find(view, PromptPanel) as unknown as ReactElement<
+			React.ComponentProps<typeof PromptPanel>
+		>;
+		const source = prompt.props.referencePanel as ReactElement<
+			React.ComponentProps<typeof ImageSourcePanel>
+		>;
+		return { view, prompt: prompt.props, source: source.props };
+	}
+	it.each(["/", "/create", "/image-to-image"])(
+		"offers an editable prompt immediately on %s and waits for Generate",
+		(workspaceDraftPath) => {
+			const onDraftChange = vi.fn();
+			const options = { workspaceDraftPath, onDraftChange };
+			const { source, view } = editor(options);
+			expect(() => find(view, PhotoStarters)).toThrow("element missing");
+			onDraftChange.mockClear();
+			source.onPendingChange?.("blocked");
+			source.onPhotoSelected?.();
+			expect(state.values.prompt).toBe(photoStarters[0].prompt);
+			expect(state.values.sourceAssetId).toBe("");
+			const upload = new AbortController();
+			source.onPendingChange?.(upload.signal);
+			const choices = find(editor(options).view, PhotoStarters) as unknown as ReactElement<
+				React.ComponentProps<typeof PhotoStarters>
+			>;
+			expect(choices.props.disabled).toBe(false);
+			expect(choices.props.value).toBe(photoStarters[0].prompt);
+			expect(onDraftChange.mock.lastCall?.[0]).toEqual({ ...state.values, prompt: "" });
+			choices.props.onChange(photoStarters[1].prompt);
+			source.onChange("photo");
+			source.onPendingChange?.(null);
+			source.onReadyChange(true);
+			expect(editor(options).prompt.value).toBe(photoStarters[1].prompt);
+			expect(state.mutateAsync).not.toHaveBeenCalled();
+			source.onChange("");
+			expect(state.values.prompt).toBe(photoStarters[1].prompt);
+		},
+	);
+	it.each([true, false])("clears only automatic text on removal (uploaded=%s)", (uploaded) => {
+		const { source } = editor();
+		source.onPendingChange?.("blocked");
+		source.onPhotoSelected?.();
+		if (uploaded) source.onChange("photo");
+		source.onPendingChange?.(null);
+		source.onChange("");
+		expect(editor().prompt.value).toBe("");
+		source.onPhotoSelected?.();
+		expect(state.values.prompt).toBe(photoStarters[0].prompt);
+	});
+	it("unlinks a restored single upload discarded before it has an asset ID", () => {
+		const onSourceChanged = vi.fn();
+		const onDraftChange = vi.fn();
+		state.values.prompt = photoStarters[0].prompt;
+		const { source } = editor({
+			initialReferenceFile: new File(["photo"], "restored.jpg", { type: "image/jpeg" }),
+			initialDraft: {
+				productKey: "image-nano-banana-2-lite",
+				automaticPhotoPrompt: true,
+				input: {
+					kind: "text-to-image",
+					skuKey: "nano-banana-2-lite-1k",
+					prompt: state.values.prompt,
+				},
+			},
+			onSourceChanged,
+			onDraftChange,
+		});
+		expect(onDraftChange.mock.lastCall?.[5]).toBe(true);
+		source.onPendingChange?.(new AbortController().signal);
+		source.onPendingChange?.(null);
+		expect(onSourceChanged).not.toHaveBeenCalled();
+		source.onChange("");
+		expect(onSourceChanged).toHaveBeenCalledExactlyOnceWith("primary");
+		editor({ onDraftChange });
+		expect(state.values.prompt).toBe("");
+		expect(onDraftChange.mock.lastCall?.[5]).toBeUndefined();
+	});
+	it.each([true, false])(
+		"remembers who supplied identical restored text (automatic=%s)",
+		(automatic) => {
+			const onDraftChange = vi.fn();
+			const { source, prompt } = editor({ onDraftChange });
+			source.onPhotoSelected?.();
+			source.onChange("photo");
+			editor({ onDraftChange });
+			expect(onDraftChange.mock.lastCall?.[5]).toBe(true);
+			if (!automatic) {
+				prompt.onChange("Handwritten");
+				prompt.onChange(photoStarters[0].prompt);
+				editor({ onDraftChange });
+			}
+			const saved = onDraftChange.mock.lastCall!;
+			expect(saved[5]).toBe(automatic ? true : undefined);
+			unmount();
+			state.slots = [];
+			const restored = editor({
+				initialDraft: {
+					productKey: saved[0].productKey,
+					automaticPhotoPrompt: saved[5],
+					input: { ...saved[0], kind: "image-to-image" },
+				},
+			});
+			restored.source.onChange("");
+			expect(state.values.prompt).toBe(automatic ? "" : photoStarters[0].prompt);
+		},
+	);
+	it.each(["", "My custom edit", photoStarters[0].prompt])(
+		"respects the user's latest edit %j through removal and replacement",
+		(text) => {
+			const { source, prompt } = editor();
+			source.onPhotoSelected?.();
+			prompt.onChange("An edit");
+			prompt.onChange(text);
+			source.onChange("photo");
+			source.onChange("");
+			editor().source.onPhotoSelected?.();
+			expect(state.values.prompt).toBe(text);
+		},
+	);
+	it("preserves a blank restored draft, including a subsequent manual photo selection", () => {
+		const { source } = editor({
+			initialDraft: {
+				productKey: "image-nano-banana-2-lite",
+				input: {
+					kind: "text-to-image",
+					skuKey: "nano-banana-2-lite-1k",
+					aspectRatio: "auto",
+					prompt: "",
+				},
+			},
+		});
+		source.onPhotoSelected?.();
+		expect(state.values.prompt).toBe("");
+	});
+	it("does not overwrite an existing instruction or expose quick edits for other pages and locales", () => {
+		state.values.prompt = "Leave my edit alone";
+		editor().source.onPhotoSelected?.();
+		expect(state.values.prompt).toBe("Leave my edit alone");
+		state.values.sourceAssetId = "photo";
+		expect(
+			editor({ workspaceDraftPath: "/photo-to-figurine" }).source.onPhotoSelected,
+		).toBeUndefined();
+		state.toolPrompt = { initialPrompt: "Preset" };
+		expect(editor().source.onPhotoSelected).toBeUndefined();
+		state.toolPrompt = null;
+		state.locale = "fr";
+		const { view, source } = editor();
+		expect(source.onPhotoSelected).toBeUndefined();
+		expect(() => find(view, PhotoStarters)).toThrow("element missing");
+	});
 });
 describe("GenerationForm submission callbacks", () => {
 	it("uses the main picker for a sample and never overwrites an existing or pending photo", () => {
@@ -1343,6 +1507,7 @@ describe("GenerationForm submission callbacks", () => {
 	});
 	it.each([
 		"same",
+		"automatic",
 		"replace",
 		"abort",
 		"retry",
@@ -1369,6 +1534,13 @@ describe("GenerationForm submission callbacks", () => {
 			token: "current-reference",
 			expiresAt: new Date(Date.now() + (change === "expire" ? -1 : 60_000)).toISOString(),
 		};
+		if (change === "automatic") {
+			state.examplePrompt = "";
+			state.values.prompt = "";
+			source().onPendingChange?.("blocked");
+			source().onPhotoSelected?.();
+			expect(state.values.prompt).toBe(photoStarters[0].prompt);
+		}
 		source().onPendingChange?.(upload.signal);
 		submit(view());
 		submit(view());
@@ -1400,7 +1572,7 @@ describe("GenerationForm submission callbacks", () => {
 		view();
 		await flush();
 		view();
-		if (change !== "same") {
+		if (change !== "same" && change !== "automatic") {
 			expect(state.mutateAsync).not.toHaveBeenCalled();
 			expect(onCreated).not.toHaveBeenCalled();
 			return;

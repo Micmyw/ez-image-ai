@@ -691,7 +691,7 @@
 		"imageEditorHero": {
 			"eyebrow": "Prompt-based image editing",
 			"title": "AI Image Editor <accent>No Restrictions</accent>",
-			"subtitle": "Upload an image and describe the change you want.",
+			"subtitle": "Upload a photo. Use a quick edit or write your own prompt.",
 			"private": "Private source images",
 			"draftOnly": "Create from text or an image",
 			"promptTitle": "AI Image Editor <accent>With a Prompt</accent>"
@@ -897,19 +897,19 @@
 		"howItWorks": {
 			"eyebrow": "How it works",
 			"title": "How to use an AI image editor with prompt control",
-			"description": "Edit your photo in one workspace: add an image, describe the change, and review the result. You can also start from a text prompt when signed in.",
+			"description": "Start with one photo in EzImageAI. Use the suggested edit as it is, or change the prompt to tell the editor what to keep.",
 			"steps": {
 				"draft": {
-					"title": "Upload an image and write your prompt",
-					"description": "Add a JPEG, PNG, or WebP. Name the subject to keep and the background, object, color, or style to change."
+					"title": "Add a photo",
+					"description": "Choose a JPEG, PNG or WebP. With an empty prompt, Enhance fills in a natural light and color adjustment for you."
 				},
 				"signin": {
-					"title": "Choose a model and check the cost",
-					"description": "Sign in, select supported output settings, and see the credit cost on the generation button. Eligible reference edits can use the guest trial when available."
+					"title": "Choose the look",
+					"description": "Keep Enhance, try Soft light for a portrait or choose Backdrop for a product shot. For a precise change, edit the instruction directly."
 				},
 				"generate": {
 					"title": "Create, compare, and refine",
-					"description": "Start the edit in one click, compare the result with your source, and use it as a reference for the next prompt."
+					"description": "Check the credit cost or guest trial on the button before starting. Compare the result with your original, then download it or refine the edit."
 				}
 			}
 		},

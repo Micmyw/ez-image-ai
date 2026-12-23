@@ -370,7 +370,7 @@ describe("consolidated public route contract", () => {
 			);
 			expect(app.screenshot).toEqual(screenshots);
 			expect(app.image).toBe(screenshots[0]);
-			expect(new Set(screenshots).size).toBe(3);
+			expect(new Set(screenshots).size).toBe(id === "heic" ? 4 : 3);
 			expect(app).toMatchObject({
 				"@type": "WebApplication",
 				url: canonicalOrigin + href,
@@ -631,10 +631,10 @@ describe("consolidated public route contract", () => {
 		expectMetadata(metadata, route.path, route.robots);
 		if (route.path === "/") {
 			expect(metadata.title).toEqual({
-				absolute: "AI Image Editor No Restrictions — Prompt Editing | EzImageAI",
+				absolute: "EzImageAI – AI Image Editor with Prompts",
 			});
 			expect(metadata.description).toBe(
-				"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
+				"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
 			);
 			expect(metadata.openGraph?.title).toEqual((metadata.title as { absolute: string }).absolute);
 			expect(metadata.twitter?.title).toEqual(metadata.openGraph?.title);
@@ -782,7 +782,7 @@ describe("consolidated public route contract", () => {
 				name: "EzImageAI",
 				alternateName: "EzImage AI",
 				description:
-					"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
+					"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
 				url: `${canonicalOrigin}/`,
 				publisher: { "@id": `${canonicalOrigin}/#organization` },
 			}),

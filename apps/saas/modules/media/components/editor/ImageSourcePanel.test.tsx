@@ -113,7 +113,7 @@ describe("private input safety feedback", () => {
 		}
 		if (slot && status === "PENDING") expect(markup).toContain("Checking ");
 	});
-	it.each(["primary", "secondary"] as const)(
+	it.each(["primary", "secondary", undefined] as const)(
 		"clears a restored %s file only after an explicit discard",
 		(slot) => {
 			mocks.useQuery.mockReturnValue({});
@@ -134,10 +134,22 @@ describe("private input safety feedback", () => {
 			expect(onChange).toHaveBeenCalledExactlyOnceWith("");
 			renderToStaticMarkup(<ImageSourcePanel {...props} slot={slot} sourceAssetId="existing" />);
 			expect(mocks.uploader.mock.lastCall![0].onDiscardLocalFile).toBeUndefined();
-			renderToStaticMarkup(<ImageSourcePanel {...props} />);
+			renderToStaticMarkup(<ImageSourcePanel {...props} initialReferenceFile={undefined} />);
 			expect(mocks.uploader.mock.lastCall![0].onDiscardLocalFile).toBeUndefined();
 		},
 	);
+	it("forwards manual upload and discard events without clearing an existing photo on a canceled replacement", () => {
+		mocks.useQuery.mockReturnValue({});
+		const props = { onPhotoSelected: vi.fn(), onChange: vi.fn(), onReadyChange: vi.fn() };
+		renderToStaticMarkup(<ImageSourcePanel {...props} sourceAssetId="" />);
+		const uploader = mocks.uploader.mock.lastCall![0];
+		uploader.onPhotoSelected?.();
+		expect(props.onPhotoSelected).toHaveBeenCalledOnce();
+		uploader.onDiscardLocalFile?.();
+		expect(props.onChange).toHaveBeenCalledExactlyOnceWith("");
+		renderToStaticMarkup(<ImageSourcePanel {...props} sourceAssetId="existing" />);
+		expect(mocks.uploader.mock.lastCall![0].onDiscardLocalFile).toBeUndefined();
+	});
 	it("distinguishes the two private uploads and keeps library actions out of the pair", () => {
 		mocks.useQuery
 			.mockReturnValueOnce({ data: { url: "primary-preview" } })

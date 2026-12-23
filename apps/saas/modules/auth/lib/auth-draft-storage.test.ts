@@ -90,6 +90,14 @@ function fixture() {
 }
 
 describe("local authentication draft capsules", () => {
+	it("keeps a suggested prompt tied to the original photo across sign-in", async () => {
+		const { store } = fixture();
+		const saved = await store.save({ ...input, automaticPhotoPrompt: true });
+		const restored = await store.restore({ id, ownerId: "owner", returnPath: saved!.returnPath });
+		expect(restored?.automaticPhotoPrompt).toBe(true);
+		expect(restored?.file).toBe(input.file);
+		expect(restored?.values).not.toHaveProperty("automaticPhotoPrompt");
+	});
 	it("keeps both files in the same private editor draft across authentication and refresh", async () => {
 		const f = fixture();
 		const saved = await f.store.save(pair);

@@ -2,6 +2,8 @@
 
 import { useSession } from "@auth/hooks/use-session";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { PhotoStarters } from "@media/components/editor/PhotoStarters";
+import { photoStarters, supportsPhotoStarters } from "@media/lib/photo-starters";
 import { useToolComposer } from "@media/lib/tool-composer-context";
 import {
 	imageToolReturnHref,
@@ -164,6 +166,7 @@ export function GenerationForm({
 		fundingSource?: ImageFundingSource,
 		submitted?: true,
 		secondaryReference?: TemporaryReferenceReceipt,
+		automaticPhotoPrompt?: true,
 	) => void;
 	initialTemporaryReference?: TemporaryReferenceReceipt;
 	initialReferenceFile?: File;
@@ -392,6 +395,24 @@ export function GenerationForm({
 	const [upgradeStorageUnavailable, setUpgradeStorageUnavailable] = useState(false);
 	const requestedModel = useRequestedImageModel();
 	const examplePrompt = useShowcasePrompt();
+	const offerPhotoStarters =
+		!effectEditor &&
+		!toolPrompt &&
+		!toolComposer &&
+		supportsPhotoStarters(workspaceDraftPath, locale);
+	const restoredStarter =
+		offerPhotoStarters &&
+		initialDraft?.automaticPhotoPrompt &&
+		initialDraft.input.prompt === photoStarters[0].prompt;
+	const hasInitialPhoto = Boolean(initialDraft?.input.sourceAssetId || initialReferenceFile);
+	// Clearing a field is also a deliberate edit. Its empty value alone cannot tell us that.
+	const promptSource = useRef<"untouched" | "automatic" | "user">(
+		restoredStarter && hasInitialPhoto
+			? "automatic"
+			: initialDraft || initialReferenceFile || examplePrompt
+				? "user"
+				: "untouched",
+	);
 	const preferredProductKey =
 		(paidTemplate &&
 		!isPaidTemplateSelection({
@@ -441,7 +462,7 @@ export function GenerationForm({
 			skuKey: initialSelection?.skuKey ?? initialDefaultSkuKey,
 			prompt:
 				presetPrompt ??
-				initialDraft?.input.prompt ??
+				(restoredStarter && !hasInitialPhoto ? "" : initialDraft?.input.prompt) ??
 				effectPreset?.prompt ??
 				toolPrompt?.initialPrompt ??
 				examplePrompt,
@@ -849,16 +870,43 @@ export function GenerationForm({
 	const updatePrompt = useCallback(
 		(prompt: string) => {
 			if (presetOnly) return;
+			promptSource.current = "user";
 			form.setValue("prompt", prompt, { shouldDirty: true, shouldValidate: true });
 			beginNewAction();
 		},
 		[form, beginNewAction, presetOnly],
 	);
 
+	const startPhotoEdit = useCallback(() => {
+		if (
+			!ready ||
+			!activeRef.current ||
+			!mounted.current ||
+			!ownerId ||
+			currentOwner.current !== ownerId ||
+			submittingRef.current ||
+			waiting ||
+			generation.createGeneration.isPending ||
+			promptSource.current !== "untouched" ||
+			form.getValues().prompt !== ""
+		)
+			return;
+		// The picker has already invalidated the previous action and blocked text submission.
+		promptSource.current = "automatic";
+		form.setValue("prompt", photoStarters[0].prompt, { shouldDirty: true, shouldValidate: true });
+	}, [ready, ownerId, waiting, generation.createGeneration.isPending, form]);
+
 	const updateSourceAsset = useCallback(
 		(sourceAssetId: string, reference?: TemporaryReferenceReceipt, request?: AbortSignal) => {
+			// A pending upload can be discarded before an asset ID has been assigned.
+			if (!sourceAssetId && promptSource.current === "automatic") {
+				promptSource.current = "untouched";
+				if (form.getValues().prompt === photoStarters[0].prompt)
+					form.setValue("prompt", "", { shouldDirty: true, shouldValidate: true });
+			}
 			if (sourceAssetId === form.getValues().sourceAssetId) {
-				if (showReferencePair && !sourceAssetId) onSourceChanged?.("primary");
+				if (!sourceAssetId && (showReferencePair || initialReferenceFile))
+					onSourceChanged?.("primary");
 				return;
 			}
 			setTemporaryReference(reference);
@@ -882,7 +930,7 @@ export function GenerationForm({
 				);
 			} else beginNewAction();
 		},
-		[form, beginNewAction, onSourceChanged, showReferencePair],
+		[form, beginNewAction, onSourceChanged, showReferencePair, initialReferenceFile],
 	);
 	const updateSecondaryPending = useCallback(
 		(next: PendingUpload) => {
@@ -1043,10 +1091,22 @@ export function GenerationForm({
 		};
 	}, [applyEditorPrompt, updateSourceAsset, ready, active, acceptsPhotoExamples]);
 
+	const automaticPhotoPrompt =
+		promptSource.current === "automatic" &&
+		(values.sourceAssetId || initialReferenceFile) &&
+		values.prompt === photoStarters[0].prompt
+			? true
+			: undefined;
 	useEffect(() => {
 		// form.watch() already renders the complete selection. Persist one coherent
 		// draft, including multi-field model changes, instead of every partial update.
-		const values = form.getValues();
+		const current = form.getValues();
+		// Keep changes to the model and settings, but never restore the automatic
+		// photo instruction as a standalone text draft before the upload succeeds.
+		const values =
+			promptSource.current === "automatic" && !current.sourceAssetId && !initialReferenceFile
+				? { ...current, prompt: "" }
+				: current;
 		if (showReferencePair)
 			onDraftChange?.(
 				values,
@@ -1055,10 +1115,21 @@ export function GenerationForm({
 				submitted || undefined,
 				secondaryReference,
 			);
+		else if (automaticPhotoPrompt)
+			onDraftChange?.(
+				values,
+				temporaryReference,
+				fundingSource,
+				submitted || undefined,
+				undefined,
+				true,
+			);
 		else onDraftChange?.(values, temporaryReference, fundingSource, submitted || undefined);
 	}, [
 		form,
 		onDraftChange,
+		automaticPhotoPrompt,
+		initialReferenceFile,
 		temporaryReference,
 		secondaryReference,
 		showReferencePair,
@@ -1240,6 +1311,7 @@ export function GenerationForm({
 				ownerId,
 				{
 					values: form.getValues(),
+					automaticPhotoPrompt,
 					parentJobId: temporaryReference ? null : (parentJobId ?? null),
 					temporaryReference,
 					secondaryReference,
@@ -1262,6 +1334,7 @@ export function GenerationForm({
 	}, [
 		ownerId,
 		form,
+		automaticPhotoPrompt,
 		temporaryReference,
 		secondaryReference,
 		parentJobId,
@@ -1599,6 +1672,7 @@ export function GenerationForm({
 			maximumImageBytes={maximumImageBytes}
 			onReadyChange={setSourceReady}
 			onPendingChange={updateSourcePending}
+			onPhotoSelected={offerPhotoStarters ? startPhotoEdit : undefined}
 			onChange={updateSourceAsset}
 		/>
 	);
@@ -1772,6 +1846,17 @@ export function GenerationForm({
 					onChange={updatePrompt}
 				/>
 			</div>
+			{offerPhotoStarters &&
+				active &&
+				ready &&
+				ownerId &&
+				(sourcePending || values.sourceAssetId) && (
+					<PhotoStarters
+						value={values.prompt}
+						onChange={updatePrompt}
+						disabled={Boolean(waiting) || generation.createGeneration.isPending}
+					/>
+				)}
 			{toolComposer?.afterReference}
 			{toolComposer?.summary}
 			<div className="studio-composer-controls">

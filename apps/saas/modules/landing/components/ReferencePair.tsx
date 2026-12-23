@@ -4,19 +4,16 @@ import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browse
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { ReferenceLook } from "../lib/reference-look";
-import { referenceModeForPrompt, switchReferencePrompt } from "../lib/reference-prompt";
+import { referenceModeForPrompt } from "../lib/reference-prompt";
+import { applyReferenceMode } from "./reference-example-prompts";
+
+export { appendReferenceExample } from "./reference-example-prompts";
 
 const modes = [
 	["style", "Style"],
 	["background", "Background"],
 	["lighting", "Lighting"],
 ] as const;
-
-export function appendReferenceExample(prompt: string, example: string, limit: number) {
-	if (prompt.includes(example)) return prompt;
-	const combined = prompt ? prompt + (prompt.endsWith("\n") ? "" : "\n") + example : example;
-	return combined.length <= limit ? combined : null;
-}
 
 export function ReferencePair({
 	primary,
@@ -176,7 +173,7 @@ export function ReferencePair({
 								type="button"
 								aria-pressed={key === mode}
 								onClick={() => {
-									const next = switchReferencePrompt(prompt, key, maximumLength);
+									const next = applyReferenceMode(prompt, key, maximumLength);
 									if (next === null) {
 										setError("Shorten the prompt to make room for the new instruction.");
 										return;

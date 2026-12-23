@@ -11,6 +11,7 @@ import { Suspense } from "react";
 
 import { ImageToolWorkspace } from "../../../modules/image-tools/components/ImageToolWorkspace";
 import { ImageToImageExamples } from "../../../modules/landing/components/ImageToImageExamples";
+import { referenceExamples } from "../../../modules/landing/components/reference-example-prompts";
 import { ReferenceGuide } from "../../../modules/landing/components/ReferenceGuide";
 import { referencePrompts } from "../../../modules/landing/lib/reference-prompt";
 import { PublicFooterLinks } from "../../../modules/public-content/components/PublicFooterLinks";
@@ -23,11 +24,23 @@ import "../../../modules/landing/components/reference-editor.css";
 const path = "/reference-image-editor";
 const title = "AI Image Editor with a Reference Image";
 const description =
-	"Edit a photo with a second image as a reference. Match its style, background or lighting with a ready-to-use prompt. Keep the subject of your first photo.";
+	"Edit one photo using another as a reference. Choose the style, background or lighting to borrow, then fine-tune the two-image prompt. Try a sample pair first.";
+const exampleGuides = {
+	style:
+		"Pair a sharp photo with a watercolor. Check the subject’s outline against the original and the paper grain against the painting.",
+	background:
+		"Pair a product shot with an empty tabletop at a similar angle. Check where the base meets the surface and whether the shadow touches it.",
+	portrait:
+		"Pair a portrait with a backlit scene. Check the light along the hair and the direction of the shadows on the face.",
+};
 const questions = [
 	[
 		"How do I edit one image using another as a reference?",
-		"Select both images together or add them separately. Use the first slot for the photo to edit and the second for the reference. Style is selected and the prompt is ready. Sign in if needed, then choose Start edit.",
+		"Put the photo you want to change in Main photo and the picture you want to borrow from in Reference. You can select both files together. Check their order, choose a mode and review the prompt. Sign in if needed, then start the edit once both photos pass their safety checks.",
+	],
+	[
+		"Why did objects from the reference appear in my photo?",
+		"A busy reference can introduce extra details. For a texture, crop the second picture to a patch that shows the brushwork. For a background, use an empty scene. Name anything to leave out, such as “Leave out the vase and keep the table clear.”",
 	],
 	[
 		"Does the AI see both images?",
@@ -101,8 +114,7 @@ export default async function ReferenceImageEditor({
 								AI Image Editor with a <em>Reference Image</em>
 							</h1>
 							<p>
-								Keep your subject. Borrow the style, background or lighting of a second image. No
-								typing required.
+								Keep the subject of photo 1. Borrow the style, background or lighting of image 2.
 							</p>
 						</div>
 						<div className="ref-workbench">
@@ -124,6 +136,10 @@ export default async function ReferenceImageEditor({
 								<p className="ref-safety">
 									Only use photos you have permission to edit. No adult or NSFW content.
 								</p>
+								<Link prefetch={false} href="/image-to-image" className="ref-single-link">
+									Have one photo? Edit it with a prompt
+									<ArrowUpRightIcon size={16} aria-hidden="true" />
+								</Link>
 								<FeedbackRewardEntry supportEmail={config.supportEmail} />
 							</div>
 							<ImageToImageExamples
@@ -132,11 +148,8 @@ export default async function ReferenceImageEditor({
 									key,
 									label: t(`examples.${key}.label`),
 									title: t(`useCases.${key}.title`),
-									body: t(`useCases.${key}.body`),
-									prompt:
-										key === "style"
-											? "Keep the kingfisher, its sharp beak and the mossy branch. Paint the river in soft watercolor washes on textured paper."
-											: t(`useCases.${key}.prompt`),
+									body: exampleGuides[key],
+									prompt: referenceExamples[key].prompt,
 									beforeAlt: t(`examples.${key}.beforeAlt`),
 									afterAlt: t(`examples.${key}.afterAlt`),
 								}))}
@@ -149,10 +162,10 @@ export default async function ReferenceImageEditor({
 									compare: "Compare",
 									drag: "Drag to compare",
 									prompt: "View example prompt",
-									usePrompt: "Try this prompt",
-									promptAdded: "Prompt added",
-									ownImage: "Add an example to your ready-to-use prompt.",
-									note: "Illustrative examples. Your results will depend on your photo, prompt and settings.",
+									usePrompt: "Apply example prompt",
+									promptAdded: "Prompt applied",
+									ownImage: "Keep your photos and switch the prompt.",
+									note: "Illustrations show the editing goal. Applying a prompt keeps your photos and any notes you added.",
 								}}
 							/>
 						</div>

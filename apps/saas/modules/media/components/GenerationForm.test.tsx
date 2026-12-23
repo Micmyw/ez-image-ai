@@ -9,6 +9,7 @@ import {
 	resolveEditorAllowedProductKeys,
 	resolveEditorAllowedImageSkuKeys,
 } from "../lib/editor-recovery";
+import { photoStarters } from "../lib/photo-starters";
 import { ToolPromptProvider } from "../lib/tool-prompt-context";
 
 const mocks = vi.hoisted(() => ({
@@ -436,6 +437,24 @@ describe("GenerationForm product copy", () => {
 		);
 		expect(html).toContain('data-composer-kind="image-to-image"');
 		expect(html).toContain('data-test="generation-submit"');
+	});
+	it("never restores an automatic edit as text when the login photo is missing", () => {
+		const html = renderToStaticMarkup(
+			<GenerationForm
+				onCreated={vi.fn()}
+				initialDraft={{
+					productKey: "image-nano-banana-2-lite",
+					automaticPhotoPrompt: true,
+					input: {
+						kind: "text-to-image",
+						prompt: photoStarters[0].prompt,
+						skuKey: "nano-banana-2-lite-1k",
+					},
+				}}
+			/>,
+		);
+		expect(html).not.toContain(photoStarters[0].prompt);
+		expect(html.match(/<button(?=[^>]*type="submit")[^>]*>/)?.[0]).toContain("disabled");
 	});
 	it("keeps a deliberately empty recovered prompt instead of inserting the tool starter", () => {
 		const html = renderToStaticMarkup(

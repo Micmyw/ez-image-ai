@@ -196,7 +196,7 @@ describe("LandingPage hero hierarchy", () => {
 		);
 		expect(heading).toContain('class="text-[#b79cff]"');
 		expect(heading.match(/text-\[#b79cff\]/g)).toHaveLength(1);
-		expect(hero).toContain("Upload an image and describe the change you want.");
+		expect(hero).toContain("Upload a photo. Use a quick edit or write your own prompt.");
 		expect(hero.match(/<p(?:\s|>)/g)).toHaveLength(1);
 		expect(faq).toContain("How does prompt-based photo editing work?");
 		expect(faq).toContain("flexible prompt editing");

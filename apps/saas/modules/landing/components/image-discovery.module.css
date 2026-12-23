@@ -93,6 +93,17 @@
 	height: 100%;
 	object-fit: cover;
 }
+.cover .reference {
+	position: absolute;
+	inset: auto 7% 9% auto;
+	width: 34%;
+	height: auto;
+	aspect-ratio: 1;
+	border: 2px solid white;
+	border-radius: 10px;
+	box-shadow: 0 4px 12px #08051755;
+	transform: rotate(6deg);
+}
 .free {
 	position: absolute;
 	top: 10px;

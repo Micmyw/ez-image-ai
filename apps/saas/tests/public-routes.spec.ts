@@ -1261,6 +1261,46 @@ test.describe("image-to-image landing page", () => {
 		await mockPublicImageAvailability(page);
 	});
 
+	test("one-photo lessons apply the chosen change and preserve the uploaded image", async ({
+		page,
+		context,
+		baseURL,
+	}) => {
+		await context.addCookies([
+			{ name: "consent", value: "false", url: baseURL! },
+			{ name: "consent_version", value: "2", url: baseURL! },
+		]);
+		await page.setViewportSize({ width: 390, height: 980 });
+		await page.goto("/image-to-image");
+		const picker = page.waitForEvent("filechooser");
+		await page.getByRole("button", { name: "Use the lighting prompt" }).click();
+		await (await picker).setFiles("public/images/image-tools/kingfisher.jpg");
+		await expect(page.getByRole("img", { name: /preview of kingfisher/i })).toBeVisible();
+		await expect(page.locator("#landing-edit-prompt")).toHaveValue(/warm sunlight/);
+		let reopened = false;
+		page.on("filechooser", () => {
+			reopened = true;
+		});
+		const example = page.locator('[data-edit-exercise="style"]');
+		await expect(example).toBeVisible();
+		await page.addStyleTag({ content: "nextjs-portal { visibility: hidden; }" });
+		await example.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+		await example
+			.locator("img")
+			.evaluateAll((images) =>
+				Promise.all(images.map((node) => (node as HTMLImageElement).decode())),
+			);
+		await example.screenshot({ path: test.info().outputPath("style-exercise.png") });
+		await example.getByRole("button", { name: "Use the watercolor prompt" }).click();
+		await expect(page.locator("#landing-edit-prompt")).toHaveValue(
+			await example.locator("blockquote").innerText(),
+		);
+		await expect(page.locator("#landing-edit-prompt")).not.toBeFocused();
+		expect(reopened).toBe(false);
+		await expect(page.getByRole("img", { name: /preview of kingfisher/i })).toBeVisible();
+		await expect(page.locator('a[href="/reference-image-editor"]').first()).toBeVisible();
+	});
+
 	test("uses a phone photo for the watercolor example and preserves it across style choices", async ({
 		page,
 	}) => {
@@ -1485,16 +1525,18 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 		const title =
 			arm === "control" ? "AI Image Editor No Restrictions" : "AI Image Editor With a Prompt";
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
-		await expect(page).toHaveTitle("AI Image Editor No Restrictions — Prompt Editing | EzImageAI");
+		await expect(page).toHaveTitle("EzImageAI – AI Image Editor with Prompts");
 		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
 			"content",
-			"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
+			"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
 		);
 		const showcase = page.locator("#homepage-showcase");
 		await expect(showcase).toBeVisible({ timeout: 15_000 });
 		await showcase.getByRole("button", { name: "Close previews" }).click();
 		await expect(showcase).toBeHidden();
-		await expect(page.getByText("Upload an image and describe the change you want.")).toBeVisible();
+		await expect(
+			page.getByText("Upload a photo. Use a quick edit or write your own prompt."),
+		).toBeVisible();
 		await expect(page.locator('[data-test="content-policy-reminder"]')).toContainText(
 			"Adult / NSFW content is prohibited",
 		);
@@ -1647,15 +1689,13 @@ test.describe("consolidated public routes", () => {
 			if (path === "/") {
 				const html = await response!.text();
 				const initialHeading = html.match(/<h1(?:\s|>)[\s\S]*?<\/h1>/)?.[0] ?? "";
-				expect(initialHeading.replace(/<[^>]*>/g, "")).toMatch(
-					/ai image editor &(?:amp;)? prompt photo editor/i,
-				);
+				expect(initialHeading.replace(/<[^>]*>/g, "")).toMatch(/^AI Image Editor No Restrictions$/);
 				expect(html).toContain("flexible prompt editing");
 				expect(html).toContain("How does prompt-based photo editing work?");
-				await expect(page).toHaveTitle(/AI Image Editor No Restrictions/);
+				await expect(page).toHaveTitle(/EzImageAI – AI Image Editor with Prompts/);
 				await expect(page.locator('meta[name="description"]')).toHaveAttribute(
 					"content",
-					"AI image editor no restrictions: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
+					"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
 				);
 				await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
 					"content",
@@ -1672,7 +1712,9 @@ test.describe("consolidated public routes", () => {
 					await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
 					const intro = page.locator("#image-editor h1 ~ p");
 					await expect(intro).toHaveCount(1);
-					await expect(intro).toHaveText("Upload an image and describe the change you want.");
+					await expect(intro).toHaveText(
+						"Upload a photo. Use a quick edit or write your own prompt.",
+					);
 					await expect(intro).toBeVisible();
 					expect(
 						await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),

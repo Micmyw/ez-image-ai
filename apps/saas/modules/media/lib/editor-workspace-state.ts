@@ -11,7 +11,9 @@ export interface EditorWorkspaceState {
 	secondaryReference?: TemporaryReferenceReceipt;
 	fundingSource?: "CREDITS" | "IMAGE_PASS";
 	parentJobId: string | null;
-	initialDraft: (EditorDraftInput & { submitted?: true }) | null;
+	initialDraft:
+		| (EditorDraftInput & Pick<WorkspaceDraft, "submitted" | "automaticPhotoPrompt">)
+		| null;
 	formKey: number;
 	recoveryVisible: boolean;
 }

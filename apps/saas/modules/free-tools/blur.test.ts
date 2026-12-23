@@ -1,8 +1,69 @@
 import { describe, expect, it } from "vitest";
 
-import { areaBounds, type Edit, type Mark, resolveMarks, sampleMark } from "./blur";
+import {
+	areaBounds,
+	type Edit,
+	faceEllipse,
+	isReviewArea,
+	type Mark,
+	resolveMarks,
+	sampleMark,
+} from "./blur";
 
 describe("PNG review", () => {
+	it("moves a single clear window without changing review indexes or losing the previous focus on undo", () => {
+		const focus: Mark = { ...sampleMark, background: true };
+		const moved: Mark = {
+			...focus,
+			shape: "rectangle",
+			points: [
+				{ x: 0.9, y: 0.8 },
+				{ x: 0.2, y: 0.1 },
+			],
+		};
+		const edits: Edit[] = [focus, sampleMark, moved, { coverIndex: 0 }, { coverIndex: 1 }];
+		expect(resolveMarks(edits, 2)).toEqual([focus, sampleMark]);
+		expect(resolveMarks(edits, 3)).toEqual([moved, sampleMark]);
+		expect(resolveMarks(edits, 5)).toEqual([moved, { ...sampleMark, effect: "cover" }]);
+	});
+	it("converts every local edit in one undo step without covering the background or whole photo", () => {
+		const focus: Mark = { ...sampleMark, background: true };
+		const whole: Mark = { ...sampleMark, shape: "whole", points: [] };
+		const brush: Mark = { ...sampleMark, shape: "brush", effect: "pixelate" };
+		const rect: Mark = { ...sampleMark, shape: "rectangle", effect: "cover" };
+		const marks = [sampleMark, focus, brush, rect, whole];
+		const edits: Edit[] = [...marks, { coverIndex: "all" }, sampleMark];
+		const covered = resolveMarks(edits, 6);
+		expect(covered.filter(isReviewArea).map((mark) => mark.effect)).toEqual([
+			"cover",
+			"cover",
+			"cover",
+		]);
+		expect(covered[1]).toBe(focus);
+		expect(covered[4]).toBe(whole);
+		expect(resolveMarks(edits, 5)).toEqual(marks);
+		expect(resolveMarks(edits, 7).at(-1)).toBe(sampleMark);
+	});
+	it.each([
+		[1200, 800],
+		[800, 1200],
+	])("centers a tap on %i by %i and clips it only at the photo edge", (width, height) => {
+		const area = (x: number, y: number) =>
+			areaBounds(
+				{ ...sampleMark, points: faceEllipse({ x, y }, 20, width, height) },
+				width,
+				height,
+			);
+		const bounds = area(0.5, 0.5);
+		expect(bounds.right - bounds.left).toBeCloseTo(160);
+		expect(bounds.bottom - bounds.top).toBeCloseTo(200);
+		const corner = area(1, 0);
+		expect(corner.left).toBeCloseTo(width - 80);
+		expect(corner.right).toBe(width);
+		expect(corner.top).toBe(0);
+		expect(corner.bottom).toBeCloseTo(100);
+	});
+
 	it("replaces the selected effect as one undo step and keeps the other marks intact", () => {
 		const whole: Mark = { ...sampleMark, shape: "whole", points: [] };
 		const brush: Mark = { ...sampleMark, shape: "brush" };

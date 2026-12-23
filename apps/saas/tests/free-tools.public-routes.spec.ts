@@ -54,7 +54,9 @@ test("the English homepage groups image tools before models with working menus a
 		page.locator("#image-editor + [data-image-discovery] #image-tools + #models + #editing-ideas"),
 	).toBeVisible();
 	const tiles = page.locator("#image-tool-list a");
-	await expect(tiles).toHaveCount(13);
+	await expect(tiles).toHaveCount(14);
+	await expect(tiles.nth(3)).toHaveAttribute("href", "/reference-image-editor");
+	await expect(tiles.nth(3).locator("img")).toHaveCount(2);
 	const destinations = await page
 		.locator("[data-image-discovery] a[href]")
 		.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
@@ -223,7 +225,7 @@ test("guides show real tool screenshots, support keyboard enlargement and keep e
 		await expect(guide.locator("figure")).toHaveCount(sections.length);
 		const first = await guide.innerText();
 		for (const [i, chapter] of sections.entries()) {
-			await page.setViewportSize({ width: [1440, 390, 320][i]!, height: 844 });
+			await page.setViewportSize({ width: [1440, 390, 320, 375][i]!, height: 844 });
 			await jumps.getByRole("link", { name: chapter.link, exact: true }).click();
 			const section = guide.locator("#" + chapter.id);
 			await expect(section.getByRole("heading", { name: chapter.heading })).toBeInViewport();

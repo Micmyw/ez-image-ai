@@ -48,6 +48,12 @@ const editingIdeas = [
 	["mediterranean", "Restyle a room"],
 ] as const;
 
+const photoHelp = {
+	draft: ["/heic-to-jpg", "Convert an iPhone HEIC to JPG"],
+	signin: ["/reference-image-editor", "Use a second photo as a reference"],
+	generate: ["/compress-image", "Compress the result to a size limit"],
+} as const;
+
 export async function LandingPage({
 	editor,
 	workspace = false,
@@ -242,6 +248,16 @@ export async function LandingPage({
 									<p className="mt-3 text-sm leading-6 text-slate-300">
 										{t(`${copy}.howItWorks.steps.${key}.description`)}
 									</p>
+									{showImageDiscovery && (
+										<Link
+											prefetch={false}
+											href={photoHelp[key][0]}
+											className="mt-3 min-h-11 gap-2 text-sm text-violet-200 hover:text-white inline-flex items-center focus-visible:outline-2"
+										>
+											{photoHelp[key][1]}
+											<ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
+										</Link>
+									)}
 								</article>
 							))}
 						</div>
@@ -256,6 +272,17 @@ export async function LandingPage({
 									{label}
 								</Link>
 							))}
+							{locale === "en" && (
+								<Link
+									prefetch={false}
+									href={workspace ? "/reference-image-editor" : "/blur-image"}
+									className="hover:text-white underline underline-offset-4"
+								>
+									{workspace
+										? "Edit a photo with a second image"
+										: "Blur faces or cover private text before sharing"}
+								</Link>
+							)}
 						</div>
 					</div>
 				</section>

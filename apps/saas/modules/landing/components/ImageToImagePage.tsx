@@ -19,9 +19,11 @@ import { ImageToolWorkspace } from "../../image-tools/components/ImageToolWorksp
 import { PhotoIdeaRecommendations } from "../../public-content/components/PhotoIdeaRecommendations";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { publicPagePath } from "../../public-content/lib/indexing";
+import { EnglishImageExercises, EnglishImageIntro } from "./EnglishImageExercises";
 import { ImageToImageExamples } from "./ImageToImageExamples";
 
 import "./image-to-image.css";
+import "./EnglishImageEditor.css";
 
 const useCases = ["background", "portrait", "style"] as const;
 const steps = [
@@ -37,6 +39,7 @@ export async function ImageToImagePage({
 	searchParams?: Promise<CreatePageFilters>;
 }) {
 	const [t, locale] = await Promise.all([getTranslations("imageToImage"), getLocale()]);
+	const english = locale === "en";
 	const canonical = new URL(publicPagePath("/image-to-image", locale), getBaseUrl()).href;
 	const structuredData = {
 		"@context": "https://schema.org",
@@ -73,6 +76,7 @@ export async function ImageToImagePage({
 			<main
 				className="studio-home text-white bg-[radial-gradient(circle_at_50%_-8rem,rgba(169,139,255,0.17),transparent_34rem)]"
 				data-image-to-image-page=""
+				data-single-image-editor={english ? "" : undefined}
 			>
 				<section id="image-editor" className="studio-hero scroll-mt-16">
 					<div className="container">
@@ -90,15 +94,19 @@ export async function ImageToImagePage({
 							<span aria-hidden="true">/</span>
 							<span aria-current="page">{t("name")}</span>
 						</nav>
-						<div className="max-w-4xl mx-auto text-center">
-							<h1 className="studio-title max-w-4xl font-semibold mx-auto text-balance text-[#f6f2fb]">
-								{t("title")}
-							</h1>
-							<p className="mt-3 max-w-2xl text-sm leading-6 mx-auto text-balance text-[#b7acbf]">
-								{t("subtitle")}
-							</p>
-						</div>
-						<div className="mt-6">
+						{english ? (
+							<EnglishImageIntro />
+						) : (
+							<div className="max-w-4xl mx-auto text-center">
+								<h1 className="studio-title max-w-4xl font-semibold mx-auto text-balance text-[#f6f2fb]">
+									{t("title")}
+								</h1>
+								<p className="mt-3 max-w-2xl text-sm leading-6 mx-auto text-balance text-[#b7acbf]">
+									{t("subtitle")}
+								</p>
+							</div>
+						)}
+						<div className={english ? "single-workspace" : "mt-6"}>
 							<Suspense fallback={<p className="p-6 text-slate-300 text-center">{t("loading")}</p>}>
 								<ImageToolWorkspace searchParams={searchParams} onboardingPath="/image-to-image" />
 							</Suspense>
@@ -141,41 +149,49 @@ export async function ImageToImagePage({
 					}}
 				/>
 
-				<section className="py-14 sm:py-20 container" aria-labelledby="image-to-image-how">
-					<div className="max-w-3xl mx-auto text-center">
-						<h2
-							id="image-to-image-how"
-							className="text-3xl font-semibold tracking-tight sm:text-4xl"
-						>
-							{t("how.title")}
-						</h2>
-						<p className="mt-4 text-base leading-7 text-slate-300">{t("how.description")}</p>
-					</div>
-					<div className="mt-9 gap-8 md:grid-cols-3 grid">
-						{steps.map(({ key, Icon }, index) => (
-							<article key={key} className="border-violet-300/25 pt-6 relative border-t">
-								<div className="flex items-center justify-between">
-									<Icon
-										className="size-10 bg-violet-300/10 p-2.5 text-violet-200 rounded-xl"
-										aria-hidden="true"
-									/>
-									<span className="font-mono text-xs text-violet-300/70">0{index + 1}</span>
-								</div>
-								<h3 className="mt-4 text-lg font-semibold">{t(`how.steps.${key}.title`)}</h3>
-								<p className="mt-3 text-sm leading-6 text-slate-300">
-									{t(`how.steps.${key}.body`)}
-								</p>
-							</article>
-						))}
-					</div>
-				</section>
+				{english ? (
+					<EnglishImageExercises />
+				) : (
+					<section className="py-14 sm:py-20 container" aria-labelledby="image-to-image-how">
+						<div className="max-w-3xl mx-auto text-center">
+							<h2
+								id="image-to-image-how"
+								className="text-3xl font-semibold tracking-tight sm:text-4xl"
+							>
+								{t("how.title")}
+							</h2>
+							<p className="mt-4 text-base leading-7 text-slate-300">{t("how.description")}</p>
+						</div>
+						<div className="mt-9 gap-8 md:grid-cols-3 grid">
+							{steps.map(({ key, Icon }, index) => (
+								<article key={key} className="border-violet-300/25 pt-6 relative border-t">
+									<div className="flex items-center justify-between">
+										<Icon
+											className="size-10 bg-violet-300/10 p-2.5 text-violet-200 rounded-xl"
+											aria-hidden="true"
+										/>
+										<span className="font-mono text-xs text-violet-300/70">0{index + 1}</span>
+									</div>
+									<h3 className="mt-4 text-lg font-semibold">{t(`how.steps.${key}.title`)}</h3>
+									<p className="mt-3 text-sm leading-6 text-slate-300">
+										{t(`how.steps.${key}.body`)}
+									</p>
+								</article>
+							))}
+						</div>
+					</section>
+				)}
 
 				<section className="py-14 sm:py-20 container" aria-labelledby="image-to-image-guide">
 					<div className="border-white/10 p-6 sm:p-9 rounded-2xl border">
 						<h2 id="image-to-image-guide" className="text-2xl font-semibold">
-							{t("guide.title")}
+							{english ? "What happens when I add a photo?" : t("guide.title")}
 						</h2>
-						<p className="mt-4 max-w-3xl text-sm leading-7 text-slate-300">{t("guide.body")}</p>
+						<p className="mt-4 max-w-3xl text-sm leading-7 text-slate-300">
+							{english
+								? "If the prompt is empty, your first upload adds an editable suggestion for a natural touch-up. Any instructions you wrote or chose from the examples stay in place. Check the credit cost or guest allowance before you generate. To create a new image from words alone, leave the photo out and sign in."
+								: t("guide.body")}
+						</p>
 						<div className="mt-5 gap-x-6 gap-y-3 text-sm text-violet-200 flex flex-wrap">
 							<Link
 								prefetch={false}
@@ -191,15 +207,6 @@ export async function ImageToImagePage({
 							>
 								{t("guide.textToImage")}
 							</Link>
-							{locale === "en" && (
-								<Link
-									prefetch={false}
-									href="/reference-image-editor"
-									className="hover:text-white underline underline-offset-4"
-								>
-									Use a second image as a reference
-								</Link>
-							)}
 						</div>
 					</div>
 				</section>
@@ -218,7 +225,11 @@ export async function ImageToImagePage({
 						{faqKeys.map((key) => (
 							<details key={key} className="image-edit-faq-item group">
 								<summary className="gap-4 rounded focus-visible:outline-violet-300 flex cursor-pointer list-none items-center justify-between marker:hidden focus-visible:outline-2 focus-visible:outline-offset-4">
-									<span>{t(`faq.${key}.question`)}</span>
+									<span>
+										{english && key === "definition"
+											? "How does an AI image to image generator use my photo?"
+											: t(`faq.${key}.question`)}
+									</span>
 									<ChevronDownIcon
 										className="size-4 text-violet-300 shrink-0 transition group-open:rotate-180 motion-reduce:transition-none"
 										aria-hidden="true"

@@ -32,6 +32,7 @@ const metadataSchema = z
 		originPath: z.string().max(2048),
 		sourceOwnerId: z.string().min(1).max(128).nullable(),
 		boundOwnerId: z.string().min(1).max(128).nullable(),
+		automaticPhotoPrompt: z.literal(true).optional(),
 		values: generationFormValuesSchema
 			.extend({
 				// Incomplete work is a draft too; Generate still validates its normal input.
@@ -56,6 +57,7 @@ interface AuthDraftFiles {
 }
 export type StoredAuthDraft = AuthDraftMetadata & AuthDraftFiles;
 export interface AuthDraft extends AuthDraftFiles {
+	automaticPhotoPrompt?: true;
 	id: string;
 	values: GenerationFormValues;
 	returnPath: string;
@@ -66,6 +68,7 @@ export interface AuthDraft extends AuthDraftFiles {
 	secondaryReference?: TemporaryReferenceReceipt;
 }
 export interface AuthDraftInput extends AuthDraftFiles {
+	automaticPhotoPrompt?: true;
 	values: GenerationFormValues;
 	returnPath: string;
 	originPath?: string;
@@ -361,6 +364,9 @@ export function createAuthDraftStorage(dependencies: {
 			return {
 				id: record.id,
 				file: record.file,
+				...(record.automaticPhotoPrompt && record.file
+					? { automaticPhotoPrompt: true as const }
+					: {}),
 				...(record.referenceFile ? { referenceFile: record.referenceFile } : {}),
 				values: {
 					...values,

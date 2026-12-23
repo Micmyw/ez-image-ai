@@ -1,5 +1,18 @@
-import { ArrowUpRightIcon } from "lucide-react";
+import { ZoomInIcon } from "lucide-react";
 import Link from "next/link";
+
+import { ImageToImagePrompt } from "./ImageToImagePrompt";
+
+const birdDetail =
+	"Keep the tip of the beak and the moss on the branch sharp. Leave out the mouse and hedgehog from image 2.";
+const choices = [
+	["Style", "Paint the river in watercolor. Keep the bird on its branch."],
+	["Background", "Put the bird in the woodland. Keep its blue feathers and the shape of its beak."],
+	[
+		"Lighting",
+		"Bring the warm, dappled light onto the feathers. Keep the river and the photo’s texture.",
+	],
+] as const;
 
 const sections = [
 	{
@@ -7,11 +20,12 @@ const sections = [
 		label: "The two images",
 		title: (
 			<>
-				Start with <em>the bird.</em>
+				Which photo <em>goes first?</em>
 			</>
 		),
-		text: "Choose Try sample pair to load the kingfisher photo and the woodland painting together. The numbered previews show which image the AI will edit and which one will guide the look.",
-		tip: "Have just one photo? Choose Try sample to use the woodland painting as your reference.",
+		text: "Choose Try sample pair. The kingfisher goes in Main photo because you want to keep the bird, the branch and the sunrise over the river. The woodland painting goes in Reference for its soft brushwork.",
+		tip: "Using your own photos? You can select both in the first slot. Check the numbered previews before editing. Reversing them makes the woodland the subject.",
+		caption: "1 sets the subject. 2 guides the edit.",
 		alt: "The editor with the kingfisher in the main photo slot and the woodland painting in the reference slot.",
 		width: 956,
 		height: 396,
@@ -21,11 +35,11 @@ const sections = [
 		label: "The reference",
 		title: (
 			<>
-				Borrow the brushwork, <em>keep the scene.</em>
+				One pair, <em>three edits.</em>
 			</>
 		),
-		text: "Style is already selected. The AI sees the painting’s soft edges and paper texture as well as the colors shown in the palette. The prompt asks it to leave the woodland animals out of the river scene.",
-		tip: "Want the forest behind the bird instead? Choose Background. For the glow through the trees alone, choose Lighting.",
+		text: "The swatches preview colors from the second image. The model sees both pictures. Choose the part you want to borrow.",
+		caption: "Switch modes to update the prompt.",
 		alt: "Style selected by default next to Background and Lighting, with colors sampled from the woodland image.",
 		width: 956,
 		height: 294,
@@ -35,11 +49,11 @@ const sections = [
 		label: "The automatic prompt",
 		title: (
 			<>
-				Ready <em>without typing.</em>
+				Protect the <em>small details.</em>
 			</>
 		),
-		text: "The prompt already tells the AI which details to keep and which to borrow. Sign in if needed. Both images carry over and upload automatically. Choose Start edit when you’re ready.",
-		tip: "For a more specific result, add one detail such as “Keep the tip of the beak sharp.” You can still change the model or output size.",
+		text: "Style starts with a ready-to-use prompt. If the beak loses its point or animals appear in the water, add this detail to the sample prompt.",
+		caption: "Review the prompt, model and credit cost.",
 		alt: "The automatic two-image style prompt with MiniMax H3 selected and the sign-in button below.",
 		width: 954,
 		height: 444,
@@ -56,8 +70,8 @@ export function ReferenceGuide() {
 			<header>
 				<p>How to edit with a reference image</p>
 				<h2 id="image-to-image-how">
-					From a photograph
-					<br /> to a <em>watercolor.</em>
+					A kingfisher
+					<br /> in <em>watercolor.</em>
 				</h2>
 			</header>
 			{sections.map((step, i) => (
@@ -68,11 +82,22 @@ export function ReferenceGuide() {
 						</span>
 						<h3>{step.title}</h3>
 						<p>{step.text}</p>
-						<p>{step.tip}</p>
-						{i === 2 && (
-							<a href="#image-editor">
-								Edit your photo <ArrowUpRightIcon size={17} aria-hidden="true" />
-							</a>
+						{step.id === "pair" && <p>{step.tip}</p>}
+						{step.id === "palette" && (
+							<dl className="ref-guide-choices">
+								{choices.map(([mode, detail]) => (
+									<div key={mode}>
+										<dt>{mode}</dt>
+										<dd>{detail}</dd>
+									</div>
+								))}
+							</dl>
+						)}
+						{step.id === "prompt" && (
+							<>
+								<blockquote>“{birdDetail}”</blockquote>
+								<ImageToImagePrompt prompt={birdDetail} label="Add this detail to my prompt" />
+							</>
 						)}
 					</div>
 					<figure>
@@ -80,7 +105,7 @@ export function ReferenceGuide() {
 							href={`/images/image-tools/guides/image-to-image-${step.id}.webp`}
 							target="_blank"
 							rel="noopener"
-							aria-label={`Enlarge screenshot · ${step.label}`}
+							aria-label={`Enlarge screenshot · ${step.label} (opens in a new tab)`}
 						>
 							<img
 								src={`/images/image-tools/guides/image-to-image-${step.id}.webp`}
@@ -90,7 +115,11 @@ export function ReferenceGuide() {
 								loading="lazy"
 								decoding="async"
 							/>
+							<span className="ref-guide-zoom" aria-hidden="true">
+								<ZoomInIcon size={16} /> Enlarge
+							</span>
 						</a>
+						<figcaption>{step.caption}</figcaption>
 					</figure>
 				</article>
 			))}
@@ -99,7 +128,7 @@ export function ReferenceGuide() {
 					Image editing guide ↗
 				</Link>
 				<Link prefetch={false} href="/image-to-image">
-					Edit one image with a prompt ↗
+					Image to Image AI Generator for one photo ↗
 				</Link>
 			</nav>
 		</section>

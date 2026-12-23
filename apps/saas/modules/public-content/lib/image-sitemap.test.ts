@@ -40,7 +40,7 @@ describe("public image sitemap", () => {
 	it.each(freeImageTools)("lists full guide screenshots on $href only", ({ id, href }) => {
 		const pages = getPublicImageSitemapEntries(baseUrl);
 		const shots = toolContent[id].guide.map(({ shot }) => baseUrl + screenshotUrl(shot));
-		expect(shots).toHaveLength(3);
+		expect(shots).toHaveLength(id === "heic" ? 4 : 3);
 		expect(pages.find(({ url }) => url === baseUrl + href)?.images).toEqual(shots);
 		for (const shot of shots) {
 			expect(shot).not.toContain("-preview.webp");

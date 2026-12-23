@@ -41,6 +41,7 @@ export interface MediaUploaderProps {
 	pickerRef?: Ref<PhotoPicker>;
 	onChange: (item: MediaUploadItem | null) => void;
 	onPendingChange?: (pending: PendingUpload) => void;
+	onPhotoSelected?: () => void;
 	maximumImageBytes?: number;
 	compact?: boolean;
 	uploadLabel?: string;
@@ -55,6 +56,7 @@ export function MediaUploader({
 	pickerRef,
 	onChange,
 	onPendingChange,
+	onPhotoSelected,
 	maximumImageBytes = publicProductConfig.uploadLimits.imageBytes,
 	compact = false,
 	uploadLabel,
@@ -109,7 +111,7 @@ export function MediaUploader({
 				: "blocked";
 	useEffect(() => onPendingChange?.(pending), [onPendingChange, pending]);
 	const addImageFiles = useCallback(
-		(files: File[], rejectedCount = 0) => {
+		(files: File[], rejectedCount = 0, source: "manual" | "sample" = "manual") => {
 			const apply = afterPick.current;
 			afterPick.current = undefined;
 			// Dropzone separates rejected files before calling us. A partial batch could
@@ -134,11 +136,12 @@ export function MediaUploader({
 				manuallySelected.current = true;
 				onPendingChange?.("blocked");
 				if (second) onSecondFile?.(second);
-				apply?.();
+				if (apply) apply();
+				else if (source === "manual" && files.length === 1 && !rejectedCount) onPhotoSelected?.();
 				void upload(file);
 			}
 		},
-		[upload, imageByteLimit, onPendingChange, slotLabel, onSecondFile],
+		[upload, imageByteLimit, onPendingChange, onPhotoSelected, slotLabel, onSecondFile],
 	);
 	const { getInputProps, getRootProps, isDragActive, open } = useDropzone({
 		onDrop: (accepted, rejected) => addImageFiles(accepted, rejected.length),
@@ -162,7 +165,7 @@ export function MediaUploader({
 			selectFile(file) {
 				if (pending || item || manuallySelected.current) return;
 				afterPick.current = undefined;
-				addImageFiles([file]);
+				addImageFiles([file], 0, "sample");
 			},
 		}),
 		[open, pending, item, addImageFiles],

@@ -16,7 +16,7 @@ export async function generateMetadata(props: PublicMetadataProps) {
 		brandName: "EzImageAI",
 		description:
 			locale === "en"
-				? "Upload a reference image and describe what to keep or change. Generate image variations, explore styles, and replace backgrounds with EzImageAI."
+				? "Use this AI image to image generator to edit one photo with a prompt. Change a background, relight a portrait or try watercolor with editable examples."
 				: t("imageToImage.subtitle"),
 		index: true,
 	});
