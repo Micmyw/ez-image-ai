@@ -754,7 +754,7 @@ test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
 	await mockPublicImageAvailability(page);
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toContainText(
-		/AI Image Editor No Restrictions/i,
+		/AI Image Editor With a Prompt/i,
 	);
 	const showcase = page.locator('[data-test="homepage-showcase"]');
 	await expect(showcase).toBeVisible();
@@ -1485,7 +1485,7 @@ test.describe("image-to-image landing page", () => {
 	}
 });
 
-test("assigns the visible mobile homepage headline consistently to either arm", async ({
+test("keeps the English prompt headline for both previous homepage headline groups", async ({
 	page,
 	context,
 }) => {
@@ -1522,13 +1522,12 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 			].map(([name, value]) => ({ name: name!, value: value!, url: baseUrl })),
 		);
 		await page.goto("/");
-		const title =
-			arm === "control" ? "AI Image Editor No Restrictions" : "AI Image Editor With a Prompt";
+		const title = "AI Image Editor With a Prompt";
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
-		await expect(page).toHaveTitle("EzImageAI – AI Image Editor with Prompts");
+		await expect(page).toHaveTitle("AI Image Editor — Prompt Editing | EzImageAI");
 		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
 			"content",
-			"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
+			"AI image editor: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
 		);
 		const showcase = page.locator("#homepage-showcase");
 		await expect(showcase).toBeVisible({ timeout: 15_000 });
@@ -1541,12 +1540,13 @@ test("assigns the visible mobile homepage headline consistently to either arm", 
 			"Adult / NSFW content is prohibited",
 		);
 		await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
-		await expect.poll(() => logged.includes(arm), { timeout: 15_000 }).toBe(true);
+		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
 		await page.locator("[data-portrait]").screenshot({
 			path: test.info().outputPath(`headline-${arm}.png`),
 		});
 		await page.reload();
 		await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+		expect(logged).toEqual([]);
 	}
 	await page.setViewportSize({ width: 1366, height: 900 });
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText("AI Image Editor With a Prompt");
@@ -1689,13 +1689,14 @@ test.describe("consolidated public routes", () => {
 			if (path === "/") {
 				const html = await response!.text();
 				const initialHeading = html.match(/<h1(?:\s|>)[\s\S]*?<\/h1>/)?.[0] ?? "";
-				expect(initialHeading.replace(/<[^>]*>/g, "")).toMatch(/^AI Image Editor No Restrictions$/);
+				expect(initialHeading.replace(/<[^>]*>/g, "")).toMatch(/^AI Image Editor With a Prompt$/);
+				expect(html).not.toMatch(/no restrictions/i);
 				expect(html).toContain("flexible prompt editing");
 				expect(html).toContain("How does prompt-based photo editing work?");
-				await expect(page).toHaveTitle(/EzImageAI – AI Image Editor with Prompts/);
+				await expect(page).toHaveTitle("AI Image Editor — Prompt Editing | EzImageAI");
 				await expect(page.locator('meta[name="description"]')).toHaveAttribute(
 					"content",
-					"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
+					"AI image editor: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
 				);
 				await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
 					"content",

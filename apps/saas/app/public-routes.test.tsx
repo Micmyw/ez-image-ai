@@ -631,10 +631,10 @@ describe("consolidated public route contract", () => {
 		expectMetadata(metadata, route.path, route.robots);
 		if (route.path === "/") {
 			expect(metadata.title).toEqual({
-				absolute: "EzImageAI – AI Image Editor with Prompts",
+				absolute: "AI Image Editor — Prompt Editing | EzImageAI",
 			});
 			expect(metadata.description).toBe(
-				"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
+				"AI image editor: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
 			);
 			expect(metadata.openGraph?.title).toEqual((metadata.title as { absolute: string }).absolute);
 			expect(metadata.twitter?.title).toEqual(metadata.openGraph?.title);
@@ -782,7 +782,7 @@ describe("consolidated public route contract", () => {
 				name: "EzImageAI",
 				alternateName: "EzImage AI",
 				description:
-					"Upload a photo to EzImageAI. Start with a ready-made edit or write a prompt to adjust lighting, replace a background or restyle your photo. Usage limits apply.",
+					"AI image editor: edit photos with prompts beyond fixed templates. Private images and clear credits; safety and usage limits apply.",
 				url: `${canonicalOrigin}/`,
 				publisher: { "@id": `${canonicalOrigin}/#organization` },
 			}),

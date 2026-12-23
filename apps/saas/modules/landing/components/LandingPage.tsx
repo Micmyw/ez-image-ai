@@ -64,6 +64,19 @@ export async function LandingPage({
 	const publicConfig = getPublicConfig();
 	const copy = workspace ? "home.create" : "home";
 	const faqKeys = workspace ? CREATE_FAQ_KEYS : HOME_FAQ_KEYS;
+	const imageTitle = () => {
+		if (workspace) return t("studio.tools.title");
+		const accent = (children: ReactNode) => <span className="text-[#b79cff]">{children}</span>;
+		const promptTitle = t.rich("home.imageEditorHero.promptTitle", { accent });
+		// English uses the v2 prompt headline from first paint, without new experiment exposures.
+		if (locale === "en") return promptTitle;
+		return (
+			<HomepageHeadline
+				original={t.rich("home.imageEditorHero.title", { accent })}
+				alternative={promptTitle}
+			/>
+		);
+	};
 	const guides = workspace
 		? ([
 				[publicPagePath("/image-to-image", locale), t("home.create.referenceGuide")],
@@ -105,20 +118,7 @@ export async function LandingPage({
 					)}
 					<div className="container">
 						<GenerationWorkspaceHeading
-							imageTitle={
-								workspace ? (
-									t("studio.tools.title")
-								) : (
-									<HomepageHeadline
-										original={t.rich("home.imageEditorHero.title", {
-											accent: (children) => <span className="text-[#b79cff]">{children}</span>,
-										})}
-										alternative={t.rich("home.imageEditorHero.promptTitle", {
-											accent: (children) => <span className="text-[#b79cff]">{children}</span>,
-										})}
-									/>
-								)
-							}
+							imageTitle={imageTitle()}
 							imageDescription={
 								workspace
 									? t("home.create.subtitle")

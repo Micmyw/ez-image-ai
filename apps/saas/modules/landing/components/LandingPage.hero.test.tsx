@@ -182,14 +182,15 @@ describe("LandingPage hero hierarchy", () => {
 		expect(heading).toContain(videoMessages.videoV1.title);
 		expect(markup).toContain(videoMessages.videoV1.description);
 	});
-	it("restores the experiment heading and retains prompt-editing limits in the FAQ", async () => {
+	it("renders the English prompt headline from the first response and keeps the FAQ limits", async () => {
 		const markup = await renderLandingPage();
 		const heading = markup.match(/<h1[\s\S]*?<\/h1>/)?.[0] ?? "";
 		const headingText = heading.replace(/<[^>]*>/g, "");
 		const hero = markup.match(/<section id="image-editor"[\s\S]*?<\/section>/)?.[0] ?? "";
 		const faq = markup.match(/<section id="faq"[\s\S]*?<\/section>/)?.[0] ?? "";
 
-		expect(headingText).toBe("AI Image Editor No Restrictions");
+		expect(headingText).toBe("AI Image Editor With a Prompt");
+		expect(markup).not.toMatch(/no restrictions/i);
 		expect(markup.match(/data-image-pass-banner/g)).toHaveLength(1);
 		expect(markup.indexOf("data-image-pass-banner")).toBeGreaterThan(
 			markup.indexOf('id="pricing"'),
@@ -204,13 +205,14 @@ describe("LandingPage hero hierarchy", () => {
 		expect(faq).not.toMatch(/no restrictions|unrestricted|uncensored/i);
 	});
 	it.each(["en", "de", "es", "fr"] as const)(
-		"renders the experiment heading and the content-policy reminder in %s",
+		"renders the localized heading and the content-policy reminder in %s",
 		async (locale) => {
 			navigation.locale = locale;
 			const messages = marketingMessages[locale];
 			const markup = await renderLandingPage();
 			const heading = markup.match(/<h1[\s\S]*?<\/h1>/)?.[0] ?? "";
-			const title = messages.home.imageEditorHero.title.replace(/<\/?accent>/g, "");
+			const hero = messages.home.imageEditorHero;
+			const title = (locale === "en" ? hero.promptTitle : hero.title).replace(/<\/?accent>/g, "");
 			expect(heading.replace(/<[^>]*>/g, "")).toBe(renderToStaticMarkup(<>{title}</>));
 			expect(markup).toContain(
 				renderToStaticMarkup(<>{messages.faq.items.restrictions.question}</>),
