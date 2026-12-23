@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { expect, type Page, test } from "@playwright/test";
 import { growthExperimentVariant } from "@repo/config/growth-experiments";
 
+import { photoStarters } from "../modules/media/lib/photo-starters";
 import { mockGuestChallenge } from "./fixtures/guest-challenge";
 import { disabledExcept } from "./fixtures/image-availability";
 
@@ -83,12 +84,12 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 	try {
 		await openComposer(page, "/");
 		const prompt = page.locator("#landing-edit-prompt");
-		await prompt.fill("");
+		await expect(prompt).toHaveValue("");
 		const file = pngFile("early-reference.png");
 		await page.locator("#landing-source-image").setInputFiles(file);
 		await expect(page.getByRole("img", { name: "Preview of early-reference.png" })).toBeVisible();
 		await expect.poll(() => fixture.uploads.length).toBe(1);
-		await expect(prompt).toHaveValue("");
+		await expect(prompt).toHaveValue(photoStarters[0].prompt);
 		expect(fixture.events).toEqual(["upload:1"]);
 		expect(fixture.completions).toHaveLength(0);
 
@@ -112,7 +113,9 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 		expect(fixture.uploadMetadata[0]?.body).not.toHaveProperty("prompt");
 		expect(fixture.uploadMetadata[0]?.body).not.toHaveProperty("skuKey");
 
-		await prompt.fill("Keep the subject and replace the background with a blue studio.");
+		const edit = "Keep the subject and replace the background with a blue studio.";
+		await prompt.fill(edit);
+		await expect(prompt).toHaveValue(edit);
 		await expect(page.getByRole("img", { name: "Preview of early-reference.png" })).toBeVisible();
 		await page.locator('[data-test="landing-generate"]').click();
 		await expect(page.locator('[data-test="landing-stage"]')).toHaveAttribute(
@@ -124,6 +127,7 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 		await expectInlineResult(page, fixture, "/");
 		expect(fixture.submissions[0]).toMatchObject({
 			sourceAssetId: "fixture-asset-1",
+			prompt: edit,
 		});
 		expect(fixture.beforeSubmitReads).toEqual([]);
 		expect(fixture.submitCookie).toContain("better-auth.session_token=fixture-session");
@@ -144,7 +148,7 @@ test("guest selection prepares before Generate and reuses the upload with the ed
 				productKey: PRODUCT_KEY,
 				skuKey: SKU_KEY,
 				sha256,
-				prompt: "Keep the subject and replace the background with a blue studio.",
+				prompt: edit,
 			}),
 		]);
 		expect(fixture.uploadMetadata).toHaveLength(1);
@@ -500,37 +504,42 @@ test("mobile submission offers manual retry after automatic recovery also fails"
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
 	const fixture = await installGuestBoundaries(page, baseURL, []);
-	const requestIds: unknown[] = [];
+	const attempts: RequestBody[] = [];
 	await page.route("**/api/media/guest-drafts/upload-completions", (route) => {
-		requestIds.push(route.request().postDataJSON().requestId);
-		if (requestIds.length === 1)
+		const { requestId, prompt } = route.request().postDataJSON();
+		attempts.push({ requestId, prompt });
+		if (attempts.length === 1)
 			return route.fulfill({ json: { status: "PENDING", retryAfterMs: 100 } });
-		if (requestIds.length <= 3) return route.fulfill({ status: 503, json: {} });
+		if (attempts.length <= 3) return route.fulfill({ status: 503, json: {} });
 		return route.fallback();
 	});
 
 	await openComposer(page, "/");
 	await page.locator("#landing-source-image").setInputFiles(pngFile("retry-reference.png"));
 	const prompt = page.locator("#landing-edit-prompt");
-	await prompt.fill("Keep the photo and add a blue background.");
+	await expect(prompt).toHaveValue(photoStarters[0].prompt);
+	const edit = "Keep the photo and add a blue background.";
+	await prompt.fill(edit);
+	await expect(prompt).toHaveValue(edit);
 	await page.locator('[data-test="landing-generate"]').click();
 
 	const retry = page.getByRole("button", { name: "Retry submission", exact: true });
 	await expect(retry).toBeEnabled();
 	await expect(retry).toHaveAccessibleDescription(/no need to upload the image again/i);
 	await expect(page.getByRole("img", { name: "Preview of retry-reference.png" })).toBeVisible();
-	await expect(prompt).toHaveValue("Keep the photo and add a blue background.");
+	await expect(prompt).toHaveValue(edit);
 	const requestId = fixture.uploadMetadata[0]?.body.requestId;
 	expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
-	expect(requestIds).toEqual(Array(3).fill(requestId));
+	expect(attempts).toEqual(Array(3).fill({ requestId, prompt: edit }));
 	expect(fixture.submissions).toHaveLength(0);
 
 	await retry.click();
 	await expectInlineResult(page, fixture, "/");
-	expect(requestIds).toEqual(Array(4).fill(requestId));
+	expect(attempts).toEqual(Array(4).fill({ requestId, prompt: edit }));
 	expect(fixture.uploadMetadata).toHaveLength(1);
 	expect(fixture.uploads).toHaveLength(1);
 	expect(fixture.submissions).toHaveLength(1);
+	expect(fixture.submissions[0]?.prompt).toBe(edit);
 	expect(fixture.unexpectedMutations).toEqual([]);
 });
 

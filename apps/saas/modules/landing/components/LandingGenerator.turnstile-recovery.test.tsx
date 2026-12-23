@@ -250,19 +250,28 @@ describe("LandingGenerator verification feedback", () => {
 			const value = () => findElement(renderWorkspace(false), Textarea)?.props.value;
 			expect(value()).toBe("");
 			choosePhoto(renderWorkspace(false), source);
-			await vi.waitFor(() => expect(value()).toBe(photoStarters[0].prompt));
+			expect(value()).toBe(photoStarters[0].prompt);
+			await waitForPickedPhoto();
 			expect(harness.upload).not.toHaveBeenCalled();
 			removePhoto(renderWorkspace(false));
 			expect(value()).toBe("");
 		},
 	);
+	it("clears the automatic prompt if photo preparation fails", async () => {
+		harness.example = "";
+		harness.loadUploadClient.mockRejectedValueOnce(new Error("offline"));
+		const value = () => findElement(renderWorkspace(false), Textarea)?.props.value;
+		choosePhoto(renderWorkspace(false), source);
+		expect(value()).toBe(photoStarters[0].prompt);
+		await vi.waitFor(() => expect(value()).toBe(""));
+		expect(harness.upload).not.toHaveBeenCalled();
+	});
 	it("submits the untouched edit with its prepared photo only after Generate", async () => {
 		harness.example = "";
 		choosePhoto(renderWorkspace(false), source);
-		await vi.waitFor(() =>
-			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
-				photoStarters[0].prompt,
-			),
+		await waitForPickedPhoto();
+		expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(
+			photoStarters[0].prompt,
 		);
 		callback<(key: string) => void>(
 			renderWorkspace(false),
@@ -296,11 +305,8 @@ describe("LandingGenerator verification feedback", () => {
 				Textarea,
 				"onChange",
 			)({ target: { value } });
-			await vi.waitFor(() =>
-				expect(
-					findElement(renderWorkspace(false), "button", (p) => p["aria-label"] === "removeImage"),
-				).toBeDefined(),
-			);
+			await waitForPickedPhoto();
+			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(value);
 			removePhoto(renderWorkspace(false));
 			expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe(value);
 		},
@@ -309,11 +315,7 @@ describe("LandingGenerator verification feedback", () => {
 		harness.locale = "de";
 		harness.example = "";
 		choosePhoto(renderWorkspace(false), source);
-		await vi.waitFor(() =>
-			expect(
-				findElement(renderWorkspace(false), "button", (p) => p["aria-label"] === "removeImage"),
-			).toBeDefined(),
-		);
+		await waitForPickedPhoto();
 		expect(findElement(renderWorkspace(false), Textarea)?.props.value).toBe("");
 	});
 	it("loads only the photo code on a picker click and retries a failed import on selection", async () => {
@@ -1574,6 +1576,14 @@ function choosePhoto(tree: ReactNode, file?: File) {
 		"input",
 		"onChange",
 	)({ target: { files: file ? [file] : [], value: "" } });
+}
+
+async function waitForPickedPhoto() {
+	await vi.waitFor(() =>
+		expect(findElement(renderWorkspace(false), "section")?.props["data-source-selected"]).toBe(
+			true,
+		),
+	);
 }
 
 function submitText() {

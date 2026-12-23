@@ -1203,6 +1203,11 @@ function LandingGeneratorWorkspace({
 		try {
 			const error = imageSelectionError(nextFile, maximumBytes);
 			if (error) throw new Error(error);
+			// Fill in the same event as the pick, before decoding can race a manual edit.
+			if (suggest && supportsStarters && promptOwner.current === "empty") {
+				promptOwner.current = "automatic";
+				writePrompt(photoStarters[0].prompt);
+			}
 			// Overlap verification and allowance with file preparation. Until the
 			// prepared File exists this selection cannot submit a text-only job.
 			setPreparingFile(true);
@@ -1221,10 +1226,6 @@ function LandingGeneratorWorkspace({
 			sourceFileRef.current = nextFile;
 			setPreparingFile(false);
 			setFile(preparedFile);
-			if (suggest && supportsStarters && promptOwner.current === "empty") {
-				promptOwner.current = "automatic";
-				writePrompt(photoStarters[0].prompt);
-			}
 			setRejectedReference(null);
 			setStage((current) => (current === "failed" ? "ready" : current));
 			setReselectReference(false);
