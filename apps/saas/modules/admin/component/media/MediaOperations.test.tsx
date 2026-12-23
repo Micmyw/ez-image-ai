@@ -65,6 +65,8 @@ describe("media operations section failures", () => {
 		expect(html.match(/>—<\/p>/g)).toHaveLength(6);
 		expect(html).not.toContain("Within thresholds");
 		expect(html).not.toContain("Loading guest operations");
+		expect(html).toContain("Waiting for current settings");
+		expect(html).not.toContain('aria-label="Video generation"');
 	});
 	it("continues to show health when guest and resource queries fail", () => {
 		mocks.query.mockImplementation(({ name }) =>
@@ -85,7 +87,16 @@ describe("media operations section failures", () => {
 									ignored: { count: 0, items: [] },
 								},
 							},
-							overrides: [],
+							switchLimits: { generation: true, video: true, customers: false, disabledImages: [] },
+							overrides: [
+								{
+									scope: "VIDEO_MODEL",
+									productKey: "video-seedance-2-6",
+									id: "seedance",
+									enabled: false,
+									version: 2,
+								},
+							],
 						},
 					}
 				: unavailable,
@@ -94,6 +105,17 @@ describe("media operations section failures", () => {
 		expect(html).toMatch(/>7<\/p>/);
 		expect(html).toContain("Data unavailable");
 		expect(html.match(/>—<\/p>/g)).toHaveLength(2);
+		expect(html).toContain('aria-label="All generation"');
+		expect(html).toContain('aria-label="Video generation"');
+		expect(html).toContain('aria-label="Video for signed-in users"');
+		expect(html).toContain("Locked by deployment settings");
+		expect(html).toContain("Image models");
+		expect(html).toContain("Video models");
+		expect(html).toMatch(/<[^>]*aria-label="Seedance 2.6"[^>]*>/);
+		expect(html.match(/<[^>]*aria-label="Seedance 2.6"[^>]*>/)?.[0]).toContain(
+			'aria-checked="false"',
+		);
+		expect(html).not.toMatch(/MiniMax H3 Turbo|Seedance 1\.5 Pro/);
 	});
 	it("uses independently paced queries and omits the historical full read", () => {
 		render();

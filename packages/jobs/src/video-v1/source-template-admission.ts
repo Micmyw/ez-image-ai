@@ -1,4 +1,5 @@
 import { resolveSourceTemplateRequest } from "@repo/ai/media/rap-templates/contracts";
+import { videoGenerationKeys } from "@repo/config/video-models";
 import { createVideoAudioSafetyPolicy } from "@repo/config/video-output";
 import {
 	configuredVideoVisualSafetyProfile,
@@ -32,6 +33,7 @@ import {
 } from "@repo/config/video-text-safety";
 import { videoV1Readiness, readVideoV1Config, type VideoV1Bindings } from "@repo/config/video-v1";
 import { db } from "@repo/database/client";
+import { readDisabledVideoKeys } from "@repo/database/video-retail-eligibility";
 import {
 	createVideoQuoteRecord,
 	createVideoJobRecord,
@@ -274,6 +276,8 @@ export async function sourceTemplateAccess(
 			};
 		}
 		resolveSourceTemplateAdmission(context, request, environment, bindings, configuration);
+		if ((await readDisabledVideoKeys(videoGenerationKeys([], false), db)).size)
+			throw new Error("VIDEO_TEMPLATE_DISABLED");
 		// Built-in materials are validated on publication. Runtime uses that immutable pack.
 		return {
 			available: true,

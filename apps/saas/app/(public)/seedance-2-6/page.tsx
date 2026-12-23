@@ -1,4 +1,5 @@
 import { validVideoJobId } from "@media/lib/generator-navigation";
+import { SEEDANCE_26_VIDEO_KEY } from "@repo/config/video-models";
 import { StudioShell } from "@shared/components/studio/StudioShell";
 import { getBaseUrl } from "@shared/lib/base-url";
 import { ChevronDown } from "lucide-react";
@@ -15,6 +16,7 @@ import { seedanceMessages, seedanceActions } from "../../../modules/seedance-2-6
 import { seedancePlan } from "../../../modules/seedance-2-6/plan.server";
 import { SeedanceStudio } from "../../../modules/seedance-2-6/SeedanceStudio";
 import { CLIPS, clipPath, FEATURED, SEEDANCE_PATH } from "../../../modules/seedance-2-6/studio";
+import { applyPublicVideoSwitches } from "../../../modules/video-v1/public-availability.server";
 
 import styles from "../../../modules/seedance-2-6/studio.module.css";
 
@@ -93,7 +95,9 @@ export default async function SeedancePage({ searchParams }: PublicMetadataProps
 	const search = (await searchParams) ?? {};
 	const { locale, index } = publicPageIndexing(SEEDANCE_PATH, search);
 	const { videoV1 } = await getMessages({ locale });
-	const plan = seedancePlan();
+	const { [SEEDANCE_26_VIDEO_KEY]: plan } = await applyPublicVideoSwitches({
+		[SEEDANCE_26_VIDEO_KEY]: seedancePlan(),
+	});
 	const initialJobId = validVideoJobId(
 		typeof search.videoJob === "string" ? search.videoJob : null,
 	);

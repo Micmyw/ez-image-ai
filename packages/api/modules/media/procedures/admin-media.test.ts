@@ -498,6 +498,45 @@ describe("media administration mutations", () => {
 		);
 	});
 
+	const pause = {
+		enabled: false,
+		idempotencyKey: "operation-123",
+		reason: "Pause new generation requests",
+	};
+	it.each([
+		["GLOBAL", undefined, "media.generation.enabled"],
+		["VIDEO", undefined, "media.video.enabled"],
+		["VIDEO_ACCESS", undefined, "media.video.authenticated.enabled"],
+		["MODEL", "video-seedance-2-6", "media.model.video-seedance-2-6.enabled"],
+	] as const)("maps %s to a known switch", async (scope, productKey, configKey) => {
+		await call(setMediaRuntimeOverride, { ...pause, scope, productKey }, context);
+		expect(setAdminMediaRuntimeOverride).toHaveBeenCalledWith(
+			expect.objectContaining({ configKey, value: false, actorUserId: "admin_1" }),
+			expect.anything(),
+		);
+	});
+	it.each([
+		["VIDEO", "video-seedance-2-6"],
+		["MODEL", undefined],
+		["MODEL", "video-nonexistent"],
+		["MODEL", "video-seedance-1-5-pro"],
+		["MODEL", "video-minimax-h3-turbo"],
+	] as const)("rejects unsupported %s switch %s", async (scope, productKey) => {
+		await expect(
+			call(setMediaRuntimeOverride, { ...pause, scope, productKey }, context),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		expect(setAdminMediaRuntimeOverride).not.toHaveBeenCalled();
+	});
+	it("denies non-admin changes to the video audience", async () => {
+		vi.mocked(auth.api.getSession).mockResolvedValue({
+			user: { id: "user_1", role: "user" },
+			session: { id: "session_1" },
+		} as never);
+		await expect(
+			call(setMediaRuntimeOverride, { ...pause, scope: "VIDEO_ACCESS" }, context),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(setAdminMediaRuntimeOverride).not.toHaveBeenCalled();
+	});
 	it("uses logical product keys for model overrides", async () => {
 		vi.mocked(setAdminMediaRuntimeOverride).mockResolvedValue({
 			id: "override_1",

@@ -2,6 +2,7 @@
 
 import { AdminDiagnosticCode } from "@admin/components/AdminDiagnosticCode";
 import { EZPIC_PRODUCT_KEYS } from "@repo/config/client";
+import { getVideoModel } from "@repo/config/video-models";
 import { Badge } from "@repo/ui/components/badge";
 import { Button } from "@repo/ui/components/button";
 import { Card } from "@repo/ui/components/card";
@@ -22,6 +23,7 @@ import { useState } from "react";
 import { CheckoutReviewPanel } from "./CheckoutReviewPanel";
 import { CustomerContentPanel } from "./CustomerContentPanel";
 import { DiagnosticsStatus } from "./DiagnosticsStatus";
+import { GenerationControls } from "./GenerationControls";
 import { GrowthOperationsPanel } from "./GrowthOperationsPanel";
 import { GuestCapacityPanel } from "./GuestCapacityPanel";
 import { KieRejectionRecoveryPanel } from "./KieRejectionRecoveryPanel";
@@ -87,9 +89,6 @@ export function MediaOperations() {
 	const [eventKind, setEventKind] = useState<"PAYMENT" | "PROVIDER">("PAYMENT");
 	const [jobId, setJobId] = useState("");
 	const [stage, setStage] = useState<"DISPATCH" | "FINALIZE" | "SETTLE">("FINALIZE");
-	const [productKey, setProductKey] = useState<(typeof EZPIC_PRODUCT_KEYS)[number]>(
-		"image-nano-banana-2-lite",
-	);
 	const [reason, setReason] = useState("");
 	const diagnostics = useQuery(
 		orpc.media.adminMediaHealth.queryOptions({
@@ -120,11 +119,13 @@ export function MediaOperations() {
 	);
 	const replayEvent = useMutation(orpc.media.replayMediaEvent.mutationOptions());
 	const retryStage = useMutation(orpc.media.retryMediaJobStage.mutationOptions());
-	const setOverride = useMutation(orpc.media.setMediaRuntimeOverride.mutationOptions());
 	const rollback = useMutation(orpc.media.rollbackMediaRuntimeOverride.mutationOptions());
 
 	const refresh = async () => {
 		await Promise.all([
+			queryClient.invalidateQueries({ queryKey: orpc.videoV1.key() }),
+			queryClient.invalidateQueries({ queryKey: orpc.videoEffects.key() }),
+			queryClient.invalidateQueries({ queryKey: orpc.videoTemplates.key() }),
 			queryClient.invalidateQueries({ queryKey: orpc.media.adminGrowthOperations.key() }),
 			queryClient.invalidateQueries({ queryKey: orpc.media.adminMediaDiagnostics.key() }),
 			queryClient.invalidateQueries({ queryKey: orpc.media.adminMediaHealth.key() }),
@@ -146,11 +147,25 @@ export function MediaOperations() {
 			},
 		);
 	const data = diagnostics.data;
+	const overrideLabel = (item: NonNullable<typeof data>["overrides"][number]) => {
+		if (item.scope === "GENERATION") return t("controls.global");
+		if (item.scope === "VIDEO") return t("controls.video");
+		if (item.scope === "VIDEO_ACCESS") return t("controls.access");
+		if (item.scope === "VIDEO_MODEL" && item.productKey)
+			return getVideoModel(item.productKey)?.label ?? t("controls.videoModels");
+		const key = EZPIC_PRODUCT_KEYS.find((product) => product === item.productKey);
+		return key ? products(`${key}.label`) : t("guest.controls.runtime");
+	};
 	const paymentEventFailureCount =
 		(data?.events.payment.failed.count ?? 0) + (data?.events.payment.deadLetter.count ?? 0);
 
 	return (
 		<div className="space-y-6">
+			<GenerationControls
+				data={data}
+				fresh={!diagnostics.isError && !diagnostics.isStale}
+				refresh={refresh}
+			/>
 			<CustomerContentPanel />
 			<PaymentAttributionPanel />
 			<CheckoutReviewPanel />
@@ -241,7 +256,7 @@ export function MediaOperations() {
 			<Card className="p-6">
 				<h2 className="font-semibold text-xl">{t("operations.title")}</h2>
 				<p className="mt-1 text-sm text-muted-foreground">{t("operations.description")}</p>
-				<div className="mt-4 gap-4 lg:grid-cols-3 grid">
+				<div className="mt-4 gap-4 lg:grid-cols-2 grid">
 					<Operation title={t("operations.replay.title")}>
 						<Select
 							value={eventKind}
@@ -313,59 +328,6 @@ export function MediaOperations() {
 							{t("operations.retry.action")}
 						</Button>
 					</Operation>
-					<Operation title={t("operations.override.title")}>
-						<Select
-							value={productKey}
-							onValueChange={(value) => setProductKey(value as typeof productKey)}
-						>
-							<SelectTrigger>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								{EZPIC_PRODUCT_KEYS.map((key) => (
-									<SelectItem key={key} value={key}>
-										{products(`${key}.label`)}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-						<div className="gap-2 flex">
-							<Button
-								variant="destructive"
-								disabled={reason.length < 10 || setOverride.isPending}
-								onClick={() =>
-									run(
-										setOverride.mutateAsync({
-											scope: "MODEL",
-											productKey,
-											enabled: false,
-											reason,
-											idempotencyKey: operationKey(),
-										}),
-									)
-								}
-							>
-								{t("operations.override.disable")}
-							</Button>
-							<Button
-								variant="outline"
-								disabled={reason.length < 10 || setOverride.isPending}
-								onClick={() =>
-									run(
-										setOverride.mutateAsync({
-											scope: "MODEL",
-											productKey,
-											enabled: true,
-											reason,
-											idempotencyKey: operationKey(),
-										}),
-									)
-								}
-							>
-								{t("operations.override.enable")}
-							</Button>
-						</div>
-					</Operation>
 				</div>
 				<Input
 					className="mt-4"
@@ -385,9 +347,7 @@ export function MediaOperations() {
 						>
 							<div>
 								<code className="text-sm">
-									{item.scope === "PRODUCT" && item.productKey
-										? products(`${item.productKey}.label`)
-										: item.scope}
+									{overrideLabel(item)} · {t(item.enabled ? "guest.values.on" : "guest.values.off")}
 								</code>
 								<p className="text-xs text-muted-foreground">v{item.version}</p>
 							</div>

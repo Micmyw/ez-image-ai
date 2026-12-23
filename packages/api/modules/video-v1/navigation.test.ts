@@ -88,6 +88,8 @@ describe("video navigation read", () => {
 				checkEligibility: true,
 				catalogKeys: expect.arrayContaining([
 					"media.generation.enabled",
+					"media.video.enabled",
+					"media.video.authenticated.enabled",
 					"media.model.video-kling-2-6-v1.enabled",
 				]),
 			},
@@ -95,6 +97,20 @@ describe("video navigation read", () => {
 		);
 		expect(buildVideoCatalogModels).not.toHaveBeenCalled();
 		expect(loadUserPlanEntitlement).not.toHaveBeenCalled();
+	});
+	it("keeps administrator access separate from the customer switch", () => {
+		const admin = videoCatalogPolicy({ id: "owner-a", role: "admin" });
+		expect(admin.query.catalogKeys).toContain("media.video.enabled");
+		expect(admin.query.catalogKeys).not.toContain("media.video.authenticated.enabled");
+		const policy = videoCatalogPolicy({ id: "owner-a", role: "user" });
+		expect(
+			editorVideoAvailability(policy, {
+				ownerId: "owner-a",
+				now: new Date(),
+				subscription: null,
+				disabledKeys: new Set(["media.video.authenticated.enabled"]),
+			}),
+		).toEqual({ available: false });
 	});
 	it("uses an owner-bound editor snapshot and the same pricing and readiness checks", async () => {
 		const policy = videoCatalogPolicy({ id: "owner-a", role: "user" });

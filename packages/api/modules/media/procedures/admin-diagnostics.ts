@@ -1,7 +1,14 @@
 import { getCatalogEntry, getCatalogImageSpecCell } from "@repo/ai";
-import { EZPIC_PRODUCT_KEYS, IMAGE_ASPECT_RATIOS, imageSkuKeySchema } from "@repo/config";
+import {
+	EZPIC_PRODUCT_KEYS,
+	IMAGE_ASPECT_RATIOS,
+	imageSkuKeySchema,
+	disabledEzPicProductKeysFromEnvironment,
+} from "@repo/config";
 import { GUEST_TRIAL_PRODUCT_KEYS } from "@repo/config/guest-trial";
 import { getGuestRiskBudgetMicros } from "@repo/config/server";
+import { ACTIVE_VIDEO_MODELS } from "@repo/config/video-models";
+import { readVideoV1Config } from "@repo/config/video-v1";
 import {
 	type AdminSafeImageProductDefinition,
 	getAdminGrowthOperations,
@@ -61,6 +68,7 @@ const jobStatusSchema = z.enum([
 ]);
 
 const operationsProductKeySchema = z.enum(EZPIC_PRODUCT_KEYS);
+const videoKeySchema = z.enum(ACTIVE_VIDEO_MODELS.map((model) => model.productKey));
 const operationsSkuKeySchema = imageSkuKeySchema;
 const operationsFilterSchema = z
 	.object({
@@ -321,18 +329,24 @@ const adminMediaDiagnosticsOutputSchema = z.object({
 		z
 			.object({
 				id: z.string().min(1),
-				scope: z.enum(["GENERATION", "GUEST", "PRODUCT"]),
-				productKey: operationsProductKeySchema.nullable(),
+				scope: z.enum(["GENERATION", "GUEST", "PRODUCT", "VIDEO", "VIDEO_ACCESS", "VIDEO_MODEL"]),
+				productKey: operationsProductKeySchema.or(videoKeySchema).nullable(),
 				version: z.number().int().positive(),
 				enabled: z.boolean(),
 				createdAt: z.string().datetime(),
 			})
 			.superRefine((override, context) => {
-				if ((override.scope === "PRODUCT") !== (override.productKey !== null)) {
+				const valid =
+					override.scope === "VIDEO_MODEL"
+						? videoKeySchema.safeParse(override.productKey).success
+						: override.scope === "PRODUCT"
+							? operationsProductKeySchema.safeParse(override.productKey).success
+							: override.productKey === null;
+				if (!valid) {
 					context.addIssue({
 						code: "custom",
 						path: ["productKey"],
-						message: "productKey must identify only PRODUCT overrides",
+						message: "Product does not match the override scope",
 					});
 				}
 			}),
@@ -414,13 +428,22 @@ async function withEffectiveGuestAvailability(
 	};
 }
 
-const mediaHealthOutputSchema = adminMediaDiagnosticsOutputSchema.pick({
-	generatedAt: true,
-	queue: true,
-	outbox: true,
-	events: true,
-	overrides: true,
-});
+const mediaHealthOutputSchema = adminMediaDiagnosticsOutputSchema
+	.pick({
+		generatedAt: true,
+		queue: true,
+		outbox: true,
+		events: true,
+		overrides: true,
+	})
+	.extend({
+		switchLimits: z.object({
+			generation: z.boolean(),
+			video: z.boolean(),
+			customers: z.boolean(),
+			disabledImages: z.array(operationsProductKeySchema),
+		}),
+	});
 
 export const adminMediaHealth = adminProcedure
 	.route({
@@ -430,7 +453,19 @@ export const adminMediaHealth = adminProcedure
 		summary: "Read media queue and event health",
 	})
 	.output(mediaHealthOutputSchema)
-	.handler(async () => mediaHealthOutputSchema.parse(await getAdminMediaHealth(db)));
+	.handler(async () => {
+		const video = readVideoV1Config(process.env);
+		const disabledImages = disabledEzPicProductKeysFromEnvironment(process.env);
+		return mediaHealthOutputSchema.parse({
+			...(await getAdminMediaHealth(db)),
+			switchLimits: {
+				generation: process.env.MEDIA_GENERATION_ENABLED === "true",
+				video: video.enabled && video.access !== null,
+				customers: video.access === "authenticated",
+				disabledImages: [...disabledImages],
+			},
+		});
+	});
 
 export const adminMediaTotals = adminProcedure
 	.route({

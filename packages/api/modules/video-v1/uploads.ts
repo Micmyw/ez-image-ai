@@ -1,9 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { getVideoModelOptions, VIDEO_MODEL_CATALOG } from "@repo/config/video-models";
+import {
+	ACTIVE_VIDEO_MODELS,
+	getVideoModelOptions,
+	VIDEO_CUSTOMER_ACCESS_KEY,
+	VIDEO_GENERATION_KEY,
+	videoGenerationKeys,
+} from "@repo/config/video-models";
 import { canAccessVideoV1, readVideoV1Config } from "@repo/config/video-v1";
 import { db } from "@repo/database/client";
 import { createMediaUploadSessionTransaction } from "@repo/database/media-assets";
+import { readDisabledVideoKeys } from "@repo/database/video-retail-eligibility";
 import {
 	getVideoUploadSession,
 	recordVideoInputIdentity,
@@ -42,14 +49,25 @@ export function validateVideoUpload(
 }
 
 /** Uploads precede model selection; require at least one currently admitted image option. */
-function requireVideoUploadAdmission(user: User) {
+async function requireVideoUploadAdmission(user: User) {
 	const environment = process.env;
 	const config = readVideoV1Config(environment);
 	if (!canAccessVideoV1(config, user)) throw new Error("VIDEO_ACCESS_DENIED");
+	const disabled = await readDisabledVideoKeys(
+		videoGenerationKeys(
+			ACTIVE_VIDEO_MODELS.map((model) => model.productKey),
+			user.role !== "admin",
+		),
+		db,
+	);
+	if (disabled.has(VIDEO_CUSTOMER_ACCESS_KEY)) throw new Error("VIDEO_ACCESS_DENIED");
+	if (disabled.has("media.generation.enabled") || disabled.has(VIDEO_GENERATION_KEY))
+		throw new Error("VIDEO_DISABLED");
 	const bindings = getVideoWorkflowReadinessBindings();
 	let unavailable: unknown = new Error("VIDEO_MODEL_OPTION_UNAVAILABLE");
 	const checked = new Set<string>();
-	for (const model of VIDEO_MODEL_CATALOG) {
+	for (const model of ACTIVE_VIDEO_MODELS) {
+		if (disabled.has(`media.model.${model.productKey}.enabled`)) continue;
 		for (const option of getVideoModelOptions(model.productKey, "image-to-video")) {
 			const selection = {
 				...option,
@@ -84,7 +102,7 @@ export async function createVideoUpload(
 	user: User,
 	input: { contentType: string; byteSize: number },
 ) {
-	const { config } = requireVideoUploadAdmission(user);
+	const { config } = await requireVideoUploadAdmission(user);
 	const entitlement = await loadUserPlanEntitlement(user.id);
 	const maximumBytes = Math.min(config.maxInputBytes, entitlement.maximumInputBytes);
 	validateVideoUpload(input, maximumBytes);

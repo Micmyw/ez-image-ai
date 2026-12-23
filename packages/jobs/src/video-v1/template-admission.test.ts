@@ -316,6 +316,23 @@ describe("template admission and public recovery state", () => {
 			requireVideoTemplateSceneEnvironment(template, { ...environment, ...override }),
 		).toThrow("VIDEO_EFFECT_DISABLED");
 	});
+	it("keeps the template audience independent and applies the video pause to new orders", async () => {
+		const overrides = vi.mocked(getActiveRuntimeConfigOverrides);
+		overrides.mockResolvedValueOnce([
+			{ configKey: "media.video.authenticated.enabled", value: false },
+		] as never);
+		await expect(
+			requireVideoTemplateRuntimeEnabled(template, environment),
+		).resolves.toBeUndefined();
+		const stop = [{ configKey: "media.video.enabled", value: false }] as never;
+		overrides.mockResolvedValueOnce(stop).mockResolvedValueOnce(stop);
+		await expect(requireVideoTemplateRuntimeEnabled(template, environment)).rejects.toThrow(
+			"VIDEO_EFFECT_DISABLED",
+		);
+		await expect(
+			requireVideoTemplateRuntimeEnabled(template, environment, "execution"),
+		).resolves.toBeUndefined();
+	});
 	it("checks the real scene product runtime key, not only its SKU", async () => {
 		vi.mocked(getActiveRuntimeConfigOverrides).mockResolvedValueOnce([
 			{ configKey: "media.model.image-nano-banana-2-lite.enabled", value: false },

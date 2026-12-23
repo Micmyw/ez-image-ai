@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 describe("admin media product selector", () => {
-	it("limits runtime product controls to the EzImageAI image catalog", () => {
-		const source = readFileSync(new URL("./MediaOperations.tsx", import.meta.url), "utf8");
+	it("limits runtime product controls to current image and active video models", () => {
+		const source = readFileSync(new URL("./GenerationControls.tsx", import.meta.url), "utf8");
 
 		expect(source).toContain("EZPIC_PRODUCT_KEYS");
-		expect(source).toContain('"image-nano-banana-2-lite"');
+		expect(source).toContain("ACTIVE_VIDEO_MODELS");
 		expect(source).toContain("products(`${key}.label`)");
 		expect(source).not.toContain("PRODUCT_MODEL_KEYS");
 		expect(source).not.toMatch(/image-fast|image-quality|Standard Edit|Quality Edit/);

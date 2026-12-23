@@ -1,6 +1,10 @@
 import { MEDIA_VERIFICATION_POLICY_VERSION, MEDIA_VERIFICATION_RULE_VERSION } from "@repo/ai";
-import { imageModerationProviderForEnvironment } from "@repo/config";
-import { productModelKeySchema } from "@repo/config";
+import { imageModerationProviderForEnvironment, productModelKeySchema } from "@repo/config";
+import {
+	ACTIVE_VIDEO_MODELS,
+	VIDEO_CUSTOMER_ACCESS_KEY,
+	VIDEO_GENERATION_KEY,
+} from "@repo/config/video-models";
 import {
 	isSafeFalReconciliationEndpoint,
 	replayPersistedMediaEvent,
@@ -123,8 +127,10 @@ export const setMediaRuntimeOverride = adminProcedure
 	.input(
 		operationSchema
 			.extend({
-				scope: z.enum(["GLOBAL", "MODEL"]),
-				productKey: productModelKeySchema.optional(),
+				scope: z.enum(["GLOBAL", "VIDEO", "VIDEO_ACCESS", "MODEL"]),
+				productKey: productModelKeySchema
+					.or(z.enum(ACTIVE_VIDEO_MODELS.map((model) => model.productKey)))
+					.optional(),
 				enabled: z.boolean(),
 			})
 			.superRefine((input, context) => {
@@ -135,10 +141,10 @@ export const setMediaRuntimeOverride = adminProcedure
 						path: ["productKey"],
 					});
 				}
-				if (input.scope === "GLOBAL" && input.productKey) {
+				if (input.scope !== "MODEL" && input.productKey) {
 					context.addIssue({
 						code: "custom",
-						message: "Global overrides cannot name a product",
+						message: "Only model overrides can name a product",
 						path: ["productKey"],
 					});
 				}
@@ -148,9 +154,13 @@ export const setMediaRuntimeOverride = adminProcedure
 		setAdminMediaRuntimeOverride(
 			{
 				configKey:
-					input.scope === "GLOBAL"
-						? "media.generation.enabled"
-						: `media.model.${input.productKey}.enabled`,
+					input.scope === "MODEL"
+						? `media.model.${input.productKey}.enabled`
+						: {
+								GLOBAL: "media.generation.enabled",
+								VIDEO: VIDEO_GENERATION_KEY,
+								VIDEO_ACCESS: VIDEO_CUSTOMER_ACCESS_KEY,
+							}[input.scope],
 				value: input.enabled,
 				actorUserId: user.id,
 				idempotencyKey: input.idempotencyKey,

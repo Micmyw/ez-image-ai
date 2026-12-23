@@ -13,6 +13,7 @@ import {
 	type PublicMetadataProps,
 } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
+import { applyPublicVideoSwitches } from "../../../modules/video-v1/public-availability.server";
 
 import styles from "../../../modules/magi-2/studio.module.css";
 
@@ -65,7 +66,7 @@ export default async function MagiPage({ searchParams }: PublicMetadataProps) {
 						copy={copy}
 						videoMessages={videoV1}
 						initialJobId={initialJobId}
-						plan={magiStudioPlan()}
+						plan={await applyPublicVideoSwitches(magiStudioPlan())}
 					/>
 					<section className={styles.faq} aria-labelledby="magi-questions">
 						<h2 id="magi-questions">{copy.faq}</h2>

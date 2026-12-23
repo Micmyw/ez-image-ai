@@ -1,5 +1,6 @@
 import {
 	VIDEO_MODEL_CATALOG,
+	VIDEO_GENERATION_KEY,
 	getVideoModelOptions,
 	isVideoModelRetired,
 } from "@repo/config/video-models";
@@ -45,7 +46,12 @@ export function hasAvailableVideoModel(
 	disabledKeys: ReadonlySet<string>,
 	pricingContext?: VideoRetailPricingContext,
 ): boolean {
-	if (!accessAllowed || disabledKeys.has("media.generation.enabled")) return false;
+	if (
+		!accessAllowed ||
+		disabledKeys.has("media.generation.enabled") ||
+		disabledKeys.has(VIDEO_GENERATION_KEY)
+	)
+		return false;
 	for (const model of VIDEO_MODEL_CATALOG) {
 		if (
 			model.status !== "implemented" ||
@@ -103,6 +109,7 @@ export function buildVideoCatalogModels(
 		if (accessAllowed && retired) commonReasons.push("VIDEO_MODEL_RETIRED");
 		if (
 			disabledKeys.has("media.generation.enabled") ||
+			disabledKeys.has(VIDEO_GENERATION_KEY) ||
 			disabledKeys.has(`media.model.${model.productKey}.enabled`)
 		)
 			commonReasons.push("VIDEO_DISABLED");

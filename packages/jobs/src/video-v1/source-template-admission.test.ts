@@ -15,6 +15,9 @@ const store = vi.hoisted(() => ({
 	replay: vi.fn(),
 	references: vi.fn(),
 }));
+vi.mock("@repo/database/video-retail-eligibility", () => ({
+	readDisabledVideoKeys: async () => new Set(),
+}));
 vi.mock("@repo/database/client", () => ({
 	db: {
 		generationJob: { findUnique: store.findUnique },

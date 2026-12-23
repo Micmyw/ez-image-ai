@@ -57,6 +57,11 @@ vi.mock("@repo/jobs/video-v1/workflow-binding", () => ({
 }));
 import { auth } from "@repo/auth";
 
+import { adminMediaHealth } from "../media/procedures/admin-diagnostics";
+import {
+	setMediaRuntimeOverride,
+	rollbackMediaRuntimeOverride,
+} from "../media/procedures/admin-operations";
 import { videoEffectsRouter } from "../video-effects/router";
 import { videoV1Router } from "./router";
 
@@ -116,9 +121,9 @@ let subscriptionId: string;
 let planId: string;
 let periodId: string;
 const periodEnd = () => new Date(Date.now() + 86_400_000);
-function signIn(id: string) {
+function signIn(id: string, role = "user") {
 	vi.mocked(auth.api.getSession).mockResolvedValue({
-		user: { id, role: "user", isAnonymous: false },
+		user: { id, role, isAnonymous: false },
 		session: { id: "test-session" },
 	} as never);
 }
@@ -283,7 +288,110 @@ async function addPaidPackBalance() {
 	return grantReferenceKey;
 }
 
+async function pauseGeneration(
+	scope: "GLOBAL" | "VIDEO" | "VIDEO_ACCESS" | "MODEL",
+	productKey?: string,
+) {
+	signIn(ownerId, "admin");
+	const stop = await scoped(() =>
+		call(
+			setMediaRuntimeOverride,
+			{
+				scope,
+				productKey,
+				enabled: false,
+				reason: "Pause for isolated admission check",
+				idempotencyKey: crypto.randomUUID(),
+			},
+			ctx,
+		),
+	);
+	signIn(ownerId);
+	return async () => {
+		signIn(ownerId, "admin");
+		await scoped(() =>
+			call(
+				rollbackMediaRuntimeOverride,
+				{
+					overrideId: stop.id,
+					reason: "Restore isolated admission settings",
+					idempotencyKey: crypto.randomUUID(),
+				},
+				ctx,
+			),
+		);
+		signIn(ownerId);
+	};
+}
+
 describe("ordinary and annual video pricing through protected RPC and PostgreSQL", () => {
+	it.each(["GLOBAL", "VIDEO", "VIDEO_ACCESS"] as const)(
+		"enforces %s for new requests and rechecks a quote without holding credits",
+		async (scope) => {
+			const quoted = await quote();
+			const resume = await pauseGeneration(scope);
+			try {
+				const catalog = await scoped(() => call(videoV1Router.catalog, undefined, ctx));
+				expect(catalog.available).toBe(false);
+				await expect(quote()).rejects.toThrow("VIDEO_DISABLED");
+				await expect(create(quoted.quoteId)).rejects.toThrow("VIDEO_DISABLED");
+				signIn(ownerId, "admin");
+				const health = await scoped(() => call(adminMediaHealth, undefined, ctx));
+				expect(health.switchLimits).toMatchObject({
+					generation: true,
+					video: true,
+					customers: true,
+				});
+				expect(health.overrides).toContainEqual(
+					expect.objectContaining({
+						scope: scope === "GLOBAL" ? "GENERATION" : scope,
+						enabled: false,
+						productKey: null,
+					}),
+				);
+				if (scope === "VIDEO_ACCESS") {
+					await expect(quote()).resolves.toHaveProperty("quoteId");
+				} else {
+					await expect(quote()).rejects.toThrow("VIDEO_DISABLED");
+				}
+				expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+			} finally {
+				await resume();
+			}
+			await expect(quote()).resolves.toHaveProperty("quoteId");
+		},
+	);
+	it("honors a Seedance 2.6 model stop after quoting without reserving credits or hiding 2.5", async () => {
+		vi.stubEnv("SEEDANCE_26_PRICE_ACCEPTED_VERSION", SEEDANCE_26_SUPPLIER_PRICE_VERSION);
+		const selection = { ...request, productKey: SEEDANCE_26_VIDEO_KEY };
+		const quoted = await scoped(() => call(videoV1Router.quote, selection, ctx));
+		const resume = await pauseGeneration("MODEL", SEEDANCE_26_VIDEO_KEY);
+		try {
+			const catalog = await scoped(() => call(videoV1Router.catalog, undefined, ctx));
+			expect(
+				catalog.models.find((item) => item.productKey === SEEDANCE_26_VIDEO_KEY)?.available,
+			).toBe(false);
+			expect(
+				catalog.models.find((item) => item.productKey === "video-seedance-2-5")?.available,
+			).toBe(true);
+			await expect(
+				scoped(() =>
+					call(
+						videoV1Router.jobs.create,
+						{
+							request: selection,
+							quoteId: quoted.quoteId,
+							idempotencyKey: crypto.randomUUID(),
+						},
+						ctx,
+					),
+				),
+			).rejects.toThrow("VIDEO_DISABLED");
+			expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+		} finally {
+			await resume();
+		}
+	});
 	it.each([...HAPPYWAN_VIDEO_KEYS, SEEDANCE_26_VIDEO_KEY])(
 		"quotes and reserves %s once, retaining its receipt after closing the tariff",
 		async (productKey) => {

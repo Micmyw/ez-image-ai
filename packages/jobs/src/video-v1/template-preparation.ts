@@ -286,7 +286,7 @@ export async function prepareVideoTemplate(
 		if (referenceTemplate) {
 			// The source photo and approved private motion clip are inputs, not first/last frames.
 			// Keep the existing review fence; this path never sends a scene-generation request.
-			await deps.requireRuntimeEnabled(template, env);
+			await deps.requireRuntimeEnabled(template, env, "execution");
 			await deps.store.finalizeVideoTemplateReferenceInput(jobId);
 		} else {
 			if (!execution.sceneProviderTaskId) {
@@ -316,7 +316,7 @@ export async function prepareVideoTemplate(
 					callbackUrl: request.callbackUrl,
 				};
 				try {
-					await deps.requireRuntimeEnabled(template, env);
+					await deps.requireRuntimeEnabled(template, env, "execution");
 				} catch {
 					return hold("VIDEO_TEMPLATE_RUNTIME_DISABLED");
 				}

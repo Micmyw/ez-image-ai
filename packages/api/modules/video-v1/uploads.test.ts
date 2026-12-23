@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/video-retail-eligibility", () => ({
+	readDisabledVideoKeys: async () => new Set(),
+}));
 vi.mock("@repo/database/media-assets", () => ({
 	createMediaUploadSessionTransaction: vi.fn(async () => undefined),
 }));

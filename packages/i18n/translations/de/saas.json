@@ -346,6 +346,27 @@
 				"providerFailures": "Provider-Fehler",
 				"eventFailures": "Ereignisfehler"
 			},
+			"controls": {
+				"title": "Generierung steuern",
+				"help": "Änderungen gelten für neue Anfragen. Preise, Guthaben und Sicherheitsregeln werden weiterhin geprüft.",
+				"global": "Alle Generierungen",
+				"globalHelp": "Pausiert Bilder und Videos auf der gesamten Website, auch für Gäste.",
+				"video": "Videogenerierung",
+				"videoHelp": "Gilt für Videomodelle und Videovorlagen. Die Bildeinstellungen bleiben erhalten.",
+				"access": "Videos für angemeldete Nutzer",
+				"accessHelp": "Wenn deaktiviert, können nur Administratoren reguläre Videos erstellen. Für Vorlagen gelten eigene Zugriffsregeln.",
+				"videoModels": "Videomodelle",
+				"imageModels": "Bildmodelle",
+				"locked": "Durch die Serverkonfiguration gesperrt",
+				"paused": "Übergeordneten Schalter aktivieren, um fortzufahren",
+				"stale": "Aktuelle Einstellungen werden geladen. Aktualisiere bei Bedarf die Systemdiagnose.",
+				"turnOn": "{name} aktivieren?",
+				"turnOff": "{name} deaktivieren?",
+				"modelHelp": "Diese Einstellung gilt für alle Funktionen, die dieses Modell verwenden.",
+				"reason": "Grund für das Prüfprotokoll (10–500 Zeichen)",
+				"cancel": "Abbrechen",
+				"changed": "Diese Einstellung wurde geändert. Schließe den Dialog und prüfe den aktuellen Stand."
+			},
 			"operations": {
 				"title": "Sichere Wiederherstellung",
 				"description": "Jede Aktion wird validiert, idempotent ausgeführt und protokolliert.",

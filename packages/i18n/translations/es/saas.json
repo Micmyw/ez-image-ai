@@ -346,6 +346,27 @@
 				"providerFailures": "Fallos del proveedor",
 				"eventFailures": "Fallos de eventos"
 			},
+			"controls": {
+				"title": "Controles de generación",
+				"help": "Los cambios se aplican a las nuevas solicitudes. Se mantienen las comprobaciones de precio, saldo y seguridad.",
+				"global": "Toda la generación",
+				"globalHelp": "Pausa las imágenes y los vídeos en todo el sitio, incluidas las solicitudes de invitados.",
+				"video": "Generación de vídeo",
+				"videoHelp": "Controla los modelos y las plantillas de vídeo. Se conservan los ajustes de imagen.",
+				"access": "Vídeo para usuarios con sesión iniciada",
+				"accessHelp": "Al desactivar esta opción, solo los administradores podrán generar vídeos normales. Las plantillas conservan sus propios permisos.",
+				"videoModels": "Modelos de vídeo",
+				"imageModels": "Modelos de imagen",
+				"locked": "Bloqueado por la configuración del servidor",
+				"paused": "En pausa por un control superior",
+				"stale": "Esperando la configuración actual. Si tarda, actualiza el panel de estado.",
+				"turnOn": "¿Activar {name}?",
+				"turnOff": "¿Desactivar {name}?",
+				"modelHelp": "Este ajuste se aplica a todas las funciones que utilizan este modelo.",
+				"reason": "Motivo para el registro de auditoría (10–500 caracteres)",
+				"cancel": "Cancelar",
+				"changed": "Alguien ha cambiado este ajuste. Cierra el diálogo y consulta el estado actual."
+			},
 			"operations": {
 				"title": "Recuperación segura",
 				"description": "Cada acción se valida, es idempotente y queda auditada.",

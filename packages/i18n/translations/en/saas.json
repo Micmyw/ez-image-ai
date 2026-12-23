@@ -346,6 +346,27 @@
 				"providerFailures": "Provider failures",
 				"eventFailures": "Event failures"
 			},
+			"controls": {
+				"title": "Generation controls",
+				"help": "Changes apply to new requests. Pricing, credit and safety checks still apply.",
+				"global": "All generation",
+				"globalHelp": "Pause images and videos across the site, including guest requests.",
+				"video": "Video generation",
+				"videoHelp": "Controls video models and video templates. Images keep their own settings.",
+				"access": "Video for signed-in users",
+				"accessHelp": "Turn off to restrict ordinary video generation to admins. Templates keep their own access rules.",
+				"videoModels": "Video models",
+				"imageModels": "Image models",
+				"locked": "Locked by deployment settings",
+				"paused": "Paused by a parent switch",
+				"stale": "Waiting for current settings. Refresh the health panel if this persists.",
+				"turnOn": "Enable {name}?",
+				"turnOff": "Disable {name}?",
+				"modelHelp": "This affects all features that use this model.",
+				"reason": "Reason for the audit log (10–500 characters)",
+				"cancel": "Cancel",
+				"changed": "Someone changed this setting. Close this dialog and check its current state."
+			},
 			"operations": {
 				"title": "Safe recovery operations",
 				"description": "Every action is validated, idempotent, and audited. Add a clear reason before running it.",

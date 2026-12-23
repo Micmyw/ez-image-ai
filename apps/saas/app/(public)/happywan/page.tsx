@@ -23,6 +23,7 @@ import {
 	type PublicMetadataProps,
 } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
+import { applyPublicVideoSwitches } from "../../../modules/video-v1/public-availability.server";
 
 import styles from "../../../modules/happywan/studio.module.css";
 
@@ -130,7 +131,7 @@ export default async function HappyWanPage({ searchParams }: PublicMetadataProps
 	const initialJobId = validVideoJobId(
 		typeof search.videoJob === "string" ? search.videoJob : null,
 	);
-	const plan = happyWanPlan();
+	const plan = await applyPublicVideoSwitches(happyWanPlan());
 	return (
 		<StudioShell>
 			<main className={styles.page} lang="en">

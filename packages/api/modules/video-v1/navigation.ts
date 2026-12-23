@@ -1,4 +1,8 @@
-import { VIDEO_MODEL_CATALOG } from "@repo/config/video-models";
+import {
+	VIDEO_MODEL_CATALOG,
+	VIDEO_CUSTOMER_ACCESS_KEY,
+	videoGenerationKeys,
+} from "@repo/config/video-models";
 import { needsVideoRetailEligibility } from "@repo/config/video-pricing.server";
 import { canAccessVideoV1, readVideoV1Config } from "@repo/config/video-v1";
 import { getSnapshotReader } from "@repo/database/client";
@@ -12,10 +16,7 @@ import { getVideoWorkflowReadinessBindings } from "@repo/jobs/video-v1/workflow-
 import { protectedProcedure } from "../../orpc/procedures";
 import { hasAvailableVideoModel } from "./catalog";
 
-const catalogKeys = [
-	"media.generation.enabled",
-	...VIDEO_MODEL_CATALOG.map((model) => `media.model.${model.productKey}.enabled`),
-];
+const catalogProducts = VIDEO_MODEL_CATALOG.map((model) => model.productKey);
 
 type VideoUser = NonNullable<Parameters<typeof canAccessVideoV1>[1]>;
 
@@ -28,7 +29,7 @@ export function videoCatalogPolicy(user: VideoUser) {
 		bindings: getVideoWorkflowReadinessBindings(),
 		query: {
 			ownerId: user.id,
-			catalogKeys: accessAllowed ? catalogKeys : [],
+			catalogKeys: accessAllowed ? videoGenerationKeys(catalogProducts, user.role !== "admin") : [],
 		},
 	};
 }
@@ -36,9 +37,14 @@ export function videoCatalogPolicy(user: VideoUser) {
 export async function readCatalogPolicy(user: VideoUser) {
 	const { query, ...policy } = videoCatalogPolicy(user);
 	const checkEligibility = policy.accessAllowed && needsVideoRetailEligibility(process.env);
+	const snapshot = await readVideoCatalogEligibility(
+		{ ...query, checkEligibility },
+		getSnapshotReader(),
+	);
 	return {
 		...policy,
-		...(await readVideoCatalogEligibility({ ...query, checkEligibility }, getSnapshotReader())),
+		...snapshot,
+		accessAllowed: policy.accessAllowed && !snapshot.disabledKeys.has(VIDEO_CUSTOMER_ACCESS_KEY),
 	};
 }
 
@@ -65,7 +71,11 @@ export function editorVideoAvailability(
 	policy: ReturnType<typeof videoCatalogPolicy>,
 	snapshot: Awaited<ReturnType<typeof getImageFundingBalance>>["video"],
 ) {
-	if (!policy.accessAllowed || snapshot?.ownerId !== policy.query.ownerId)
+	if (
+		!policy.accessAllowed ||
+		snapshot?.ownerId !== policy.query.ownerId ||
+		snapshot.disabledKeys.has(VIDEO_CUSTOMER_ACCESS_KEY)
+	)
 		return { available: false };
 	// A missing or invalid video price may hide the link, but must not
 	// discard the image balance, storage limits or account navigation.

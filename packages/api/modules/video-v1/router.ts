@@ -94,6 +94,7 @@ const quote = protectedProcedure
 			return createVideoQuoteRecord(
 				{
 					ownerId: user.id,
+					actorIsAdmin: user.role === "admin",
 					request: input,
 					price,
 					visualSafetyProfile,

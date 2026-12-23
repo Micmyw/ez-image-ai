@@ -410,6 +410,23 @@ export function getVideoModel(productKey: string): VideoModelDefinition | undefi
 export function isVideoModelRetired(productKey: string): boolean {
 	return productKey === "video-seedance-1-5-pro";
 }
+
+export const ACTIVE_VIDEO_MODELS = VIDEO_MODEL_CATALOG.filter(
+	(model) => model.status === "implemented" && !isVideoModelRetired(model.productKey),
+);
+export const VIDEO_GENERATION_KEY = "media.video.enabled";
+export const VIDEO_CUSTOMER_ACCESS_KEY = "media.video.authenticated.enabled";
+
+/** Templates keep their own audience. Only ordinary non-admin requests use the customer gate. */
+export function videoGenerationKeys(productKeys: readonly string[], checkCustomerAccess: boolean) {
+	return [
+		"media.generation.enabled",
+		VIDEO_GENERATION_KEY,
+		...(checkCustomerAccess ? [VIDEO_CUSTOMER_ACCESS_KEY] : []),
+		...productKeys.map((productKey) => `media.model.${productKey}.enabled`),
+	];
+}
+
 export function getVideoModelOptions(productKey: string, mode: VideoMode): VideoModelOption[] {
 	const entry = getVideoModel(productKey);
 	if (!entry || entry.status !== "implemented") return [];

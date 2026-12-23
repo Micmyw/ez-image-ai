@@ -346,6 +346,27 @@
 				"providerFailures": "Échecs fournisseur",
 				"eventFailures": "Échecs d'événements"
 			},
+			"controls": {
+				"title": "Contrôles de génération",
+				"help": "Les changements concernent les nouvelles demandes. Les tarifs, les crédits et la sécurité restent vérifiés.",
+				"global": "Toutes les générations",
+				"globalHelp": "Suspend les images et les vidéos sur tout le site, y compris pour les visiteurs.",
+				"video": "Génération de vidéos",
+				"videoHelp": "Contrôle les modèles et les effets vidéo. Les réglages des images restent inchangés.",
+				"access": "Vidéo pour les utilisateurs connectés",
+				"accessHelp": "Désactivez cette option pour réserver la génération vidéo classique aux administrateurs. Les effets gardent leurs propres règles d’accès.",
+				"videoModels": "Modèles vidéo",
+				"imageModels": "Modèles d’image",
+				"locked": "Verrouillé par la configuration du serveur",
+				"paused": "En pause via un contrôle supérieur",
+				"stale": "Chargement des réglages en cours. Si nécessaire, actualisez le panneau de diagnostic.",
+				"turnOn": "Activer {name} ?",
+				"turnOff": "Désactiver {name} ?",
+				"modelHelp": "Ce réglage concerne toutes les fonctionnalités qui utilisent ce modèle.",
+				"reason": "Motif pour le journal d’audit (10 à 500 caractères)",
+				"cancel": "Annuler",
+				"changed": "Ce réglage a changé. Fermez la fenêtre et vérifiez son état actuel."
+			},
 			"operations": {
 				"title": "Récupération sécurisée",
 				"description": "Chaque action est validée, idempotente et auditée.",

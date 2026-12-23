@@ -546,7 +546,7 @@ export async function submitVideoAttempt(
 		? { input: undefined, sandRequest: undefined, providerModelId: sourceRequest.modelId }
 		: prepareVideoProviderRequest(snapshot, callbackUrl, imageUrl, motionUrl);
 	if (snapshot.videoEffectTemplate)
-		await requireVideoTemplateRuntimeEnabled(snapshot.videoEffectTemplate, deps.env);
+		await requireVideoTemplateRuntimeEnabled(snapshot.videoEffectTemplate, deps.env, "execution");
 	let claim: Awaited<ReturnType<Store["claimVideoProviderSubmission"]>>;
 	try {
 		claim = await deps.store.claimVideoProviderSubmission({

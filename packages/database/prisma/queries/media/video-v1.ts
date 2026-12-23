@@ -11,6 +11,7 @@ import {
 	MAGI_VIDEO_KEY,
 	MAGI_MODEL_CONTRACT_VERSION,
 	VIDEO_MODEL_CATALOG_VERSION,
+	videoGenerationKeys,
 } from "@repo/config/video-models";
 import {
 	createVideoResolutionPolicy,
@@ -264,6 +265,7 @@ function assertSealedInput(
 
 type VideoQuoteRecordInput = {
 	ownerId: string;
+	actorIsAdmin?: boolean;
 	request: VideoRequest;
 	price: VideoPrice;
 	visualSafetyProfile: VideoVisualSafetyProfile;
@@ -302,7 +304,7 @@ async function createVideoQuoteInTransaction(
 		!input.price.pricingBasis
 	)
 		throw new Error("VIDEO_PRICE_NOT_CONFIGURED");
-	const now = await databaseNow(tx);
+	const now = await admissionTime(tx, input);
 	// The atomic submission revalidates once under the credit-account lock.
 	if (!submission?.admitting)
 		await assertVideoRetailEligibility(input.ownerId, input.price.pricingDetails, tx, now);
@@ -494,7 +496,7 @@ export async function submitVideoJobRecord(
 				existing.inputFingerprint !== fingerprintGenerationQuoteSecurityPayload(existing)
 			)
 				throw new Error("IDEMPOTENCY_CONFLICT");
-			if (existing.expiresAt <= (await databaseNow(tx))) throw new Error("QUOTE_EXPIRED");
+			if (existing.expiresAt <= (await admissionTime(tx, input))) throw new Error("QUOTE_EXPIRED");
 			// This key already received a changed price. Only an explicit quote
 			// confirmation may authorize it; a retry can never turn into a charge.
 			return { kind: "quote_only" as const, quote: publicVideoQuote(existing) };
@@ -528,6 +530,7 @@ export async function submitVideoJobRecord(
 
 type VideoJobRecordInput = {
 	ownerId: string;
+	actorIsAdmin?: boolean;
 	quoteId: string;
 	idempotencyKey: string;
 	request: VideoRequest;
@@ -558,10 +561,6 @@ async function createVideoJobInTransaction(
 	const request = parseVideoRequest(input.request, true);
 	if (!input.idempotencyKey.trim() || input.idempotencyKey.length > 128)
 		throw new Error("INVALID_IDEMPOTENCY_KEY");
-	const requiresScene =
-		input.template?.template.schemaVersion === 1 ||
-		input.template?.template.schemaVersion === 3 ||
-		input.template?.template.schemaVersion === 4;
 	// Every mutable admission predicate is protected by the ordered advisory/
 	// row locks below. READ COMMITTED observes the prior lock holder's commit;
 	// a SERIALIZABLE snapshot taken before waiting needlessly aborts busy bursts.
@@ -610,7 +609,7 @@ async function createVideoJobInTransaction(
 				EXISTS(
 					SELECT 1 FROM "runtime_config_override"
 					WHERE "active" = true AND "value" = 'false'::jsonb
-						AND "configKey" IN ('media.generation.enabled', ${`media.model.${requestProduct(request)}.enabled`}, ${requiresScene ? `media.model.${input.template!.template.scene.productKey}.enabled` : `media.model.${requestProduct(request)}.enabled`}, ${requiresScene ? "media.model.image-nano-banana-2-lite.enabled" : `media.model.${requestProduct(request)}.enabled`})
+						AND "configKey" = ANY(${admissionKeys(input)}::text[])
 				) AS "blocked"`;
 	if (!capacity) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
 	const { now } = capacity;
@@ -756,7 +755,7 @@ async function createVideoJobInTransaction(
 	// Refunds and reservations share this account lock. Read qualification in a
 	// separate statement after waiting; never lock billing rows in reverse order.
 	await tx.$queryRaw`SELECT "id" FROM "credit_account" WHERE "id" = ${account.id} FOR UPDATE`;
-	const admissionNow = await databaseNow(tx);
+	const admissionNow = await admissionTime(tx, input);
 	if (quote.expiresAt <= admissionNow) throw new Error("QUOTE_EXPIRED");
 	if (isSourceTemplateRequest(request))
 		await sourceTemplateAdmissionData(
@@ -965,8 +964,24 @@ export async function listVideoJobRecords(
 	};
 }
 
-async function databaseNow(tx: MediaDatabaseClient): Promise<Date> {
-	const [row] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+type AdmissionTarget = Pick<VideoQuoteRecordInput, "request" | "template" | "actorIsAdmin">;
+
+function admissionKeys({ request, template, actorIsAdmin }: AdmissionTarget) {
+	const models = [requestProduct(request)];
+	const effect = template?.template;
+	if (effect && effect.schemaVersion !== 2)
+		models.push(effect.scene.productKey, "image-nano-banana-2-lite");
+	return videoGenerationKeys(models, !effect && !isSourceTemplateRequest(request) && !actorIsAdmin);
+}
+
+// Check the current switches with the clock read, including after waiting on the credit lock.
+async function admissionTime(tx: MediaDatabaseClient, input: AdmissionTarget): Promise<Date> {
+	const [row] = await tx.$queryRaw<Array<{ now: Date; blocked: boolean }>>`
+		SELECT clock_timestamp() AS "now", EXISTS (
+			SELECT 1 FROM runtime_config_override WHERE active AND value = 'false'::jsonb
+			AND "configKey" = ANY(${admissionKeys(input)}::text[])
+		) AS blocked`;
 	if (!row) throw new Error("DATABASE_CLOCK_UNAVAILABLE");
+	if (row.blocked) throw new Error("VIDEO_DISABLED");
 	return row.now;
 }

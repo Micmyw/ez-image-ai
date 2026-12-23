@@ -19,6 +19,14 @@ import {
 import { disabledCatalogKeysSql } from "./model-switches";
 import type { MediaDatabaseClient } from "./types";
 
+/** Public tools and uploads only need the matching stop keys, never private override rows. */
+export async function readDisabledVideoKeys(keys: readonly string[], client: SnapshotReader) {
+	const [row] = await client.$queryRaw<{ disabled: string[] }[]>`
+		SELECT ${disabledCatalogKeysSql(keys)} AS disabled`;
+	if (!row) throw new Error("VIDEO_CATALOG_UNAVAILABLE");
+	return new Set(row.disabled);
+}
+
 /** Only the link and catalog share this read. Admission still checks eligibility under lock. */
 export async function readVideoCatalogEligibility(
 	{

@@ -1,4 +1,9 @@
 import { EZPIC_PRODUCT_KEYS, isImageAutomaticDeletionEnabled } from "@repo/config";
+import {
+	ACTIVE_VIDEO_MODELS,
+	VIDEO_CUSTOMER_ACCESS_KEY,
+	VIDEO_GENERATION_KEY,
+} from "@repo/config/video-models";
 
 import { Prisma } from "#prisma-runtime-client";
 
@@ -198,17 +203,22 @@ function safeUncertainReasonCode(
 function safeRuntimeOverrideTarget(
 	configKey: string,
 ):
-	| { scope: "GENERATION" | "GUEST"; productKey: null }
+	| { scope: "GENERATION" | "GUEST" | "VIDEO" | "VIDEO_ACCESS"; productKey: null }
+	| { scope: "VIDEO_MODEL"; productKey: string }
 	| { scope: "PRODUCT"; productKey: EzPicProductKey }
 	| null {
 	if (configKey === "media.generation.enabled") {
 		return { scope: "GENERATION", productKey: null };
 	}
 	if (configKey === GUEST_RUNTIME_CONFIG_KEY) return { scope: "GUEST", productKey: null };
+	if (configKey === VIDEO_GENERATION_KEY) return { scope: "VIDEO", productKey: null };
+	if (configKey === VIDEO_CUSTOMER_ACCESS_KEY) return { scope: "VIDEO_ACCESS", productKey: null };
 	const prefix = "media.model.";
 	const suffix = ".enabled";
 	if (!configKey.startsWith(prefix) || !configKey.endsWith(suffix)) return null;
 	const productKey = configKey.slice(prefix.length, -suffix.length);
+	if (ACTIVE_VIDEO_MODELS.some((model) => model.productKey === productKey))
+		return { scope: "VIDEO_MODEL", productKey };
 	return EZPIC_PRODUCT_KEYS.includes(productKey as EzPicProductKey)
 		? { scope: "PRODUCT", productKey: productKey as EzPicProductKey }
 		: null;
@@ -398,6 +408,9 @@ export async function getAdminMediaHealth(client: MediaTransactionClient, now = 
 				configKey: {
 					in: [
 						"media.generation.enabled",
+						VIDEO_GENERATION_KEY,
+						VIDEO_CUSTOMER_ACCESS_KEY,
+						...ACTIVE_VIDEO_MODELS.map(({ productKey }) => `media.model.${productKey}.enabled`),
 						GUEST_RUNTIME_CONFIG_KEY,
 						...EZPIC_PRODUCT_KEYS.map((productKey) => `media.model.${productKey}.enabled`),
 					],

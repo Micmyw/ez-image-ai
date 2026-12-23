@@ -4,6 +4,7 @@ import {
 	parseMediaEnabledProviders,
 } from "@repo/config";
 import type { VideoEffectTemplateConfig } from "@repo/config/video-effects.server";
+import { VIDEO_GENERATION_KEY } from "@repo/config/video-models";
 import { getActiveRuntimeConfigOverrides } from "@repo/database";
 import { db } from "@repo/database/client";
 
@@ -40,11 +41,13 @@ export function requireVideoTemplateSceneEnvironment(
 export async function requireVideoTemplateRuntimeEnabled(
 	template: VideoEffectTemplateConfig,
 	environment: Record<string, string | undefined> = process.env,
+	phase: "admission" | "execution" = "admission",
 ) {
 	requireVideoTemplateSceneEnvironment(template, environment);
 	const reference = template.schemaVersion === 2 && template.executionKind === "seedance-reference";
 	const keys = new Set([
 		"media.generation.enabled",
+		...(phase === "admission" ? [VIDEO_GENERATION_KEY] : []),
 		...(!reference
 			? [
 					`media.model.${template.scene.productKey}.enabled`,

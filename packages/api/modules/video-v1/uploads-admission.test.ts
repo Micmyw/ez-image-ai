@@ -2,9 +2,13 @@ import { VIDEO_MODEL_CATALOG_VERSION } from "@repo/config/video-models";
 import { VIDEO_SUPPLIER_PRICE_VERSION } from "@repo/config/video-pricing.server";
 import { createVideoVisualSafetyProfile } from "@repo/config/video-safety";
 import { createVideoTextSafetyProfile } from "@repo/config/video-text-safety";
+import { readDisabledVideoKeys } from "@repo/database/video-retail-eligibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@repo/database/client", () => ({ db: {} }));
+vi.mock("@repo/database/video-retail-eligibility", () => ({
+	readDisabledVideoKeys: vi.fn(async () => new Set()),
+}));
 vi.mock("@repo/database/media-assets", () => ({
 	createMediaUploadSessionTransaction: vi.fn(async () => undefined),
 }));
@@ -98,6 +102,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("video upload model admission", () => {
+	it.each(["media.video.enabled", "media.generation.enabled", "media.video.authenticated.enabled"])(
+		"applies %s before issuing an upload",
+		async (key) => {
+			vi.mocked(readDisabledVideoKeys).mockResolvedValueOnce(new Set([key]));
+			await expect(createVideoUpload({ id: "owner" }, input)).rejects.toThrow(
+				/VIDEO_(DISABLED|ACCESS_DENIED)/,
+			);
+			expect(createMediaUploadSessionTransaction).not.toHaveBeenCalled();
+		},
+	);
 	it.each([undefined, "", "[]", "not-json"])(
 		"admits a priced official image upload regardless of stale model scope %s",
 		async (scope) => {

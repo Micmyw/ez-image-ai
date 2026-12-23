@@ -164,6 +164,7 @@ export async function createVideoJob(
 		{
 			ownerId: context.userId,
 			...input,
+			actorIsAdmin: context.role === "admin",
 			price,
 			visualSafetyProfile,
 			textSafetyProfile,
@@ -224,6 +225,7 @@ export async function submitVideoJob(
 		result = await submitVideoJobRecord(
 			{
 				...owned,
+				actorIsAdmin: context.role === "admin",
 				price,
 				visualSafetyProfile,
 				textSafetyProfile,
