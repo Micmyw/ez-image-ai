@@ -441,6 +441,14 @@ async function openCreator(page: Page, path = "/create") {
 	}
 	await page.goto(path);
 	await expect(page.locator('[data-test="registered-generator"]')).toBeVisible({ timeout: 60_000 });
+	if (path === "/") {
+		const heading = page.locator("#image-editor h1");
+		await expect(heading).toHaveText("Free AI Image Editor With a Prompt");
+		await expect(heading.locator(".photo-free")).toBeVisible();
+		await expect(page.locator("#image-editor h1 + p")).toHaveText(
+			"Pick a style and add your photo. One free edit for eligible guests.",
+		);
+	}
 	await expect(page.getByRole("button", { name: /^Model: / })).toBeEnabled({ timeout: 60_000 });
 	await expect(page.locator('[data-test="generation-submit"]')).toContainText("credits", {
 		timeout: 60_000,

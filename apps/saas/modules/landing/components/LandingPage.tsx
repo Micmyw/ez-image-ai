@@ -66,7 +66,7 @@ export async function LandingPage({
 	const faqKeys = workspace ? CREATE_FAQ_KEYS : HOME_FAQ_KEYS;
 	const imageTitle = () => {
 		if (workspace) return t("studio.tools.title");
-		if (locale === "en" && !editor) {
+		if (locale === "en") {
 			return (
 				<span className="photo-headline">
 					<span className="photo-free">Free</span>{" "}
@@ -91,13 +91,10 @@ export async function LandingPage({
 			);
 		}
 		const accent = (children: ReactNode) => <span className="text-[#b79cff]">{children}</span>;
-		const promptTitle = t.rich("home.imageEditorHero.promptTitle", { accent });
-		// English uses the v2 prompt headline from first paint, without new experiment exposures.
-		if (locale === "en") return promptTitle;
 		return (
 			<HomepageHeadline
 				original={t.rich("home.imageEditorHero.title", { accent })}
-				alternative={promptTitle}
+				alternative={t.rich("home.imageEditorHero.promptTitle", { accent })}
 			/>
 		);
 	};
@@ -144,11 +141,7 @@ export async function LandingPage({
 						<GenerationWorkspaceHeading
 							imageTitle={imageTitle()}
 							imageDescription={
-								workspace
-									? t("home.create.subtitle")
-									: editor
-										? t("studio.subtitle")
-										: t("home.imageEditorHero.subtitle")
+								workspace ? t("home.create.subtitle") : t("home.imageEditorHero.subtitle")
 							}
 							videoTitle={t("videoV1.title")}
 							videoDescription={t("videoV1.description")}

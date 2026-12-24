@@ -202,15 +202,20 @@ describe("LandingPage hero hierarchy", () => {
 		expect(faq).toContain("model capabilities, and plan limits still apply");
 		expect(faq).not.toMatch(/no restrictions|unrestricted|uncensored/i);
 	});
-	it("keeps the guest offer off account and video headings", async () => {
-		const account = await renderLandingPage({ editor: <div /> });
-		expect(account.match(/<h1[\s\S]*?<\/h1>/)?.[0].replace(/<[^>]*>/g, "")).toBe(
-			"AI Image Editor With a Prompt",
-		);
+	it("keeps the same English headline, artwork and subtitle after sign-in", async () => {
+		const guest = await renderLandingPage();
+		const account = await renderLandingPage({ editor: <div data-test="registered-generator" /> });
+		const intro = (html: string) => html.match(/<h1\b[\s\S]*?<\/h1><p\b[\s\S]*?<\/p>/)?.[0];
+		expect(intro(account)).toContain('class="photo-free">Free</span>');
+		expect(intro(account)).toContain(englishMessages.home.imageEditorHero.subtitle);
+		expect(intro(account)).toBe(intro(guest));
+		expect(account).toContain('data-test="registered-generator"');
+	});
+	it("keeps the image headline out of video mode for both editors", async () => {
 		navigation.search = "mode=video";
-		const video = await renderLandingPage();
-		expect(video.match(/<h1[\s\S]*?<\/h1>/)?.[0]).toContain(videoMessages.videoV1.title);
-		for (const html of [account, video]) {
+		for (const editor of [undefined, <div key="account" />]) {
+			const html = await renderLandingPage({ editor });
+			expect(html.match(/<h1[\s\S]*?<\/h1>/)?.[0]).toContain(videoMessages.videoV1.title);
 			expect(html).not.toContain("photo-free");
 			expect(html).not.toContain("One free edit for eligible guests.");
 		}
