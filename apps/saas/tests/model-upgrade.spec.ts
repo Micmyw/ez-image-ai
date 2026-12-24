@@ -44,20 +44,27 @@ for (const width of [1440, 390]) {
 			route.fulfill({ json: { json: { available: true } } }),
 		);
 		await page.setViewportSize({ width, height: 1000 });
+		const instruction = "Keep this instruction while I compare image models.";
+		const quotes: unknown[] = [];
+		const expectedQuotes: unknown[] = [];
 		const businessRequests: string[] = [];
 		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			if (path === "/api/rpc/media/createQuote") {
+				quotes.push(request.postDataJSON().json);
+				return;
+			}
 			if (
-				/\/api\/rpc\/.*\/(createQuote|submitGuestGeneration|submitGeneration|retryGeneration|createCheckoutLink)/.test(
-					request.url(),
+				/\/api\/rpc\/.*\/(createQuote|submitGuestGeneration|submitGeneration|retryGeneration|createGeneration|createCheckoutLink|createImagePassCheckout|createCreditPackCheckout|submit)$/.test(
+					path,
 				)
 			)
-				businessRequests.push(request.url());
+				businessRequests.push(path);
 		});
 		await page.goto("/create?model=image-nano-banana-2-lite");
 		const form = page.locator('[data-test="registered-generator"]');
 		await expect(form).toHaveAttribute("data-editor-ready", "true");
 		const prompt = form.locator("textarea");
-		await prompt.fill("Keep this instruction while I compare image models.");
 		const account = (
 			await pool.query<{ credits: string; subscriptions: string }>(
 				`SELECT
@@ -89,10 +96,25 @@ for (const width of [1440, 390]) {
 				await option.click();
 				await expect(page).toHaveURL(new RegExp(`model=${productKey}(?:&|$)`));
 				if (freeDefault) {
+					if (productKey === "image-nano-banana-2-lite") await prompt.fill(instruction);
 					const submit = page.locator('[data-test="generation-submit"]');
 					await expect(submit).toBeEnabled();
 					await expect(submit).toContainText("5 credits");
 					await expect(page.locator('[data-test="editor-model-upgrade"]')).toHaveCount(0);
+					// Let each eligible 1K draft prepare before switching. The upgrade flow
+					// must never add a quote, submit a generation or start checkout.
+					expectedQuotes.push({
+						productKey,
+						input: {
+							kind: "text-to-image",
+							prompt: instruction,
+							skuKey:
+								productKey === "image-gpt-image-2" ? "gpt-image-2-1k" : "nano-banana-2-lite-1k",
+						},
+						fundingSource: "CREDITS",
+						preparation: { expectedCredits: "5", idempotencyKey: expect.stringMatching(/\S/) },
+					});
+					await expect.poll(() => quotes).toMatchObject(expectedQuotes);
 					if (productKey === "image-gpt-image-2") {
 						await page.locator('[data-test="editor-output-settings-trigger"]').click();
 						const settings = page.locator('[data-test="editor-output-settings-panel"]');
@@ -114,7 +136,7 @@ for (const width of [1440, 390]) {
 					await expect(page.locator('[data-test="editor-model-upgrade"]')).toBeEnabled();
 					await expect(page.locator('[data-test="editor-model-access-notice"]')).toBeVisible();
 				}
-				await expect(prompt).toHaveValue("Keep this instruction while I compare image models.");
+				await expect(prompt).toHaveValue(instruction);
 			}
 		}
 		await expect(modelTrigger).toContainText("Seedream 5 Pro");
@@ -123,7 +145,7 @@ for (const width of [1440, 390]) {
 		await expect(page.locator('[data-test="editor-model-access-notice"]')).toContainText(
 			"Seedream 5 Pro",
 		);
-		await expect(prompt).toHaveValue("Keep this instruction while I compare image models.");
+		await expect(prompt).toHaveValue(instruction);
 		await modelTrigger.click();
 		const selectedOption = page.locator('[data-test="editor-model-image-seedream-5-pro"]');
 		await expect(selectedOption).toContainText("Paid plan");
@@ -158,17 +180,18 @@ for (const width of [1440, 390]) {
 			JSON.parse(sessionStorage.getItem("ezpic.editor-upgrade.v1") ?? "null"),
 		);
 		expect(saved.draft.productKey).toBe("image-seedream-5-pro");
-		expect(saved.draft.input.prompt).toBe("Keep this instruction while I compare image models.");
+		expect(saved.draft.input.prompt).toBe(instruction);
 		expect(saved.draft.input.kind).toBe("text-to-image");
 		expect(saved.draft.input).not.toHaveProperty("sourceAssetId");
 		expect(saved.sourceReady).toBe(false);
 		await page.getByRole("link", { name: "Keep editing", exact: true }).click();
 		await expect(modelTrigger).toContainText("Seedream 5 Pro");
-		await expect(prompt).toHaveValue("Keep this instruction while I compare image models.");
+		await expect(prompt).toHaveValue(instruction);
 		await expect(dialog).toBeHidden();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
 			true,
 		);
+		expect(quotes).toMatchObject(expectedQuotes);
 		expect(businessRequests).toEqual([]);
 	});
 }

@@ -919,6 +919,33 @@ describe("GenerationForm submission callbacks", () => {
 			}),
 		);
 	});
+	it("cancels a pending 1K quote when a free account selects a paid size or model", async () => {
+		vi.useFakeTimers();
+		state.hasPaidImageAccess = false;
+		state.passAvailable = 0;
+		const renderFree = () =>
+			render(vi.fn(), null, ["image-gpt-image-2"], { allowedImageSkuKeys: ["gpt-image-2-1k"] });
+		state.values.productKey = "image-gpt-image-2";
+		state.values.skuKey = "gpt-image-2-1k";
+		renderFree();
+		await vi.advanceTimersByTimeAsync(1_199);
+		state.values.skuKey = "gpt-image-2-2k";
+		renderFree();
+		await vi.advanceTimersByTimeAsync(1_200);
+		state.values.productKey = "image-nano-banana-pro";
+		state.values.skuKey = "nano-banana-pro-4k";
+		renderFree();
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).not.toHaveBeenCalled();
+		state.values.productKey = "image-gpt-image-2";
+		state.values.skuKey = "gpt-image-2-1k";
+		renderFree();
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect(state.prepareGeneration).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ productKey: "image-gpt-image-2", expectedCredits: "5" }),
+		);
+		expect(state.mutateAsync).not.toHaveBeenCalled();
+	});
 	it("prepares a changed draft after an accepted job, without re-preparing that job's draft", async () => {
 		vi.useFakeTimers();
 		submit(render());
