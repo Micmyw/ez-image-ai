@@ -361,7 +361,7 @@ export function useGuestTrial({
 		setModerationError(null);
 		const attribution = captureBrowserGrowthAnalyticsAttribution();
 		try {
-			const next = await orpcClient.media.submitGuestGeneration({
+			const request = {
 				journey: { actionRef },
 				capabilityVersion,
 				productKey: draft.productKey,
@@ -373,7 +373,16 @@ export function useGuestTrial({
 				idempotencyKey: submissionAttempt.current!.idempotencyKey,
 				deviceId: await getGuestDeviceId(),
 				turnstileToken,
-			});
+			};
+			// An observed request boundary, not server admission. Keep it after device
+			// preparation and out of the business request's awaited critical path.
+			if (actionRef)
+				void trackGenerationJourney({
+					stage: "guest_generation_rpc_started",
+					actionRef,
+					publicModel: draft.productKey,
+				});
+			const next = await orpcClient.media.submitGuestGeneration(request);
 			rememberJourneyJob({
 				jobKey: next.jobId,
 				actionRef,
