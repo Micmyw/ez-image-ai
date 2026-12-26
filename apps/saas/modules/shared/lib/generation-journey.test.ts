@@ -83,6 +83,37 @@ describe("optional journey observations", () => {
 			properties: { journey: { version: 1, ...event } },
 		});
 	});
+	it("accepts the guest RPC observation only with consent and a keyed public model, without private fields", async () => {
+		const event = {
+			stage: "guest_generation_rpc_started",
+			actionRef: "10000000-0000-4000-8000-00000000003b",
+			publicModel: "image-gpt-image-2",
+		} as const;
+		vi.stubGlobal("document", doc("visible", false));
+		expect(await trackGenerationJourney(event)).toBe("blocked");
+		vi.stubGlobal("document", doc());
+		vi.stubGlobal("navigator", { globalPrivacyControl: true });
+		expect(await trackGenerationJourney(event)).toBe("blocked");
+		vi.stubGlobal("navigator", { globalPrivacyControl: false });
+		expect(await trackGenerationJourney({ ...event, actionRef: undefined })).toBe("rejected");
+		expect(await trackGenerationJourney({ ...event, publicModel: undefined })).toBe("rejected");
+		expect(
+			await trackGenerationJourney({ ...event, draftRef: "10000000-0000-4000-8000-00000000003c" }),
+		).toBe("rejected");
+		expect(
+			await trackGenerationJourney({ ...event, turnstileToken: "never-send" } as Parameters<
+				typeof trackGenerationJourney
+			>[0]),
+		).toBe("rejected");
+		expect(send).not.toHaveBeenCalled();
+		expect(await trackGenerationJourney(event)).toBe("sent");
+		expect(await trackGenerationJourney(event)).toBe("duplicate");
+		expect(send).toHaveBeenCalledOnce();
+		expect(send.mock.lastCall?.[0]).toEqual({
+			name: "generation_journey_observed_v1",
+			properties: { journey: { version: 1, ...event } },
+		});
+	});
 	it("keeps raw job keys out of event properties and contains dispatch failures", async () => {
 		vi.stubGlobal("document", doc());
 		expect(

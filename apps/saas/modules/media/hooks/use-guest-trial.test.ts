@@ -159,6 +159,8 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("@shared/lib/orpc-client", () => ({ orpcClient: { media: api } }));
 vi.mock("../lib/guest-device", () => device);
 
+import * as journey from "@shared/lib/generation-journey";
+
 import { useGuestTrial, type GuestToolPreset, type InlineGuestDraft } from "./use-guest-trial";
 
 const locationAssign = vi.fn();
@@ -226,6 +228,53 @@ describe("useGuestTrial", () => {
 				prompt: inlineDraft.prompt,
 			}),
 		);
+	});
+	it("observes the actual guest RPC boundary only once the device is ready, preserving the click", async () => {
+		const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
+		const actionRef = "10000000-0000-4000-8000-000000000039";
+		const track = vi.spyOn(journey, "trackGenerationJourney").mockResolvedValue("sent");
+		const pendingDevice = deferred<string>();
+		device.getGuestDeviceId.mockReturnValueOnce(pendingDevice.promise);
+		api.submitGuestGeneration.mockResolvedValueOnce(waitingSnapshot());
+		try {
+			const trial = renderHook(false, undefined, { inlineDraft });
+			const sending = trial.actions.submit("fresh-proof", { actionRef, startedAt: 123 });
+			expect(track).not.toHaveBeenCalled();
+			expect(api.submitGuestGeneration).not.toHaveBeenCalled();
+			pendingDevice.resolve("device-test");
+			await sending;
+			expect(track).toHaveBeenCalledExactlyOnceWith({
+				stage: "guest_generation_rpc_started",
+				actionRef,
+				publicModel: inlineDraft.productKey,
+			});
+			expect(api.submitGuestGeneration).toHaveBeenCalledOnce();
+			expect(api.submitGuestGeneration.mock.calls[0]![0]).toMatchObject({
+				journey: { actionRef },
+				deviceId: "device-test",
+				turnstileToken: "fresh-proof",
+			});
+			expect(track.mock.invocationCallOrder[0]).toBeLessThan(
+				api.submitGuestGeneration.mock.invocationCallOrder[0],
+			);
+		} finally {
+			track.mockRestore();
+		}
+	});
+	it("does not observe a guest RPC when the generation proof is missing", async () => {
+		const inlineDraft = { ...eligibleDraft().claimedDraft, capabilityVersion: "guest-v12" };
+		const track = vi.spyOn(journey, "trackGenerationJourney").mockResolvedValue("sent");
+		try {
+			const trial = renderHook(false, undefined, { inlineDraft });
+			await trial.actions.submit("", {
+				actionRef: "10000000-0000-4000-8000-00000000003a",
+				startedAt: 123,
+			});
+			expect(track).not.toHaveBeenCalled();
+			expect(api.submitGuestGeneration).not.toHaveBeenCalled();
+		} finally {
+			track.mockRestore();
+		}
 	});
 	it("admits only one request for repeated clicks while the first submission is pending", async () => {
 		api.getGuestEligibility.mockResolvedValue(eligibleDraft());

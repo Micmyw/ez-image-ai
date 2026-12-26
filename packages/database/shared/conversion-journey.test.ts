@@ -59,6 +59,26 @@ describe("versioned generation journey coverage", () => {
 			identities: 1,
 		});
 	});
+	it("counts a guest RPC observation as a keyed stage, not as admission", () => {
+		const result = buildGenerationJourney([
+			row("generate_clicked", { actionRef: action }),
+			row("guest_generation_rpc_started", { actionRef: action, publicModel: "image-gpt-image-2" }),
+			row("guest_generation_rpc_started", { actionRef: action, publicModel: "image-gpt-image-2" }),
+		]);
+		expect(result).toMatchObject({
+			clicks: 1,
+			admittedJobs: 0,
+			invalidEvents: 0,
+			unlinkedClicks: 1,
+		});
+		expect(result.stages.find((stage) => stage.stage === "guest_generation_rpc_started")).toEqual({
+			stage: "guest_generation_rpc_started",
+			evidence: "observed",
+			events: 2,
+			identities: 1,
+			unkeyed: 0,
+		});
+	});
 	it("leaves missing and ambiguous associations explicit without inventing abandoned customers", () => {
 		const result = buildGenerationJourney([
 			row("generate_clicked", { actionRef: action }),

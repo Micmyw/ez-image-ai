@@ -95,6 +95,31 @@ describe("image observation delivery", () => {
 		expect(body.path).toBe("/create");
 		expect(JSON.stringify(body)).not.toContain("private");
 	});
+	it("batches the guest RPC observation with the source stages under the existing deadline", async () => {
+		vi.useFakeTimers();
+		const { sendFirstPartyGrowthEvent: send } =
+			await import("@repo/utils/lib/conversion-transport");
+		const first = send(image);
+		const second = send({
+			name: "generation_journey_observed_v1",
+			properties: {
+				anonymousSessionHash: hash,
+				journey: {
+					version: 1,
+					stage: "guest_generation_rpc_started",
+					actionRef: "10000000-0000-4000-8000-00000000003d",
+					publicModel: "image-gpt-image-2",
+				},
+			},
+		});
+		expect(fetch).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(500);
+		await Promise.all([first, second]);
+		expect(fetch).toHaveBeenCalledOnce();
+		expect(bodies()[0].observations[1].event.properties.journey.stage).toBe(
+			"guest_generation_rpc_started",
+		);
+	});
 	it("groups the visible result with views but separates pages, purchases and different results", async () => {
 		vi.useFakeTimers();
 		const { sendFirstPartyGrowthEvent: send } =
