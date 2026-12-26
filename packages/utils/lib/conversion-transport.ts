@@ -30,6 +30,7 @@ const imageStages = new Set([
 	"upload_failed",
 	"generate_clicked",
 	"guest_draft_submit_started",
+	"guest_generation_rpc_started",
 	"quote_observed",
 	"job_admitted_observed",
 	"generation_failed_observed",

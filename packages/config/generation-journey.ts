@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { GUEST_TRIAL_MODELS } from "./guest-trial";
 import { JOURNEY_FEEDBACK_TOPICS } from "./journey-events";
 import { EZPIC_PRODUCT_KEYS } from "./product";
 
@@ -28,6 +29,7 @@ export const JOURNEY_OBSERVATION_STAGES = [
 	"upload_failed",
 	"generate_clicked",
 	"guest_draft_submit_started",
+	"guest_generation_rpc_started",
 	"quote_observed",
 	"job_admitted_observed",
 	"generation_failed_observed",
@@ -85,6 +87,15 @@ export const generationJourneyObservationSchema = generationJourneyDetailsSchema
 	})
 	.strict()
 	.refine((value) => value.entityHash === undefined)
+	.refine(
+		(value) =>
+			value.stage !== "guest_generation_rpc_started" ||
+			(!!value.actionRef &&
+				GUEST_TRIAL_MODELS.some((model) => model.productKey === value.publicModel) &&
+				Object.keys(value).every((key) =>
+					["version", "stage", "actionRef", "publicModel"].includes(key),
+				)),
+	)
 	.refine(
 		(value) =>
 			value.reason !== "nsfw_rejected" ||

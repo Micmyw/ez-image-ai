@@ -740,13 +740,14 @@ describe("consented first-party ingestion", () => {
 			}),
 		);
 	});
-	it.each(["generate_clicked", "guest_draft_submit_started"])(
+	it.each(["generate_clicked", "guest_draft_submit_started", "guest_generation_rpc_started"])(
 		"keeps %s as a browser observation, not a server confirmation",
 		async (stage) => {
 			const journey = {
 				version: 1,
 				stage,
 				actionRef: "6d4d1ea9-00c7-41e9-891b-be44e97016e1",
+				...(stage === "guest_generation_rpc_started" ? { publicModel: "image-gpt-image-2" } : {}),
 			};
 			await invoke({
 				...input,
