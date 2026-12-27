@@ -1,5 +1,7 @@
-export const ANIMAL_PATH = "/what-animal-do-i-look-like-ai";
-export const FRONT_ROW_PATH = "/fashion-show-front-row-ai";
+import { PORTRAIT_TOOL_PATHS } from "@repo/config/homepage-ideas";
+
+export const ANIMAL_PATH = PORTRAIT_TOOL_PATHS["animal-twin"];
+export const FRONT_ROW_PATH = PORTRAIT_TOOL_PATHS["front-row"];
 export const ANIMALS = ["fox", "deer", "cat", "leopard"] as const;
 export type Animal = (typeof ANIMALS)[number];
 export type AnimalChoice = Animal | "surprise";

@@ -370,12 +370,10 @@
 			"image": "Image",
 			"video": "Vidéo",
 			"items": {
-				"christmas": {
-					"title": "Fonds de Noël",
-					"description": "Entrez dans une boule à neige ou une douce scène d’hiver.",
-					"input": "Votre photo ou une scène de Noël",
-					"action": "Créer un fond d’écran",
-					"alt": "Une maison de Noël illuminée dans une boule à neige en verre"
+				"animalTwin": {
+					"title": "Mon double animal",
+					"action": "Créer mon portrait (EN)",
+					"alt": "Une femme en pull rouille aux côtés d’un renard roux"
 				},
 				"gtaWallpaper": {
 					"title": "Fond d’écran GTA 6",
@@ -1044,17 +1042,17 @@
 					"description": "Glissez pour révéler le style aquarelle. Essayez cette instruction avec votre propre photo.",
 					"action": "Essayer cette retouche"
 				},
-				"vintage-photo": {
-					"title": "Un portrait qui a une histoire.",
-					"label": "Portrait rétro",
-					"description": "Des tons chauds, un grain doux, un air d’album de famille. Donnez à votre portrait un style années 80.",
-					"action": "Transformer mon portrait"
+				"animal-twin": {
+					"title": "Quel est votre double animal ?",
+					"label": "Duo animal",
+					"description": "Ajoutez un selfie et posez avec un renard, un cerf, un chat ou une panthère des neiges. Ou laissez faire le hasard.",
+					"action": "Créer mon portrait (EN)"
 				},
-				"christmas": {
-					"title": "Un peu de magie de Noël au quotidien.",
-					"label": "Noël",
-					"description": "Rues enneigées, boules à neige lumineuses et animaux festifs. Créez un fond d’écran à votre image.",
-					"action": "Créer mon fond d’écran"
+				"front-row": {
+					"title": "Au premier rang du défilé",
+					"label": "Premier rang",
+					"description": "Votre portrait devient une vidéo de 8 secondes. La caméra s’approche, vous tournez la tête et souriez.",
+					"action": "Créer ma vidéo (EN)"
 				},
 				"green-booth-freestyle": {
 					"title": "Deux photos. Une scène.",
@@ -1063,6 +1061,8 @@
 					"action": "Créer cette vidéo"
 				}
 			},
+			"storyboard": "Storyboard",
+			"stylePreview": "Aperçu du style",
 			"image": "Idée photo",
 			"video": "Modèle vidéo",
 			"before": "Original",

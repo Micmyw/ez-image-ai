@@ -340,9 +340,13 @@ describe("LandingPage hero hierarchy", () => {
 			expect(Array.from(markup.matchAll(/quick-start-art--([\w-]+)/g), (m) => m[1])).toEqual([
 				"restore-photo",
 				"gta-6-wallpaper",
-				"christmas",
+				"animal-twin",
 			]);
-			for (const item of [copy.items.christmas, copy.items.restorePhoto, copy.items.gtaWallpaper]) {
+			for (const item of [
+				copy.items.animalTwin,
+				copy.items.restorePhoto,
+				copy.items.gtaWallpaper,
+			]) {
 				expect(markup).toContain(renderToStaticMarkup(<>{item.title}</>));
 				expect(markup).toContain(renderToStaticMarkup(<>{item.action}</>));
 			}
@@ -352,6 +356,8 @@ describe("LandingPage hero hierarchy", () => {
 				`href="/gta-6-wallpaper${locale === "en" ? "" : "?lang=" + locale}#scene=sports-car&amp;format=phone&amp;mode=photo"`,
 			);
 			expect(markup).not.toContain('data-quick-start="birthday-card"');
+			expect(markup).toContain('href="/what-animal-do-i-look-like-ai"');
+			expect(markup).not.toContain('data-quick-start="christmas"');
 			expect(markup).not.toContain("<video");
 			expect(markup).not.toContain("christmas-entry-link");
 		},

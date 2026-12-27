@@ -370,12 +370,10 @@
 			"image": "Imagen",
 			"video": "Vídeo",
 			"items": {
-				"christmas": {
-					"title": "Fondos de Navidad",
-					"description": "Entra en una bola de nieve o ilumina una acogedora escena invernal.",
-					"input": "Tu foto o una escena navideña",
-					"action": "Crear un fondo",
-					"alt": "Una casa navideña iluminada dentro de una bola de nieve de cristal"
+				"animalTwin": {
+					"title": "Mi doble animal",
+					"action": "Crear mi retrato (EN)",
+					"alt": "Una mujer con un jersey de color teja junto a un zorro rojo"
 				},
 				"gtaWallpaper": {
 					"title": "Fondo de GTA 6",
@@ -1044,17 +1042,17 @@
 					"description": "Desliza para descubrir el estilo acuarela. Prueba la instrucción con una foto tuya.",
 					"action": "Probar esta edición"
 				},
-				"vintage-photo": {
-					"title": "Un retrato con historia.",
-					"label": "Retrato retro",
-					"description": "Tonos cálidos, grano suave y aire de álbum familiar. Dale a tu retrato un estilo de los ochenta.",
-					"action": "Transformar mi retrato"
+				"animal-twin": {
+					"title": "¿Cuál es tu doble animal?",
+					"label": "Doble animal",
+					"description": "Sube un selfi y posa con un zorro, un ciervo, un gato o un leopardo de las nieves. O deja que te sorprendamos.",
+					"action": "Crear mi retrato (EN)"
 				},
-				"christmas": {
-					"title": "Un poco de magia navideña cada día.",
-					"label": "Navidad",
-					"description": "Calles nevadas, bolas de nieve luminosas y mascotas festivas. Crea un fondo a tu estilo.",
-					"action": "Crear mi fondo"
+				"front-row": {
+					"title": "El desfile desde primera fila",
+					"label": "Primera fila",
+					"description": "Tu foto se convierte en un vídeo de 8 segundos. La cámara se acerca, giras la cabeza y sonríes.",
+					"action": "Crear mi vídeo (EN)"
 				},
 				"green-booth-freestyle": {
 					"title": "Dos fotos. Un escenario.",
@@ -1063,6 +1061,8 @@
 					"action": "Crear este vídeo"
 				}
 			},
+			"storyboard": "Guion gráfico",
+			"stylePreview": "Vista de estilo",
 			"image": "Idea para fotos",
 			"video": "Plantilla de vídeo",
 			"before": "Original",

@@ -1,11 +1,29 @@
-/** Public identifiers shared by homepage click events and their administrator report. */
-export const HOMEPAGE_SHOWCASE_IDEAS = [
+export const PORTRAIT_TOOL_PATHS = {
+	"animal-twin": "/what-animal-do-i-look-like-ai",
+	"front-row": "/fashion-show-front-row-ai",
+} as const;
+export type PortraitTool = keyof typeof PORTRAIT_TOOL_PATHS;
+
+export function portraitToolForPath(path: string | null) {
+	if (path === PORTRAIT_TOOL_PATHS["animal-twin"]) return "animal-twin";
+	if (path === PORTRAIT_TOOL_PATHS["front-row"]) return "front-row";
+	return null;
+}
+
+/** Keep past placements in the analytics catalog even when their slides rotate out. */
+export const ACTIVE_SHOWCASE_IDEAS = [
 	"watercolor",
-	"vintage-photo",
-	"christmas",
+	"animal-twin",
+	"front-row",
 	"green-booth-freestyle",
 ] as const;
+export const HOMEPAGE_SHOWCASE_IDEAS = [
+	...ACTIVE_SHOWCASE_IDEAS,
+	"vintage-photo",
+	"christmas",
+] as const;
 export const HOMEPAGE_QUICK_START_IDEAS = [
+	"animal-twin",
 	"sheru-bhai",
 	"christmas",
 	"restore-photo",

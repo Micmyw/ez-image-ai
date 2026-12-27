@@ -213,6 +213,19 @@ describe("customer conversion cohort", () => {
 			create("popup", {
 				diagnostics: { homepageIdea: "christmas", homepagePlacement: "showcase" },
 			}),
+			create("animal", {
+				diagnostics: { homepageIdea: "animal-twin", homepagePlacement: "showcase" },
+			}),
+			create("animal", {
+				diagnostics: { homepageIdea: "animal-twin", homepagePlacement: "showcase" },
+			}),
+			create("card", {
+				diagnostics: { homepageIdea: "animal-twin", homepagePlacement: "quick-start" },
+			}),
+			create("fashion", {
+				name: "homepage_idea_preview_selected",
+				diagnostics: { homepageIdea: "front-row", homepagePlacement: "showcase" },
+			}),
 			create("invalid", {
 				diagnostics: { homepageIdea: "unknown", homepagePlacement: "showcase" },
 			}),
@@ -227,7 +240,15 @@ describe("customer conversion cohort", () => {
 				device: "mobile",
 			},
 		).homepageIdeas;
-		expect(report).toHaveLength(10);
+		expect(report).toHaveLength(13);
+		expect(report.filter((row) => row.idea === "animal-twin")).toMatchObject([
+			{ placement: "showcase", createClicks: 2, createVisitors: 1 },
+			{ placement: "quick-start", createClicks: 1, createVisitors: 1 },
+		]);
+		expect(report.find((row) => row.idea === "front-row")).toMatchObject({
+			previewVisitors: 1,
+			createClicks: 0,
+		});
 		expect(report.find((row) => row.idea === "gta-6-wallpaper")).toMatchObject({
 			placement: "quick-start",
 			createClicks: 1,

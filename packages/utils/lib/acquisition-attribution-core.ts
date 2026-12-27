@@ -1,3 +1,5 @@
+import { PORTRAIT_TOOL_PATHS } from "@repo/config/homepage-ideas";
+
 import type { FirstTouchAttribution } from "./acquisition-attribution";
 
 export const ATTRIBUTION_COOKIE_NAME = "ezimage_first_touch";
@@ -30,6 +32,7 @@ export function collectCheckoutTrigger(value: string, now = new Date()): Capture
 }
 
 const fixedPaths = new Set([
+	...Object.values(PORTRAIT_TOOL_PATHS),
 	"/",
 	"/pricing",
 	"/image-pass",

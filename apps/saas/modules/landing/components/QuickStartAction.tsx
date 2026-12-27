@@ -28,7 +28,15 @@ export function QuickStartAction({
 				status: "selected",
 			},
 		});
-		if (!prompt || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		if (
+			!prompt ||
+			event.type === "auxclick" ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		)
+			return;
 		if (applyPrompt(prompt)) event.preventDefault();
 	}
 
@@ -38,6 +46,9 @@ export function QuickStartAction({
 			prefetch={false}
 			className="quick-start-card"
 			data-quick-start={idea}
+			onAuxClick={(event) => {
+				if (event.button === 1) select(event);
+			}}
 			onClick={select}
 		>
 			{children}

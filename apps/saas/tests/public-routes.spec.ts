@@ -751,9 +751,7 @@ test("the local picker keeps the composer stable without a catalog or guest requ
 	expect(reads).toEqual([]);
 });
 
-test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
-	page,
-}, testInfo) => {
+test("Animal twin homepage entry works on desktop and mobile", async ({ page }, testInfo) => {
 	test.setTimeout(120_000);
 	await mockPublicImageAvailability(page);
 	await page.goto("/");
@@ -764,8 +762,8 @@ test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
 	await expect(showcase).toBeVisible();
 	await showcase.getByRole("button", { name: "Close previews", exact: true }).click();
 	await expect(showcase).toBeHidden();
-	const entry = page.locator('[data-quick-start="christmas"]');
-	await expect(entry).toHaveAttribute("href", "/christmas-wallpaper");
+	const entry = page.locator('[data-quick-start="animal-twin"]');
+	await expect(entry).toHaveAttribute("href", "/what-animal-do-i-look-like-ai");
 	await expect(page.locator("footer a[href='/christmas-wallpaper']")).toBeAttached();
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await entry.scrollIntoViewIfNeeded();
@@ -796,16 +794,16 @@ test("Christmas wallpaper homepage entry works on desktop and mobile", async ({
 			)
 			.toBe(true);
 		expect(await entry.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
-		await entry.screenshot({ path: testInfo.outputPath(`christmas-home-${width}.png`) });
-		await page.screenshot({ path: testInfo.outputPath(`christmas-sticky-${width}.png`) });
+		await entry.screenshot({ path: testInfo.outputPath(`animal-twin-home-${width}.png`) });
+		await page.screenshot({ path: testInfo.outputPath(`animal-twin-sticky-${width}.png`) });
 	}
 	await page.locator('[data-test="header-navigation-trigger"]').click();
 	await expect(page.locator(".studio-header-drawer")).toBeVisible();
 	await page.keyboard.press("Escape");
 	await entry.focus();
 	await page.keyboard.press("Enter");
-	await expect(page).toHaveURL(/\/christmas-wallpaper$/, { timeout: 30_000 });
-	await expect(page.locator(".christmas-style-grid article")).toHaveCount(6);
+	await expect(page).toHaveURL(/\/what-animal-do-i-look-like-ai$/, { timeout: 30_000 });
+	await expect(page.getByRole("radio", { name: "Surprise me" })).toBeChecked();
 });
 
 test("Christmas wallpaper presets preserve photos and export clean crops at actual resolution", async ({

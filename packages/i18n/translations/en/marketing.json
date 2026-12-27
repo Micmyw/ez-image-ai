@@ -370,12 +370,10 @@
 			"image": "Image",
 			"video": "Video",
 			"items": {
-				"christmas": {
-					"title": "Christmas wallpaper",
-					"description": "Step inside a snow globe, or light up a cozy winter scene.",
-					"input": "Your photo or a festive scene",
-					"action": "Make a wallpaper",
-					"alt": "A glowing Christmas cottage inside a glass snow globe"
+				"animalTwin": {
+					"title": "Animal twin portrait",
+					"action": "Make my portrait",
+					"alt": "A woman in a rust knit beside a red fox"
 				},
 				"gtaWallpaper": {
 					"title": "GTA 6 wallpaper",
@@ -1044,17 +1042,17 @@
 					"description": "Slide to reveal the watercolor look. Try the prompt with a photo of your own.",
 					"action": "Try this photo edit"
 				},
-				"vintage-photo": {
-					"title": "A portrait with a little history.",
-					"label": "Vintage portrait",
-					"description": "Warm tones, soft grain, an old family-album feel. Give your portrait an eighties look.",
-					"action": "Restyle my portrait"
+				"animal-twin": {
+					"title": "Meet your animal twin",
+					"label": "Animal twin",
+					"description": "Pose with a fox, deer, cat or snow leopard. Pick a partner or let us surprise you.",
+					"action": "Make my portrait"
 				},
-				"christmas": {
-					"title": "A little holiday magic, every day.",
-					"label": "Christmas",
-					"description": "Snowy streets, glowing snow globes and festive pets. Make a wallpaper that feels like you.",
-					"action": "Make my wallpaper"
+				"front-row": {
+					"title": "Your front row moment",
+					"label": "Front row",
+					"description": "Take a front row seat in an 8-second video. The camera moves in as you turn and smile.",
+					"action": "Create my video"
 				},
 				"green-booth-freestyle": {
 					"title": "Two photos. One stage.",
@@ -1063,6 +1061,8 @@
 					"action": "Make this video"
 				}
 			},
+			"storyboard": "Storyboard",
+			"stylePreview": "Style preview",
 			"image": "Photo idea",
 			"video": "Video template",
 			"before": "Original",

@@ -292,52 +292,63 @@
 }
 .homepage-showcase-portrait {
 	position: relative;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 3%;
+	display: grid;
+	grid-template-columns: 39fr 61fr;
+	gap: 3px;
 	width: 100%;
 	height: 100%;
-	padding: 6% 4%;
-	background: radial-gradient(ellipse at 70% 35%, #d3c3aa, #928575);
+	background: #2e2627;
 }
-.homepage-showcase-portrait figure {
+.homepage-showcase-portrait figure,
+.homepage-showcase-triptych figure {
 	margin: 0;
 	position: relative;
-	box-shadow: 0 12px 24px #30231450;
+	min-height: 0;
+	overflow: hidden;
 }
 .homepage-showcase-portrait img {
 	display: block;
 	width: 100%;
-	height: auto;
-	max-height: 100%;
-	object-fit: contain;
+	height: 100%;
+	object-fit: cover;
 }
-.homepage-showcase-source {
-	width: 23%;
-	transform: rotate(-4deg);
-	border: 5px solid #f4ebda;
+.homepage-showcase-source img {
+	object-position: 50% 34%;
+}
+.homepage-showcase-result img {
+	object-position: 50% 39%;
 }
 .homepage-showcase-result {
-	width: 58%;
-	transform: rotate(1deg);
-	/* Give the original a reading beat before revealing the edited portrait. */
-	animation: showcase-photo-reveal 1800ms ease-in-out 1800ms both paused;
+	animation: showcase-photo-reveal 450ms ease-out 160ms both paused;
 }
-.homepage-showcase-portrait figcaption {
+.homepage-showcase-portrait figcaption,
+.homepage-showcase-triptych figcaption {
 	position: absolute;
 	left: 50%;
-	bottom: -9px;
-	transform: translate(-50%, 100%);
-	color: #2a211b;
-	font-size: 11px;
+	bottom: clamp(8px, 1.5vw, 18px);
+	transform: translateX(-50%);
+	background: #17121dd9;
+	padding: 4px 9px;
+	border-radius: 6px;
+	white-space: nowrap;
+	color: white;
+	font-size: clamp(10px, 1vw, 12px);
 	font-weight: 600;
+	font-variant-numeric: tabular-nums;
 }
 .homepage-showcase-portrait-arrow {
-	width: 24px;
-	flex-shrink: 0;
-	color: #4e4134;
-	animation: showcase-photo-reveal 800ms ease-in-out 1200ms both paused;
+	position: absolute;
+	z-index: 1;
+	top: 50%;
+	left: 39%;
+	transform: translate(-50%, -50%);
+	width: clamp(26px, 4vw, 40px);
+	height: auto;
+	padding: 6px;
+	border-radius: 50%;
+	background: white;
+	color: #201a21;
+	animation: showcase-photo-reveal 300ms ease-out both paused;
 }
 .homepage-showcase-portrait[data-ready="true"]
 	:is(.homepage-showcase-result, .homepage-showcase-portrait-arrow) {
@@ -366,16 +377,16 @@
 	height: 100%;
 	min-height: 0;
 	object-fit: cover;
-	animation: showcase-photo-reveal 1800ms ease-in-out both paused;
+	animation: showcase-photo-reveal 440ms ease-out both paused;
 }
 .homepage-showcase-triptych[data-ready="true"] img {
 	animation-play-state: running;
 }
-.homepage-showcase-triptych img:nth-child(2) {
-	animation-delay: 1000ms;
+.homepage-showcase-triptych figure:nth-child(2) img {
+	animation-delay: 140ms;
 }
-.homepage-showcase-triptych img:nth-child(3) {
-	animation-delay: 2000ms;
+.homepage-showcase-triptych figure:nth-child(3) img {
+	animation-delay: 280ms;
 }
 .homepage-showcase-player {
 	position: relative;
@@ -461,6 +472,9 @@
 	font-weight: 600;
 	letter-spacing: 0.12em;
 	text-transform: uppercase;
+}
+.homepage-showcase-caption {
+	display: none;
 }
 .homepage-showcase .homepage-showcase-title {
 	margin: 0;
@@ -749,15 +763,34 @@
 		margin-top: 5px;
 		line-height: 1.45;
 	}
-	.homepage-showcase-portrait figcaption {
-		font-size: 9px;
-		bottom: -4px;
+	.homepage-showcase-triptych {
+		gap: 2px;
 	}
-	.homepage-showcase-source {
-		border-width: 3px;
+}
+/* Keep all faces clear on narrow portrait comparisons and storyboards. */
+@media (max-width: 580px) {
+	.homepage-showcase-media:is([data-kind="storyboard"], [data-kind="portrait"])
+		.homepage-showcase-sample,
+	.homepage-showcase-eyebrow:has(.homepage-showcase-caption) > :first-child {
+		display: none;
 	}
-	.homepage-showcase-portrait-arrow {
-		width: 16px;
+	.homepage-showcase-caption {
+		display: inline;
+	}
+	.homepage-showcase:has(.homepage-showcase-caption) > [data-showcase-close] {
+		top: 0;
+		right: 0;
+		border: 6px solid transparent;
+		background-clip: padding-box;
+	}
+	.homepage-showcase-portrait figcaption,
+	.homepage-showcase-triptych figcaption {
+		bottom: 6px;
+		padding: 3px 7px;
+	}
+	.homepage-showcase-result figcaption {
+		left: 8px;
+		transform: none;
 	}
 }
 @media (prefers-reduced-motion: reduce) {

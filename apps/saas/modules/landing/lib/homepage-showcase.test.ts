@@ -37,13 +37,15 @@ describe("homepage showcase", () => {
 	it("leaves deep links uninterrupted", () => {
 		expect(canAutoShowHomepageShowcase("", "#image-editor")).toBe(false);
 	});
-	it("keeps three photo ideas ahead of one landscape video", () => {
+	it("keeps the first comparison and actual video around the new portrait and storyboard", () => {
 		expect(HOMEPAGE_SHOWCASE_KEYS).toEqual([
 			"watercolor",
-			"vintage-photo",
-			"christmas",
+			"animal-twin",
+			"front-row",
 			"green-booth-freestyle",
 		]);
+		expect(HOMEPAGE_SHOWCASE_MEDIA["front-row"].kind).toBe("storyboard");
+		expect(HOMEPAGE_SHOWCASE_MEDIA["front-row"].images).toHaveLength(3);
 		const template = getVideoTemplate("green-booth-freestyle");
 		expect(template?.sample?.video).toMatch(/^https:\/\//);
 		expect(template?.canonicalPath).toBe("/video-templates/green-booth-freestyle");
@@ -89,14 +91,17 @@ describe("homepage showcase", () => {
 			expect(thumbnail).toBe(`/images/landing/variants/showcase-${key}-144.${hash}.webp`);
 		},
 	);
-	it.each([de, es, fr])("has complete translated preview controls and descriptions", (messages) => {
-		const expected = en.home.showcasePopup;
-		const actual = messages.home.showcasePopup;
-		expect(Object.keys(actual).sort()).toEqual(Object.keys(expected).sort());
-		expect(Object.keys(actual.items).sort()).toEqual([...HOMEPAGE_SHOWCASE_KEYS].sort());
-		for (const item of Object.values(actual.items)) {
-			expect(item.title.length).toBeGreaterThan(0);
-			expect(item.description.length).toBeGreaterThan(0);
-		}
-	});
+	it.each([en, de, es, fr])(
+		"has complete translated preview controls and descriptions",
+		(messages) => {
+			const expected = en.home.showcasePopup;
+			const actual = messages.home.showcasePopup;
+			expect(Object.keys(actual).sort()).toEqual(Object.keys(expected).sort());
+			expect(Object.keys(actual.items).sort()).toEqual([...HOMEPAGE_SHOWCASE_KEYS].sort());
+			for (const item of Object.values(actual.items)) {
+				expect(item.title.length).toBeGreaterThan(0);
+				expect(item.description.length).toBeGreaterThan(0);
+			}
+		},
+	);
 });

@@ -218,19 +218,73 @@ await test("the local HTML embeds only inert JSON and its own pinned script", as
 	assert.ok(html.includes("default-src 'none'"));
 });
 
+async function details(events, props, pages = []) {
+	const range = { events, props, overview: {}, pages, source: [] };
+	const html = await render({ captured: now.toISOString(), ranges: [range] });
+	const data = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1];
+	const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+	const document = {
+		body: { dataset: {} },
+		addEventListener() {},
+		querySelector: (s) => (s === "#chart" ? null : { textContent: data }),
+	};
+	return runInNewContext(script + "\nfeatures(state.range)", { document, window: document });
+}
+
+await test("portrait clicks separate people, actions and entry placements without inventing missing values", async () => {
+	const events = inventory({
+		events: [
+			{ name: "portrait_showcase_viewed", visitors: 10, events: 17 },
+			{ name: "animal_twin_preview_selected", visitors: 6, events: 9 },
+			{ name: "animal_twin_clicked", visitors: 4, events: 7 },
+			{ name: "front_row_clicked", visitors: 2, events: 3 },
+			{ name: "front_row_generate_clicked", visitors: 1, events: 2 },
+			{ name: "front_row_confirm_clicked", visitors: 1, events: 1 },
+			{ name: "animal_twin_private", visitors: 7, events: 42 },
+		],
+	});
+	assert.equal(events.animal_twin_private, undefined);
+	assert.deepEqual(propertyDimensions(events), ["animal_twin_entry", "front_row_entry"]);
+	assert.deepEqual(
+		propertyDimensions({ portrait_showcase_viewed: events.portrait_showcase_viewed }),
+		[],
+	);
+	const a = "prop:animal_twin_entry";
+	const rows = dimension(
+		{
+			dim: a,
+			rows: [
+				{ key: "image_tools", uv: 3, events: 5 },
+				{ key: "video_templates", uv: 7, events: 9 },
+				{ key: "private", uv: 2, events: 3 },
+			],
+		},
+		a,
+		catalog,
+	);
+	assert.deepEqual(rows, [{ key: "image_tools", visitors: 3, count: 5 }]);
+	const view = await details(
+		events,
+		{
+			animal_twin_entry: rows,
+			front_row_entry: [{ key: "homepage_popup", visitors: 2, count: 3 }],
+		},
+		[{ path: "/what-animal-do-i-look-like-ai", uv: 5, pv: 11 }],
+	);
+	assert.match(view, /记录 10 人、17 次/);
+	assert.match(view, /访问内页<\/td><td>.*?5 人.*?11 次.*?<\/td><td>—<\/td>/);
+	const before = await details({}, {});
+	assert.match(before, /本期暂无入口点击明细/);
+	assert.match(before, /本期暂无弹窗推荐栏的展示记录/);
+	assert.doesNotMatch(before, /— 人、— 次/);
+	assert.match(view, /点击站内入口<\/td><td>.*?4 人.*?7 次.*?2 人.*?3 次/);
+	assert.match(view, /图片工具区<\/td><td>.*?3 人.*?5 次.*?<\/td><td>—<\/td>/);
+	assert.match(view, /首页弹窗<\/td><td>—<\/td><td>.*?2 人.*?3 次/);
+	assert.match(view, /确认视频积分<\/td><td>不适用<\/td><td>.*?1 人.*?1 次/);
+	assert.doesNotMatch(view, /private|undefined|NaN/);
+});
+
 await test("Starter details distinguish missing entries, clicks, redirects and site-wide payments", async () => {
-	async function details(events, props) {
-		const range = { events, props, overview: {}, pages: [], source: [] };
-		const html = await render({ captured: now.toISOString(), ranges: [range] });
-		const data = html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1];
-		const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-		const document = {
-			body: { dataset: {} },
-			addEventListener() {},
-			querySelector: (s) => (s === "#chart" ? null : { textContent: data }),
-		};
-		return runInNewContext(script + "\nfeatures(state.range)", { document, window: document });
-	}
 	const clicks = { starter_plan_clicked: { visitors: 2, count: 4 } };
 	const props = { starter_entry: [{ key: "homepage_popup", visitors: 2, count: 4 }] };
 	const old = await details(clicks, props);

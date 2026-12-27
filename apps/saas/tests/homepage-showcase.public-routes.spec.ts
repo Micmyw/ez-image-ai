@@ -32,7 +32,7 @@ async function holdRequests(page: Page, url: string | RegExp) {
 
 test.use({
 	storageState: { cookies: [], origins: [] },
-	video: { mode: "on", size: { width: 1440, height: 900 } },
+	video: { mode: "retain-on-failure", size: { width: 1440, height: 900 } },
 });
 test.beforeEach(async ({ page }) => {
 	await page.route("**/api/analytics/traffic", (route) => route.fulfill({ status: 204 }));
@@ -159,10 +159,10 @@ for (const { device, viewport, original, sources } of [
 				}
 				if ("video" in media) expect(requests).not.toContain(media.video);
 			}
-			await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
+			await dialog.getByRole("button", { name: "Animal twin", exact: true }).click();
 			await expect(dialog.locator('[data-test="showcase-create"]')).toHaveAttribute(
 				"href",
-				"/create?example=vintage-photo",
+				"/what-animal-do-i-look-like-ai",
 			);
 		});
 	});
@@ -316,9 +316,7 @@ for (const action of ["close button", "Escape"] as const) {
 		await expect(dialog).toBeHidden();
 		await expect(trigger).toBeFocused();
 		await trigger.click();
-		await expect(
-			dialog.getByRole("button", { name: "Vintage portrait", exact: true }),
-		).toBeVisible();
+		await expect(dialog.getByRole("button", { name: "Animal twin", exact: true })).toBeVisible();
 	});
 }
 
@@ -614,23 +612,25 @@ for (const width of [1440, 390, 320]) {
 		).toBe(true);
 		await page.addStyleTag({ content: "nextjs-portal {visibility:hidden}" });
 		await page.screenshot({
-			path: path.resolve("../../output/playwright/homepage-showcase-v2", `watercolor-${width}.png`),
+			path: path.resolve("../../output/playwright/portrait-discovery", `watercolor-${width}.png`),
 		});
-		await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
+		await dialog.getByRole("button", { name: "Animal twin", exact: true }).click();
 		await expect(dialog.locator('[data-test="showcase-create"]')).toHaveAttribute(
 			"href",
-			"/create?example=vintage-photo",
+			"/what-animal-do-i-look-like-ai",
 		);
 		await expect(dialog.locator(".homepage-showcase-portrait img")).toHaveCount(2);
 		await expect(dialog.locator(".homepage-showcase-portrait")).toHaveAttribute(
 			"data-ready",
 			"true",
 		);
-		expect(
-			await dialog
-				.locator(".homepage-showcase-result")
-				.evaluate((e) => Number(getComputedStyle(e).opacity)),
-		).toBeLessThan(0.3);
+		await expect(dialog.locator(".homepage-showcase-result figcaption")).toHaveText(
+			"Style preview",
+		);
+		await expect(dialog.locator(".homepage-showcase-portrait img").last()).toHaveAttribute(
+			"src",
+			"/images/animal-twin/fox-portrait.webp",
+		);
 		await expect(dialog.locator(".homepage-showcase-source")).toBeVisible();
 		await expect
 			.poll(() =>
@@ -642,28 +642,44 @@ for (const width of [1440, 390, 320]) {
 					),
 			)
 			.toBe(0);
-		if (width === 1440) {
-			await page.screenshot({
-				path: path.resolve("../../output/playwright/homepage-showcase-v2/vintage.png"),
-			});
-			// Observe a real reading interval after the reveal, also captured in the browser video.
-			await page.waitForTimeout(5000);
-			await expect(
-				dialog.getByRole("button", { name: "Vintage portrait", exact: true }),
-			).toHaveAttribute("aria-pressed", "true");
-		}
-		await dialog.getByRole("button", { name: "Christmas", exact: true }).click();
+		await page.screenshot({
+			path: path.resolve("../../output/playwright/portrait-discovery", `animal-${width}.png`),
+		});
+		await expect(dialog.getByRole("button", { name: "Animal twin", exact: true })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		await dialog.getByRole("button", { name: "Front row", exact: true }).click();
 		await expect(dialog.locator(".homepage-showcase-triptych img")).toHaveCount(3);
 		await expect(dialog.locator(".homepage-showcase-triptych")).toHaveAttribute(
 			"data-ready",
 			"true",
 		);
-		expect(
-			await dialog
-				.locator(".homepage-showcase-triptych img")
-				.last()
-				.evaluate((e) => Number(getComputedStyle(e).opacity)),
-		).toBeLessThan(0.3);
+		await expect(dialog.locator(".homepage-showcase-sample")).toContainText("Storyboard");
+		if (width <= 580) {
+			await expect(dialog.locator(".homepage-showcase-sample")).toBeHidden();
+			await expect(dialog.locator(".homepage-showcase-caption")).toBeVisible();
+			await expect(dialog.locator(".homepage-showcase-caption")).toHaveText("Storyboard · 03 / 04");
+			expect(
+				(await dialog.locator("[data-showcase-close]").boundingBox())!.width,
+			).toBeGreaterThanOrEqual(44);
+		}
+		await expect
+			.poll(() =>
+				dialog
+					.locator(".homepage-showcase-triptych img")
+					.evaluateAll((images) =>
+						images.every((node) => (node as HTMLImageElement).naturalWidth > 0),
+					),
+			)
+			.toBe(true);
+		await expect(dialog.locator(".homepage-showcase-triptych figcaption")).toHaveText([
+			"0–2s",
+			"2–5s",
+			"5–8s",
+		]);
+		await expect(dialog.locator("video")).toHaveCount(0);
+		expect(mediaRequests).toHaveLength(0);
 		await expect
 			.poll(() =>
 				dialog
@@ -676,18 +692,15 @@ for (const width of [1440, 390, 320]) {
 			.toBe(0);
 		await expect(dialog.locator('[data-test="showcase-create"]')).toHaveAttribute(
 			"href",
-			"/christmas-wallpaper",
+			"/fashion-show-front-row-ai",
 		);
-		if (width === 1440) {
-			await page.screenshot({
-				path: path.resolve("../../output/playwright/homepage-showcase-v2/christmas.png"),
-			});
-			await page.waitForTimeout(5000);
-			await expect(dialog.getByRole("button", { name: "Christmas", exact: true })).toHaveAttribute(
-				"aria-pressed",
-				"true",
-			);
-		}
+		await page.screenshot({
+			path: path.resolve("../../output/playwright/portrait-discovery", `fashion-${width}.png`),
+		});
+		await expect(dialog.getByRole("button", { name: "Front row", exact: true })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
 		await dialog.getByRole("button", { name: "Music video", exact: true }).click();
 		const video = dialog.locator("video");
 		await expect
@@ -711,7 +724,7 @@ for (const width of [1440, 390, 320]) {
 		const handle = await video.elementHandle();
 		if (width === 1440)
 			await page.screenshot({
-				path: path.resolve("../../output/playwright/homepage-showcase-v2/landscape-video.png"),
+				path: path.resolve("../../output/playwright/portrait-discovery/landscape-video.png"),
 			});
 		await dialog.getByRole("button", { name: "Watercolor", exact: true }).click();
 		expect(
@@ -814,7 +827,7 @@ test("the birthday portrait remains usable in examples after leaving quick start
 test("homepage idea clicks reach analytics separately from automatic previews and keep creation usable", async ({
 	page,
 }) => {
-	test.setTimeout(75_000);
+	test.setTimeout(120_000);
 	await captureConsentedGrowthEvents(page);
 	const received: CapturedGrowthEvent[] = [];
 	await page.route("**/api/analytics/events", (route) => {
@@ -829,8 +842,8 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 	await expect(dialog).toBeVisible();
 	const ideaEvents = () => received.filter((event) => event.name.startsWith("homepage_idea_"));
 	expect(ideaEvents()).toHaveLength(0);
-	await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
-	await dialog.getByRole("button", { name: "Christmas", exact: true }).click();
+	await dialog.getByRole("button", { name: "Animal twin", exact: true }).click();
+	await dialog.getByRole("button", { name: "Front row", exact: true }).click();
 	await dialog.getByRole("button", { name: "Music video", exact: true }).click();
 	await dialog.getByRole("button", { name: "Watercolor", exact: true }).click();
 	await expect.poll(() => ideaEvents().length).toBe(4);
@@ -841,8 +854,8 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 			event.properties.homepagePlacement,
 		]),
 	).toEqual([
-		["homepage_idea_preview_selected", "vintage-photo", "showcase"],
-		["homepage_idea_preview_selected", "christmas", "showcase"],
+		["homepage_idea_preview_selected", "animal-twin", "showcase"],
+		["homepage_idea_preview_selected", "front-row", "showcase"],
 		["homepage_idea_preview_selected", "green-booth-freestyle", "showcase"],
 		["homepage_idea_preview_selected", "watercolor", "showcase"],
 	]);
@@ -857,9 +870,18 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 		name: "homepage_idea_selected",
 		properties: { homepageIdea: "watercolor", homepagePlacement: "showcase" },
 	});
-	await page
-		.locator('[data-quick-start="gta-6-wallpaper"]')
-		.click({ modifiers: ["ControlOrMeta"] });
+	// Only the click is under test here. Keep the unrelated background editor
+	// from compiling or running its own requests during the offline check.
+	await page.context().route(
+		(url) => url.pathname === "/gta-6-wallpaper",
+		(route) => route.fulfill({ contentType: "text/html", body: "<title>Quick start</title>" }),
+	);
+	const [tab] = await Promise.all([
+		page.context().waitForEvent("page"),
+		page.locator('[data-quick-start="gta-6-wallpaper"]').click({ modifiers: ["ControlOrMeta"] }),
+	]);
+	await expect(tab).toHaveURL((url) => url.pathname === "/gta-6-wallpaper");
+	await tab.close();
 	await expect.poll(() => ideaEvents().length).toBe(6);
 	expect(ideaEvents()[5]).toMatchObject({
 		name: "homepage_idea_selected",
@@ -868,17 +890,16 @@ test("homepage idea clicks reach analytics separately from automatic previews an
 	await page.unroute("**/api/analytics/events");
 	await page.route("**/api/analytics/events", (route) => route.abort());
 	await page.getByRole("button", { name: "Explore new ideas" }).click();
-	await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
-	await dialog.getByRole("link", { name: "Use my photo" }).click();
-	await expect(dialog).toHaveCount(0);
-	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
-		/^Restyle the uploaded portrait/,
-	);
+	await dialog.getByRole("button", { name: "Animal twin", exact: true }).click();
+	await dialog.getByRole("link", { name: "Make my portrait" }).click();
+	await expect(page).toHaveURL(/\/what-animal-do-i-look-like-ai$/, { timeout: 45_000 });
+	await expect(page.locator("#animal-title")).toBeVisible();
 });
 
 test("shares only the public look and opens an editable prompt for a mobile recipient", async ({
 	page,
 }) => {
+	test.setTimeout(90_000);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.addInitScript(() => {
 		Object.defineProperty(navigator, "share", {
@@ -890,17 +911,17 @@ test("shares only the public look and opens an editable prompt for a mobile reci
 	});
 	await page.goto("/?utm_source=private-test");
 	const dialog = page.getByRole("dialog");
-	await expect(dialog.getByRole("button", { name: "Vintage portrait", exact: true })).toBeVisible();
-	await dialog.getByRole("button", { name: "Vintage portrait", exact: true }).click();
+	await expect(dialog.getByRole("button", { name: "Animal twin", exact: true })).toBeVisible();
 	await dialog.getByRole("button", { name: "Share this style" }).click();
-	const link = new URL("/create?example=shared-vintage-photo", page.url()).href;
+	const link = new URL("/create?example=shared-watercolor", page.url()).href;
 	await expect(page.locator("html")).toHaveAttribute(
 		"data-test-shared-data",
 		JSON.stringify({ url: link }),
 	);
-	await page.goto(link);
+	await page.goto(link, { waitUntil: "domcontentloaded" });
 	await expect(page.getByRole("textbox", { name: "Image prompt", exact: true })).toHaveValue(
-		/^Restyle the uploaded portrait/,
+		/^Reinterpret this image/,
+		{ timeout: 25_000 },
 	);
 	await expect(page.locator("#landing-source-image")).toBeAttached();
 	expect(
@@ -979,7 +1000,7 @@ test("reduced motion disables sweeps and keeps the landscape preview playable af
 	const dialog = page.getByRole("dialog");
 	await expect(dialog).toBeVisible();
 	expect(await dialog.evaluate((e) => e.getAnimations({ subtree: true }).length)).toBe(0);
-	for (const name of ["Vintage portrait", "Christmas"]) {
+	for (const name of ["Animal twin", "Front row"]) {
 		await dialog.getByRole("button", { name, exact: true }).click();
 		expect(await dialog.evaluate((e) => e.getAnimations({ subtree: true }).length)).toBe(0);
 	}

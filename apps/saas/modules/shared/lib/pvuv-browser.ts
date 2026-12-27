@@ -2,7 +2,7 @@ import {
 	growthExperimentVariant,
 	HOMEPAGE_HEADLINE_EXPERIMENT,
 } from "@repo/config/growth-experiments";
-import { analyticsPageLocation, publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
+import { analyticsPageLocation } from "@repo/utils/lib/analytics-page";
 import { analyticsCookieValue } from "@repo/utils/lib/analytics-policy";
 import {
 	hasGrowthAnalyticsConsent,
@@ -10,17 +10,13 @@ import {
 } from "@repo/utils/lib/growth-analytics-cookie";
 import { PVUV_ORIGIN, PVUV_SITE } from "@repo/utils/lib/pvuv";
 
-import { publicPageUpdates } from "../../../content/page-updates";
 import { STUDIO_MUG_EXAMPLE } from "../../landing/lib/quick-start-ideas";
-import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
+import { ANIMAL_PATH, isAnimalChoice } from "../../portrait-trends/lib/paths";
+import { isPublicAnalyticsLanding } from "./public-analytics-landing";
 
 const collector = "https://in.pvuv.ai";
 const ingest = collector + "/in";
 const pageEvents = new Set(["pageview", "page_pulse", "page_leave", "identify"]);
-const publicLandings = new Set<string>([
-	...publicPageUpdates.map((entry) => entry.path),
-	...Object.keys(PUBLIC_PAGE_LANGUAGES),
-]);
 const publicQueryKeys = new Set([
 	"lang",
 	"mode",
@@ -47,6 +43,7 @@ type State = {
 	loaded: boolean;
 	script?: HTMLScriptElement;
 	lastExposure?: string;
+	lastAnimalPage?: string;
 };
 const documents = new WeakMap<Browser, State>();
 
@@ -102,11 +99,18 @@ function publicPage(value: unknown) {
 			url.username ||
 			url.password ||
 			url.hash ||
-			(!publicLandings.has(path) && !publicAnalyticsPath(url))
+			!isPublicAnalyticsLanding(url)
 		)
 			return null;
 		for (const [key, value] of url.searchParams) {
 			if (path === "/image-to-image" && key === "example" && value === STUDIO_MUG_EXAMPLE) continue;
+			if (
+				path === ANIMAL_PATH &&
+				key === "look" &&
+				url.searchParams.getAll(key).length === 1 &&
+				isAnimalChoice(value)
+			)
+				continue;
 			if (!publicQueryKeys.has(key)) return null;
 		}
 		// Campaign sanitization also applies to newer landing pages outside the legacy GA4 list.
@@ -152,6 +156,10 @@ function safeBody(browser: Browser, state: State, body: unknown) {
 			if (!event || event.s !== PVUV_SITE || !Number.isFinite(event.ts) || event.ts < state.since)
 				return [];
 			const url = publicPage(event.u);
+			// The SDK reports every SPA query change. A new animal choice, including
+			// switching back to Surprise, is still part of the same public visit.
+			const animalView = event.e === "pageview" && url && new URL(url).pathname === ANIMAL_PATH;
+			if (event.e === "pageview" && !animalView) state.lastAnimalPage = undefined;
 			if (!url || (event.e === "identify" && (!state.userId || event.uid !== state.userId)))
 				return [];
 			const hash = readGrowthAnalyticsSessionHash(browser.document.cookie);
@@ -163,6 +171,10 @@ function safeBody(browser: Browser, state: State, body: unknown) {
 				event.p.variant === growthExperimentVariant(HOMEPAGE_HEADLINE_EXPERIMENT, hash);
 			// A real homepage exposure can flush after the visitor opens a private result.
 			if (!exposure && (!pageEvents.has(event.e) || !publicPage(browser.location.href))) return [];
+			if (animalView) {
+				if (state.lastAnimalPage === url) return [];
+				state.lastAnimalPage = url;
+			}
 			// Use the same campaign-value sanitizer as the site's GA4 integration for first touch.
 			const first = new URL("/", PVUV_ORIGIN);
 			for (const [key, field] of [
@@ -262,6 +274,7 @@ export function updatePvuvBrowser(browser: Browser, allowed: boolean, userId?: s
 	state.userId = userId && /^[a-zA-Z0-9_-]{1,128}$/.test(userId) ? userId : undefined;
 	if (!permitted) {
 		state.lastExposure = undefined;
+		state.lastAnimalPage = undefined;
 		state.identified = undefined;
 		if (state.loaded) browser.pvuv?.("consent", "denied");
 		return;

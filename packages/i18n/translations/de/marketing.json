@@ -370,12 +370,10 @@
 			"image": "Bild",
 			"video": "Video",
 			"items": {
-				"christmas": {
-					"title": "Weihnachten",
-					"description": "Ab in die Schneekugel oder mitten in eine gemütliche Winterszene.",
-					"input": "Dein Foto oder eine Weihnachtsszene",
-					"action": "Hintergrund gestalten",
-					"alt": "Ein beleuchtetes Weihnachtshaus in einer gläsernen Schneekugel"
+				"animalTwin": {
+					"title": "Porträt mit Tier",
+					"action": "Porträt erstellen (EN)",
+					"alt": "Eine Frau in rostrotem Strick neben einem Rotfuchs"
 				},
 				"gtaWallpaper": {
 					"title": "GTA 6 Hintergrundbild",
@@ -1044,17 +1042,17 @@
 					"description": "Zieh den Regler und entdecke den Aquarell-Look. Probiere den Prompt mit deinem eigenen Foto aus.",
 					"action": "Fotobearbeitung ausprobieren"
 				},
-				"vintage-photo": {
-					"title": "Ein Porträt mit Geschichte.",
-					"label": "Retro-Porträt",
-					"description": "Warme Töne, feine Körnung und ein Hauch Familienalbum. Gib deinem Porträt einen Achtziger-Look.",
-					"action": "Mein Porträt umgestalten"
+				"animal-twin": {
+					"title": "Welches Tier passt zu dir?",
+					"label": "Tier-Duo",
+					"description": "Lade ein Selfie hoch. Wähle Fuchs, Reh, Katze oder Schneeleopard oder lass dich überraschen.",
+					"action": "Porträt erstellen (EN)"
 				},
-				"christmas": {
-					"title": "Jeden Tag ein wenig Weihnachtszauber.",
-					"label": "Weihnachten",
-					"description": "Verschneite Straßen, leuchtende Schneekugeln und festliche Haustiere. Gestalte deinen eigenen Hintergrund.",
-					"action": "Hintergrund erstellen"
+				"front-row": {
+					"title": "Dein Platz in der ersten Reihe",
+					"label": "Erste Reihe",
+					"description": "In diesem 8-Sekunden-Clip kommt die Kamera näher. Du drehst dich um und lächelst.",
+					"action": "Video erstellen (EN)"
 				},
 				"green-booth-freestyle": {
 					"title": "Zwei Fotos. Eine Bühne.",
@@ -1063,6 +1061,8 @@
 					"action": "Dieses Video erstellen"
 				}
 			},
+			"storyboard": "Storyboard",
+			"stylePreview": "Stilvorschau",
 			"image": "Fotoidee",
 			"video": "Videovorlage",
 			"before": "Original",

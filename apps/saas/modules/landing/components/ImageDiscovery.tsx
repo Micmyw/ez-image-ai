@@ -21,6 +21,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { freeImageTools, toolCover } from "../../free-tools/catalog";
 import { ToolMark } from "../../free-tools/ToolMark";
+import { portraitLinkEvents } from "../../portrait-trends/lib/analytics";
 import type { SHOWCASE_ITEMS } from "../lib/showcase-items";
 import {
 	useLandingPromptSelection,
@@ -151,7 +152,12 @@ function ToolShelf() {
 				<ul ref={rail} id="image-tool-list" className={styles.tiles}>
 					{tools.map(({ id, label, href, free }) => (
 						<li key={href}>
-							<Link href={href} prefetch={false} className={free ? accent[id] : undefined}>
+							<Link
+								href={href}
+								prefetch={false}
+								className={free ? accent[id] : undefined}
+								{...portraitLinkEvents(href, "image_tools")}
+							>
 								<span className={styles.cover}>
 									<img
 										alt=""

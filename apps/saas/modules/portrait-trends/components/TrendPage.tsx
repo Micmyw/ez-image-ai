@@ -7,6 +7,7 @@ import { PublicFooterLinks } from "../../public-content/components/PublicFooterL
 import { publicPageIndexing, type PublicSearchParams } from "../../public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../public-content/lib/metadata";
 import { ANIMAL_PATH, FRONT_ROW_PATH } from "../lib/paths";
+import { PortraitLink } from "./PortraitLink";
 
 import styles from "./trends.module.css";
 
@@ -209,9 +210,9 @@ function AnimalGuide() {
 			related={
 				<>
 					Want the camera to move? Try the{" "}
-					<Link href={FRONT_ROW_PATH} prefetch={false}>
+					<PortraitLink href={FRONT_ROW_PATH} entry="related_tool">
 						fashion show front row video
-					</Link>{" "}
+					</PortraitLink>{" "}
 					or explore{" "}
 					<Link href="/photo-to-figurine" prefetch={false}>
 						Photo to Figurine
@@ -279,9 +280,9 @@ function FashionGuide() {
 			related={
 				<>
 					For a still portrait, try the{" "}
-					<Link href={ANIMAL_PATH} prefetch={false}>
+					<PortraitLink href={ANIMAL_PATH} entry="related_tool">
 						animal twin AI generator
-					</Link>
+					</PortraitLink>
 					. To direct a different shot, open{" "}
 					<Link href="/happywan" prefetch={false}>
 						HappyWan
