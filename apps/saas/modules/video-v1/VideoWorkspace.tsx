@@ -76,9 +76,12 @@ export function useVideoWorkspace(
 	// Keep an untouched tool default out of account and guest draft storage.
 	const [editedDraft, setDraft] = useState<VideoDraft | null>(null);
 	const draft = editedDraft ?? defaultDraft;
-	const [quote, setQuote] = useState<VideoQuote | null>(null);
+	const [draftQuote, setDraftQuote] = useState<VideoQuote | null>(null);
 	const [quoteExpired, setQuoteExpired] = useState(false);
 	const [confirmation, setConfirmation] = useState<VideoConfirmation | null>(null);
+	// Owner restoration and catalog refresh can run in the same commit. Only a draft
+	// price can be invalidated. The pending v1 receipt owns its original quote.
+	const quote = confirmation?.version === 1 ? confirmation.quote : draftQuote;
 	const [busy, setBusy] = useState<"quote" | "create" | null>(null);
 	const [error, setError] = useState<VideoErrorKey | null>(null);
 	const [jobId, setJobId] = useState(initialJobId);
@@ -122,7 +125,7 @@ export function useVideoWorkspace(
 			clear();
 			setReady(false);
 			setDraft(null);
-			setQuote(null);
+			setDraftQuote(null);
 			setConfirmation(null);
 			setBusy(null);
 			setError(null);
@@ -155,7 +158,6 @@ export function useVideoWorkspace(
 				const restoredConfirmation: VideoConfirmation =
 					saved.version === 2 ? { ...saved, recoveryRequired: true } : saved;
 				setConfirmation(restoredConfirmation);
-				setQuote(saved.version === 1 ? saved.quote : null);
 				if (storageKey && saved.version === 2)
 					sessionStorage.setItem(storageKey, JSON.stringify(restoredConfirmation));
 			} else if (restored && (!tool || tool.accepts(restored))) setDraft(restored);
@@ -213,7 +215,7 @@ export function useVideoWorkspace(
 		if (!upload.assetId) return;
 		revision.current++;
 		setDraft((current) => current && changeVideoDraft(current, { inputAssetId: upload.assetId }));
-		setQuote(null);
+		setDraftQuote(null);
 		quotedRequest.current = null;
 	}, [upload.assetId]);
 	function change(patch: Partial<VideoDraft>) {
@@ -223,7 +225,7 @@ export function useVideoWorkspace(
 			const next = changeVideoDraft(current ?? defaultDraft, patch, catalog.data);
 			return !tool || tool.accepts(next) ? next : current;
 		});
-		setQuote(null);
+		setDraftQuote(null);
 		quotedRequest.current = null;
 		setError(null);
 	}
@@ -238,7 +240,7 @@ export function useVideoWorkspace(
 		}
 		if (recovery.clearQuote) {
 			saveConfirmation(null);
-			setQuote(null);
+			setDraftQuote(null);
 			quotedRequest.current = null;
 		}
 		if (recovery.normalizeDraft) {
@@ -288,7 +290,7 @@ export function useVideoWorkspace(
 		operation.current = token;
 		setBusy("create");
 		setError(null);
-		setQuote(null);
+		setDraftQuote(null);
 		quotedRequest.current = null;
 		const request = videoRequestFor(draft);
 		try {
@@ -317,7 +319,7 @@ export function useVideoWorkspace(
 		}
 		const snapshot = quotedRequest.current;
 		if (!confirmation && (!snapshot || snapshot.revision !== revision.current)) {
-			setQuote(null);
+			setDraftQuote(null);
 			return;
 		}
 		const token = { epoch: ownerEpoch.current };
@@ -345,7 +347,7 @@ export function useVideoWorkspace(
 				// The response proves this submission did not reserve credits. Keep
 				// the changed quote for the existing, explicit confirmation action.
 				saveConfirmation(null);
-				setQuote(result.quote);
+				setDraftQuote(result.quote);
 				quotedRequest.current = { request: intent.input.request, revision: revision.current };
 				if (Date.parse(result.quote.expiresAt) <= Date.now()) setError("quoteExpired");
 				else await catalog.refetch();
@@ -359,7 +361,7 @@ export function useVideoWorkspace(
 				/* History is the durable recovery path. */
 			}
 			saveConfirmation(null);
-			setQuote(null);
+			setDraftQuote(null);
 			quotedRequest.current = null;
 			// A reloaded retry may carry a sealed portrait solely in its receipt.
 			// Do not authorize another clip from a photo the user can no longer see.
@@ -415,7 +417,7 @@ export function useVideoWorkspace(
 			)
 				return;
 			revision.current++;
-			setQuote(null);
+			setDraftQuote(null);
 			quotedRequest.current = null;
 		}
 	}, [availability, confirmation, enabled, previewCredits, previewPricing, quote]);
@@ -426,7 +428,7 @@ export function useVideoWorkspace(
 		// An accepted or uncertain create continues. Unsubmitted hidden quotes do not.
 		if (!confirmation) {
 			revision.current++;
-			setQuote(null);
+			setDraftQuote(null);
 			quotedRequest.current = null;
 		}
 	}, [workspace?.mode, confirmation]);
