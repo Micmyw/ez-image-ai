@@ -34,6 +34,7 @@ import { z } from "zod";
 
 import { publicProcedure } from "../../orpc/procedures";
 import { growthDiagnosticProjection } from "./diagnostic-projection";
+import { portraitEvent } from "./portrait-events";
 
 export const ingestGrowthEvent = publicProcedure
 	.route({
@@ -100,6 +101,12 @@ export const ingestGrowthEvent = publicProcedure
 		// A decoded result and its view event may arrive in either order.
 		// Never allow a group to fan out into multiple vendor reports.
 		let report = observations.length === 1 ? observations[0] : undefined;
+		const portrait = report && portraitEvent(report.event, path);
+		if (
+			portrait === false ||
+			(portrait && ((input.path !== null && !path) || isAuthenticationAnalyticsPath(path)))
+		)
+			return { accepted: false };
 		for (const item of observations) {
 			const { event } = item;
 			const { anonymousSessionHash, experiment, journey } = event.properties;
@@ -172,7 +179,10 @@ export const ingestGrowthEvent = publicProcedure
 			: (path === "/image-to-image" || referenceEditor) && event.name === "photo_example_selected"
 				? event.properties.photoExample
 				: undefined;
-		if (
+		if (portrait) {
+			if (identity.visitorId || identity.userId)
+				await reportPvuvEvent({ ...identity, key: id, ...portrait });
+		} else if (
 			event.name === GENERATION_JOURNEY_OBSERVED &&
 			event.properties.journey?.stage === "result_visible" &&
 			taskHash

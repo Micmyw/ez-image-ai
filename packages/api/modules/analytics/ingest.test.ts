@@ -55,6 +55,220 @@ beforeEach(() => {
 	});
 	mocks.record.mockReset().mockResolvedValue({ accepted: true, inserted: [input.id] });
 });
+describe("portrait tool PVUV goals", () => {
+	const animal = "/what-animal-do-i-look-like-ai";
+	const fashion = "/fashion-show-front-row-ai";
+	const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
+	const guest = {
+		cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}`,
+	};
+	const action = (path: string, name: string, fields = {}) => ({
+		...input,
+		path,
+		event: { name, properties: { anonymousSessionHash: hash, ...fields } },
+	});
+	const idea = (tool: string, preview = false, placement = "showcase") =>
+		action("/", preview ? "homepage_idea_preview_selected" : "homepage_idea_selected", {
+			homepageIdea: tool,
+			homepagePlacement: placement,
+			status: "selected",
+		});
+	const portrait = (path: string, tool: string, step: string, entry?: string) =>
+		action(path, "portrait_tool_observed", { portrait: { tool, step, ...(entry && { entry }) } });
+
+	it.each([
+		[action("/", "portrait_showcase_viewed"), "portrait_showcase_viewed", undefined],
+		[idea("animal-twin", true), "animal_twin_preview_selected", undefined],
+		[idea("front-row", true), "front_row_preview_selected", undefined],
+		[idea("animal-twin"), "animal_twin_clicked", { animal_twin_entry: "homepage_popup" }],
+		[
+			idea("animal-twin", false, "quick-start"),
+			"animal_twin_clicked",
+			{ animal_twin_entry: "quick_start" },
+		],
+		[idea("front-row"), "front_row_clicked", { front_row_entry: "homepage_popup" }],
+		[
+			portrait("/", "animal-twin", "clicked", "image_tools"),
+			"animal_twin_clicked",
+			{ animal_twin_entry: "image_tools" },
+		],
+		[
+			portrait("/", "front-row", "clicked", "video_templates"),
+			"front_row_clicked",
+			{ front_row_entry: "video_templates" },
+		],
+		[
+			portrait(fashion, "animal-twin", "clicked", "related_tool"),
+			"animal_twin_clicked",
+			{ animal_twin_entry: "related_tool" },
+		],
+		[
+			portrait("/create", "front-row", "clicked", "mobile_menu"),
+			"front_row_clicked",
+			{ front_row_entry: "mobile_menu" },
+		],
+		[portrait(animal, "animal-twin", "upload_clicked"), "animal_twin_upload_clicked", undefined],
+		[portrait(animal, "animal-twin", "sign_in_clicked"), "animal_twin_sign_in_clicked", undefined],
+		[portrait(fashion, "front-row", "upload_clicked"), "front_row_upload_clicked", undefined],
+		[
+			portrait(animal + "?look=cat&job=private", "animal-twin", "photo_selected"),
+			"animal_twin_photo_selected",
+			undefined,
+		],
+		[
+			portrait(animal, "animal-twin", "generate_clicked"),
+			"animal_twin_generate_clicked",
+			undefined,
+		],
+		[portrait(fashion, "front-row", "sign_in_clicked"), "front_row_sign_in_clicked", undefined],
+		[portrait(fashion, "front-row", "photo_selected"), "front_row_photo_selected", undefined],
+	] as const)("sends only the new consented goal for %j", async (body, name, props) => {
+		expect(await invoke(body, guest)).toEqual({ accepted: true });
+		expect(mocks.record).toHaveBeenCalledOnce();
+		expect(mocks.report).toHaveBeenCalledOnce();
+		expect(mocks.report.mock.calls[0]![0]).toStrictEqual({
+			name,
+			visitorId,
+			userId: undefined,
+			key: input.id,
+			timestamp: expect.any(Number),
+			...(props && { props }),
+		});
+		expect(JSON.stringify(mocks.record.mock.calls)).not.toContain("private");
+		mocks.record.mockResolvedValueOnce({ accepted: true, inserted: [] });
+		await invoke(body, guest);
+		expect(mocks.report).toHaveBeenCalledOnce();
+	});
+
+	it("routes only front row video action clicks and never automatic quote observations", async () => {
+		const video = (phase: string, path = fashion, name = "generation_action_observed", count = 1) =>
+			action(path, name, {
+				generation: {
+					mediaKind: "video",
+					phase,
+					publicModel: "video-happywan",
+					duration: 8,
+					inputCount: count,
+					aspectRatio: "9:16",
+					sound: true,
+				},
+			});
+		await invoke(video("quote", "/create"));
+		await invoke(video("quote", fashion, "generation_input_observed"));
+		await invoke(video("quote", fashion, undefined, 0));
+		await invoke(video("submitted"));
+		expect(mocks.report).not.toHaveBeenCalled();
+		await invoke(video("quote"));
+		await invoke(video("confirm"));
+		expect(mocks.report.mock.calls.map(([p]) => p.name)).toEqual([
+			"front_row_generate_clicked",
+			"front_row_confirm_clicked",
+		]);
+		expect(mocks.report.mock.calls[0]![0]).toMatchObject({ userId: "customer" });
+		expect(JSON.stringify(mocks.report.mock.calls)).not.toMatch(/sound|happywan|9:16/);
+	});
+
+	it("rejects forged locations, unregistered values, mixed content and private fields", async () => {
+		for (const body of [
+			portrait(animal, "front-row", "upload_clicked"),
+			portrait("/admin", "animal-twin", "generate_clicked"),
+			portrait("/admin", "animal-twin", "clicked", "sidebar"),
+			portrait("/auth/login", "front-row", "clicked", "footer"),
+			portrait("https://example.org/", "animal-twin", "clicked", "desktop_menu"),
+			portrait(fashion, "front-row", "generate_clicked"),
+			portrait(animal, "animal-twin", "clicked", "related_tool"),
+			portrait("/", "front-row", "clicked", "image_tools"),
+			portrait("/create", "front-row", "clicked", "video_templates"),
+			action(fashion, "portrait_showcase_viewed"),
+			{ ...idea("animal-twin"), path: "/create" },
+			idea("front-row", false, "quick-start"),
+			idea("animal-twin", true, "quick-start"),
+		])
+			expect(await invoke(body)).toEqual({ accepted: false });
+		for (const body of [
+			portrait("/", "unknown", "upload_clicked"),
+			portrait("/", "animal-twin", "clicked", "rogue"),
+			portrait(fashion, "front-row", "photo_selected", "mobile_menu"),
+			action(animal, "portrait_tool_observed", {
+				portrait: { tool: "animal-twin", step: "upload_clicked", fileName: "x" },
+			}),
+			action(animal, "portrait_tool_observed", {
+				portrait: { tool: "animal-twin", step: "upload_clicked" },
+				task_hash: hash,
+			}),
+			action("/", "portrait_showcase_viewed", { status: "viewed" }),
+			action(animal, "purchase_clicked", {
+				portrait: { tool: "animal-twin", step: "upload_clicked" },
+			}),
+		])
+			await expect(invoke(body)).rejects.toThrow();
+		expect(mocks.record).not.toHaveBeenCalled();
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
+
+	it("never exports without permission, identity or external traffic", async () => {
+		const body = idea("front-row");
+		await invoke(body, { cookie: guest.cookie.replace("consent=true", "consent=false") });
+		await invoke(body, { ...guest, "sec-gpc": "1" });
+		await invoke(body, { ...guest, purpose: "prefetch" });
+		await invoke(body, { ...guest, "user-agent": "Googlebot" });
+		expect(mocks.record).not.toHaveBeenCalled();
+		await invoke(body, { cookie: guest.cookie.replace(visitorId, "invalid") });
+		mocks.session.mockResolvedValueOnce({ user: { id: "admin", role: "admin" }, session: {} });
+		await invoke(body);
+		mocks.session.mockResolvedValueOnce({
+			user: { id: "u" },
+			session: { impersonatedBy: "staff" },
+		});
+		await invoke(body);
+		expect(mocks.report).not.toHaveBeenCalled();
+	});
+
+	it("captures just the tool path and no stale article in a dedicated keepalive request", async () => {
+		const url = new URL(
+			"https://ezimageai.com" + animal + "?look=fox&prompt=private&job=private#private",
+		);
+		expect(publicAnalyticsPath(url)).toBeNull();
+		expect(growthAnalyticsPath(url)).toBe(animal);
+		const fetch = vi.fn(async (_path: string, _opts: RequestInit) =>
+			Response.json({ accepted: true }),
+		);
+		vi.stubGlobal("fetch", fetch);
+		vi.stubGlobal("document", { cookie: guest.cookie, referrer: "" });
+		vi.stubGlobal("window", { location: url });
+		try {
+			const store = createGrowthContentAttributionStore({ hasConsent: () => true });
+			expect(
+				store.set({
+					source_blog_id: "old-post",
+					entry_path: "/blog/old-post",
+					internal_source: "blog",
+				}),
+			).toBe(true);
+			const browser = createBrowserGrowthAnalyticsDispatcher({
+				getCookie: () => guest.cookie,
+				dispatch: vi.fn(),
+				resolveAnonymousSessionHash: async () => hash,
+				attribution: store,
+				sendExternal: sendFirstPartyGrowthEvent,
+			});
+			expect(await browser.track(portrait(animal, "animal-twin", "generate_clicked").event)).toBe(
+				"sent",
+			);
+			const request = fetch.mock.calls[0]![1];
+			expect(request).toMatchObject({ referrer: "", keepalive: true });
+			if (typeof request.body !== "string") throw new Error("Missing event body");
+			expect(request.body).not.toMatch(/private|old-post|look=fox/);
+			expect(JSON.parse(request.body)).toMatchObject({
+				path: animal,
+				observations: [{ event: { name: "portrait_tool_observed" } }],
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+});
+
 describe("consented first-party ingestion", () => {
 	it("keeps invitation codes and private URL fields out of pricing analytics", async () => {
 		const code = "b".repeat(32);

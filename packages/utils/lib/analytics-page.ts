@@ -1,3 +1,4 @@
+import { portraitToolForPath } from "@repo/config/homepage-ideas";
 import { PORTRAIT_PACK_PATH } from "@repo/config/portrait-packs";
 
 import {
@@ -62,11 +63,17 @@ const starterEditorPaths = new Set([
 
 /** Extra first-party diagnostic paths do not enable vendor analytics or expose query values. */
 export function growthAnalyticsPath(url: URL, starterEntry?: StarterEntry): string | null {
+	const pathname = url.pathname.replace(/\/$/, "") || "/";
+	// Only first-party observations need the tool path. Do not opt these editors into replay.
+	if (
+		portraitToolForPath(pathname) &&
+		(!starterEntry || starterEntry === "plan_picker" || starterEntry === "editor_offer")
+	)
+		return pathname;
 	if (starterEntry) {
 		const path = publicAnalyticsPath(url);
 		if (starterEntry === "editor_offer" || starterEntry === "plan_picker") {
-			const editorPath = url.pathname.replace(/\/$/, "") || "/";
-			if (starterEditorPaths.has(editorPath)) return editorPath;
+			if (starterEditorPaths.has(pathname)) return pathname;
 			if (starterEntry === "editor_offer" && !path?.match(/^\/(blog|models)\//)) return null;
 		}
 		return path;

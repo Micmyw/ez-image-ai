@@ -5,6 +5,7 @@ import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Shuffle } from "lucide-
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { trackPortraitAction } from "../lib/analytics";
 import { animalPrompt, drawAnimal, names } from "../lib/animal";
 import { ANIMALS, ANIMAL_PATH, animalChoice, type Animal, type AnimalChoice } from "../lib/paths";
 
@@ -213,7 +214,16 @@ function Workbench({
 							))}
 						</div>
 					</fieldset>
-					<div className={styles.imageEditor}>{children}</div>
+					<div
+						className={styles.imageEditor}
+						onClickCapture={(event) => {
+							// Both editor buttons open the same input. Count only the picker click.
+							if (event.target instanceof HTMLInputElement && event.target.type === "file")
+								trackPortraitAction("animal-twin", "upload_clicked");
+						}}
+					>
+						{children}
+					</div>
 				</div>
 			</section>
 			<section className={styles.examples} aria-labelledby="pairings">

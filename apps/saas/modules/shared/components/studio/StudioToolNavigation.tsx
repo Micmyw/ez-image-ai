@@ -22,6 +22,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { type MouseEvent, useEffect, useState } from "react";
 
 import { toolCover } from "../../../free-tools/catalog";
+import { portraitLinkEvents } from "../../../portrait-trends/lib/analytics";
 import {
 	publicNavigation,
 	localizedPublicHref,
@@ -113,6 +114,10 @@ export function StudioToolNavigation({
 			return null;
 		const Icon = navigationIcons[link.icon];
 		const preview = locale === "en" && "preview" in link ? link.preview : null;
+		const portrait = portraitLinkEvents(
+			link.href,
+			drawer ? "mobile_menu" : sidebar ? "sidebar" : "desktop_menu",
+		);
 		const active =
 			link.href === "/create?mode=video"
 				? pathname === "/create" && videoMode
@@ -124,11 +129,13 @@ export function StudioToolNavigation({
 				key={link.href}
 				href={"localized" in link ? localizedPublicHref(link.href, lang) : link.href}
 				prefetch={false}
-				onClick={(event) =>
-					link.href === "/create"
-						? navigateToWorkspace(event, link.href, DEFAULT_EDITOR_PRODUCT_KEY)
-						: navigate()
-				}
+				onAuxClick={portrait?.onAuxClick}
+				onClick={(event) => {
+					portrait?.onClick(event);
+					if (link.href === "/create")
+						navigateToWorkspace(event, link.href, DEFAULT_EDITOR_PRODUCT_KEY);
+					else navigate();
+				}}
 				className={vertical ? "studio-nav-link" : "studio-menu-entry"}
 				aria-current={active ? "page" : undefined}
 			>

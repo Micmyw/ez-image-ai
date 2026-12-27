@@ -4,6 +4,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Image from "next/image";
 import Link from "next/link";
 
+import { PortraitLink } from "../../portrait-trends/components/PortraitLink";
 import { FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
 import { publicPagePath } from "../../public-content/lib/indexing";
 
@@ -48,9 +49,9 @@ export async function VideoTemplateRecommendations() {
 				}
 			>
 				{locale === "en" && (
-					<Link
+					<PortraitLink
 						href={FRONT_ROW_PATH}
-						prefetch={false}
+						entry="video_templates"
 						className="group border-white/10 bg-white/[0.035] focus-visible:outline-violet-300 lg:col-span-1 lg:block col-span-2 grid grid-cols-2 items-center overflow-hidden rounded-2xl border focus-visible:outline-2 focus-visible:outline-offset-4"
 					>
 						<div className="relative aspect-[4/3] overflow-hidden">
@@ -66,7 +67,7 @@ export async function VideoTemplateRecommendations() {
 							<h3 className="text-sm font-semibold sm:text-base">Fashion Show Front Row AI</h3>
 							<p className="mt-1 text-xs text-slate-400">One portrait · 8-second video</p>
 						</div>
-					</Link>
+					</PortraitLink>
 				)}
 				{templates.map((template) => (
 					<Link

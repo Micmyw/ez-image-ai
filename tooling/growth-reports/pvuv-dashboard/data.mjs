@@ -1,10 +1,18 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import { shiftDate } from "../../gsc/src/config.mjs";
-import { clean, domain, publishedPages, site, starterEvents } from "../collect.mjs";
+import { clean, domain, portraitEvents, publishedPages, site, starterEvents } from "../collect.mjs";
 
 const imageEvents = ["photo_example_selected", "image_result_visible", "result_version_selected"];
-const events = [...imageEvents, ...starterEvents, "signup", "purchase"];
+const events = [...imageEvents, ...starterEvents, ...portraitEvents, "signup", "purchase"];
+const portraitEntries = [
+	"homepage_popup",
+	"desktop_menu",
+	"mobile_menu",
+	"sidebar",
+	"footer",
+	"related_tool",
+];
 const starterEntries = [
 	"homepage_popup",
 	"editor_offer",
@@ -22,6 +30,11 @@ const properties = {
 	version: { event: "result_version_selected", values: ["variation", "print"] },
 	starter_entry: { event: "starter_plan_clicked", values: starterEntries },
 	starter_view_entry: { event: "starter_plan_viewed", values: starterEntries },
+	animal_twin_entry: {
+		event: "animal_twin_clicked",
+		values: [...portraitEntries, "quick_start", "image_tools"],
+	},
+	front_row_entry: { event: "front_row_clicked", values: [...portraitEntries, "video_templates"] },
 };
 const day = (date) => date.toISOString().slice(0, 10);
 const pageStep = (value) => ({ type: "page", value });

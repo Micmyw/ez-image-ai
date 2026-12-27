@@ -4,6 +4,7 @@ import { getVideoTemplate } from "@repo/config/video-template-library";
 import { getLocale, getTranslations } from "next-intl/server";
 
 import artwork from "../../models/lib/model-artwork-variants.json";
+import { ANIMAL_PATH, FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
 import { publicPagePath } from "../../public-content/lib/indexing";
 import { HOMEPAGE_SHOWCASE_KEYS, type HomepageShowcaseEntry } from "../lib/homepage-showcase";
 import { HomepageShowcase } from "./HomepageShowcase";
@@ -37,11 +38,8 @@ export async function QuickStartIdeas() {
 			href: examplePath("watercolor"),
 			prompt: t("home.quickStartPrompts.watercolor"),
 		},
-		"vintage-photo": {
-			href: examplePath("vintage-photo"),
-			prompt: t("home.quickStartPrompts.vintagePhoto"),
-		},
-		christmas: { href: publicPagePath("/christmas-wallpaper", locale) },
+		"animal-twin": { href: ANIMAL_PATH },
+		"front-row": { href: FRONT_ROW_PATH },
 		"green-booth-freestyle": {
 			href: publicPagePath(getVideoTemplate("green-booth-freestyle")!.canonicalPath, locale),
 		},
@@ -52,7 +50,7 @@ export async function QuickStartIdeas() {
 		title: t(`home.showcasePopup.items.${key}.title`),
 		label: t(`home.showcasePopup.items.${key}.label`),
 		action:
-			key === "watercolor" || key === "vintage-photo"
+			key === "watercolor"
 				? t("studio.photoStyles.useMyPhoto")
 				: t(`home.showcasePopup.items.${key}.action`),
 		description: t(`home.showcasePopup.items.${key}.description`),
@@ -79,6 +77,8 @@ export async function QuickStartIdeas() {
 		eyebrow: t("home.showcasePopup.eyebrow"),
 		image: t("home.showcasePopup.image"),
 		video: t("home.showcasePopup.video"),
+		storyboard: t("home.showcasePopup.storyboard"),
+		stylePreview: t("home.showcasePopup.stylePreview"),
 		before: t("home.showcasePopup.before"),
 		after: t("home.showcasePopup.after"),
 		compare: t("home.showcasePopup.compare"),
@@ -107,10 +107,10 @@ export async function QuickStartIdeas() {
 			image: "/images/landing/frames/coupe-640.2d9d98dbdc627b19.webp",
 		},
 		{
-			key: "christmas",
-			copy: "christmas",
-			href: publicPagePath("/christmas-wallpaper", locale),
-			image: "/images/landing/frames/winter-640.ac8bf0b3650724ea.webp",
+			key: "animal-twin",
+			copy: "animalTwin",
+			href: ANIMAL_PATH,
+			image: "/images/image-tools/animal.webp",
 		},
 	] as const;
 	const localizedCards: QuickStartCardData[] = cards.map((card) => ({

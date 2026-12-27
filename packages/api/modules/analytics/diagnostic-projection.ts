@@ -9,6 +9,7 @@ export function growthDiagnosticProjection(
 	event: GrowthAnalyticsEvent,
 ): Record<string, string | number | boolean> | null {
 	const properties = event.properties;
+	if (event.name === "portrait_tool_observed" && properties.portrait) return properties.portrait;
 	if (event.name === PRICING_EVENTS.plan && properties.plan) return { plan: properties.plan };
 	if (isStarterEventName(event.name) && properties.starterEntry)
 		return { starterEntry: properties.starterEntry };

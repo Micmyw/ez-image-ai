@@ -1,8 +1,12 @@
 "use client";
 
+import { observeOfferExposure } from "@payments/hooks/use-starter-exposure";
+import { trackBrowserGrowthEvent } from "@repo/utils/lib/growth-analytics-browser";
+import { useCookieConsent } from "@shared/hooks/cookie-consent";
 import {
 	ArrowLeftRightIcon,
 	ArrowRightIcon,
+	ClapperboardIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	ImageIcon,
@@ -40,8 +44,23 @@ export function HomepageShowcaseDialogContent({
 	const slide = slides[index];
 	const swipe = useRef<{ x: number; y: number } | null>(null);
 	const wheel = useRef({ last: 0, distance: 0, changed: false });
+	const picker = useRef<HTMLDivElement>(null);
+	const { analyticsAllowed } = useCookieConsent();
+	useEffect(() => {
+		if (!showPicker || !analyticsAllowed || !picker.current) return;
+		return observeOfferExposure(picker.current, () => {
+			void trackBrowserGrowthEvent({ name: "portrait_showcase_viewed" });
+		});
+	}, [showPicker, analyticsAllowed]);
 
 	if (!slide) return null;
+	const mediaLabel =
+		slide.kind === "video"
+			? copy.video
+			: slide.kind === "storyboard"
+				? copy.storyboard
+				: copy.image;
+	const position = `${String(index + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`;
 	const step = (direction: number) => select((index + direction + slides.length) % slides.length);
 	return (
 		<>
@@ -104,20 +123,27 @@ export function HomepageShowcaseDialogContent({
 				<span className="homepage-showcase-sample">
 					{slide.kind === "video" ? (
 						<PlayIcon size={12} aria-hidden="true" />
+					) : slide.kind === "storyboard" ? (
+						<ClapperboardIcon size={12} aria-hidden="true" />
 					) : (
 						<ImageIcon size={12} aria-hidden="true" />
 					)}
-					{slide.kind === "video" ? copy.video : copy.image}
-					<span aria-hidden="true">
-						{String(index + 1).padStart(2, "0")} / {String(slides.length).padStart(2, "0")}
-					</span>
+					{mediaLabel}
+					<span aria-hidden="true">{position}</span>
 					{showPicker && <MoveVerticalIcon aria-hidden="true" size={13} />}
 				</span>
 			</div>
 			<div className="homepage-showcase-body">
 				<div className="homepage-showcase-heading">
 					<div aria-live="polite" aria-atomic="true">
-						<p className="homepage-showcase-eyebrow">{copy.eyebrow}</p>
+						<p className="homepage-showcase-eyebrow">
+							<span>{copy.eyebrow}</span>
+							{(slide.kind === "portrait" || slide.kind === "storyboard") && (
+								<span className="homepage-showcase-caption">
+									{mediaLabel} · {position}
+								</span>
+							)}
+						</p>
 						<h2
 							ref={titleRef}
 							id="homepage-showcase-title"
@@ -158,7 +184,7 @@ export function HomepageShowcaseDialogContent({
 						>
 							<ChevronLeftIcon aria-hidden="true" />
 						</button>
-						<div className="homepage-showcase-picker" aria-label={copy.eyebrow}>
+						<div ref={picker} className="homepage-showcase-picker" aria-label={copy.eyebrow}>
 							{slides.map((item, itemIndex) => (
 								<button
 									key={item.key}
@@ -170,6 +196,7 @@ export function HomepageShowcaseDialogContent({
 									<img src={item.thumbnail} alt="" width={144} height={102} loading="lazy" />
 									<span>{item.label}</span>
 									{item.kind === "video" && <PlayIcon size={11} aria-hidden="true" />}
+									{item.kind === "storyboard" && <ClapperboardIcon size={11} aria-hidden="true" />}
 								</button>
 							))}
 						</div>
@@ -197,18 +224,20 @@ function ShowcaseImage({
 }) {
 	const [ready, setReady] = useState(0);
 	const imageReady = () => setReady((value) => value + 1);
-	if (slide.kind === "gallery")
+	if (slide.kind === "storyboard")
 		return (
 			<div className="homepage-showcase-triptych" data-ready={ready >= slide.images.length}>
 				{slide.images.map((src, index) => (
-					<img
-						key={src}
-						src={src}
-						alt={`${slide.title} ${index + 1}`}
-						draggable={false}
-						onLoad={imageReady}
-						onError={imageReady}
-					/>
+					<figure key={src}>
+						<img
+							src={src}
+							alt={`${slide.title} ${index + 1}`}
+							draggable={false}
+							onLoad={imageReady}
+							onError={imageReady}
+						/>
+						<figcaption>{["0–2s", "2–5s", "5–8s"][index]}</figcaption>
+					</figure>
 				))}
 			</div>
 		);
@@ -234,7 +263,7 @@ function ShowcaseImage({
 						onLoad={imageReady}
 						onError={imageReady}
 					/>
-					<figcaption>{copy.after}</figcaption>
+					<figcaption>{copy.stylePreview}</figcaption>
 				</figure>
 			</div>
 		);

@@ -113,9 +113,9 @@ for (const width of [1440, 390, 320]) {
 				.locator('section[aria-labelledby="video-template-heading"] a')
 				.filter({ hasText: "Kung Fu Cat" }),
 		).toHaveAttribute("href", "/video-templates/kung-fu-cat");
-		await expect(ideas.locator('[data-quick-start="christmas"]')).toHaveAttribute(
+		await expect(ideas.locator('[data-quick-start="animal-twin"]')).toHaveAttribute(
 			"href",
-			"/christmas-wallpaper",
+			"/what-animal-do-i-look-like-ai",
 		);
 	});
 }
@@ -1757,11 +1757,11 @@ test("homepage previews keep the comparison keyboard operable and switch by whee
 	await expect(slider).toHaveValue("51");
 	await dialog.locator(".homepage-showcase-media").hover();
 	await page.mouse.wheel(0, 110);
-	await expect(dialog.getByRole("button", { name: "Vintage portrait" })).toHaveAttribute(
+	await expect(dialog.getByRole("button", { name: "Animal twin" })).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
-	await dialog.getByRole("button", { name: "Vintage portrait" }).press("ArrowLeft");
+	await dialog.getByRole("button", { name: "Animal twin" }).press("ArrowLeft");
 	await expect(dialog.getByRole("button", { name: "Watercolor", exact: true })).toHaveAttribute(
 		"aria-pressed",
 		"true",

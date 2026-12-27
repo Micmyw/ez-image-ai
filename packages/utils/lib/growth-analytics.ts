@@ -33,6 +33,8 @@ import {
 } from "./growth-analytics-cookie";
 import {
 	isStarterEventName,
+	PORTRAIT_ACTIONS,
+	PORTRAIT_LINK_ENTRIES,
 	REFERENCE_LOOK_MODES,
 	STARTER_ENTRIES,
 	STARTER_EVENT_NAMES,
@@ -87,6 +89,8 @@ export const EZPIC_GROWTH_EVENT_NAMES = [
 	"next_photo_selected",
 	"homepage_idea_selected",
 	"homepage_idea_preview_selected",
+	"portrait_showcase_viewed",
+	"portrait_tool_observed",
 	"source_upload_started",
 	"source_upload_completed",
 	"marketing_draft_created",
@@ -187,10 +191,23 @@ export const publicImageToolObservationSchema = z
 			: value.page === "/gta-loading-screen-generator" && value.sourceMode === "photo",
 	);
 
+const portraitTool = z.enum(["animal-twin", "front-row"]);
+const portraitObservation = z.discriminatedUnion("step", [
+	z
+		.object({
+			tool: portraitTool,
+			step: z.literal("clicked"),
+			entry: z.enum(PORTRAIT_LINK_ENTRIES),
+		})
+		.strict(),
+	z.object({ tool: portraitTool, step: z.enum(PORTRAIT_ACTIONS) }).strict(),
+]);
+
 export const growthAnalyticsPropertiesSchema = z
 	.object({
 		...contentAttributionShape,
 		homepageIdea: z.enum(HOMEPAGE_IDEA_KEYS).optional(),
+		portrait: portraitObservation.optional(),
 		photoStyle: z.enum(["watercolor", "vintage-photo", "magazine-portrait"]).optional(),
 		photoExample: z.enum(["product_background", "portrait_lighting", "watercolor"]).optional(),
 		referenceMode: z.enum(REFERENCE_LOOK_MODES).optional(),
@@ -318,6 +335,12 @@ export const growthAnalyticsEventSchema = z
 		event.name === "public_image_tool_observed"
 			? Boolean(event.properties.imageTool) && !event.properties.generation
 			: !event.properties.imageTool,
+	)
+	.refine(({ name, properties }) =>
+		name === "portrait_tool_observed" || name === "portrait_showcase_viewed"
+			? (name === "portrait_tool_observed") === Boolean(properties.portrait) &&
+				Object.keys(properties).every((key) => key === "portrait" || key === "anonymousSessionHash")
+			: !properties.portrait,
 	)
 	.refine(({ name, properties }) =>
 		name === "reference_look_applied"
@@ -661,7 +684,11 @@ export function createBrowserGrowthAnalyticsDispatcher(runtime: {
 			const enriched = growthAnalyticsEventSchema.parse({
 				...event,
 				properties: {
-					...(event.name === "reference_look_applied" ? {} : context),
+					...(event.name === "reference_look_applied" ||
+					event.name === "portrait_tool_observed" ||
+					event.name === "portrait_showcase_viewed"
+						? {}
+						: context),
 					...event.properties,
 					...(taskHash ? { task_hash: taskHash } : {}),
 					...(anonymousSessionHash ? { anonymousSessionHash } : {}),

@@ -72,6 +72,8 @@ import {
 	type LandingPromptSelectedDetail,
 } from "../../landing/lib/prompt-selection";
 import { useShowcasePrompt } from "../../landing/lib/use-showcase-prompt";
+import { trackPortraitAction } from "../../portrait-trends/lib/analytics";
+import { ANIMAL_PATH } from "../../portrait-trends/lib/paths";
 import { useGeneration } from "../hooks/use-generation";
 import type { PendingUpload } from "../hooks/use-media-upload";
 import {
@@ -227,6 +229,7 @@ export function GenerationForm({
 	const effectEditor = useEffectEditor();
 	const effectPreset = effectEditor?.selectedPreset;
 	const toolPrompt = useToolPrompt();
+	const animalTwin = toolPrompt?.returnPath === ANIMAL_PATH;
 	const presetOnly = toolPrompt?.presetOnly === true;
 	const submittedPreset = useRef<{ ownerId: string; prompt: string } | null>(null);
 	const presetPrompt = presetOnly
@@ -1672,7 +1675,13 @@ export function GenerationForm({
 			maximumImageBytes={maximumImageBytes}
 			onReadyChange={setSourceReady}
 			onPendingChange={updateSourcePending}
-			onPhotoSelected={offerPhotoStarters ? startPhotoEdit : undefined}
+			onPhotoSelected={
+				animalTwin
+					? () => trackPortraitAction("animal-twin", "photo_selected")
+					: offerPhotoStarters
+						? startPhotoEdit
+						: undefined
+			}
 			onChange={updateSourceAsset}
 		/>
 	);
@@ -1715,6 +1724,7 @@ export function GenerationForm({
 				)
 					return;
 				const click = { actionRef: createJourneyReference(), startedAt: performance.now() };
+				if (animalTwin) trackPortraitAction("animal-twin", "generate_clicked");
 				void trackGenerationJourney({
 					stage: "generate_clicked",
 					actionRef: click.actionRef,

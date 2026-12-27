@@ -22,6 +22,21 @@ export const starterEvents = [
 	"starter_checkout_failed",
 ];
 
+export const portraitEvents = [
+	"portrait_showcase_viewed",
+	...["animal_twin", "front_row"].flatMap((tool) =>
+		[
+			"preview_selected",
+			"clicked",
+			"upload_clicked",
+			"photo_selected",
+			"sign_in_clicked",
+			"generate_clicked",
+		].map((step) => tool + "_" + step),
+	),
+	"front_row_confirm_clicked",
+];
+
 function check(condition) {
 	if (!condition) throw new Error("Invalid source response");
 }
@@ -94,7 +109,7 @@ export async function pvuvEventInventory(read, today) {
 	}
 	const rows = payload.events ?? payload.rows;
 	check(Array.isArray(rows) && rows.every((r) => typeof r?.name === "string"));
-	const events = ["signup", "purchase", ...starterEvents].flatMap((event) => {
+	const events = ["signup", "purchase", ...starterEvents, ...portraitEvents].flatMap((event) => {
 		const candidates = rows.filter((r) => r.name === event);
 		check(candidates.length <= 1);
 		const row = candidates[0];

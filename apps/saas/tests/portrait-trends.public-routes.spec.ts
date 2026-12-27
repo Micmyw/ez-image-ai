@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { animalPrompt } from "../modules/portrait-trends/lib/animal";
 import { ANIMAL_PATH, ANIMALS, FRONT_ROW_PATH } from "../modules/portrait-trends/lib/paths";
 import { mockGuestChallenge } from "./fixtures/guest-challenge";
+import { captureConsentedGrowthEvents, type CapturedGrowthEvent } from "./growth-events";
 import { happyWanSandbox } from "./helpers/happywan-sandbox";
 import { addSessionCookieHint } from "./helpers/session-cookie";
 
@@ -42,6 +43,48 @@ test.beforeEach(async ({ page, context, baseURL }) => {
 		route.fulfill({ json: { json: { available: false } } }),
 	);
 });
+
+async function portraitObservations(page: Page, consent = true) {
+	if (consent) await captureConsentedGrowthEvents(page);
+	const events: string[] = [];
+	await page.route("**/api/analytics/events", (route) => {
+		const request = route.request();
+		const { path, observations } = request.postDataJSON();
+		for (const { event } of observations as { event: CapturedGrowthEvent }[]) {
+			const { portrait, generation, homepageIdea, homepagePlacement } = event.properties;
+			if (
+				portrait ||
+				event.name === "portrait_showcase_viewed" ||
+				homepageIdea === "animal-twin" ||
+				homepageIdea === "front-row" ||
+				(event.name === "generation_action_observed" &&
+					generation?.mediaKind === "video" &&
+					["quote", "confirm"].includes(generation.phase))
+			) {
+				expect(observations).toHaveLength(1);
+				expect(request.headers().referer).toBeUndefined();
+				expect(request.postData()).not.toMatch(
+					/fox-photo|\.webp|local-animal-job|videoResume|look=|happywan-owner|sealed-frame|original-v1|Image1|@example/,
+				);
+				if (portrait)
+					events.push(
+						[
+							path,
+							portrait.tool,
+							portrait.step,
+							...(portrait.step === "clicked" ? [portrait.entry] : []),
+						].join(" "),
+					);
+				else if (homepageIdea)
+					events.push([path, homepageIdea, event.name, homepagePlacement].join(" "));
+				else if (generation) events.push([path, generation.phase].join(" "));
+				else events.push([path, event.name].join(" "));
+			}
+		}
+		return route.fulfill({ json: { accepted: true } });
+	});
+	return events;
+}
 
 async function capture(page: Page, name: string, fullPage = false) {
 	if (process.env.PORTRAIT_TRENDS_CAPTURE !== "true") return;
@@ -244,11 +287,176 @@ test("the English home page, menus and footer lead to both public tools", async 
 	expect(state.received).toHaveLength(0);
 });
 
+for (const [label, tool, route, width] of [
+	["Animal twin", "animal-twin", ANIMAL_PATH, 1440],
+	["Front row", "front-row", FRONT_ROW_PATH, 390],
+] as const) {
+	test("one visible recommendation, selection and entry for " + label, async ({ page }) => {
+		const state = await happyWanSandbox(page);
+		const received = await portraitObservations(page);
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/");
+		const popup = page.locator("#homepage-showcase[data-showcase-enhanced]");
+		await expect(popup).toBeVisible();
+		await expect.poll(() => received).toEqual(["/ portrait_showcase_viewed"]);
+		const picker = popup.getByRole("button", { name: label, exact: true });
+		await picker.click();
+		await picker.click();
+		await expect(popup.locator("[data-showcase-create]")).toHaveAttribute("href", route);
+		await popup.locator("[data-showcase-create]").press("Enter");
+		await expect(page).toHaveURL((url) => url.pathname === route && !url.search && !url.hash, {
+			timeout: 45_000,
+		});
+		await expect(page.locator("main[data-trend] h1")).toBeVisible();
+		expect(received).toEqual([
+			"/ portrait_showcase_viewed",
+			"/ " + tool + " homepage_idea_preview_selected showcase",
+			"/ " + tool + " homepage_idea_selected showcase",
+		]);
+		const sibling = tool === "animal-twin" ? FRONT_ROW_PATH : ANIMAL_PATH;
+		const other = tool === "animal-twin" ? "front-row" : "animal-twin";
+		await page.locator(`main[data-trend] a[href="${sibling}"]`).first().click();
+		await expect(page).toHaveURL((url) => url.pathname === sibling, { timeout: 45_000 });
+		await expect
+			.poll(() => received.slice(3))
+			.toEqual([route + " " + other + " clicked related_tool"]);
+		expect(state.uploads).toBe(0);
+		expect(state.received).toHaveLength(0);
+		expect(state.errors).toEqual([]);
+	});
+}
+
+test("translated recommendations fit a narrow screen and identify English destinations", async ({
+	page,
+	context,
+}) => {
+	const state = await happyWanSandbox(page);
+	await context.clearCookies();
+	const events = await portraitObservations(page, false);
+	await page.setViewportSize({ width: 320, height: 640 });
+	for (const [locale, photo, video] of [
+		["de", "Tier-Duo", "Erste Reihe"],
+		["es", "Doble animal", "Primera fila"],
+		["fr", "Duo animal", "Premier rang"],
+	] as const) {
+		await page.goto("/?lang=" + locale);
+		const dialog = page.locator("#homepage-showcase[data-showcase-enhanced]");
+		await expect(dialog).toBeVisible({ timeout: 15_000 });
+		for (const [label, target] of [
+			[photo, ANIMAL_PATH],
+			[video, FRONT_ROW_PATH],
+		] as const) {
+			await dialog.getByRole("button", { name: label, exact: true }).click();
+			const cta = dialog.locator("[data-showcase-create]");
+			await expect(cta).toHaveAttribute("href", target);
+			await expect(cta).toContainText("(EN)");
+			expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+		}
+		if (locale === "de") {
+			const notice = dialog.locator("[data-consent-banner]");
+			await notice.getByRole("button").first().click();
+			await expect(notice).toBeHidden();
+		}
+		await dialog.locator("[data-showcase-close]").click();
+		await expect(dialog).toBeHidden();
+		await expect(page.locator('[data-quick-start="animal-twin"]')).toHaveAttribute(
+			"href",
+			ANIMAL_PATH,
+		);
+	}
+	expect(events).toEqual([]);
+	expect(state.errors).toEqual([]);
+});
+
+test("recommendation links keep their own placement and require a real click", async ({ page }) => {
+	const state = await happyWanSandbox(page);
+	const received = await portraitObservations(page);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/#quick-start");
+	await expect(page.locator("#landing-source-image[data-ready]")).toBeAttached();
+	const animal = `a[href="${ANIMAL_PATH}"]`;
+	const front = `a[href="${FRONT_ROW_PATH}"]`;
+	const photoCard = page.locator("#image-tools " + animal);
+	await photoCard.hover();
+	await page.locator('[data-test="studio-image-menu"]').click();
+	const menu = page.locator(".studio-navigation-popover " + animal);
+	await expect(menu).toBeVisible();
+	expect(received).toHaveLength(0);
+	async function newTab(link: ReturnType<Page["locator"]>, middle = false) {
+		const href = await link.getAttribute("href");
+		// Browser-initiated background tabs can have a null opener.
+		const opened = page.context().waitForEvent("page", { timeout: 30_000 });
+		await link.click(middle ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
+		const tab = await opened;
+		await expect(tab).toHaveURL((url) => url.pathname === href);
+		await tab.close();
+	}
+	await newTab(menu);
+	await newTab(photoCard);
+	await newTab(page.locator('[aria-labelledby="video-template-heading"] ' + front));
+	await newTab(page.locator('[data-footer-group="video"] ' + front), true);
+	await newTab(page.locator('[data-quick-start="animal-twin"]'));
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.locator('[data-test="header-navigation-trigger"]').click();
+	const drawer = page.locator(".studio-header-drawer");
+	await drawer.locator('[data-navigation-group="video"] summary').click();
+	await drawer.locator(front).click();
+	await expect(page).toHaveURL((url) => url.pathname === FRONT_ROW_PATH, { timeout: 45_000 });
+	await expect
+		.poll(() => received)
+		.toEqual([
+			"/ animal-twin clicked desktop_menu",
+			"/ animal-twin clicked image_tools",
+			"/ front-row clicked video_templates",
+			"/ front-row clicked footer",
+			"/ animal-twin homepage_idea_selected quick-start",
+			"/ front-row clicked mobile_menu",
+		]);
+	expect(state.errors).toEqual([]);
+});
+
+test("direct arrivals can decline or allow tracking and an invalid file is never a selection", async ({
+	page,
+	context,
+}) => {
+	await happyWanSandbox(page);
+	await context.clearCookies();
+	const received = await portraitObservations(page, false);
+	await page.goto(FRONT_ROW_PATH);
+	const banner = page.locator("[data-consent-banner]");
+	await expect(banner).toBeVisible();
+	const pick = async () => {
+		const chooser = page.waitForEvent("filechooser");
+		await page
+			.locator("#video-editor")
+			.getByRole("button", { name: /Upload a portrait/ })
+			.click();
+		await (await chooser).setFiles([]);
+	};
+	await pick();
+	await banner.getByRole("button").first().click();
+	await pick();
+	await context.clearCookies();
+	await page.goto(ANIMAL_PATH);
+	await expect(banner).toBeVisible();
+	await banner.getByRole("button").nth(1).click();
+	await expect(banner).toBeHidden();
+	expect(received).toEqual([]);
+	const chooser = page.waitForEvent("filechooser");
+	await page.locator('[data-test="landing-generate"]').click();
+	await (
+		await chooser
+	).setFiles({ name: "private.txt", mimeType: "text/plain", buffer: Buffer.from("private") });
+	await expect(page.locator("#landing-source-image")).toHaveAttribute("aria-invalid", "true");
+	await expect.poll(() => received).toEqual([ANIMAL_PATH + " animal-twin upload_clicked"]);
+});
+
 for (const manual of [false, true])
 	test(
 		"one photo, one guest submission with " + (manual ? "a selected animal" : "a surprise animal"),
 		async ({ page }) => {
 			const state = await happyWanSandbox(page);
+			const analytics = await portraitObservations(page, manual);
 			const calls: string[] = [];
 			const completed: unknown[] = [];
 			const sent: unknown[] = [];
@@ -331,6 +539,17 @@ for (const manual of [false, true])
 				timeout: 30000,
 			});
 			expect(calls).toEqual(["upload", "complete", "submit"]);
+			await expect
+				.poll(() => analytics)
+				.toEqual(
+					manual
+						? [
+								ANIMAL_PATH + " animal-twin upload_clicked",
+								ANIMAL_PATH + " animal-twin photo_selected",
+								ANIMAL_PATH + " animal-twin generate_clicked",
+							]
+						: [],
+				);
 			const prompt = (sent[0] as { prompt: string }).prompt;
 			expect(ANIMALS.map(animalPrompt)).toContain(prompt);
 			if (manual) expect(prompt).toBe(animalPrompt("leopard"));
@@ -399,45 +618,57 @@ for (const manual of [false, true])
 		},
 	);
 
-test("the animal choice and local photo survive a sign-in return without another upload", async ({
-	page,
-	baseURL,
-}) => {
-	const state = await happyWanSandbox(page);
-	await page.route("**/api/media/guest-capability", (route) =>
-		route.fulfill({
-			json: {
-				version: "portrait-fixture",
-				enabled: true,
-				reason: "REGION_EXCLUDED",
-				disabledProducts: [],
-			},
-		}),
-	);
-	await page.goto(ANIMAL_PATH + "?look=deer");
-	const editor = page.locator("#image-editor");
-	await expect(editor.getByRole("radio", { name: "Deer" })).toBeChecked();
-	const chooser = page.waitForEvent("filechooser");
-	await editor.locator("button[data-reference-upload]").click();
-	await (await chooser).setFiles(image);
-	await expect(editor.getByRole("img", { name: /preview of fox-photo/i })).toBeVisible();
-	await page.locator("a[href^='/login']").filter({ visible: true }).first().click();
-	await page.waitForURL((url) => url.pathname === "/login", { waitUntil: "domcontentloaded" });
-	const returning = new URL(new URL(page.url()).searchParams.get("redirectTo")!, baseURL);
-	expect(returning.pathname).toBe(ANIMAL_PATH);
-	expect(returning.searchParams.get("look")).toBe("deer");
-	expect(returning.searchParams.get("authDraft")).toBeTruthy();
-	await page.goBack();
-	await expect(editor.getByRole("img", { name: /fox-photo.webp/i })).toBeVisible();
-	await expect(editor.getByRole("radio", { name: "Deer" })).toBeChecked();
-	expect(state.errors).toEqual([]);
-});
+for (const source of ["header", "editor"] as const)
+	test(`the animal choice and local photo survive sign-in from the ${source} without another upload`, async ({
+		page,
+		baseURL,
+	}) => {
+		const state = await happyWanSandbox(page);
+		const events = await portraitObservations(page);
+		await page.route("**/api/media/guest-capability", (route) =>
+			route.fulfill({
+				json: {
+					version: "portrait-fixture",
+					enabled: true,
+					reason: "REGION_EXCLUDED",
+					disabledProducts: [],
+				},
+			}),
+		);
+		await page.goto(ANIMAL_PATH + "?look=deer");
+		const editor = page.locator("#image-editor");
+		await expect(editor.getByRole("radio", { name: "Deer" })).toBeChecked();
+		const chooser = page.waitForEvent("filechooser");
+		await editor.locator("button[data-reference-upload]").click();
+		await (await chooser).setFiles(image);
+		await expect(editor.getByRole("img", { name: /preview of fox-photo/i })).toBeVisible();
+		if (source === "header")
+			await page.locator("a[href^='/login']").filter({ visible: true }).first().click();
+		else await editor.locator('[data-test="landing-generate"]').click();
+		await page.waitForURL((url) => url.pathname === "/login", { waitUntil: "domcontentloaded" });
+		const returning = new URL(new URL(page.url()).searchParams.get("redirectTo")!, baseURL);
+		expect(returning.pathname).toBe(ANIMAL_PATH);
+		expect(returning.searchParams.get("look")).toBe("deer");
+		expect(returning.searchParams.get("authDraft")).toBeTruthy();
+		await page.goBack();
+		await expect(editor.getByRole("img", { name: /fox-photo.webp/i })).toBeVisible();
+		await expect(editor.getByRole("radio", { name: "Deer" })).toBeChecked();
+		await expect
+			.poll(() => events)
+			.toEqual([
+				ANIMAL_PATH + " animal-twin upload_clicked",
+				ANIMAL_PATH + " animal-twin photo_selected",
+				ANIMAL_PATH + " animal-twin sign_in_clicked",
+			]);
+		expect(state.errors).toEqual([]);
+	});
 
 test("a local portrait survives login, then one confirmed video retries with the same identity", async ({
 	page,
 	baseURL,
 }) => {
 	const state = await happyWanSandbox(page);
+	const analytics = await portraitObservations(page);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(FRONT_ROW_PATH);
 	const original = page.getByRole("radio", { name: "Keep my outfit" });
@@ -457,7 +688,13 @@ test("a local portrait survives login, then one confirmed video retries with the
 		"aria-pressed",
 		"true",
 	);
-	await videoFile(page).setInputFiles(image);
+	expect(analytics).toEqual([]);
+	const choice = page.waitForEvent("filechooser");
+	await page
+		.locator("#video-editor")
+		.getByRole("button", { name: /Upload a portrait/ })
+		.click();
+	await (await choice).setFiles(image);
 	const photo = page.getByRole("img", { name: "Your selected portrait" });
 	await expect(photo).toBeVisible();
 	await capture(page, "fashion-selected");
@@ -512,6 +749,14 @@ test("a local portrait survives login, then one confirmed video retries with the
 	await videoAction(page).click();
 	await expect(page).toHaveURL(/videoJob=happywan-accepted/);
 	expect(state.received).toEqual([state.received[0], state.received[0]]);
+	expect(analytics).toEqual([
+		FRONT_ROW_PATH + " front-row upload_clicked",
+		FRONT_ROW_PATH + " front-row photo_selected",
+		FRONT_ROW_PATH + " front-row sign_in_clicked",
+		FRONT_ROW_PATH + " quote",
+		FRONT_ROW_PATH + " quote",
+		FRONT_ROW_PATH + " confirm",
+	]);
 	expect(state.uploads).toBe(1);
 	await expect(photo).toHaveCount(0);
 	await expect(page.getByRole("button", { name: "Add photo to generate" })).toBeVisible();

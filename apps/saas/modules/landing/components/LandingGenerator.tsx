@@ -110,6 +110,8 @@ import {
 	useGeneratorSignInDraft,
 	useToolDraftSignIn,
 } from "../../media/lib/generation-mode-context";
+import { startPortraitSelection, trackPortraitAction } from "../../portrait-trends/lib/analytics";
+import { ANIMAL_PATH } from "../../portrait-trends/lib/paths";
 import { guestCapabilityQueryOptions, refreshGuestCapability } from "../lib/guest-capability-query";
 import {
 	type GuestCapabilityPresentation,
@@ -196,6 +198,7 @@ function LandingGeneratorWorkspace({
 	const resultReveal = useResultReveal(workspace?.mode !== "video");
 	const toolPrompt = useToolPrompt();
 	const referencePair = toolPrompt?.returnPath === REFERENCE_EDITOR_PATH;
+	const animalTwin = toolPrompt?.returnPath === ANIMAL_PATH;
 	const [inlineGuestTrial, setInlineGuestTrial] = useState<"start" | "resume" | null>(null);
 	const [inlineDraft, setInlineDraft] = useState<InlineGuestDraft>();
 	useEffect(() => {
@@ -1189,6 +1192,8 @@ function LandingGeneratorWorkspace({
 	chooseReferenceRef.current = chooseReference;
 
 	async function chooseFile(nextFile: File, suggest = true): Promise<boolean> {
+		// Restored and initial files enter with suggestions disabled. Only new manual picks count.
+		const selected = animalTwin && suggest ? startPortraitSelection("animal-twin") : undefined;
 		draftInteractionRevision.current += 1;
 		const revision = ++fileSelectionRevision.current;
 		guestPreparation.invalidate();
@@ -1231,6 +1236,7 @@ function LandingGeneratorWorkspace({
 			setReselectReference(false);
 			setFileError(undefined);
 			setPreviewUrl(URL.createObjectURL(preparedFile));
+			selected?.();
 			return true;
 		} catch (error) {
 			if (revision !== fileSelectionRevision.current) return false;
@@ -1380,6 +1386,7 @@ function LandingGeneratorWorkspace({
 			setDraftFailure("signIn");
 			return;
 		}
+		if (animalTwin && file) trackPortraitAction("animal-twin", "sign_in_clicked");
 		submissionInFlight.current = true;
 		void continueWithAccount().finally(() => {
 			submissionInFlight.current = false;
@@ -1473,6 +1480,7 @@ function LandingGeneratorWorkspace({
 		}
 		if (accountRequired && !paidTemplate) {
 			if (!canSubmit) return;
+			if (animalTwin) trackPortraitAction("animal-twin", "sign_in_clicked");
 			if (referencePair) setStage("handoff");
 			submissionInFlight.current = true;
 			await continueWithAccount();
@@ -1515,6 +1523,11 @@ function LandingGeneratorWorkspace({
 			return;
 		}
 
+		if (animalTwin)
+			trackPortraitAction(
+				"animal-twin",
+				selectedGuestTrial ? "generate_clicked" : "sign_in_clicked",
+			);
 		submissionInFlight.current = true;
 		setStage("preparing");
 		setSubmitError(undefined);

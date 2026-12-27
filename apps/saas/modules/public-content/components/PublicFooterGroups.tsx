@@ -8,6 +8,8 @@ import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { portraitLinkEvents } from "../../portrait-trends/lib/analytics";
+
 // Keep these links in the server-rendered HTML. Reuse the navigation catalog
 // already bundled for the header instead of serializing every link again.
 export function PublicFooterGroups({ children }: { children: ReactNode }) {
@@ -34,6 +36,7 @@ export function PublicFooterGroups({ children }: { children: ReactNode }) {
 												: link.href
 										}
 										prefetch={false}
+										{...portraitLinkEvents(link.href, "footer")}
 									>
 										{"englishLabel" in link ? link.englishLabel : t(link.labelKey)}
 									</Link>

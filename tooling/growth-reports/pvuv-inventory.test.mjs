@@ -60,6 +60,37 @@ await test("Starter exposure and checkout diagnostics export only independent ev
 	);
 });
 
+await test("Portrait discovery keeps tool steps independent and drops unrecognised events and properties", async () => {
+	const names = [
+		"portrait_showcase_viewed",
+		"animal_twin_preview_selected",
+		"animal_twin_clicked",
+		"animal_twin_upload_clicked",
+		"animal_twin_photo_selected",
+		"animal_twin_sign_in_clicked",
+		"animal_twin_generate_clicked",
+		"front_row_preview_selected",
+		"front_row_clicked",
+		"front_row_upload_clicked",
+		"front_row_photo_selected",
+		"front_row_sign_in_clicked",
+		"front_row_generate_clicked",
+		"front_row_confirm_clicked",
+	];
+	const events = [...names, "animal_twin_confirm_clicked", "front_row_user_id"].map((name, i) => ({
+		name,
+		events: i + 2,
+		visitors: i + 1,
+		server: i,
+		properties: { raw: "private" },
+	}));
+	const result = await pvuvEventInventory(async () => ({ events: events.toReversed() }), day);
+	assert.deepEqual(
+		result.events,
+		names.map((event, i) => ({ event, count: i + 2, visitors: i + 1, server: i })),
+	);
+});
+
 await test("An absent event row, wrong period, and invalid evidence remain distinct", async () => {
 	assert.deepEqual((await pvuvEventInventory(async () => ({ events: [] }), day)).events, []);
 	await assert.rejects(

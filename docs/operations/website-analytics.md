@@ -27,6 +27,25 @@ A nonmodal banner appears only where a choice is required. The global Privacy se
 
 ## PVUV
 
+### Animal Twin and Fashion Show Front Row
+
+Open the local PVUV dashboard and choose **功能**. The first table shows page visitors, pageviews, unique visitors per action and total actions for each tool. The second groups entry clicks by placement. Select **今天** for the partial UTC day. Use **页面** to check visits to `/what-animal-do-i-look-like-ai` and `/fashion-show-front-row-ai`, including direct and search arrivals. The existing SDK owns pageviews. Switching the animal on the same page does not add a visit. A click can fail to load the destination and a direct visit needs no site click. Avoid adding visitors across rows or treating these counts as an ordered funnel.
+
+| Event                                                        | Counted action                                                                                                                                                                                        |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `portrait_showcase_viewed`                                   | At least half the homepage picker is visible in the foreground with its center unobstructed for one continuous second. This measures the picker, once per opening, independent of the selected slide. |
+| `animal_twin_preview_selected`, `front_row_preview_selected` | A visitor switches to the corresponding preview. The default slide and repeated selections of the current slide are excluded.                                                                         |
+| `animal_twin_clicked`, `front_row_clicked`                   | The visitor activates a link into the tool. Break down by `prop:animal_twin_entry` or `prop:front_row_entry` respectively. Each key belongs to a single event.                                        |
+| `animal_twin_upload_clicked`, `front_row_upload_clicked`     | The visitor opens the file picker, including when they cancel.                                                                                                                                        |
+| `animal_twin_photo_selected`, `front_row_photo_selected`     | A valid photo is selected locally. Restored drafts are excluded. This does not prove server acceptance or content approval.                                                                           |
+| `animal_twin_sign_in_clicked`, `front_row_sign_in_clicked`   | The visitor chooses to continue through sign-in.                                                                                                                                                      |
+| `animal_twin_generate_clicked`, `front_row_generate_clicked` | The visitor requests image generation or reviews the video cost. Passive quotes are excluded.                                                                                                         |
+| `front_row_confirm_clicked`                                  | The visitor confirms the video cost. Retries are excluded. Check the job and ledger separately for completion and charges.                                                                            |
+
+Both tools share `homepage_popup`, `desktop_menu`, `mobile_menu`, `sidebar`, `footer` and `related_tool` placements. Animal Twin also uses `quick_start` and `image_tools`. Front Row also uses `video_templates`. The previous showcase IDs remain readable for historical reporting.
+
+The server forwards only newly recorded, consented observations with a PVUV visitor or signed-in user identity. Internal accounts, impersonation, bots and prefetches are excluded. The new properties contain only the placement. Files, file names, prompts, task IDs, selected animal, outfit, redirect parameters and private URLs are excluded. Missing rows may indicate no recorded activity, blocked analytics or a stale report. The private daily collector stores aggregate counts only. Avoid generating synthetic events against the production property.
+
 ### Starter plan
 
 For the USD 9.90 monthly Starter plan with 250 credits, read event totals and unique visitors separately. PVUV groups a property across event names, so views and clicks use distinct keys.
@@ -80,14 +99,14 @@ Official references: [masking](https://learn.microsoft.com/en-us/clarity/setup-a
 
 ### Homepage idea click report (2026-11-13)
 
-`homepage_idea_preview_selected` records explicit popup thumbnail/arrow selections;
+`homepage_idea_preview_selected` records a switch to another preview by thumbnail, arrow, swipe or wheel.
 `homepage_idea_selected` records popup Create and homepage-card clicks. Their bounded public
 `homepageIdea` and `homepagePlacement` dimensions are retained in `growth_event.diagnostics`.
 Automatic opening/reveals are not clicks. `/admin/analytics` groups both totals and distinct
 browser session hashes by idea and placement using its existing range/source/device filters
 and internal-session exclusions. Historical card events default to `quick-start`.
 Existing consent, transport, retention and administrator access apply. There is no new table,
-migration, external tracker or customer interaction. This implementation is local until release.
+migration or external tracker for this report.
 
 ### Existing storage checks
 

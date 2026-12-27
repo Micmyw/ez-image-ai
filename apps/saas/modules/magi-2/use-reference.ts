@@ -106,6 +106,7 @@ export function useReference(
 				workspace.onChange({ mode: "image-to-video", inputAssetId: null });
 				setLocal({ file, url: URL.createObjectURL(file) });
 			}
+			return true;
 		} catch {
 			if (turn === identity.current.turn) setMessage(t("imageError"));
 		} finally {

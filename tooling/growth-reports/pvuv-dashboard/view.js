@@ -43,6 +43,8 @@ const paths = {
 	"/gta-loading-screen-generator": "GTA 加载画面",
 	"/gta-6-wallpaper": "GTA 6 壁纸",
 	"/christmas-wallpaper": "圣诞壁纸",
+	"/what-animal-do-i-look-like-ai": "动物搭档写真",
+	"/fashion-show-front-row-ai": "时装秀前排视频",
 	"/photo-to-coloring-page": "照片转涂色页",
 	"/photo-to-figurine": "照片转手办",
 	"/portrait-packs": "人像套装",
@@ -420,7 +422,7 @@ function sortRows(rows) {
 
 function pageGroup(path) {
 	if (/^\/(blog|docs)(\/|$)/.test(path)) return "文章与文档";
-	if (/^\/video/.test(path)) return "视频";
+	if (/^\/video/.test(path) || path === "/fashion-show-front-row-ai") return "视频";
 	if (/^\/(models|gpt-|nano-|minimax-|seedream-|magi-)/.test(path)) return "模型";
 	if (/^\/(pricing|image-pass|terms|privacy|changelog|contact)$/.test(path)) return "价格与站务";
 	return "创作与工具";
@@ -495,8 +497,56 @@ function flow(label, stats, unseen = false) {
 	<div class="small">${unseen ? "本期未收到付款事件" : fmt(stats.start) + " 人中，" + fmt(stats.finish) + " 人完成下一步"}${stats.start > 0 && stats.start < 20 ? " · 样本少" : ""}</div></div>`;
 }
 
+const totals = (p) => (p ? rowLabel(fmt(p.visitors) + " 人", fmt(p.count) + " 次") : "—");
+
+function portraitDetails(r) {
+	const columns = [
+		["", "动物写真"],
+		["", "秀场前排"],
+	];
+	const seen = r.events.portrait_showcase_viewed;
+	const views = (path) => {
+		const page = r.pages.find((row) => row.path === path);
+		return page ? totals({ visitors: page.uv, count: page.pv }) : "—";
+	};
+	const action = (key, label) => [
+		label,
+		key === "confirm_clicked" ? "不适用" : totals(r.events["animal_twin_" + key]),
+		totals(r.events["front_row_" + key]),
+	];
+	const actions = [
+		action("preview_selected", "切换到弹窗预览"),
+		action("clicked", "点击站内入口"),
+		["访问内页", views("/what-animal-do-i-look-like-ai"), views("/fashion-show-front-row-ai")],
+		action("upload_clicked", "打开选图器"),
+		action("photo_selected", "选好照片"),
+		action("sign_in_clicked", "点击登录继续"),
+		action("generate_clicked", "点击生成"),
+		action("confirm_clicked", "确认视频积分"),
+	];
+	const entries = Object.entries({
+		homepage_popup: "首页弹窗",
+		quick_start: "快捷卡片",
+		image_tools: "图片工具区",
+		video_templates: "视频推荐区",
+		desktop_menu: "桌面菜单",
+		mobile_menu: "手机菜单",
+		sidebar: "侧栏",
+		footer: "页脚",
+		related_tool: "另一人像工具",
+	}).flatMap(([key, label]) => {
+		const animal = r.props?.animal_twin_entry?.find((p) => p.key === key);
+		const video = r.props?.front_row_entry?.find((p) => p.key === key);
+		return animal || video ? [[label, totals(animal), totals(video)]] : [];
+	});
+	return `<div class="grid">
+	<section>${title("人像工具点击")}${gridTable([["", "操作"], ...columns], actions)}
+	<p class="tip">${seen ? "弹窗推荐栏可见满 1 秒，记录 " + fmt(seen.visitors) + " 人、" + fmt(seen.count) + " 次。" : "本期暂无弹窗推荐栏的展示记录。"}内页访问包括搜索和直接访问。每行独立去重。点击生成或确认积分不代表任务成功。</p></section>
+	<section>${title("从哪里点进工具")}${entries.length ? gridTable([["", "入口"], ...columns], entries) : empty("本期暂无入口点击明细")}
+	<p class="tip">仅统计首页弹窗、推荐卡片、菜单、页脚和工具互链等站内入口。同一人可能使用多个入口，人数不能相加。破折号表示缺少记录。</p></section></div>`;
+}
+
 function starterDetails(r) {
-	const totals = (p) => (p ? rowLabel(fmt(p.visitors) + " 人", fmt(p.count) + " 次") : "—");
 	const entries = Object.entries(starterEntries).flatMap(([key, label]) => {
 		const viewed = r.props?.starter_view_entry?.find((p) => p.key === key);
 		const clicked = r.props?.starter_entry?.find((p) => p.key === key);
@@ -524,7 +574,7 @@ function features(r) {
 	}).flatMap(([k, label]) =>
 		(r.props?.[k] ?? []).map((p) => [label, propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
 	);
-	return `${starterDetails(r)}<div class="grid"><div class="stack">
+	return `${portraitDetails(r)}${starterDetails(r)}<div class="grid"><div class="stack">
 	<section>${title("功能使用明细")}${actionsTable(r, [...imageActions, ...accountActions])}
 	<p class="tip">同一个人可操作多次。看到结果代表预览已显示，不能据此统计生成任务总量。</p></section>
 	<section>${title("案例和版本偏好")}${gridTable(
@@ -544,7 +594,7 @@ function features(r) {
 	${flow("看到图片结果 → 选择版本", r.versions)}
 	${flow("注册 → 全站付款", r.payment, !r.events.purchase)}
 	<p class="tip">付款统计包含全站商品。跨出统计时段的后续操作不计入本次漏斗。</p></section></div>
-	<section>${title("还有哪些操作看不到？")}<p class="note">首页和创作工作台共用图片与视频入口。仅靠页面访问无法区分两种模式。当前 PVUV 数据也无法单独统计上传、点击生成、具体模型、失败原因和下载人数。</p></section>`;
+	<section>${title("还有哪些操作看不到？")}<p class="note">首页和创作工作台共用图片与视频入口。仅靠页面访问无法区分两种模式。选图和生成点击仅单列上面两个人像工具，具体模型、失败原因和下载人数未在此统计。</p></section>`;
 }
 
 function channelList(list, kind) {

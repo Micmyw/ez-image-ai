@@ -52,7 +52,12 @@ export function HomepageShowcase({
 
 	const select = (nextIndex: number) => {
 		const selected = slides[nextIndex];
-		if (!selected) return;
+		if (
+			!selected ||
+			nextIndex === index ||
+			dialogRef.current?.hasAttribute("data-showcase-closing")
+		)
+			return;
 		void trackBrowserGrowthEvent({
 			name: "homepage_idea_preview_selected",
 			properties: { homepageIdea: selected.key, homepagePlacement: "showcase", status: "selected" },
@@ -72,7 +77,8 @@ export function HomepageShowcase({
 					status: "selected",
 				},
 			});
-			if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+			if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+				return;
 			event.preventDefault();
 			dialogRef.current?.homepageShowcase?.close({
 				immediate: Boolean(slide.prompt),
@@ -167,6 +173,15 @@ export function HomepageShowcase({
 			</button>
 			<dialog
 				ref={dialogRef}
+				onAuxClick={(event) => {
+					if (
+						event.button === 1 &&
+						event.target instanceof Element &&
+						event.target.closest("[data-showcase-create]") &&
+						!event.currentTarget.hasAttribute("data-showcase-closing")
+					)
+						onCreate.current?.(event.nativeEvent);
+				}}
 				onKeyDown={(event) => {
 					if (
 						!enhanced ||

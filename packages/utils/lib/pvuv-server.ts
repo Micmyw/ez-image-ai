@@ -1,12 +1,26 @@
 import {
 	PVUV_ORIGIN,
 	PVUV_SITE,
+	type PortraitAction,
+	type PortraitLinkEntry,
 	type ReferenceLookMode,
 	type StarterActionName,
 	type StarterEntry,
 } from "./pvuv";
 
+type PortraitEntry = PortraitLinkEntry | "homepage_popup" | "quick_start";
+export type PortraitPvuvEvent =
+	| {
+			name:
+				| "portrait_showcase_viewed"
+				| `${"animal_twin" | "front_row"}_${PortraitAction | "preview_selected"}`
+				| "front_row_confirm_clicked";
+	  }
+	| { name: "animal_twin_clicked"; props: { animal_twin_entry: PortraitEntry } }
+	| { name: "front_row_clicked"; props: { front_row_entry: PortraitEntry } };
+
 type PvuvEvent = { key: string; timestamp: number } & (
+	| (PortraitPvuvEvent & { userId?: string; visitorId?: string })
 	| { name: "signup"; userId: string; visitorId?: string }
 	| { name: "purchase"; userId: string; revenue: number; currency: string }
 	| { name: "image_result_visible"; userId?: string; visitorId?: string }

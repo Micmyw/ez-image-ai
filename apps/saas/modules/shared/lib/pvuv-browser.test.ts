@@ -148,11 +148,40 @@ describe("consent-controlled PVUV tracking", () => {
 			"https://ezimageai.com/image-to-image?example=private",
 			"https://ezimageai.com/image-to-image?example=studio-mug&job=private",
 			"https://ezimageai.com/image-to-image?example=studio-mug&example=private",
+			"https://ezimageai.com/what-animal-do-i-look-like-ai?look=other",
+			"https://ezimageai.com/what-animal-do-i-look-like-ai?look=fox&look=deer",
+			"https://ezimageai.com/what-animal-do-i-look-like-ai?look=fox&authDraft=private",
+			"https://ezimageai.com/what-animal-do-i-look-like-ai?job=private",
+			"https://ezimageai.com/fashion-show-front-row-ai?look=cat",
+			"https://ezimageai.com/fashion-show-front-row-ai?videoResume=private",
+			"https://ezimageai.com/fashion-show-front-row-ai?videoJob=private",
 		]) {
 			const f = fixture(url);
 			f.update(true);
 			expect(f.appendChild).not.toHaveBeenCalled();
 		}
+	});
+	it("counts the animal editor once across look changes and again after returning from another page", async () => {
+		const animal = "https://ezimageai.com/what-animal-do-i-look-like-ai";
+		const video = "https://ezimageai.com/fashion-show-front-row-ai";
+		const f = fixture(animal + "?look=fox");
+		f.update(true);
+		expect(f.appendChild).toHaveBeenCalledOnce();
+		const send = async (...urls: string[]) => {
+			f.browser.location = new URL(urls.at(-1)!);
+			const body = urls.map((u) => ({ ...base, u, ts: Date.now() }));
+			await f.browser.fetch(collector, { method: "POST", body: JSON.stringify(body) });
+		};
+		await send(animal + "?look=fox", animal + "?look=deer");
+		await send(animal, animal + "?look=leopard");
+		await send(video);
+		await send(animal + "?look=cat");
+		const bodies = f.fetch.mock.calls.map(([, options]) => {
+			if (typeof options?.body !== "string") throw new Error("Missing PVUV request body");
+			return options.body;
+		});
+		expect(bodies.map((body) => JSON.parse(body).u)).toEqual([animal, video, animal]);
+		expect(bodies.join("")).not.toContain("look=");
 	});
 	it("counts the quick-start editor visit under the public page path", async () => {
 		const f = fixture("https://ezimageai.com/image-to-image?example=studio-mug");
@@ -166,6 +195,8 @@ describe("consent-controlled PVUV tracking", () => {
 	});
 	it.each([
 		"/minimax-h3-image",
+		"/what-animal-do-i-look-like-ai",
+		"/fashion-show-front-row-ai",
 		"/ai-gif-generator",
 		"/portrait-packs",
 		"/video-templates/spin-me-round",

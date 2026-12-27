@@ -1,5 +1,23 @@
 import { analyticsCookieValue, resolveAnalyticsPolicy } from "./analytics-policy";
 
+export const PORTRAIT_LINK_ENTRIES = [
+	"image_tools",
+	"video_templates",
+	"desktop_menu",
+	"mobile_menu",
+	"sidebar",
+	"footer",
+	"related_tool",
+] as const;
+export type PortraitLinkEntry = (typeof PORTRAIT_LINK_ENTRIES)[number];
+export const PORTRAIT_ACTIONS = [
+	"upload_clicked",
+	"photo_selected",
+	"sign_in_clicked",
+	"generate_clicked",
+] as const;
+export type PortraitAction = (typeof PORTRAIT_ACTIONS)[number];
+
 export const PVUV_SITE = "rTVWLsSg";
 export const PVUV_ORIGIN = "https://ezimageai.com";
 

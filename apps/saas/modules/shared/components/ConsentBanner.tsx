@@ -1,5 +1,6 @@
 "use client";
 
+import { portraitToolForPath } from "@repo/config/homepage-ideas";
 import { Button } from "@repo/ui/components/button";
 import { publicAnalyticsPath } from "@repo/utils/lib/analytics-page";
 import { useCookieConsent } from "@shared/hooks/cookie-consent";
@@ -28,7 +29,9 @@ export function ConsentBanner({
 		closePreferences,
 	} = useCookieConsent();
 	const automaticNoticeAllowed =
-		pathname !== null && publicAnalyticsPath(new URL(pathname, "https://consent.invalid")) !== null;
+		pathname !== null &&
+		(portraitToolForPath(pathname) !== null ||
+			publicAnalyticsPath(new URL(pathname, "https://consent.invalid")) !== null);
 	const matchesPlacement = Boolean(returnFocus) || checkout === (pathname === "/image-pass");
 	// Account pages retain explicit privacy choices without an automatic notice.
 	const visible = matchesPlacement && showBanner && (preferencesOpen || automaticNoticeAllowed);

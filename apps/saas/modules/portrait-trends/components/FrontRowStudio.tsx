@@ -31,6 +31,7 @@ import { StudioAction } from "../../magi-2/StudioAction";
 import { useReference } from "../../magi-2/use-reference";
 import { VideoJob } from "../../video-v1/VideoJob";
 import { useVideoWorkspace } from "../../video-v1/VideoWorkspace";
+import { startPortraitSelection, trackPortraitAction } from "../lib/analytics";
 import { frontRowSettings, frontRowTool } from "../lib/front-row-draft";
 import { FRONT_ROW_PATH } from "../lib/paths";
 import { discardLoginPhoto, saveLoginPhoto, takeLoginPhoto } from "../lib/photo-handoff";
@@ -259,8 +260,10 @@ function Workspace({ initialJobId, estimate, available, resume }: Props) {
 		if (w.jobId) result.current?.scrollIntoView({ block: "nearest" });
 	}, [w.jobId]);
 
-	async function signIn() {
+	async function signIn(source: "editor" | "header") {
 		if (saving || reference.reading || restoring || !w.ready) return;
+		if (source === "editor" || reference.localFile)
+			trackPortraitAction("front-row", "sign_in_clicked");
 		setSaving(true);
 		try {
 			await saveLoginPhoto(reference.localFile);
@@ -271,7 +274,14 @@ function Workspace({ initialJobId, estimate, available, resume }: Props) {
 			setSaving(false);
 		}
 	}
-	useToolDraftSignIn(!w.registered && w.ready ? () => void signIn() : null);
+	useToolDraftSignIn(!w.registered && w.ready ? () => void signIn("header") : null);
+
+	async function choosePortrait(files: FileList) {
+		if (locked || !files.length) return;
+		setRestoreError(false);
+		const selected = startPortraitSelection("front-row");
+		if (await reference.select(files)) selected?.();
+	}
 
 	function showStoryboard() {
 		result.current?.querySelector("video")?.pause();
@@ -344,11 +354,9 @@ function Workspace({ initialJobId, estimate, available, resume }: Props) {
 							accept="image/jpeg,image/png,image/webp"
 							aria-label="Upload portrait"
 							disabled={locked}
+							onClick={() => trackPortraitAction("front-row", "upload_clicked")}
 							onChange={(event) => {
-								if (event.currentTarget.files?.length) {
-									setRestoreError(false);
-									void reference.select(event.currentTarget.files);
-								}
+								if (event.currentTarget.files) void choosePortrait(event.currentTarget.files);
 								event.currentTarget.value = "";
 							}}
 						/>
@@ -366,16 +374,12 @@ function Workspace({ initialJobId, estimate, available, resume }: Props) {
 							onDrop={(event) => {
 								event.preventDefault();
 								setDragging(false);
-								if (!locked) {
-									setRestoreError(false);
-									void reference.select(event.dataTransfer.files);
-								}
+								void choosePortrait(event.dataTransfer.files);
 							}}
 							onPaste={(event) => {
 								if (!locked && event.clipboardData.files.length) {
 									event.preventDefault();
-									setRestoreError(false);
-									void reference.select(event.clipboardData.files);
+									void choosePortrait(event.clipboardData.files);
 								}
 							}}
 						>
@@ -485,7 +489,7 @@ function Workspace({ initialJobId, estimate, available, resume }: Props) {
 								type="button"
 								className={styles.primary}
 								disabled={locked}
-								onClick={() => void signIn()}
+								onClick={() => void signIn("editor")}
 							>
 								<Clapperboard size={17} aria-hidden />
 								{saving
