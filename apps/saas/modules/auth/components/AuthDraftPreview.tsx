@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { FIGURINE_PATH } from "../../figurine/lib/presets";
+import { ANIMAL_PATH } from "../../portrait-trends/lib/paths";
 
 export function AuthDraftPreview({ returnPath }: { returnPath: string }) {
 	const t = useTranslations("auth.draft");
@@ -74,11 +75,13 @@ export function AuthDraftPreview({ returnPath }: { returnPath: string }) {
 				)}
 				<div className="min-w-0 text-sm">
 					<p className="font-medium text-white">{t("title")}</p>
-					{destination.pathname !== FIGURINE_PATH && draft.values.prompt && (
-						<p className="mt-1 text-xs line-clamp-2 break-words text-[#b7acbf]">
-							{draft.values.prompt}
-						</p>
-					)}
+					{destination.pathname !== FIGURINE_PATH &&
+						destination.pathname !== ANIMAL_PATH &&
+						draft.values.prompt && (
+							<p className="mt-1 text-xs line-clamp-2 break-words text-[#b7acbf]">
+								{draft.values.prompt}
+							</p>
+						)}
 					<p className="mt-1 text-xs text-[#b7acbf]">{t("saved")}</p>
 					<Link
 						prefetch={false}

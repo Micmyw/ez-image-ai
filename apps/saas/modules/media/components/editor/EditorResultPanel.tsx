@@ -24,6 +24,7 @@ import { ColoringPageLink } from "../../../coloring/components/ColoringPageLink"
 import { SharePhotoStyle } from "../../../landing/components/SharePhotoStyle";
 import type { LandingPromptSelectedDetail } from "../../../landing/lib/prompt-selection";
 import { matchPublicPhotoStyle } from "../../../landing/lib/quick-start-ideas";
+import { ANIMAL_PATH } from "../../../portrait-trends/lib/paths";
 import { useJob } from "../../hooks/use-job";
 import { useResultVisibility } from "../../hooks/use-result-visibility";
 import { isEditorProductKey, type EditorProductKey } from "../../lib/editor-recovery";
@@ -119,6 +120,7 @@ export function EditorResultPanel({
 	});
 	const productKey = job.data.productKey;
 	const source = job.data.inputAssets[0];
+	const animalTwin = toolPrompt?.returnPath === ANIMAL_PATH;
 	const input = job.data.input;
 	const styleId = matchPublicPhotoStyle(input?.prompt, photoPrompts);
 	const selection = {
@@ -270,16 +272,24 @@ export function EditorResultPanel({
 											{ jobKey: jobId },
 										);
 									}}
-									href={imageToolReturnHref(toolPrompt?.presetOnly ? toolPrompt : null, {
-										asset: output.id,
-										[job.data?.input?.kind === "text-to-image" ? "reuseJob" : "parentJob"]: jobId,
-									})}
+									href={
+										animalTwin
+											? imageToolReturnHref(
+													{ returnPath: ANIMAL_PATH },
+													source ? { reuseJob: jobId } : {},
+												) + "#image-editor"
+											: imageToolReturnHref(toolPrompt?.presetOnly ? toolPrompt : null, {
+													asset: output.id,
+													[job.data?.input?.kind === "text-to-image" ? "reuseJob" : "parentJob"]:
+														jobId,
+												})
+									}
 								>
 									{props.children}
 								</a>
 							)}
 						>
-							{t("editAgain")}
+							{animalTwin ? (source ? "Try another animal" : "Choose a new photo") : t("editAgain")}
 						</Button>
 					)}
 				{job.data.canRetry && retryMatchesPreset && (

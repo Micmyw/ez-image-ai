@@ -298,7 +298,7 @@ function LandingGeneratorWorkspace({
 	const referenceLabel = referencePair
 		? "Main photo · required"
 		: requireReference
-			? imageToImage("referenceLabel")
+			? (toolPrompt?.photoLabel ?? imageToImage("referenceLabel"))
 			: t("reference");
 	const uploadLabel = requireReference ? referenceLabel : `${referenceLabel}: ${t("uploadLabel")}`;
 	const generatorRef = useRef<HTMLDivElement>(null);
@@ -1657,7 +1657,7 @@ function LandingGeneratorWorkspace({
 				: needsReferenceUpload
 					? referencePair
 						? "Add main photo"
-						: composer("addReference")
+						: (toolPrompt?.addPhotoLabel ?? composer("addReference"))
 					: stage === "checking"
 						? t("states.checking")
 						: canRetryCapability
@@ -2364,20 +2364,26 @@ function LandingGeneratorWorkspace({
 						Both images upload privately after sign-in. Only starting the edit uses credits.
 					</span>
 				)}
-				{!referencePair && !paidTemplate && selectedProduct && capabilityUsable && (
-					<span className="gap-1.5 inline-flex items-center" data-generation-guidance="">
-						<SparklesIcon className="size-3.5 text-[#b79cff]" aria-hidden="true" />
-						{!file && !requireReference
-							? studio("generation.textHint")
-							: !selectedGuestTrial
-								? t(freeAccountSelection ? "freeAccountAccess" : "qualityAccess", {
-										model: selectedProduct.label,
-									})
-								: allowanceReason === "TRIAL_AVAILABLE"
-									? t("freeQueue")
-									: null}
-					</span>
-				)}
+				{!referencePair &&
+					!paidTemplate &&
+					selectedProduct &&
+					capabilityUsable &&
+					((!file && !requireReference) ||
+						!selectedGuestTrial ||
+						allowanceReason === "TRIAL_AVAILABLE") && (
+						<span className="gap-1.5 inline-flex items-center" data-generation-guidance="">
+							<SparklesIcon className="size-3.5 text-[#b79cff]" aria-hidden="true" />
+							{!file && !requireReference
+								? studio("generation.textHint")
+								: !selectedGuestTrial
+									? t(freeAccountSelection ? "freeAccountAccess" : "qualityAccess", {
+											model: selectedProduct.label,
+										})
+									: allowanceReason === "TRIAL_AVAILABLE"
+										? t("freeQueue")
+										: null}
+						</span>
+					)}
 				{!referencePair && (file || requireReference) && (
 					<span className="gap-1.5 sm:ml-auto inline-flex items-center">
 						<LockKeyholeIcon className="size-3.5 text-emerald-300" aria-hidden="true" />

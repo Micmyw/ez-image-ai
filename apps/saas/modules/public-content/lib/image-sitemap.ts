@@ -9,6 +9,7 @@ import { SHOWCASE_ITEMS } from "../../landing/lib/showcase-items";
 import type { InspirationKey } from "../../models/lib/model-artwork";
 import modelVariants from "../../models/lib/model-artwork-variants.json";
 import { MODEL_PAGES, modelPath, modelRecommendations } from "../../models/lib/model-pages";
+import { ANIMALS, ANIMAL_PATH, FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
 import { getAllPublishedBlogPosts, getPublishedPhotoIdeaBySlug } from "./content";
 
 function modelImage(artwork: InspirationKey) {
@@ -48,6 +49,18 @@ export function getPublicImageSitemapEntries(baseUrl: string) {
 			],
 		},
 		{ path: "/nano-banana-3", images: [NANO_BANANA_3_CUP.image.src] },
+		{
+			path: ANIMAL_PATH,
+			images: ANIMALS.flatMap((animal) =>
+				["photo", "portrait"].map((shot) => `/images/animal-twin/${animal}-${shot}.webp`),
+			),
+		},
+		{
+			path: FRONT_ROW_PATH,
+			images: ["couture", "original"].flatMap((look) =>
+				["photo", "seat", "push", "smile"].map((shot) => `/images/front-row/${look}-${shot}.webp`),
+			),
+		},
 		{
 			path: FIGURINE_PATH,
 			images: ["source", ...FIGURINE_PRESETS].map((key) => `/images/figurine/${key}.webp`),

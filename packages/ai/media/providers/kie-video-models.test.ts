@@ -1,3 +1,4 @@
+import { FRONT_ROW_SELECTION, frontRowPrompt } from "@repo/config/front-row";
 import {
 	VIDEO_MODEL_CATALOG,
 	MAGI_VIDEO_KEY,
@@ -41,6 +42,41 @@ function requestParameters(
 	return "input" in request ? request.input : request;
 }
 describe("Kie multi-model video boundary", () => {
+	it.each(["original-v1", "couture-v1"] as const)(
+		"uses one subject reference, never a selfie opening frame, for %s",
+		(frontRow) => {
+			for (const sound of [false, true]) {
+				const prompt = frontRowPrompt(frontRow, sound);
+				const input = {
+					...inputFor("video-happywan", "image-to-video"),
+					...FRONT_ROW_SELECTION,
+					prompt,
+					frontRow,
+					sound,
+				};
+				expect(buildKieVideoModelRequest(input)).toStrictEqual({
+					model: "happywan/video",
+					callBackUrl: callbackUrl,
+					input: {
+						prompt,
+						aspect_ratio: "9:16",
+						resolution: "720P",
+						duration: 8,
+						audio: sound,
+						output_format: "mp4",
+						nsfw_checker: true,
+						reference_image_urls: [imageUrl],
+						reference_task_type: "reference",
+					},
+				});
+				expect(() => buildKieVideoModelRequest({ ...input, prompt: "different" })).toThrow();
+				expect(() => buildKieVideoModelRequest({ ...input, imageUrl: undefined })).toThrow();
+				expect(() =>
+					buildKieVideoModelRequest({ ...input, productKey: "video-happywan-prime" }),
+				).toThrow();
+			}
+		},
+	);
 	it.each([
 		["video-happywan", "happywan/video"],
 		["video-happywan-prime", "happywan/video-prime"],

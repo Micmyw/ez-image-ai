@@ -55,7 +55,7 @@ export function useReference(
 		setReading(false);
 		workspace.onRemoveFile();
 	}
-	async function select(source: FileList | Shot) {
+	async function select(source: FileList | File | Shot, previewOnly = false) {
 		if (workspace.locked || workspace.uploading) return;
 		const turn = ++identity.current.turn;
 		setMessage(null);
@@ -66,6 +66,8 @@ export function useReference(
 				const response = await fetch(`/images/magi-2/${source}-1440.webp`, { redirect: "error" });
 				if (!response.ok) throw new Error();
 				file = new File([await response.blob()], `${source}.webp`, { type: "image/webp" });
+			} else if (source instanceof File) {
+				file = source;
 			} else {
 				if (source.length !== 1 || !source[0]) {
 					setMessage(t("oneImage"));
@@ -97,7 +99,7 @@ export function useReference(
 				return;
 			}
 			setLocal(null);
-			if (workspace.registered && workspace.enabled) {
+			if (!previewOnly && workspace.registered && workspace.enabled) {
 				workspace.onSelectFile(file);
 			} else {
 				workspace.onRemoveFile();
@@ -118,6 +120,7 @@ export function useReference(
 		select,
 		preview: local?.url ?? workspace.upload.preview,
 		local: Boolean(local),
+		localFile: local?.file,
 		uploadLocal: local && workspace.registered && workspace.enabled ? uploadLocal : undefined,
 	};
 }

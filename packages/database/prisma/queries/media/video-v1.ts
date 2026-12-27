@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { FRONT_ROW_CONTRACT_VERSION } from "@repo/config/front-row";
 import { readVideoInternalFundingSnapshot } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
@@ -146,6 +147,7 @@ function snapshotRequest(value: Prisma.JsonValue): VideoRequest {
 			aspectRatio: value.aspectRatio,
 			...(mode === "image-to-video" ? { inputAssetId: value.inputAssetId } : {}),
 			...(value.veoTier === undefined ? {} : { veoTier: value.veoTier }),
+			...(value.frontRow === undefined ? {} : { frontRow: value.frontRow }),
 		});
 	return videoV1ReceiptInputSchema.parse(
 		mode === "image-to-video"
@@ -181,7 +183,10 @@ function requestContract(request: VideoRequest) {
 	if (isSourceTemplateRequest(request)) return SOURCE_TEMPLATE_CONTRACT_VERSION;
 	if (!("productKey" in request)) return VIDEO_V1_MODEL_CONTRACT_VERSION;
 	if (request.productKey === SEEDANCE_26_VIDEO_KEY) return SEEDANCE_26_MODEL_CONTRACT_VERSION;
-	if (isHappyWanVideo(request.productKey)) return HAPPYWAN_MODEL_CONTRACT_VERSION;
+	if (isHappyWanVideo(request.productKey))
+		return request.frontRow === undefined
+			? HAPPYWAN_MODEL_CONTRACT_VERSION
+			: FRONT_ROW_CONTRACT_VERSION;
 	return request.productKey === MAGI_VIDEO_KEY
 		? MAGI_MODEL_CONTRACT_VERSION
 		: VIDEO_MODEL_CATALOG_VERSION;

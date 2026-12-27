@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import type { FigurinePreset } from "../../figurine/lib/presets";
+import type { AnimalChoice } from "../../portrait-trends/lib/paths";
 import type { PublicImageToolPath } from "./tool-return-path";
 
 export type ToolPromptOptions = { aspectRatio?: ImageAspectRatio; clearReference?: boolean };
@@ -26,8 +27,11 @@ type ToolPrompt = {
 	initialAspectRatio?: ImageAspectRatio;
 	returnPath?: PublicImageToolPath;
 	returnLocale?: string;
-	returnLook?: FigurinePreset;
+	returnLook?: FigurinePreset | AnimalChoice;
 	presetOnly: boolean;
+	photoLabel?: string;
+	addPhotoLabel?: string;
+	resultContainer?: HTMLElement | null;
 	generationAccess?: "paid";
 	allowPrinting: boolean;
 	allowReference: boolean;
@@ -53,6 +57,9 @@ export function ToolPromptProvider({
 	returnLocale,
 	returnLook,
 	presetOnly = false,
+	photoLabel,
+	addPhotoLabel,
+	resultContainer,
 	generationAccess,
 	allowPrinting = false,
 	allowReference = true,
@@ -66,9 +73,12 @@ export function ToolPromptProvider({
 	initialAspectRatio?: ImageAspectRatio;
 	returnPath?: PublicImageToolPath;
 	returnLocale?: string;
-	returnLook?: FigurinePreset;
+	returnLook?: FigurinePreset | AnimalChoice;
 	/** The selected tool preset supplies the full instruction, including after draft recovery. */
 	presetOnly?: boolean;
+	photoLabel?: string;
+	addPhotoLabel?: string;
+	resultContainer?: HTMLElement | null;
 	generationAccess?: "paid";
 	allowPrinting?: boolean;
 	allowReference?: boolean;
@@ -115,6 +125,9 @@ export function ToolPromptProvider({
 			returnLocale,
 			returnLook,
 			presetOnly,
+			photoLabel,
+			addPhotoLabel,
+			resultContainer,
 			generationAccess,
 			allowPrinting,
 			allowReference,
@@ -135,6 +148,9 @@ export function ToolPromptProvider({
 			returnLocale,
 			returnLook,
 			presetOnly,
+			photoLabel,
+			addPhotoLabel,
+			resultContainer,
 			generationAccess,
 			allowPrinting,
 			allowReference,

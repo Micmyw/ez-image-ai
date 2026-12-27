@@ -297,6 +297,16 @@ const publicRoutes = [
 	{ modulePath: "./(public)/heic-to-jpg/page", path: "/heic-to-jpg", robots: "index" },
 	{ modulePath: "./(public)/photo-to-figurine/page", path: "/photo-to-figurine", robots: "index" },
 	{
+		modulePath: "./(public)/what-animal-do-i-look-like-ai/page",
+		path: "/what-animal-do-i-look-like-ai",
+		robots: "index",
+	},
+	{
+		modulePath: "./(public)/fashion-show-front-row-ai/page",
+		path: "/fashion-show-front-row-ai",
+		robots: "index",
+	},
+	{
 		modulePath: "./(public)/gpt-image-2-6-flare/page",
 		path: "/gpt-image-2-6-flare",
 		robots: "index",

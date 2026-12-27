@@ -23,6 +23,7 @@ export function isImageEditorPath(path: string) {
 		path === "/reference-image-editor" ||
 		path === "/photo-to-coloring-page" ||
 		path === "/photo-to-figurine" ||
+		path === "/what-animal-do-i-look-like-ai" ||
 		path === "/christmas-wallpaper" ||
 		Object.hasOwn(imageToolModels, path) ||
 		path.startsWith("/models/") ||

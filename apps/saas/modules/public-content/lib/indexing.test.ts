@@ -24,6 +24,37 @@ function inspect(path: string, query = "") {
 }
 
 describe("public HTML and HTTP indexing agree", () => {
+	it.each(["/what-animal-do-i-look-like-ai", "/fashion-show-front-row-ai"])(
+		"indexes the clean English %s page and excludes private returns",
+		(path) => {
+			expect(proxyConfig.matcher).toContain(path);
+			const canonical = "https://example.com" + path;
+			for (const query of ["", "look=fox", "utm_source=share"]) {
+				const { metadata, header } = inspect(path, query);
+				expect(metadata.alternates).toEqual({ canonical });
+				expect(metadata.robots).toEqual({ index: true, follow: true });
+				expect(header).toBeNull();
+			}
+			for (const query of [
+				"lang=de",
+				"lang=fr",
+				"lang=es",
+				"job=test",
+				"videoJob=test",
+				"videoResume=1",
+				"asset=",
+				"guestJob=test",
+				"look=fox&authDraft=test",
+				"upgrade=complete",
+			]) {
+				const { metadata, header } = inspect(path, query);
+				const follow = query.startsWith("lang=");
+				expect(metadata.alternates).toEqual({ canonical });
+				expect(metadata.robots).toEqual({ index: false, follow });
+				expect(header).toBe(follow ? "noindex, follow" : "noindex, nofollow");
+			}
+		},
+	);
 	it("keeps private Seedance states out of search in every language", () => {
 		const path = "/seedance-2-6";
 		expect(proxyConfig.matcher).toContain(path);

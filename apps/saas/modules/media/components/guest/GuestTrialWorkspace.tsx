@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { publicPhotoStylePath } from "../../../landing/lib/quick-start-ideas";
+import { ANIMAL_PATH } from "../../../portrait-trends/lib/paths";
 import {
 	useGuestTrial,
 	type GuestToolPreset,
@@ -160,6 +161,7 @@ export function GuestTrialWorkspace({
 	const terminalFailure = ["rejected", "failed"].includes(trial.view.state);
 	const outputSafety = terminalFailure ? trial.view.safety : undefined;
 	const ready = trial.view.state === "ready";
+	const animalTwin = ready && preset && effectReturnPath?.split("?")[0] === ANIMAL_PATH;
 	const showAccountActions =
 		!registered &&
 		(trial.view.state === "ready" ||
@@ -415,7 +417,20 @@ export function GuestTrialWorkspace({
 							onDownload={() => void trial.actions.download()}
 						/>
 					)}
-					{showAccountActions && <GuestConversionActions onBeginLink={trial.actions.beginLink} />}
+					{showAccountActions && (
+						<GuestConversionActions
+							onBeginLink={trial.actions.beginLink}
+							signInLabel={animalTwin ? "Sign in to try another animal" : undefined}
+						/>
+					)}
+					{animalTwin && registered && (
+						<a
+							className="min-h-11 font-medium inline-flex items-center underline"
+							href={ANIMAL_PATH + "#image-editor"}
+						>
+							Try another animal
+						</a>
+					)}
 					{registered && ready && nextPhotoDraftId && (
 						<a
 							className="min-h-11 font-medium inline-flex items-center underline"

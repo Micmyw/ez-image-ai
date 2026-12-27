@@ -1644,7 +1644,7 @@ export function GenerationForm({
 	const sourceLabel = showReferencePair
 		? "Main photo · required"
 		: requireReference
-			? imageToImage("referenceLabel")
+			? (toolPrompt?.photoLabel ?? imageToImage("referenceLabel"))
 			: undefined;
 	const sourcePanel = toolPrompt?.allowReference !== false && (
 		<ImageSourcePanel
@@ -1784,9 +1784,12 @@ export function GenerationForm({
 					{screenCopy("unsupportedRatio")}
 				</output>
 			)}
-			{requireReference && !showReferencePair && !values.sourceAssetId && (
-				<p className="mb-3 text-sm text-violet-200">{imageToImage("referenceNotice")}</p>
-			)}
+			{requireReference &&
+				!showReferencePair &&
+				!toolPrompt?.photoLabel &&
+				!values.sourceAssetId && (
+					<p className="mb-3 text-sm text-violet-200">{imageToImage("referenceNotice")}</p>
+				)}
 			{toolComposer?.beforeReference}
 			<div className="studio-composer-inputs">
 				<PromptPanel
@@ -2012,7 +2015,7 @@ export function GenerationForm({
 									"Add reference image"
 								)
 							) : (
-								composer("addReference")
+								(toolPrompt?.addPhotoLabel ?? composer("addReference"))
 							)
 						) : (
 							<>

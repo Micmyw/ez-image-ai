@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { frontRowPresetSchema, matchesFrontRow } from "./front-row";
+
 /** Public capabilities only. Provider routes, costs and account readiness are server-owned. */
 export const VIDEO_MODEL_CATALOG_VERSION = "video-models-2026-10-08.1";
 export const MAGI_VIDEO_KEY = "video-magi-2";
@@ -490,9 +492,16 @@ export const videoModelReceiptInputSchema = z
 		inputAssetId: z.string().min(1).max(160).optional(),
 		// Append only: absent historical fields must not change serialized fingerprints.
 		veoTier: videoVeoTierSchema.optional(),
+		frontRow: frontRowPresetSchema.optional(),
 	})
 	.strict()
 	.superRefine((input, ctx) => {
+		if (input.frontRow !== undefined && !matchesFrontRow(input))
+			ctx.addIssue({
+				code: "custom",
+				path: ["frontRow"],
+				message: "VIDEO_MODEL_SELECTION_UNSUPPORTED",
+			});
 		const historicalKlingImage =
 			input.productKey === "video-kling-3" &&
 			input.mode === "image-to-video" &&

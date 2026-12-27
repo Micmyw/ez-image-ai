@@ -21,7 +21,13 @@ export function studioQuote(workspace: Workspace) {
 // Suggest only an available, shorter version of this exact model, ratio, audio
 // and input mode. A public estimate is never evidence that the account can afford it.
 export function shorterWithinBalance(workspace: Workspace, balance: string) {
-	if (!workspace.enabled || workspace.confirmation || !/^\d+$/.test(balance)) return null;
+	if (
+		workspace.draft.frontRow ||
+		!workspace.enabled ||
+		workspace.confirmation ||
+		!/^\d+$/.test(balance)
+	)
+		return null;
 	const catalog = {
 		accessAllowed: workspace.registered && !workspace.catalogError,
 		models: workspace.models,

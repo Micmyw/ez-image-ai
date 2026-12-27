@@ -4,6 +4,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import Image from "next/image";
 import Link from "next/link";
 
+import { FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
 import { publicPagePath } from "../../public-content/lib/indexing";
 
 const featuredKeys = ["bulin-47", "spin-me-round", "58th-floor", "kung-fu-cat"];
@@ -39,7 +40,34 @@ export async function VideoTemplateRecommendations() {
 					{t("action")} <ArrowRightIcon className="size-4" aria-hidden="true" />
 				</Link>
 			</div>
-			<div className="gap-4 lg:grid-cols-4 grid grid-cols-2">
+			<div
+				className={
+					locale === "en"
+						? "gap-4 lg:grid-cols-5 grid grid-cols-2"
+						: "gap-4 lg:grid-cols-4 grid grid-cols-2"
+				}
+			>
+				{locale === "en" && (
+					<Link
+						href={FRONT_ROW_PATH}
+						prefetch={false}
+						className="group border-white/10 bg-white/[0.035] focus-visible:outline-violet-300 lg:col-span-1 lg:block col-span-2 grid grid-cols-2 items-center overflow-hidden rounded-2xl border focus-visible:outline-2 focus-visible:outline-offset-4"
+					>
+						<div className="relative aspect-[4/3] overflow-hidden">
+							<Image
+								src="/images/front-row/cover.webp"
+								fill
+								sizes="(min-width: 1024px) 240px, 45vw"
+								alt="A front-row guest and her close-up"
+								className="object-cover transition-transform duration-300 group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
+							/>
+						</div>
+						<div className="p-4">
+							<h3 className="text-sm font-semibold sm:text-base">Fashion Show Front Row AI</h3>
+							<p className="mt-1 text-xs text-slate-400">One portrait · 8-second video</p>
+						</div>
+					</Link>
+				)}
 				{templates.map((template) => (
 					<Link
 						key={template.key}

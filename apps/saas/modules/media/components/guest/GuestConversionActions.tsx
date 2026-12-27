@@ -3,8 +3,10 @@ import { useTranslations } from "next-intl";
 
 export function GuestConversionActions({
 	onBeginLink,
+	signInLabel,
 }: {
 	onBeginLink: (destination: "login" | "signup") => void;
+	signInLabel?: string;
 }) {
 	const t = useTranslations("media.guest");
 	return (
@@ -21,7 +23,7 @@ export function GuestConversionActions({
 						className="min-h-11"
 						onClick={() => onBeginLink("login")}
 					>
-						{t("signIn")}
+						{signInLabel ?? t("signIn")}
 					</Button>
 					<Button
 						type="button"

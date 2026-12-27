@@ -1,3 +1,4 @@
+import { frontRowPresetSchema } from "@repo/config/front-row";
 import {
 	getVideoModel,
 	validateVideoModelSelection,
@@ -24,6 +25,7 @@ const savedSchema = z
 				aspectRatio: z.string(),
 				sound: z.boolean(),
 				veoTier: videoVeoTierSchema.optional(),
+				frontRow: frontRowPresetSchema.optional(),
 				variantSelections: z
 					.record(z.string(), z.object({ base: z.string(), selected: z.string() }).strict())
 					.refine((preferences) =>

@@ -98,6 +98,7 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 		isImageEditorPath(pathname) ||
 		pathname === "/magi-2" ||
 		pathname === "/happywan" ||
+		pathname === "/fashion-show-front-row-ai" ||
 		pathname === "/seedance-2-6";
 	const [panel, setPanel] = useState<StudioPanel | null>(null);
 	const [navigationOpen, setNavigationOpen] = useState(false);
@@ -321,7 +322,9 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 							<div className="studio-header-identity">
 								{showSidebar && (
 									<span className="studio-workspace-title">
-										{pathname.startsWith("/video") || pathname === "/happywan"
+										{pathname.startsWith("/video") ||
+										pathname === "/happywan" ||
+										pathname === "/fashion-show-front-row-ai"
 											? accountMenu("video")
 											: t("create")}
 									</span>

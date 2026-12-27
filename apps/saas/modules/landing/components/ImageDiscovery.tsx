@@ -31,6 +31,7 @@ import accent from "../../free-tools/tool-accent.module.css";
 import styles from "./image-discovery.module.css";
 
 const labels = {
+	animal: "Animal Twin AI",
 	figurine: "Photo to Figurine",
 	portraits: "Portrait Packs",
 	vector: "AI SVG Generator",

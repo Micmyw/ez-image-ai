@@ -24,7 +24,9 @@ export const studioTool = {
 		inputAssetId: null,
 	} satisfies VideoDraft,
 	accepts(this: void, draft: VideoDraft) {
-		return isHappyWanVideo(draft.productKey) && validateVideoModelSelection(draft);
+		return (
+			!draft.frontRow && isHappyWanVideo(draft.productKey) && validateVideoModelSelection(draft)
+		);
 	},
 } as const;
 

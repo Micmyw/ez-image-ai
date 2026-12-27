@@ -2,6 +2,9 @@
 
 ## Unreleased — Plans, public site and guest uploads
 
+- Create an Animal Twin portrait from one photo. Let the editor pick a surprise partner or choose a fox, deer, cat or snow leopard. Download your vertical portrait and try another pairing.
+- Turn a portrait into an eight-second Fashion Show Front Row video. Keep your outfit or try show styling, choose silence or room sound, and check the credit cost before you generate.
+
 - Starter includes 250 credits for $9.90 per month. Open the offer in the homepage preview or choose Monthly on the pricing page. Starter renews monthly until canceled, and unused subscription credits expire each month.
 
 - Fixed a browser compatibility issue that could hide “Make another version” and “Make a 4K print version” after a supported image appeared in the editor.

@@ -467,4 +467,34 @@ describe("video workspace request lifetimes", () => {
 		expect(fixture.submit).not.toHaveBeenCalled();
 		expect(view.jobId).toBe("legacy-job");
 	});
+	it("shows the expired v1 receipt when the account and a closed catalog resolve together", async () => {
+		const saved = createVideoConfirmation(
+			videoRequestFor({ ...initialVideoDraft, prompt: "Recover this exact video." }),
+			{ ...quote("pending"), credits: "29", expiresAt: "2000-01-01T00:00:00.000Z" },
+			() => "pending-key",
+		);
+		sessionStorage.setItem("video-v1:confirmation:owner-a", JSON.stringify(saved));
+		fixture.owner = "";
+		fixture.catalog.data = undefined;
+		reload();
+		expect(view.confirmation).toBe(false);
+		fixture.catalog.data = catalog();
+		fixture.catalog.data.available = false;
+		for (const model of fixture.catalog.data.models) model.available = false;
+		switchOwner("owner-a");
+		expect(view.enabled).toBe(false);
+		expect(view.previewCredits).toBe("23");
+		expect(view.confirmation).toBe(true);
+		expect(view.quote).toEqual(saved.quote);
+		expect(view.quoteExpired).toBe(true);
+		expect(fixture.create).not.toHaveBeenCalled();
+		fixture.create.mockResolvedValue(receipt("recovered-job"));
+		await view.onConfirm();
+		render();
+		expect(fixture.create).toHaveBeenCalledExactlyOnceWith(saved.input);
+		expect(fixture.submit).not.toHaveBeenCalled();
+		expect(view.jobId).toBe("recovered-job");
+		expect(view.quote).toBeNull();
+		expect(view.confirmation).toBe(false);
+	});
 });
