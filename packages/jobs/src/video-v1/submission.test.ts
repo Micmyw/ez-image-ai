@@ -4,6 +4,11 @@ import {
 } from "@repo/ai/media/providers/kie-video-models";
 import { buildKieVideoV1Request } from "@repo/ai/media/providers/kie-video-v1";
 import {
+	FRONT_ROW_CONTRACT_VERSION,
+	FRONT_ROW_SELECTION,
+	frontRowPrompt,
+} from "@repo/config/front-row";
+import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
 	SEEDANCE_26_VIDEO_KEY,
 	SEEDANCE_26_MODEL_CONTRACT_VERSION,
@@ -174,6 +179,74 @@ function deferred<T>() {
 }
 
 describe("versioned Kie video dispatch", () => {
+	it("dispatches the approved portrait as the only signed subject reference, once", async () => {
+		const f = fixture("image-to-video");
+		Object.assign(f.job.inputSnapshot, FRONT_ROW_SELECTION, {
+			frontRow: "couture-v1",
+			prompt: frontRowPrompt("couture-v1", false),
+			modelContractVersion: FRONT_ROW_CONTRACT_VERSION,
+			inputAssetId: "input-1",
+		});
+		const overrides: Partial<VideoSubmissionDependencies> = { ...f.deps };
+		delete overrides.provider;
+		const send = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(
+				new Response(JSON.stringify({ code: 200, data: { taskId: "front-row-task" } })),
+			);
+		try {
+			await submitVideoAttempt(f.job.id, overrides);
+			await submitVideoAttempt(f.job.id, overrides);
+			expect(send).toHaveBeenCalledTimes(1);
+			const body = send.mock.calls[0]![1]?.body;
+			if (typeof body !== "string") throw new Error("Expected a JSON task request");
+			const payload = JSON.parse(body);
+			expect(payload).toMatchObject({
+				model: "happywan/video",
+				input: {
+					duration: 8,
+					resolution: "720P",
+					audio: false,
+					aspect_ratio: "9:16",
+					reference_image_urls: ["https://private.example/sealed-input"],
+					reference_task_type: "reference",
+					nsfw_checker: true,
+				},
+			});
+			expect(payload.input).not.toHaveProperty("first_frame_url");
+			expect(JSON.stringify(f.job.inputSnapshot)).not.toContain("https://");
+			expect(f.attempt[0]?.providerTaskId).toBe("front-row-task");
+		} finally {
+			send.mockRestore();
+		}
+	});
+	it.each([
+		{ modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION },
+		{ frontRow: undefined },
+		{ prompt: "another shot" },
+		{ duration: 6 },
+		{ productKey: "video-happywan-prime" },
+		{ inputAssetId: "other" },
+		{ inputIdentity: undefined },
+	])("rejects mismatched front row snapshot %j before signing or sending", async (patch) => {
+		const f = fixture("image-to-video");
+		Object.assign(
+			f.job.inputSnapshot,
+			FRONT_ROW_SELECTION,
+			{
+				frontRow: "original-v1",
+				prompt: frontRowPrompt("original-v1", false),
+				modelContractVersion: FRONT_ROW_CONTRACT_VERSION,
+				inputAssetId: "input-1",
+			},
+			patch,
+		);
+		await expect(submitVideoAttempt(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_MODEL_CONTRACT_UNAVAILABLE",
+		);
+		expect(f.deps.signRead).not.toHaveBeenCalled();
+		expect(f.store.claimVideoProviderSubmission).not.toHaveBeenCalled();
+	});
 	it.each([
 		[SEEDANCE_26_VIDEO_KEY, "bytedance/seedance-2-6", "bytedance/seedance-2-5"],
 		["video-happywan", "happywan/video", "happywan/video-prime"],

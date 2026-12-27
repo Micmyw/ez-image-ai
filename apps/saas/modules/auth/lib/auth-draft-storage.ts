@@ -13,6 +13,7 @@ import {
 	type TemporaryReferenceReceipt,
 } from "../../media/lib/temporary-reference-upload";
 import { REFERENCE_EDITOR_PATH } from "../../media/lib/tool-return-path";
+import { ANIMAL_PATH, isAnimalChoice } from "../../portrait-trends/lib/paths";
 import { PUBLIC_PAGE_LANGUAGES } from "../../public-content/lib/indexing";
 
 export const AUTH_DRAFT_TTL_MS = 60 * 60_000;
@@ -107,13 +108,18 @@ export function safeAuthDraftReturnPath(value: string): string | null {
 	try {
 		const url = new URL(value, LOCAL_ORIGIN);
 		if (url.origin !== LOCAL_ORIGIN || url.pathname.startsWith("//")) return null;
-		if (url.pathname === FIGURINE_PATH || url.pathname === REFERENCE_EDITOR_PATH) {
+		if (
+			url.pathname === FIGURINE_PATH ||
+			url.pathname === REFERENCE_EDITOR_PATH ||
+			url.pathname === ANIMAL_PATH
+		) {
 			const query = new URLSearchParams();
 			const one = (key: string) =>
 				url.searchParams.getAll(key).length === 1 ? url.searchParams.get(key) : null;
 			const lang = one("lang");
 			const look = one("look");
 			const model = one("model");
+			if (url.pathname === ANIMAL_PATH && isAnimalChoice(look)) query.set("look", look);
 			if (url.pathname === FIGURINE_PATH) {
 				if (lang && PUBLIC_PAGE_LANGUAGES[FIGURINE_PATH]?.includes(lang)) query.set("lang", lang);
 				if (isFigurinePreset(look)) query.set("look", look);
@@ -315,9 +321,10 @@ export function createAuthDraftStorage(dependencies: {
 					return null;
 			} else if (input.returnPath) {
 				const requested = safeAuthDraftReturnPath(input.returnPath);
+				const requestedTool = requested?.split("?")[0];
 				const sameTool =
-					requested?.split("?")[0] === FIGURINE_PATH &&
-					record.originPath.split("?")[0] === FIGURINE_PATH;
+					(requestedTool === FIGURINE_PATH || requestedTool === ANIMAL_PATH) &&
+					record.originPath.split("?")[0] === requestedTool;
 				if (
 					!requested ||
 					(!sameTool &&

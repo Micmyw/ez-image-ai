@@ -34,9 +34,13 @@ const indexableRoutes = [
 	"/seedream-5-5",
 	"/ai-svg-generator",
 	"/ai-gif-generator",
+	"/what-animal-do-i-look-like-ai",
+	"/fashion-show-front-row-ai",
 ] as const;
 const requiredFooterRoutes = [
 	"/photo-to-figurine",
+	"/what-animal-do-i-look-like-ai",
+	"/fashion-show-front-row-ai",
 	"/image-to-image",
 	"/privacy",
 	"/terms",

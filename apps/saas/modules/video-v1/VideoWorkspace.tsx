@@ -45,7 +45,7 @@ import { VideoComposer } from "./VideoComposer";
 type VideoOperation = { epoch: number };
 
 type VideoTool = {
-	scope: "magi-2" | "happywan" | "seedance-2-6";
+	scope: "magi-2" | "happywan" | "seedance-2-6" | "fashion-show-front-row-ai";
 	resolvingOwner: boolean;
 	locale: string;
 	initialDraft: VideoDraft;
@@ -361,6 +361,13 @@ export function useVideoWorkspace(
 			saveConfirmation(null);
 			setQuote(null);
 			quotedRequest.current = null;
+			// A reloaded retry may carry a sealed portrait solely in its receipt.
+			// Do not authorize another clip from a photo the user can no longer see.
+			if (tool?.initialDraft.frontRow && !upload.preview)
+				setDraft(
+					(current) =>
+						current && changeVideoDraft(current, { mode: "image-to-video", inputAssetId: null }),
+				);
 			setJobId(state.jobId);
 			queryClient.setQueryData(["video-v1", "job", user?.id, state.jobId], state);
 			void queryClient.invalidateQueries({ queryKey: ["video-v1", "history"] });
@@ -503,7 +510,11 @@ export function useVideoWorkspace(
 		},
 		onRemoveFile: () => {
 			clear();
-			change({ inputAssetId: null });
+			change(
+				tool?.initialDraft.mode === "image-to-video"
+					? { mode: "image-to-video", inputAssetId: null }
+					: { inputAssetId: null },
+			);
 		},
 	};
 }

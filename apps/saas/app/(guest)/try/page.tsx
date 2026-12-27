@@ -17,6 +17,8 @@ import {
 	sanitizeToolReturnPath,
 	scopedImageToolPath,
 } from "../../../modules/media/lib/tool-return-path";
+import { animalPrompt, drawAnimal } from "../../../modules/portrait-trends/lib/animal";
+import { ANIMAL_PATH, animalChoice } from "../../../modules/portrait-trends/lib/paths";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -35,21 +37,29 @@ export default async function GuestTrialPage({
 	const cookieStore = await cookies();
 	const savedReturn = cookieStore.get(EFFECT_EDITOR_RETURN_COOKIE)?.value;
 	const savedTool = sanitizeToolReturnPath(savedReturn);
-	const figurine = savedTool !== null && scopedImageToolPath(savedTool) === FIGURINE_PATH;
-	const requested = figurine ? sanitizeToolReturnPath(query.returnTo) : null;
+	const savedPath = savedTool && scopedImageToolPath(savedTool);
+	const requested =
+		savedPath === FIGURINE_PATH || savedPath === ANIMAL_PATH
+			? sanitizeToolReturnPath(query.returnTo)
+			: null;
 	const effectReturn =
-		requested && scopedImageToolPath(requested) === FIGURINE_PATH
+		requested && scopedImageToolPath(requested) === savedPath
 			? requested
 			: (savedTool ?? resolvePublishedEffectReturnPath(savedReturn));
+	const look = new URLSearchParams(effectReturn?.split("?")[1]).get("look");
+	const animal = animalChoice(look);
 	const preset =
-		figurine && effectReturn
+		savedPath === ANIMAL_PATH
 			? {
-					prompt: buildFigurinePrompt(
-						parseFigurinePreset(new URLSearchParams(effectReturn.split("?")[1]).get("look")),
-					),
-					aspectRatio: "1:1" as const,
+					prompt: animalPrompt(animal === "surprise" ? drawAnimal() : animal),
+					aspectRatio: "9:16" as const,
 				}
-			: undefined;
+			: savedPath === FIGURINE_PATH && effectReturn
+				? {
+						prompt: buildFigurinePrompt(parseFigurinePreset(look)),
+						aspectRatio: "1:1" as const,
+					}
+				: undefined;
 	if (registered && !cookieStore.has("media_guest_link_intent"))
 		redirect(
 			effectReturn ?? (nextPhotoDraftId ? `/create?authDraft=${nextPhotoDraftId}` : "/create"),

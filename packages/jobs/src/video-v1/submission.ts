@@ -27,6 +27,7 @@ import {
 	retrieveSourceTemplateRequest,
 	type SourceTemplateTransportRequest,
 } from "@repo/ai/media/rap-templates/transport";
+import { FRONT_ROW_CONTRACT_VERSION, matchesFrontRow } from "@repo/config/front-row";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
 	SEEDANCE_26_MODEL_CONTRACT_VERSION,
@@ -164,8 +165,17 @@ function assertDedicatedKieContract(snapshot: VideoInputSnapshot) {
 	const key = "productKey" in snapshot ? snapshot.productKey : undefined;
 	const happyWan = isHappyWanVideo(key);
 	const seedance26 = key === SEEDANCE_26_VIDEO_KEY;
+	// Old consumers reject the distinct contract instead of treating a portrait as frame zero.
+	const frontRow = "frontRow" in snapshot && snapshot.frontRow !== undefined;
+	const referenceContract = snapshot.modelContractVersion === FRONT_ROW_CONTRACT_VERSION;
 	if (
-		happyWan !== (snapshot.modelContractVersion === HAPPYWAN_MODEL_CONTRACT_VERSION) ||
+		frontRow !== referenceContract ||
+		(frontRow &&
+			(!matchesFrontRow(snapshot) ||
+				!snapshot.inputAssetId ||
+				snapshot.inputIdentity?.assetId !== snapshot.inputAssetId)) ||
+		happyWan !==
+			(referenceContract || snapshot.modelContractVersion === HAPPYWAN_MODEL_CONTRACT_VERSION) ||
 		seedance26 !== (snapshot.modelContractVersion === SEEDANCE_26_MODEL_CONTRACT_VERSION) ||
 		((happyWan || seedance26) &&
 			(snapshot.videoEffectTemplate !== undefined ||
@@ -222,6 +232,7 @@ function prepareVideoProviderRequest(
 			resolution: snapshot.resolution,
 			aspectRatio: snapshot.aspectRatio,
 			...(snapshot.veoTier !== undefined ? { veoTier: snapshot.veoTier } : {}),
+			...(snapshot.frontRow !== undefined ? { frontRow: snapshot.frontRow } : {}),
 			...(snapshot.inputAssetId !== undefined ? { inputAssetId: snapshot.inputAssetId } : {}),
 			...(snapshot.mode === "image-to-video" ? { imageUrl } : {}),
 			...(snapshot.videoEffectTemplate?.video.fixedLens

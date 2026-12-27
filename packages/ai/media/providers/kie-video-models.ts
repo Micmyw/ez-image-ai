@@ -108,7 +108,12 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 				audio: input.sound,
 				output_format: "mp4",
 				nsfw_checker: true,
-				...(image ? { first_frame_url: imageUrl } : {}),
+				// A portrait supplies the guest's identity. Ordinary jobs still animate the opening frame.
+				...(input.frontRow
+					? { reference_image_urls: [imageUrl], reference_task_type: "reference" }
+					: image
+						? { first_frame_url: imageUrl }
+						: {}),
 			};
 			break;
 		case "video-kling-2-6-v1":

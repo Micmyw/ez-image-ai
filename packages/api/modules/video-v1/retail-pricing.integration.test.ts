@@ -1,6 +1,11 @@
 import { call } from "@orpc/server";
 import { PrismaPg } from "@prisma/adapter-pg";
 import {
+	FRONT_ROW_CONTRACT_VERSION,
+	FRONT_ROW_SELECTION,
+	frontRowPrompt,
+} from "@repo/config/front-row";
+import {
 	VIDEO_EFFECT_RETAIL_PRICE_VERSION,
 	HOTEL_LOBBY_LONG_TEMPLATE_VERSION,
 	RAINDANCE_LONG_TEMPLATE_VERSION,
@@ -325,6 +330,88 @@ async function pauseGeneration(
 }
 
 describe("ordinary and annual video pricing through protected RPC and PostgreSQL", () => {
+	it.each(["original-v1", "couture-v1"] as const)(
+		"front row %s binds a single sealed portrait and freezes one shared-credit reservation",
+		async (frontRow) => {
+			vi.stubEnv("HAPPYWAN_PRICE_ACCEPTED_VERSION", HAPPYWAN_SUPPLIER_PRICE_VERSION);
+			const portrait = await client.mediaAsset.create({
+				data: {
+					ownerId,
+					ownerType: "USER",
+					kind: "INPUT",
+					status: "VERIFYING",
+					verificationEngine: "video-workflow-v1",
+					// Upload completion normalizes any WebP into this private PNG first.
+					objectKey: "test/front-row/" + crypto.randomUUID() + ".video-input.png",
+					mimeType: "image/png",
+					width: 648,
+					height: 1152,
+					byteSize: 150000n,
+					checksum: "a".repeat(64),
+					storageEtag: "front-row-etag",
+					finalizedAt: new Date(),
+				},
+			});
+			const sound = frontRow === "original-v1";
+			const ordinary = {
+				...FRONT_ROW_SELECTION,
+				sound,
+				prompt: frontRowPrompt(frontRow, sound),
+				inputAssetId: portrait.id,
+			};
+			const selection = { ...ordinary, frontRow };
+			const input = {
+				request: selection,
+				expectedCredits: "1",
+				expectedPricing: null,
+				idempotencyKey: crypto.randomUUID(),
+			};
+			const result = await scoped(() => call(videoV1Router.jobs.submit, input, ctx));
+			if (result.kind !== "quote_only") throw new Error("Expected new price review");
+			const quote = result.quote;
+			const normal = await scoped(() => call(videoV1Router.quote, ordinary, ctx));
+			expect(quote.credits).toBe(normal.credits);
+			const confirm = {
+				request: selection,
+				quoteId: quote.quoteId,
+				idempotencyKey: crypto.randomUUID(),
+			};
+			await expect(
+				scoped(() => call(videoV1Router.jobs.create, { ...confirm, request: ordinary }, ctx)),
+			).rejects.toThrow();
+			expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+			const createJob = () => scoped(() => call(videoV1Router.jobs.create, confirm, ctx));
+			const job = await createJob();
+			expect(await createJob()).toMatchObject({ jobId: job.jobId, credits: quote.credits });
+			await expect(
+				scoped(() => call(videoV1Router.jobs.create, { ...confirm, request: ordinary }, ctx)),
+			).rejects.toThrow();
+			const saved = await client.generationJob.findUniqueOrThrow({
+				where: { id: job.jobId },
+				include: { videoExecution: true },
+			});
+			expect(saved).toMatchObject({
+				productKey: "video-happywan",
+				creditsReserved: BigInt(quote.credits),
+				executionEngine: "video-workflow-v1",
+				inputSnapshot: {
+					...selection,
+					modelContractVersion: FRONT_ROW_CONTRACT_VERSION,
+					inputIdentity: {
+						assetId: portrait.id,
+						objectKey: portrait.objectKey,
+						checksum: portrait.checksum,
+					},
+					audioSafetyPolicy: { mode: "not_requested" },
+				},
+				pricingSnapshot: { pricingDetails: { funding: { mode: "shared-media-credits-v1" } } },
+			});
+			expect(saved.videoExecution).not.toBeNull();
+			expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(
+				1,
+			);
+		},
+	);
 	it.each(["GLOBAL", "VIDEO", "VIDEO_ACCESS"] as const)(
 		"enforces %s for new requests and rechecks a quote without holding credits",
 		async (scope) => {

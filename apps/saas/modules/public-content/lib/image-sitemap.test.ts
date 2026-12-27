@@ -19,7 +19,7 @@ describe("public image sitemap", () => {
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", baseUrl);
 		const pageUrls = new Set(sitemap().map(({ url }) => url));
 		const entries = getPublicImageSitemapEntries(baseUrl);
-		expect(entries).toHaveLength(24);
+		expect(entries).toHaveLength(26);
 		expect(new Set(entries.map(({ url }) => url)).size).toBe(entries.length);
 		for (const entry of entries) {
 			expect(pageUrls.has(entry.url), entry.url).toBe(true);
@@ -30,7 +30,7 @@ describe("public image sitemap", () => {
 				const url = new URL(image);
 				expect(url.origin).toBe(baseUrl);
 				expect(url.pathname).toMatch(
-					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine|image-tools(?:\/guides)?)\/.+\.webp$/,
+					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine|animal-twin|front-row|image-tools(?:\/guides)?)\/.+\.webp$/,
 				);
 				expect(url.search).toBe("");
 				expect(existsSync(path.join(publicRoot, url.pathname)), image).toBe(true);
@@ -59,6 +59,25 @@ describe("public image sitemap", () => {
 		for (const shot of shots) {
 			expect(pages.filter(({ images }) => images.includes(shot))).toHaveLength(1);
 		}
+	});
+	it("lists only the public portrait pairs and storyboard frames on the two generators", () => {
+		const pages = getPublicImageSitemapEntries(baseUrl);
+		const animal = pages.find(({ url }) => url === baseUrl + "/what-animal-do-i-look-like-ai");
+		const fashion = pages.find(({ url }) => url === baseUrl + "/fashion-show-front-row-ai");
+		expect(animal?.images).toEqual(
+			["fox", "deer", "cat", "leopard"].flatMap((name) =>
+				["photo", "portrait"].map(
+					(shot) => baseUrl + "/images/animal-twin/" + name + "-" + shot + ".webp",
+				),
+			),
+		);
+		expect(fashion?.images).toEqual(
+			["couture", "original"].flatMap((name) =>
+				["photo", "seat", "push", "smile"].map(
+					(shot) => baseUrl + "/images/front-row/" + name + "-" + shot + ".webp",
+				),
+			),
+		);
 	});
 	it("lists the public figurine reference and its three style previews", () => {
 		const tool = getPublicImageSitemapEntries(baseUrl).find(({ url }) =>

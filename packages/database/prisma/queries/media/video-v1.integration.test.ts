@@ -1,4 +1,10 @@
 import { PrismaPg } from "@prisma/adapter-pg";
+import {
+	FRONT_ROW_CONTRACT_VERSION,
+	FRONT_ROW_SELECTION,
+	frontRowPrompt,
+	type FrontRowPreset,
+} from "@repo/config/front-row";
 import { applyVideoInternalFunding } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
@@ -189,7 +195,7 @@ describe("video V1 admission isolated PostgreSQL", () => {
 		});
 	}
 	async function modelQuoteFixture(
-		selection: VideoModelSelection,
+		selection: VideoModelSelection & { frontRow?: FrontRowPreset },
 		dimensions = selection.productKey === SEEDANCE_26_VIDEO_KEY ||
 		isHappyWanVideo(selection.productKey)
 			? { width: 640, height: 480 }
@@ -216,7 +222,9 @@ describe("video V1 admission isolated PostgreSQL", () => {
 				: null;
 		const selectedRequest = {
 			...selection,
-			prompt: request.prompt,
+			prompt: selection.frontRow
+				? frontRowPrompt(selection.frontRow, selection.sound)
+				: request.prompt,
 			...(asset ? { inputAssetId: asset.id } : {}),
 		};
 		const selectedProfile = createVideoVisualSafetyProfile("seeapi", selection.duration);
@@ -248,6 +256,8 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			moderationProvider?: string;
 			moderationReasonCode?: string;
 			inputFingerprint?: string;
+			snapshotPatch?: Record<string, unknown>;
+			catalogVersion?: string;
 		},
 	) {
 		return client.$executeRaw`
@@ -258,13 +268,58 @@ describe("video V1 admission isolated PostgreSQL", () => {
 				"inputFingerprint", "expiresAt"
 			)
 			SELECT ${crypto.randomUUID()}, "ownerType", "ownerId", "submittedByUserId", ${evidence.productKey},
-				"catalogVersion", "pricingVersion", "credits", "costMicros", "inputSnapshot", "pricingSnapshot",
+				COALESCE(${evidence.catalogVersion ?? null}::text, "catalogVersion"), "pricingVersion", "credits", "costMicros",
+				"inputSnapshot" || ${JSON.stringify(evidence.snapshotPatch ?? {})}::jsonb, "pricingSnapshot",
 				${evidence.moderationDecision ?? "PENDING_VIDEO_WORKFLOW"},
 				${evidence.moderationProvider ?? "video-workflow-v1"}, "moderationRuleVersion",
 				${evidence.moderationReasonCode ?? "PENDING_VIDEO_WORKFLOW"},
 				${evidence.inputFingerprint ?? "a".repeat(64)}, "expiresAt"
 			FROM "generation_quote" WHERE "id" = ${quoteId}`;
 	}
+	it("front row rejects mismatched reference, selection, contract and template evidence in PostgreSQL", async () => {
+		const f = await modelQuoteFixture({
+			...FRONT_ROW_SELECTION,
+			sound: false,
+			frontRow: "original-v1",
+		});
+		const insert = (
+			snapshotPatch: Record<string, unknown>,
+			productKey = "video-happywan",
+			catalogVersion = FRONT_ROW_CONTRACT_VERSION,
+		) => insertQuoteEvidenceVariant(f.quote.quoteId, { productKey, catalogVersion, snapshotPatch });
+		for (const patch of [
+			{ frontRow: "unlisted" },
+			{ frontRow: null },
+			{ mode: "text-to-video" },
+			{ duration: 5 },
+			{ aspectRatio: "16:9" },
+			{ resolution: "480p" },
+			{ sound: null },
+			{ inputIdentity: null },
+			{ inputAssetId: "other" },
+			{ requestKind: "source-template-video" },
+			{ videoEffectTemplate: {} },
+			{ modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION },
+		]) {
+			await expect(insert(patch)).rejects.toThrow("generation_quote_moderation_decision_check");
+		}
+		await expect(
+			insert({ productKey: "video-happywan-prime" }, "video-happywan-prime"),
+		).rejects.toThrow("generation_quote_moderation_decision_check");
+		await expect(
+			insert(
+				{ modelContractVersion: HAPPYWAN_MODEL_CONTRACT_VERSION },
+				"video-happywan",
+				HAPPYWAN_MODEL_CONTRACT_VERSION,
+			),
+		).rejects.toThrow("generation_quote_moderation_decision_check");
+		const accepted = await createVideoJobRecord(f.input, client);
+		await expect(createVideoJobRecord(f.input, client)).resolves.toEqual({
+			...accepted,
+			replayed: true,
+		});
+		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
+	});
 	it.each(["lite", "fast", "quality"] as const)(
 		"binds the %s Veo tier through quote signature, admission and same-key replay",
 		async (veoTier) => {

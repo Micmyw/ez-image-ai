@@ -33,6 +33,14 @@ const PUBLIC_PAGES = [
 	["/photo-to-coloring-page", "Turn a photo into a coloring page."],
 	["/photo-to-figurine", "Use a reference photo to make a digital collectible figurine image."],
 	[
+		"/what-animal-do-i-look-like-ai",
+		"Make a vertical fashion portrait with a surprise or hand-picked animal twin from one photo.",
+	],
+	[
+		"/fashion-show-front-row-ai",
+		"Make an 8-second vertical video as a seated fashion show guest with a slow camera push and a smile.",
+	],
+	[
 		"/magi-2",
 		"Watch four MAGI-2 examples, compare camera movements, adapt a prompt and estimate credits for a 4–30 second 1080p video. Check generation availability in the editor.",
 	],
@@ -189,6 +197,10 @@ function pageLabel(path: string): string {
 			return "Photo to coloring page";
 		case "/photo-to-figurine":
 			return "Photo to figurine";
+		case "/what-animal-do-i-look-like-ai":
+			return "What Animal Do I Look Like AI";
+		case "/fashion-show-front-row-ai":
+			return "Fashion Show Front Row AI";
 		case "/magi-2":
 			return "MAGI-2 video examples and prompts";
 		case "/seedance-2-6":

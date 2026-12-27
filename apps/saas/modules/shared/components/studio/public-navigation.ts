@@ -1,5 +1,6 @@
 import { FIGURINE_PATH } from "../../../figurine/lib/presets";
 import { freeToolGroup } from "../../../free-tools/catalog";
+import { ANIMAL_PATH, FRONT_ROW_PATH } from "../../../portrait-trends/lib/paths";
 import { PUBLIC_PAGE_LANGUAGES, publicPagePath } from "../../../public-content/lib/indexing";
 
 export function localizedPublicHref(path: string, locale: string | null) {
@@ -49,6 +50,12 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 				icon: "video",
 			},
 			{
+				href: FRONT_ROW_PATH,
+				englishLabel: "Fashion Show Front Row AI",
+				englishDescription: "Turn your portrait into an 8-second front-row close-up.",
+				icon: "video",
+			},
+			{
 				href: "/seedance-2-6",
 				localized: true,
 				labelKey: "studio.tools.seedance26",
@@ -91,6 +98,14 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 		id: "tools",
 		labelKey: "studio.tools.imageTools",
 		links: [
+			{
+				href: ANIMAL_PATH,
+				category: "Photo effects",
+				preview: "animal",
+				englishLabel: "What Animal Do I Look Like AI",
+				englishDescription: "Reveal your animal twin in a fashion portrait.",
+				icon: "image",
+			},
 			{
 				href: FIGURINE_PATH,
 				category: "Photo effects",

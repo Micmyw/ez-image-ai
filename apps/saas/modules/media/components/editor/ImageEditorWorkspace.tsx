@@ -94,6 +94,7 @@ export function ImageEditorWorkspace({
 }) {
 	const effectEditor = useEffectEditor();
 	const toolPrompt = useToolPrompt();
+	const resultContainer = effectEditor?.resultContainer ?? toolPrompt?.resultContainer;
 	const isEffectEditor = Boolean(effectEditor);
 	const t = useTranslations("media.create");
 	const studio = useTranslations("studio");
@@ -570,9 +571,7 @@ export function ImageEditorWorkspace({
 							});
 						}}
 					/>
-					{effectEditor?.resultContainer
-						? createPortal(result, effectEditor.resultContainer)
-						: result}
+					{resultContainer ? createPortal(result, resultContainer) : result}
 				</LocalReferenceProvider>
 			</div>
 			<section className="mt-5" aria-label={t("workspace.recent")}>

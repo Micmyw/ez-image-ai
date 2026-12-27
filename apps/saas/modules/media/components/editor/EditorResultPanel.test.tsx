@@ -577,6 +577,34 @@ describe("EditorResultPanel", () => {
 		expect(markup).toContain("Edit again");
 	});
 
+	it.each([true, false])(
+		"requests only the original portrait for another animal when available (%s)",
+		(available) => {
+			const data = imageJob({ aspectRatio: "9:16" });
+			mocks.jobQuery = {
+				data: available ? data : { ...data, inputAssets: [], inputReferenceState: "EXPIRED" },
+			};
+			const html = renderToStaticMarkup(
+				<ToolPromptProvider
+					initialPrompt="Fox"
+					returnPath="/what-animal-do-i-look-like-ai"
+					returnLook="fox"
+					presetOnly
+				>
+					<EditorResultPanel jobId="job-1" onNew={vi.fn()} />
+				</ToolPromptProvider>,
+			);
+			expect(html).toContain("Download");
+			expect(html).toContain(available ? "Try another animal" : "Choose a new photo");
+			expect(html).toContain(
+				available
+					? 'href="/what-animal-do-i-look-like-ai?reuseJob=job-1#image-editor"'
+					: 'href="/what-animal-do-i-look-like-ai#image-editor"',
+			);
+			expect(html).not.toContain("/what-animal-do-i-look-like-ai?asset=");
+		},
+	);
+
 	it("shows a text-generated image and starts a new reference edit without a nonexistent parent session", () => {
 		mocks.jobQuery = {
 			data: { ...imageJob(), input: { kind: "text-to-image" }, inputAssets: [] },

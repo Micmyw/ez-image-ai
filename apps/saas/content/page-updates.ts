@@ -9,6 +9,8 @@ export const publicPageUpdates = [
 	{ path: "/reference-image-editor", lastModified: "2026-12-22" },
 	{ path: "/photo-to-coloring-page", lastModified: "2026-10-04" },
 	{ path: "/photo-to-figurine", lastModified: "2026-12-11" },
+	{ path: "/what-animal-do-i-look-like-ai", lastModified: "2026-12-27" },
+	{ path: "/fashion-show-front-row-ai", lastModified: "2026-12-27" },
 	{ path: "/christmas-wallpaper", lastModified: "2026-11-04" },
 	{ path: "/gta-6-wallpaper", lastModified: "2026-11-17" },
 	{ path: "/gta-loading-screen-generator", lastModified: "2026-11-17" },

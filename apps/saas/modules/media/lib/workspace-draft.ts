@@ -9,6 +9,7 @@ import {
 	publicPhotoStylePath,
 	type PublicPhotoStyle,
 } from "../../landing/lib/quick-start-ideas";
+import { ANIMAL_PATH } from "../../portrait-trends/lib/paths";
 import { generationFormValuesSchema, type GenerationFormValues } from "./form-schema";
 import {
 	temporaryReferenceReceiptSchema,
@@ -176,8 +177,9 @@ export function loadWorkspaceDraft(
 		if (
 			data.pathname !== pathname &&
 			!(
-				scopedImageToolPath(pathname) === FIGURINE_PATH &&
-				scopedImageToolPath(data.pathname) === FIGURINE_PATH &&
+				(scopedImageToolPath(pathname) === FIGURINE_PATH ||
+					scopedImageToolPath(pathname) === ANIMAL_PATH) &&
+				scopedImageToolPath(data.pathname) === scopedImageToolPath(pathname) &&
 				safeWorkspaceReturnPath(pathname) &&
 				safeWorkspaceReturnPath(data.pathname)
 			)
@@ -246,7 +248,7 @@ function safeWorkspaceReturnPath(value: string): string | null {
 	const url = new URL(value, "https://workspace-return.invalid");
 	if (url.origin !== "https://workspace-return.invalid" || url.hash) return null;
 	if (url.pathname === REFERENCE_EDITOR_PATH) return url.search ? null : REFERENCE_EDITOR_PATH;
-	if (url.pathname === FIGURINE_PATH)
+	if (url.pathname === FIGURINE_PATH || url.pathname === ANIMAL_PATH)
 		return [...url.searchParams.keys()].every((key) => key === "lang" || key === "look")
 			? sanitizeToolReturnPath(value)
 			: null;

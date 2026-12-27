@@ -57,6 +57,8 @@ export const config = {
 		"/image-pass",
 		"/photo-to-coloring-page",
 		"/photo-to-figurine",
+		"/what-animal-do-i-look-like-ai",
+		"/fashion-show-front-row-ai",
 		"/portrait-packs",
 		"/christmas-wallpaper",
 		"/gta-6-wallpaper",

@@ -211,6 +211,8 @@ describe("completeGuestLinkIntent", () => {
 	);
 	it.each([
 		["/photo-to-figurine?lang=de&look=guitar", "/photo-to-figurine"],
+		["/what-animal-do-i-look-like-ai?look=leopard", "/what-animal-do-i-look-like-ai"],
+		["/what-animal-do-i-look-like-ai", "/what-animal-do-i-look-like-ai"],
 		["/reference-image-editor", "/reference-image-editor"],
 	])("scopes the claimed draft cookie to the tool path for %s", async (returnTo, path) => {
 		vi.mocked(completeGuestLinkIntentTransaction).mockResolvedValue({
@@ -239,6 +241,9 @@ describe("completeGuestLinkIntent", () => {
 		"/reference-image-editor?asset=private",
 		"/reference-image-editor/another",
 		"/photo-to-figurine?look=unknown",
+		"/what-animal-do-i-look-like-ai?look=guitar",
+		"/what-animal-do-i-look-like-ai?look=cat&look=fox",
+		"/what-animal-do-i-look-like-ai?look=fox&asset=private",
 		"/photo-to-figurine?look=camera&look=guitar",
 		"/photo-to-figurine?look=guitar&asset=private",
 		"/blog/unregistered-photo-idea?preset=studio-portrait",
