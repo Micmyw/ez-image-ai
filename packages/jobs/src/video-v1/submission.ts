@@ -28,6 +28,8 @@ import {
 	type SourceTemplateTransportRequest,
 } from "@repo/ai/media/rap-templates/transport";
 import { FRONT_ROW_CONTRACT_VERSION, matchesFrontRow } from "@repo/config/front-row";
+import { matchesHungryCatSelection } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_CONTRACT, HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
 	SEEDANCE_26_MODEL_CONTRACT_VERSION,
@@ -168,7 +170,14 @@ function assertDedicatedKieContract(snapshot: VideoInputSnapshot) {
 	// Old consumers reject the distinct contract instead of treating a portrait as frame zero.
 	const frontRow = "frontRow" in snapshot && snapshot.frontRow !== undefined;
 	const referenceContract = snapshot.modelContractVersion === FRONT_ROW_CONTRACT_VERSION;
+	const hungryCat = "hungryCat" in snapshot && snapshot.hungryCat !== undefined;
 	if (
+		hungryCat !== (snapshot.modelContractVersion === HUNGRY_CAT_CONTRACT) ||
+		(hungryCat &&
+			(!matchesHungryCatSelection(snapshot) ||
+				snapshot.prompt !== HUNGRY_CAT_PROMPT ||
+				!snapshot.inputAssetId ||
+				snapshot.inputIdentity?.assetId !== snapshot.inputAssetId)) ||
 		frontRow !== referenceContract ||
 		(frontRow &&
 			(!matchesFrontRow(snapshot) ||
@@ -177,7 +186,7 @@ function assertDedicatedKieContract(snapshot: VideoInputSnapshot) {
 		happyWan !==
 			(referenceContract || snapshot.modelContractVersion === HAPPYWAN_MODEL_CONTRACT_VERSION) ||
 		seedance26 !== (snapshot.modelContractVersion === SEEDANCE_26_MODEL_CONTRACT_VERSION) ||
-		((happyWan || seedance26) &&
+		((happyWan || seedance26 || hungryCat) &&
 			(snapshot.videoEffectTemplate !== undefined ||
 				"requestKind" in snapshot ||
 				(snapshot.mode === "text-to-video" && snapshot.inputIdentity)))
@@ -233,6 +242,7 @@ function prepareVideoProviderRequest(
 			aspectRatio: snapshot.aspectRatio,
 			...(snapshot.veoTier !== undefined ? { veoTier: snapshot.veoTier } : {}),
 			...(snapshot.frontRow !== undefined ? { frontRow: snapshot.frontRow } : {}),
+			...(snapshot.hungryCat !== undefined ? { hungryCat: snapshot.hungryCat } : {}),
 			...(snapshot.inputAssetId !== undefined ? { inputAssetId: snapshot.inputAssetId } : {}),
 			...(snapshot.mode === "image-to-video" ? { imageUrl } : {}),
 			...(snapshot.videoEffectTemplate?.video.fixedLens
@@ -680,10 +690,16 @@ export async function confirmVideoProviderResult(
 		source?.sourceTemplate.transport.modelId ??
 		(sand
 			? SAND_MAGI_MODEL
-			: resolveKieVideoModelId(productKey ?? "video-kling-2-6-v1", snapshot.mode));
+			: resolveKieVideoModelId(
+					productKey ?? "video-kling-2-6-v1",
+					snapshot.mode,
+					"hungryCat" in snapshot ? snapshot.hungryCat : undefined,
+				));
 	if (
 		attempt.providerModelId !== providerModelId ||
-		((isHappyWanVideo(productKey) || productKey === SEEDANCE_26_VIDEO_KEY) &&
+		((isHappyWanVideo(productKey) ||
+			productKey === SEEDANCE_26_VIDEO_KEY ||
+			snapshot.modelContractVersion === HUNGRY_CAT_CONTRACT) &&
 			attempt.provider !== "kie") ||
 		sand !== (attempt.provider === "sand") ||
 		(source && attempt.provider !== source.sourceTemplate.transport.provider)

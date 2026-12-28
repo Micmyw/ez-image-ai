@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 import { FRONT_ROW_CONTRACT_VERSION } from "@repo/config/front-row";
+import { validHungryCatPhoto } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_CONTRACT, HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import { readVideoInternalFundingSnapshot } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
@@ -88,9 +90,15 @@ import {
 const ENGINE = "video-workflow-v1";
 type VideoRequest = ReturnType<typeof videoV1InputSchema.parse> | SourceTemplateInternalRequest;
 function parseVideoRequest(value: unknown, receipt = false): VideoRequest {
-	return isSourceTemplateRequest(value)
-		? readSourceTemplateInternalRequest(value)
-		: (receipt ? videoV1ReceiptInputSchema : videoV1InputSchema).parse(value);
+	if (isSourceTemplateRequest(value)) return readSourceTemplateInternalRequest(value);
+	const request = (receipt ? videoV1ReceiptInputSchema : videoV1InputSchema).parse(value);
+	if (
+		"hungryCat" in request &&
+		request.hungryCat !== undefined &&
+		request.prompt !== HUNGRY_CAT_PROMPT
+	)
+		throw new Error("VIDEO_MODEL_SELECTION_UNSUPPORTED");
+	return request;
 }
 function videoInputAssetIds(request: VideoRequest) {
 	return isSourceTemplateRequest(request)
@@ -148,6 +156,7 @@ function snapshotRequest(value: Prisma.JsonValue): VideoRequest {
 			...(mode === "image-to-video" ? { inputAssetId: value.inputAssetId } : {}),
 			...(value.veoTier === undefined ? {} : { veoTier: value.veoTier }),
 			...(value.frontRow === undefined ? {} : { frontRow: value.frontRow }),
+			...(value.hungryCat === undefined ? {} : { hungryCat: value.hungryCat }),
 		});
 	return videoV1ReceiptInputSchema.parse(
 		mode === "image-to-video"
@@ -182,6 +191,7 @@ function requiredAudioSafetyPolicy(policy: VideoAudioSafetyPolicy): VideoAudioSa
 function requestContract(request: VideoRequest) {
 	if (isSourceTemplateRequest(request)) return SOURCE_TEMPLATE_CONTRACT_VERSION;
 	if (!("productKey" in request)) return VIDEO_V1_MODEL_CONTRACT_VERSION;
+	if (request.hungryCat !== undefined) return HUNGRY_CAT_CONTRACT;
 	if (request.productKey === SEEDANCE_26_VIDEO_KEY) return SEEDANCE_26_MODEL_CONTRACT_VERSION;
 	if (isHappyWanVideo(request.productKey))
 		return request.frontRow === undefined
@@ -234,15 +244,16 @@ async function findSealedInput(
 			OR: [{ deleteAfter: null }, { deleteAfter: { gt: now } }],
 		},
 	});
-	return assertSealedInput(asset, maximumInputBytes, now, requestProduct(request));
+	return assertSealedInput(asset, maximumInputBytes, now, request);
 }
 
 function assertSealedInput(
 	asset: Prisma.MediaAssetGetPayload<{}> | null,
 	maximumInputBytes: number,
 	now: Date,
-	productKey: string,
+	request: VideoRequest,
 ) {
+	const productKey = requestProduct(request);
 	if (
 		!asset ||
 		(asset.deleteAfter !== null && asset.deleteAfter <= now) ||
@@ -257,6 +268,9 @@ function assertSealedInput(
 		asset.height < 1 ||
 		(productKey === SEEDANCE_26_VIDEO_KEY && !validSeedance26Frame(asset.width, asset.height)) ||
 		(isHappyWanVideo(productKey) && !validHappyWanFrame(asset.width, asset.height)) ||
+		("hungryCat" in request &&
+			request.hungryCat !== undefined &&
+			!validHungryCatPhoto(asset.width, asset.height)) ||
 		(productKey === MAGI_VIDEO_KEY &&
 			(Math.min(asset.width, asset.height) < 16 ||
 				Math.max(asset.width, asset.height) > 10_000 ||
@@ -688,12 +702,7 @@ async function createVideoJobInTransaction(
 		);
 	const asset = prepared
 		? request.mode === "image-to-video"
-			? assertSealedInput(
-					prepared.asset,
-					input.limits.maximumInputBytes,
-					now,
-					requestProduct(request),
-				)
+			? assertSealedInput(prepared.asset, input.limits.maximumInputBytes, now, request)
 			: null
 		: await findSealedInput(input.ownerId, request, input.limits.maximumInputBytes, tx, now);
 	const roleInputs = isSourceTemplateRequest(request)

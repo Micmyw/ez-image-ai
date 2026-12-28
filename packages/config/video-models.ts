@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { frontRowPresetSchema, matchesFrontRow } from "./front-row";
+import { hungryCatPreset, matchesHungryCatSelection } from "./hungry-cat";
 
 /** Public capabilities only. Provider routes, costs and account readiness are server-owned. */
 export const VIDEO_MODEL_CATALOG_VERSION = "video-models-2026-10-08.1";
@@ -454,6 +455,10 @@ export function getVideoModelOptions(productKey: string, mode: VideoMode): Video
 }
 export function validateVideoModelSelection(selection: VideoModelSelection): boolean {
 	const entry = getVideoModel(selection.productKey);
+	// Reference mode fixes the output ratio independently of the input. Do not
+	// expose this combination to untagged first-frame requests or other models.
+	const reference = "hungryCat" in selection && selection.hungryCat !== undefined;
+	if (reference && !matchesHungryCatSelection(selection)) return false;
 	return Boolean(
 		entry?.status === "implemented" &&
 		entry.groups.some(
@@ -461,7 +466,7 @@ export function validateVideoModelSelection(selection: VideoModelSelection): boo
 				group.mode === selection.mode &&
 				group.durations.includes(selection.duration) &&
 				group.resolutions.includes(selection.resolution) &&
-				group.aspectRatios.includes(selection.aspectRatio) &&
+				group.aspectRatios.includes(reference ? "source" : selection.aspectRatio) &&
 				group.sounds.includes(selection.sound) &&
 				(group.veoTiers
 					? selection.veoTier !== undefined && group.veoTiers.includes(selection.veoTier)
@@ -493,9 +498,16 @@ export const videoModelReceiptInputSchema = z
 		// Append only: absent historical fields must not change serialized fingerprints.
 		veoTier: videoVeoTierSchema.optional(),
 		frontRow: frontRowPresetSchema.optional(),
+		hungryCat: hungryCatPreset.optional(),
 	})
 	.strict()
 	.superRefine((input, ctx) => {
+		if (input.hungryCat !== undefined && !matchesHungryCatSelection(input))
+			ctx.addIssue({
+				code: "custom",
+				path: ["hungryCat"],
+				message: "VIDEO_MODEL_SELECTION_UNSUPPORTED",
+			});
 		if (input.frontRow !== undefined && !matchesFrontRow(input))
 			ctx.addIssue({
 				code: "custom",

@@ -1,3 +1,4 @@
+import { HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import {
 	getVideoModel,
 	MAGI_VIDEO_KEY,
@@ -39,7 +40,11 @@ const httpsUrl = z
 	});
 const taskIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 
-export function resolveKieVideoModelId(productKey: string, mode: VideoMode): string {
+export function resolveKieVideoModelId(
+	productKey: string,
+	mode: VideoMode,
+	hungryCat?: VideoModelInput["hungryCat"],
+): string {
 	const entry = getVideoModel(productKey);
 	if (entry?.status !== "implemented" || !entry.modes.includes(mode))
 		throw new Error("VIDEO_MODEL_CONTRACT_UNAVAILABLE");
@@ -55,7 +60,7 @@ export function resolveKieVideoModelId(productKey: string, mode: VideoMode): str
 		case "video-kling-3-turbo":
 			return `kling/v3-turbo-${mode}`;
 		case "video-minimax-h3":
-			return `minimax-h3/${mode}`;
+			return hungryCat ? "minimax-h3/reference-to-video" : `minimax-h3/${mode}`;
 		case "video-seedance-1-pro-fast":
 			return "bytedance/v1-pro-fast-image-to-video";
 		case "video-seedance-1-5-pro":
@@ -94,7 +99,9 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 	if (input.mode === "image-to-video") httpsUrl.parse(imageUrl);
 	else if (imageUrl !== undefined) throw new Error("VIDEO_INPUT_ASSET_MODE_MISMATCH");
 	if (input.productKey === "video-veo-3-1-fast") return buildKieVeoFastRequest(value);
-	const model = resolveKieVideoModelId(input.productKey, input.mode);
+	if (input.hungryCat && input.prompt !== HUNGRY_CAT_PROMPT)
+		throw new Error("VIDEO_MODEL_CONTRACT_UNAVAILABLE");
+	const model = resolveKieVideoModelId(input.productKey, input.mode, input.hungryCat);
 	let parameters: Record<string, unknown> = { prompt: input.prompt };
 	const image = input.mode === "image-to-video";
 	switch (input.productKey) {
@@ -148,7 +155,11 @@ export function buildKieVideoModelRequest(value: KieVideoModelInput) {
 				...parameters,
 				duration: input.duration,
 				resolution: input.resolution === "768p" ? "768P" : "2K",
-				...(image ? { first_frame_url: imageUrl } : { aspect_ratio: input.aspectRatio }),
+				...(input.hungryCat
+					? { reference_image_urls: [imageUrl], aspect_ratio: input.aspectRatio }
+					: image
+						? { first_frame_url: imageUrl }
+						: { aspect_ratio: input.aspectRatio }),
 			};
 			break;
 		case "video-seedance-1-pro-fast":

@@ -8,6 +8,8 @@ import {
 	FRONT_ROW_SELECTION,
 	frontRowPrompt,
 } from "@repo/config/front-row";
+import { HUNGRY_CAT_SELECTION } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_CONTRACT, HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
 	SEEDANCE_26_VIDEO_KEY,
@@ -179,6 +181,53 @@ function deferred<T>() {
 }
 
 describe("versioned Kie video dispatch", () => {
+	const cat = {
+		...HUNGRY_CAT_SELECTION,
+		resolution: "2k",
+		prompt: HUNGRY_CAT_PROMPT,
+		modelContractVersion: HUNGRY_CAT_CONTRACT,
+		inputAssetId: "input-1",
+	};
+	it("submits the cat once and retrieves only the reference task", async () => {
+		const f = fixture("image-to-video");
+		Object.assign(f.job.inputSnapshot, cat);
+		await submitVideoAttempt(f.job.id, f.deps);
+		await submitVideoAttempt(f.job.id, f.deps);
+		expect(f.provider.submit).toHaveBeenCalledTimes(1);
+		const attempt = f.attempt[0]!;
+		expect(attempt.providerModelId).toBe("minimax-h3/reference-to-video");
+		Object.assign(attempt, { provider: "sand" });
+		await expect(confirmVideoProviderResult(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH",
+		);
+		Object.assign(attempt, { provider: "kie", providerModelId: "minimax-h3/image-to-video" });
+		await expect(confirmVideoProviderResult(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_PROVIDER_MODEL_IDENTITY_MISMATCH",
+		);
+		expect(f.provider.retrieve).not.toHaveBeenCalled();
+		attempt.providerModelId = "minimax-h3/reference-to-video";
+		expect(await confirmVideoProviderResult(f.job.id, f.deps)).toMatchObject({ status: "PENDING" });
+		expect(f.provider.retrieve).toHaveBeenCalledExactlyOnceWith("task-1", "video-minimax-h3");
+	});
+	it.each([
+		{ prompt: "another script" },
+		{ modelContractVersion: "other" },
+		{ hungryCat: undefined },
+		{ aspectRatio: "source" },
+		{ inputAssetId: "another" },
+		{ resolution: "1080p" },
+		{ inputIdentity: null },
+		{ requestKind: "template-video" },
+		{ sound: false },
+	])("holds an inconsistent cat receipt %j before signing", async (patch) => {
+		const f = fixture("image-to-video");
+		Object.assign(f.job.inputSnapshot, cat, patch);
+		await expect(submitVideoAttempt(f.job.id, f.deps)).rejects.toThrow(
+			"VIDEO_MODEL_CONTRACT_UNAVAILABLE",
+		);
+		expect(f.deps.signRead).not.toHaveBeenCalled();
+		expect(f.store.claimVideoProviderSubmission).not.toHaveBeenCalled();
+	});
 	it("dispatches the approved portrait as the only signed subject reference, once", async () => {
 		const f = fixture("image-to-video");
 		Object.assign(f.job.inputSnapshot, FRONT_ROW_SELECTION, {
