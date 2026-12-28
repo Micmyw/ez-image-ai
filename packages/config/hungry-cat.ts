@@ -36,8 +36,9 @@ export const HUNGRY_CAT_ACTIONS = {
 } as const;
 
 export const HUNGRY_CAT_LINES = {
-	wake: "Hey. My bowl's empty.",
-	wall: "I can hear you breathing!",
+	wake: "Yo. I'm starving.",
+	snooze: "Five more minutes.",
+	wall: "I'm starving over here!",
 	ask: "Can I eat now?",
 	reply: "It can wait.",
 	water: "Okay. Your water can wait too.",

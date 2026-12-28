@@ -44,7 +44,10 @@ describe("Hungry Cat single reference", () => {
 				),
 			),
 		).toEqual([
-			[["S1", HUNGRY_CAT_LINES.wake]],
+			[
+				["S1", HUNGRY_CAT_LINES.wake],
+				["S2", HUNGRY_CAT_LINES.snooze],
+			],
 			[["S1", HUNGRY_CAT_LINES.wall]],
 			[],
 			[
@@ -91,7 +94,13 @@ describe("Hungry Cat single reference", () => {
 			([, text]) => text,
 		);
 		expect(dialogue).toEqual(Object.values(HUNGRY_CAT_LINES));
-		expect(HUNGRY_CAT_PROMPT.match(/\(S2\)/g)).toHaveLength(1);
+		expect(dialogue).toHaveLength(6);
+		expect(HUNGRY_CAT_PROMPT.match(/\(S2\)/g)).toHaveLength(2);
+		expect(HUNGRY_CAT_PROMPT).toContain(
+			`(S2) says in an off-screen voiceover, <d>[English] ${HUNGRY_CAT_LINES.snooze}</d>`,
+		);
+		expect(HUNGRY_CAT_PROMPT).toContain("mouth shut throughout the reply");
+		expect(HUNGRY_CAT_PROMPT).toContain("heard only in shots 1 and 4");
 		expect(HUNGRY_CAT_PROMPT).toContain(
 			`(S2) says in an off-screen voiceover, <d>[English] ${HUNGRY_CAT_LINES.reply}</d>`,
 		);
