@@ -72,7 +72,8 @@ const catalog = protectedProcedure
 	});
 const quote = protectedProcedure
 	.route({ method: "POST", path: "/video-v1/quotes", tags: ["Video V1"] })
-	.input(videoV1InputSchema)
+	// Keep the new reference contract read-only until production executors have it.
+	.input(videoV1InputSchema.refine((value) => !("hungryCat" in value)))
 	.handler(({ context: { user }, input }) =>
 		videoAction(async () => {
 			const eligibility = needsVideoRetailEligibility(
@@ -113,7 +114,7 @@ const create = protectedProcedure
 			.object({
 				quoteId: z.string().min(1).max(160),
 				idempotencyKey: z.string().min(1).max(128),
-				request: videoV1ReceiptInputSchema,
+				request: videoV1ReceiptInputSchema.refine((value) => !("hungryCat" in value)),
 			})
 			.strict(),
 	)

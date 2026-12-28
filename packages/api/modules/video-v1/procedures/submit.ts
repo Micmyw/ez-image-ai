@@ -18,7 +18,8 @@ export const submit = protectedProcedure
 		description:
 			"Atomically create a quote and job when the displayed price matches; return a quote for explicit confirmation when it changes. Stable owner-scoped keys recover the original task.",
 	})
-	.input(videoSubmissionInputSchema)
+	// Enable new submissions after the consumer deployment.
+	.input(videoSubmissionInputSchema.refine(({ request }) => !("hungryCat" in request)))
 	.output(videoSubmitResultSchema)
 	.handler(({ context: { user }, input }) =>
 		videoAction(async () => {

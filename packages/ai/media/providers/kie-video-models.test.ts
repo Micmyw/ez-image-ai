@@ -1,4 +1,6 @@
 import { FRONT_ROW_SELECTION, frontRowPrompt } from "@repo/config/front-row";
+import { HUNGRY_CAT_SELECTION } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import {
 	VIDEO_MODEL_CATALOG,
 	MAGI_VIDEO_KEY,
@@ -42,6 +44,38 @@ function requestParameters(
 	return "input" in request ? request.input : request;
 }
 describe("Kie multi-model video boundary", () => {
+	it.each(["768p", "2k"])(
+		"maps the cat preset to exactly one signed H3 %s reference",
+		(resolution) => {
+			const input = {
+				...HUNGRY_CAT_SELECTION,
+				resolution,
+				prompt: HUNGRY_CAT_PROMPT,
+				callbackUrl,
+				inputAssetId: "sealed",
+				imageUrl,
+			};
+			const payload = buildKieVideoModelRequest(input);
+			expect(payload.model).toBe("minimax-h3/reference-to-video");
+			expect(requestParameters(payload)).toEqual({
+				prompt: HUNGRY_CAT_PROMPT,
+				aspect_ratio: "9:16",
+				duration: 15,
+				reference_image_urls: [imageUrl],
+				resolution: resolution.toUpperCase(),
+			});
+			expect(() => buildKieVideoModelRequest({ ...input, prompt: "custom" })).toThrow();
+			expect(() => buildKieVideoModelRequest({ ...input, imageUrl: undefined })).toThrow();
+			const ordinary = buildKieVideoModelRequest({
+				...input,
+				hungryCat: undefined,
+				aspectRatio: "source",
+			});
+			expect(ordinary.model).toBe("minimax-h3/image-to-video");
+			expect(requestParameters(ordinary)).toHaveProperty("first_frame_url", imageUrl);
+			expect(requestParameters(ordinary)).not.toHaveProperty("reference_image_urls");
+		},
+	);
 	it.each(["original-v1", "couture-v1"] as const)(
 		"uses one subject reference, never a selfie opening frame, for %s",
 		(frontRow) => {

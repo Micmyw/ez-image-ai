@@ -5,6 +5,8 @@ import {
 	frontRowPrompt,
 	type FrontRowPreset,
 } from "@repo/config/front-row";
+import { HUNGRY_CAT_SELECTION } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_CONTRACT, HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import { applyVideoInternalFunding } from "@repo/config/video-internal-funding";
 import {
 	HAPPYWAN_MODEL_CONTRACT_VERSION,
@@ -195,7 +197,10 @@ describe("video V1 admission isolated PostgreSQL", () => {
 		});
 	}
 	async function modelQuoteFixture(
-		selection: VideoModelSelection & { frontRow?: FrontRowPreset },
+		selection: VideoModelSelection & {
+			frontRow?: FrontRowPreset;
+			hungryCat?: typeof HUNGRY_CAT_SELECTION.hungryCat;
+		},
 		dimensions = selection.productKey === SEEDANCE_26_VIDEO_KEY ||
 		isHappyWanVideo(selection.productKey)
 			? { width: 640, height: 480 }
@@ -224,7 +229,9 @@ describe("video V1 admission isolated PostgreSQL", () => {
 			...selection,
 			prompt: selection.frontRow
 				? frontRowPrompt(selection.frontRow, selection.sound)
-				: request.prompt,
+				: selection.hungryCat
+					? HUNGRY_CAT_PROMPT
+					: request.prompt,
 			...(asset ? { inputAssetId: asset.id } : {}),
 		};
 		const selectedProfile = createVideoVisualSafetyProfile("seeapi", selection.duration);
@@ -276,6 +283,43 @@ describe("video V1 admission isolated PostgreSQL", () => {
 				${evidence.inputFingerprint ?? "a".repeat(64)}, "expiresAt"
 			FROM "generation_quote" WHERE "id" = ${quoteId}`;
 	}
+	it("hungry cat binds one reference to the exact preset, contract and output in PostgreSQL", async () => {
+		const selection = { ...HUNGRY_CAT_SELECTION, resolution: "768p" };
+		await expect(modelQuoteFixture(selection, { width: 600, height: 128 })).rejects.toThrow(
+			"VIDEO_INPUT_NOT_AVAILABLE",
+		);
+		const f = await modelQuoteFixture(selection, { width: 640, height: 480 });
+		const insert = (snapshotPatch: Record<string, unknown>, catalogVersion = HUNGRY_CAT_CONTRACT) =>
+			insertQuoteEvidenceVariant(f.quote.quoteId, {
+				productKey: selection.productKey,
+				catalogVersion,
+				snapshotPatch,
+			});
+		for (const patch of [
+			{ hungryCat: null },
+			{ hungryCat: "other" },
+			{ mode: "text-to-video" },
+			{ duration: 10 },
+			{ resolution: "1080p" },
+			{ aspectRatio: "source" },
+			{ sound: false },
+			{ inputIdentity: null },
+			{ inputAssetId: "other" },
+			{ videoEffectTemplate: {} },
+			{ requestKind: "source-template-video" },
+			{ modelContractVersion: null },
+		])
+			await expect(insert(patch)).rejects.toThrow("generation_quote_hungry_cat_reference_check");
+		await expect(insert({}, "video-models-2026-10-08.1")).rejects.toThrow(
+			"generation_quote_hungry_cat_reference_check",
+		);
+		const accepted = await createVideoJobRecord(f.input, client);
+		await expect(createVideoJobRecord(f.input, client)).resolves.toEqual({
+			...accepted,
+			replayed: true,
+		});
+		expect(await client.creditReservation.count({ where: { accountId: f.account.id } })).toBe(1);
+	});
 	it("front row rejects mismatched reference, selection, contract and template evidence in PostgreSQL", async () => {
 		const f = await modelQuoteFixture({
 			...FRONT_ROW_SELECTION,
