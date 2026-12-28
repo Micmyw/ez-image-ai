@@ -97,6 +97,9 @@ test("annual and monthly cards align and share the selected account's monthly cr
 	await page.goto("/pricing?interval=year");
 	await page.evaluate(() => document.fonts.ready);
 	const ultimate = page.locator("#public-subscription-pricing [data-plan-id=ultimate]");
+	const packs = page.locator('[data-test="public-credit-pack"]');
+	await expect(packs).toHaveCount(4);
+	await expect(packs.locator("svg")).toHaveCount(0);
 	await compareCards(page, 3);
 	await checkModels(ultimate);
 	await expect(ultimate).toContainText("1,800 credits per month");
@@ -154,7 +157,8 @@ test("annual and monthly cards align and share the selected account's monthly cr
 	await expect(page.locator("#public-credit-pack-pricing")).toContainText(
 		"No subscription required.",
 	);
-	await expect(page.locator('[data-test="public-credit-pack"]')).toHaveCount(4);
+	await expect(packs).toHaveCount(4);
+	await expect(packs.first().locator("svg").first()).toBeVisible();
 	const waffo = page.getByRole("radio", { name: "Waffo" });
 	await waffo.check();
 	await page.locator('[data-test="public-pricing-interval-year"]').click();

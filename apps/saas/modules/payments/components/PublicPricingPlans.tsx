@@ -182,6 +182,8 @@ export function PublicPricingPlans({
 					Number(b.packKey === restoredPack.packKey) - Number(a.packKey === restoredPack.packKey),
 			)
 		: PUBLIC_CREDIT_PACKS;
+	// Keep prices and terms in the initial HTML. Decorative pack icons only
+	// need to render once the visitor opens this tab.
 	const creditPackCards = (
 		<div className={`credit-pack-grid ${styles.packGrid}`}>
 			{packs.map((pack) => (
@@ -198,9 +200,11 @@ export function PublicPricingPlans({
 						</p>
 					)}
 					<div className="gap-2 text-white flex items-center">
-						<span className="size-8 inline-flex items-center justify-center rounded-xl border border-[#b79cff]/20 bg-[#b79cff]/10">
-							<CoinsIcon className="size-4 text-[#c7b8ff]" aria-hidden="true" />
-						</span>
+						{creditPacksOpened && (
+							<span className="size-8 inline-flex items-center justify-center rounded-xl border border-[#b79cff]/20 bg-[#b79cff]/10">
+								<CoinsIcon className="size-4 text-[#c7b8ff]" aria-hidden="true" />
+							</span>
+						)}
 						<PlanHeading className="text-lg font-semibold tracking-[-0.025em]">
 							{t("pricing.creditPackTitle", {
 								credits: formatNumber(locale, pack.baseCredits),
@@ -218,22 +222,31 @@ export function PublicPricingPlans({
 					</p>
 					<ul className="space-y-3 text-sm leading-5 text-[#d8cfdd]">
 						<li className="gap-2.5 flex items-start">
-							<Layers3Icon className="mt-0.5 size-4 shrink-0 text-[#bcaaff]" aria-hidden="true" />
+							{creditPacksOpened && (
+								<Layers3Icon className="mt-0.5 size-4 shrink-0 text-[#bcaaff]" aria-hidden="true" />
+							)}
 							{t("pricing.baseCredits", {
 								credits: formatNumber(locale, pack.baseCredits),
 							})}
 						</li>
 						<li className="gap-2.5 flex items-start">
-							<SparklesIcon className="mt-0.5 size-4 shrink-0 text-[#bcaaff]" aria-hidden="true" />
+							{creditPacksOpened && (
+								<SparklesIcon
+									className="mt-0.5 size-4 shrink-0 text-[#bcaaff]"
+									aria-hidden="true"
+								/>
+							)}
 							{t("pricing.subscriberBonusAmount", {
 								credits: formatNumber(locale, pack.subscriberCredits - pack.baseCredits),
 							})}
 						</li>
 						<li className="gap-2.5 flex items-start">
-							<CalendarClockIcon
-								className="mt-0.5 size-4 shrink-0 text-[#bcaaff]"
-								aria-hidden="true"
-							/>
+							{creditPacksOpened && (
+								<CalendarClockIcon
+									className="mt-0.5 size-4 shrink-0 text-[#bcaaff]"
+									aria-hidden="true"
+								/>
+							)}
 							{t("pricing.creditPackValidity", { months: pack.expiryMonths })}
 						</li>
 					</ul>
@@ -484,7 +497,9 @@ export function PublicPricingPlans({
 				>
 					{sharedPackBonus && (
 						<div className={styles.packNote}>
-							<CrownIcon className="size-5 shrink-0 text-[#c7b8ff]" aria-hidden="true" />
+							{creditPacksOpened && (
+								<CrownIcon className="size-5 shrink-0 text-[#c7b8ff]" aria-hidden="true" />
+							)}
 							{t("pricing.subscriberBonus", {
 								percent: sharedPackBonus,
 							})}

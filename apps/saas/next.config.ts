@@ -58,6 +58,9 @@ const nextConfig: NextConfig = {
 		: {}),
 	transpilePackages: ["@repo/api", "@repo/auth", "@repo/database", "@repo/logs", "@repo/ui"],
 	experimental: {
+		// Keep Webpack from merging unrelated studio and account styles with
+		// the homepage feedback trigger and pricing cards. Turbopack uses its default.
+		cssChunking: Boolean(process.env.TURBOPACK),
 		optimizePackageImports: ["@repo/ui"],
 	},
 	...(isWorkersBuild
