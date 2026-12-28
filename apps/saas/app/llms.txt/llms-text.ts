@@ -37,6 +37,10 @@ const PUBLIC_PAGES = [
 		"Make a vertical fashion portrait with a surprise or hand-picked animal twin from one photo.",
 	],
 	[
+		"/hungry-cat-at-5-am-ai",
+		"Make the 15-second Hungry Cat at 5 AM POV meme from one cat photo, with five bedroom jump cuts, English dialogue and a choice of 768P or 2K.",
+	],
+	[
 		"/fashion-show-front-row-ai",
 		"Make an 8-second vertical video as a seated fashion show guest with a slow camera push and a smile.",
 	],
@@ -201,6 +205,8 @@ function pageLabel(path: string): string {
 			return "What Animal Do I Look Like AI";
 		case "/fashion-show-front-row-ai":
 			return "Fashion Show Front Row AI";
+		case "/hungry-cat-at-5-am-ai":
+			return "Hungry Cat at 5 AM AI";
 		case "/magi-2":
 			return "MAGI-2 video examples and prompts";
 		case "/seedance-2-6":

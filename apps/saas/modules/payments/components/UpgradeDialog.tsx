@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
 import { trackPricingSelection } from "../lib/conversion";
+import { sharedPackBonus } from "../lib/plan-benefits";
 import type { UpgradeSelection } from "../lib/upgrade-selection";
 import { DailyCheckInCard } from "./DailyCheckInCard";
 import { PricingTable } from "./PricingTable";
@@ -49,14 +50,18 @@ export function UpgradeDialog({
 	const reviewing = view === "plans" && reviewStarter && !hasBlockingSubscription;
 	const benefits =
 		view === "plans"
-			? (["allImageModels", "privateAssets", "editHistory", "aspectRatios"] as const).map((key) =>
-					t(`pricing.${key}`),
-				)
-			: [
-					t("pricing.oneTime"),
-					t("pricing.privateAssets"),
+			? [
+					t("pricing.allImageModels"),
+					t("pricing.benefits.video"),
+					t("pricing.benefits.watermark"),
 					t("pricing.editHistory"),
-					t("pricing.subscriberBonus", { percent: PUBLIC_CREDIT_PACKS[0].subscriberBonusPercent }),
+					...(sharedPackBonus ? [t("pricing.benefits.bonus", { percent: sharedPackBonus })] : []),
+				]
+			: [
+					t("pricing.allImageModels"),
+					t("pricing.benefits.video"),
+					t("pricing.privateAssets"),
+					...(sharedPackBonus ? [t("pricing.subscriberBonus", { percent: sharedPackBonus })] : []),
 				];
 	return (
 		<Dialog
@@ -74,12 +79,12 @@ export function UpgradeDialog({
 				closeLabel={t("studio.closePanel")}
 			>
 				<div className="min-w-0 min-h-0 md:grid-cols-[0.8fr_1.2fr] grid h-full">
-					<aside className="border-white/10 p-8 md:block hidden border-r bg-[radial-gradient(ellipse_at_top_left,#b79cff20,transparent_70%)]">
+					<aside className="border-white/10 p-8 md:block hidden overflow-y-auto border-r bg-[radial-gradient(ellipse_at_top_left,#b79cff20,transparent_70%)]">
 						<CrownIcon className="mb-5 size-9 text-[#b79cff]" aria-hidden />
 						<h3 className="text-2xl font-semibold tracking-tight">
 							{t(view === "plans" ? "pricing.upgrade.benefitsTitle" : "pricing.creditPacks")}
 						</h3>
-						<ul className="mt-7 gap-5 text-sm leading-6 grid text-[#cfc3dc]">
+						<ul className="mt-5 gap-3 text-sm leading-5 grid text-[#cfc3dc]">
 							{benefits.map((benefit) => (
 								<li key={benefit} className="gap-3 flex">
 									<CheckIcon className="mt-1 size-4 shrink-0 text-[#b79cff]" aria-hidden />
@@ -87,7 +92,7 @@ export function UpgradeDialog({
 								</li>
 							))}
 						</ul>
-						<p className="mt-9 border-white/10 pt-5 text-xs leading-6 border-t text-[#a99cb5]">
+						<p className="mt-5 border-white/10 pt-4 text-sm leading-5 border-t text-[#a99cb5]">
 							{view === "plans"
 								? t("pricing.creditExpiry")
 								: t("pricing.creditPackValidity", { months: PUBLIC_CREDIT_PACKS[0].expiryMonths })}

@@ -18,6 +18,12 @@ vi.mock("../lib/content", () => ({ getFeaturedPhotoIdeas: () => [] }));
 import { PublicFooterLinks } from "./PublicFooterLinks";
 
 describe("public feedback entry", () => {
+	it("keeps contact on-site for pages using internal support", () => {
+		const markup = renderToStaticMarkup(<PublicFooterLinks internalContact />);
+		expect(markup).not.toContain("mailto:");
+		expect(markup).toContain('href="/contact"');
+		expect(markup).toContain('href="/contact#report-content"');
+	});
 	it("keeps feedback available beside the configured support email and public links", () => {
 		const markup = renderToStaticMarkup(<PublicFooterLinks />);
 		expect(markup).toContain("Feedback rewards");

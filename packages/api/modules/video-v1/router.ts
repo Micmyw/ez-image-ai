@@ -1,3 +1,4 @@
+import { resolveVideoPreset } from "@repo/config/hungry-cat.server";
 import { needsVideoRetailEligibility } from "@repo/config/video-pricing.server";
 import {
 	videoV1InputSchema,
@@ -72,10 +73,10 @@ const catalog = protectedProcedure
 	});
 const quote = protectedProcedure
 	.route({ method: "POST", path: "/video-v1/quotes", tags: ["Video V1"] })
-	// Keep the new reference contract read-only until production executors have it.
-	.input(videoV1InputSchema.refine((value) => !("hungryCat" in value)))
-	.handler(({ context: { user }, input }) =>
+	.input(videoV1InputSchema)
+	.handler(({ context: { user }, input: selection }) =>
 		videoAction(async () => {
+			const input = resolveVideoPreset(selection);
 			const eligibility = needsVideoRetailEligibility(
 				process.env,
 				videoRequestSelection(input).productKey,
@@ -114,7 +115,7 @@ const create = protectedProcedure
 			.object({
 				quoteId: z.string().min(1).max(160),
 				idempotencyKey: z.string().min(1).max(128),
-				request: videoV1ReceiptInputSchema.refine((value) => !("hungryCat" in value)),
+				request: videoV1ReceiptInputSchema,
 			})
 			.strict(),
 	)
@@ -122,14 +123,18 @@ const create = protectedProcedure
 		videoAction(async () => {
 			const requestReceivedAt = new Date();
 			const entitlement = await loadUserPlanEntitlement(user.id);
-			return createVideoJob({ userId: user.id, role: user.role }, input, {
-				requestReceivedAt,
-				bindings: getVideoWorkflowReadinessBindings(),
-				limits: {
-					maximumStorageBytes: maximumMediaStorageBytes(),
-					maximumInputBytes: entitlement.maximumInputBytes,
+			return createVideoJob(
+				{ userId: user.id, role: user.role },
+				{ ...input, request: resolveVideoPreset(input.request) },
+				{
+					requestReceivedAt,
+					bindings: getVideoWorkflowReadinessBindings(),
+					limits: {
+						maximumStorageBytes: maximumMediaStorageBytes(),
+						maximumInputBytes: entitlement.maximumInputBytes,
+					},
 				},
-			});
+			);
 		}),
 	);
 const get = protectedProcedure

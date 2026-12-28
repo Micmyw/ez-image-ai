@@ -302,6 +302,11 @@ const publicRoutes = [
 		robots: "index",
 	},
 	{
+		modulePath: "./(public)/hungry-cat-at-5-am-ai/page",
+		path: "/hungry-cat-at-5-am-ai",
+		robots: "index",
+	},
+	{
 		modulePath: "./(public)/fashion-show-front-row-ai/page",
 		path: "/fashion-show-front-row-ai",
 		robots: "index",

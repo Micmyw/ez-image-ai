@@ -58,6 +58,7 @@ beforeEach(() => {
 describe("portrait tool PVUV goals", () => {
 	const animal = "/what-animal-do-i-look-like-ai";
 	const fashion = "/fashion-show-front-row-ai";
+	const cat = "/hungry-cat-at-5-am-ai";
 	const visitorId = "26a4d774-a7c9-44ad-a6ec-dfecfe13eb8d";
 	const guest = {
 		cookie: `consent=true; consent_version=2; ezpic_analytics_session=${hash}; _pv_id=${visitorId}`,
@@ -75,9 +76,53 @@ describe("portrait tool PVUV goals", () => {
 		});
 	const portrait = (path: string, tool: string, step: string, entry?: string) =>
 		action(path, "portrait_tool_observed", { portrait: { tool, step, ...(entry && { entry }) } });
+	const catEvent = (step: string, fields = {}, path = cat) =>
+		action(path, "portrait_tool_observed", { portrait: { tool: "hungry-cat", step, ...fields } });
 
 	it.each([
 		[action("/", "portrait_showcase_viewed"), "portrait_showcase_viewed", undefined],
+		[
+			portrait("/", "hungry-cat", "clicked", "video_templates"),
+			"hungry_cat_clicked",
+			{ hungry_cat_entry: "video_templates" },
+		],
+		[portrait(cat, "hungry-cat", "photo_selected"), "hungry_cat_photo_selected", undefined],
+		[portrait(cat, "hungry-cat", "sign_in_clicked"), "hungry_cat_sign_in_clicked", undefined],
+		[portrait(cat, "hungry-cat", "upload_clicked"), "hungry_cat_upload_clicked", undefined],
+		[
+			catEvent("reference_viewed", { reference: "ig_siamese" }),
+			"hungry_cat_reference_viewed",
+			{ cat_display: "ig_siamese" },
+		],
+		[
+			catEvent("reference_selected", { reference: "tk_black" }),
+			"hungry_cat_reference_selected",
+			{ cat_select: "tk_black" },
+		],
+		[
+			catEvent("reference_error", { reference: "tk_skit" }),
+			"hungry_cat_reference_error",
+			{ cat_error: "tk_skit" },
+		],
+		[
+			catEvent("reference_opened", { reference: "tk_original" }),
+			"hungry_cat_reference_opened",
+			{ cat_open: "tk_original" },
+		],
+		[
+			catEvent("tiktok_played", { reference: "tk_black" }),
+			"hungry_cat_tiktok_played",
+			{ cat_play: "tk_black" },
+		],
+		[
+			catEvent("quality_selected", { quality: "2k" }),
+			"hungry_cat_quality_selected",
+			{ cat_quality: "2k" },
+		],
+		[catEvent("script_opened"), "hungry_cat_script_opened", undefined],
+		[catEvent("storyboard_selected"), "hungry_cat_storyboard_selected", undefined],
+		[catEvent("captions_clicked"), "hungry_cat_captions_clicked", undefined],
+		[catEvent("clock_clicked"), "hungry_cat_clock_clicked", undefined],
 		[idea("animal-twin", true), "animal_twin_preview_selected", undefined],
 		[idea("front-row", true), "front_row_preview_selected", undefined],
 		[idea("animal-twin"), "animal_twin_clicked", { animal_twin_entry: "homepage_popup" }],
@@ -140,6 +185,31 @@ describe("portrait tool PVUV goals", () => {
 		expect(mocks.report).toHaveBeenCalledOnce();
 	});
 
+	it.each(["768p", "2k"])("counts only explicit Hungry Cat actions in %s", async (resolution) => {
+		const click = (phase: string, path = cat, duration = 15, name = "generation_action_observed") =>
+			action(path, name, {
+				generation: {
+					mediaKind: "video",
+					phase,
+					publicModel: "video-minimax-h3",
+					inputCount: 1,
+					resolution,
+					duration,
+					aspectRatio: "9:16",
+					sound: true,
+				},
+			});
+		await invoke(click("quote", "/create"), guest);
+		await invoke(click("quote", cat, 10), guest);
+		await invoke(click("quote", cat, 15, "generation_input_observed"), guest);
+		expect(mocks.report).not.toHaveBeenCalled();
+		await invoke(click("quote"), guest);
+		await invoke(click("confirm"), guest);
+		expect(mocks.report.mock.calls.map(([goal]) => goal.name)).toEqual([
+			"hungry_cat_generate_clicked",
+			"hungry_cat_confirm_clicked",
+		]);
+	});
 	it("routes only front row video action clicks and never automatic quote observations", async () => {
 		const video = (phase: string, path = fashion, name = "generation_action_observed", count = 1) =>
 			action(path, name, {
@@ -171,6 +241,7 @@ describe("portrait tool PVUV goals", () => {
 	it("rejects forged locations, unregistered values, mixed content and private fields", async () => {
 		for (const body of [
 			portrait(animal, "front-row", "upload_clicked"),
+			catEvent("reference_viewed", { reference: "ig_ginger" }, fashion),
 			portrait("/admin", "animal-twin", "generate_clicked"),
 			portrait("/admin", "animal-twin", "clicked", "sidebar"),
 			portrait("/auth/login", "front-row", "clicked", "footer"),
@@ -187,6 +258,13 @@ describe("portrait tool PVUV goals", () => {
 			expect(await invoke(body)).toEqual({ accepted: false });
 		for (const body of [
 			portrait("/", "unknown", "upload_clicked"),
+			catEvent("reference_selected", { reference: "https://example.invalid/post" }),
+			catEvent("reference_viewed", { reference: "ig_calico", creator: "private" }),
+			catEvent("tiktok_played", { reference: "ig_calico" }),
+			catEvent("quality_selected", { quality: "4k" }),
+			action(animal, "portrait_tool_observed", {
+				portrait: { tool: "animal-twin", step: "reference_error", reference: "tk_skit" },
+			}),
 			portrait("/", "animal-twin", "clicked", "rogue"),
 			portrait(fashion, "front-row", "photo_selected", "mobile_menu"),
 			action(animal, "portrait_tool_observed", {

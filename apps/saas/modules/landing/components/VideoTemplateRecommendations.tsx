@@ -5,10 +5,26 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { PortraitLink } from "../../portrait-trends/components/PortraitLink";
-import { FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
+import { FRONT_ROW_PATH, HUNGRY_CAT_PATH } from "../../portrait-trends/lib/paths";
 import { publicPagePath } from "../../public-content/lib/indexing";
 
 const featuredKeys = ["bulin-47", "spin-me-round", "58th-floor", "kung-fu-cat"];
+const storyboards = [
+	{
+		href: HUNGRY_CAT_PATH,
+		title: "Hungry Cat at 5 AM AI",
+		cover: "hungry-cat",
+		alt: "A calico cat stares down the phone, then turns up with a baseball bat",
+		description: "One cat photo · 15 seconds",
+	},
+	{
+		href: FRONT_ROW_PATH,
+		title: "Fashion Show Front Row AI",
+		cover: "front-row",
+		alt: "A front-row guest and her close-up",
+		description: "One portrait · 8-second video",
+	},
+] as const;
 
 /** Static discovery cards; the homepage's separate showcase owns its active preview player. */
 export async function VideoTemplateRecommendations() {
@@ -44,31 +60,33 @@ export async function VideoTemplateRecommendations() {
 			<div
 				className={
 					locale === "en"
-						? "gap-4 lg:grid-cols-5 grid grid-cols-2"
+						? "gap-4 lg:grid-cols-3 xl:grid-cols-6 grid grid-cols-2"
 						: "gap-4 lg:grid-cols-4 grid grid-cols-2"
 				}
 			>
-				{locale === "en" && (
-					<PortraitLink
-						href={FRONT_ROW_PATH}
-						entry="video_templates"
-						className="group border-white/10 bg-white/[0.035] focus-visible:outline-violet-300 lg:col-span-1 lg:block col-span-2 grid grid-cols-2 items-center overflow-hidden rounded-2xl border focus-visible:outline-2 focus-visible:outline-offset-4"
-					>
-						<div className="relative aspect-[4/3] overflow-hidden">
-							<Image
-								src="/images/front-row/cover.webp"
-								fill
-								sizes="(min-width: 1024px) 240px, 45vw"
-								alt="A front-row guest and her close-up"
-								className="object-cover transition-transform duration-300 group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
-							/>
-						</div>
-						<div className="p-4">
-							<h3 className="text-sm font-semibold sm:text-base">Fashion Show Front Row AI</h3>
-							<p className="mt-1 text-xs text-slate-400">One portrait · 8-second video</p>
-						</div>
-					</PortraitLink>
-				)}
+				{locale === "en" &&
+					storyboards.map((story) => (
+						<PortraitLink
+							key={story.href}
+							href={story.href}
+							entry="video_templates"
+							className="group border-white/10 bg-white/[0.035] focus-visible:outline-violet-300 lg:col-span-1 lg:block col-span-2 grid grid-cols-2 items-center overflow-hidden rounded-2xl border focus-visible:outline-2 focus-visible:outline-offset-4"
+						>
+							<div className="relative aspect-[4/3] overflow-hidden">
+								<Image
+									src={`/images/${story.cover}/cover.webp`}
+									fill
+									unoptimized
+									alt={story.alt}
+									className="object-cover transition-transform duration-300 group-hover:scale-105 motion-reduce:transform-none motion-reduce:transition-none"
+								/>
+							</div>
+							<div className="p-4">
+								<h3 className="text-sm font-semibold sm:text-base text-balance">{story.title}</h3>
+								<p className="mt-1 text-xs text-slate-400 text-balance">{story.description}</p>
+							</div>
+						</PortraitLink>
+					))}
 				{templates.map((template) => (
 					<Link
 						key={template.key}

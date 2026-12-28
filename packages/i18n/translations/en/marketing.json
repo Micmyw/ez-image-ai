@@ -674,7 +674,7 @@
 			},
 			"editExamples": "Browse photo editing examples",
 			"referenceGuide": "How to use a reference image",
-			"pricingTitle": "Image generation credits and plans",
+			"pricingTitle": "Image and video plans",
 			"faq": {
 				"title": "AI image generator FAQ",
 				"description": "Learn when to sign in, how credits work and what you can create with a reference photo."
@@ -986,7 +986,7 @@
 			}
 		},
 		"pricing": {
-			"title": "Free AI image editing and paid plans",
+			"title": "Plans for AI images and videos",
 			"description": "Eligible accounts receive 8 EzImageAI Credits once with no monthly refill. GPT Image 2 1K costs 5 credits per image. You can use valid purchased credits for premium image models and higher resolutions without a subscription, as long as you have enough credits for the selected option. The USD 2.99 image pack also offers 5 successful images with the covered image models and sizes, without a subscription."
 		},
 		"guides": {

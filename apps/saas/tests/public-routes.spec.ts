@@ -36,11 +36,13 @@ const indexableRoutes = [
 	"/ai-gif-generator",
 	"/what-animal-do-i-look-like-ai",
 	"/fashion-show-front-row-ai",
+	"/hungry-cat-at-5-am-ai",
 ] as const;
 const requiredFooterRoutes = [
 	"/photo-to-figurine",
 	"/what-animal-do-i-look-like-ai",
 	"/fashion-show-front-row-ai",
+	"/hungry-cat-at-5-am-ai",
 	"/image-to-image",
 	"/privacy",
 	"/terms",

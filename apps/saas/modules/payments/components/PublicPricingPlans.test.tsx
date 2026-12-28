@@ -12,14 +12,12 @@ vi.mock("next/dynamic", async () => ({
 const translations: Record<string, string> = {
 	"payments.providerSelector.providers.paypal": "PayPal",
 	"payments.providerSelector.providers.waffo": "Waffo",
-	"pricing.annualSummary":
-		"Billed {total} yearly · save {savings} ({percent}%) vs 12 monthly payments",
+	"pricing.annualSummary": "Save {savings} ({percent}%) vs 12 monthly payments",
 	"pricing.annualTotal": "Billed {total} yearly",
 	"pricing.aspectRatios": "Portrait, square, and landscape ratios",
 	"pricing.baseCredits": "Base credits: {credits}",
 	"pricing.buyWith": "Buy with {provider}",
 	"pricing.buyCredits": "Buy credits",
-	"pricing.capabilitiesLabel": "Editing capabilities",
 	"pricing.concurrentEdits": "{count} concurrent edits",
 	"pricing.creditExpiry": "Credits refresh monthly and unused credits do not roll over.",
 	"pricing.creditPacks": "Credit Packs",
@@ -32,9 +30,6 @@ const translations: Record<string, string> = {
 	"pricing.month": "month",
 	"pricing.monthly": "Monthly",
 	"pricing.monthlyCredits": "{credits} credits per month",
-	"pricing.monthlyFixedImageAllowance": "Up to {count} images per month at {credits} credits each",
-	"pricing.monthlyImageAllowance":
-		"About {minimum}–{maximum} images per month at {minimumCredits}–{maximumCredits} credits each",
 	"pricing.oneTime": "one-time",
 	"pricing.privateAssets": "Private assets",
 	"pricing.products.starter.description": "For occasional projects.",
@@ -48,7 +43,17 @@ const translations: Record<string, string> = {
 	"pricing.products.ultimate.description": "For growing creative workflows.",
 	"pricing.products.ultimate.title": "Ultimate",
 	"pricing.allImageModels": "All available image models",
-	"pricing.nanoModel": "Nano Banana 2 Lite 1K",
+	"pricing.nanoModel": "GPT Image",
+	"pricing.benefits.packAccess":
+		"Use your pack for AI images and videos. No subscription required.",
+	"pricing.benefits.video": "Text to video and image to video",
+	"pricing.benefits.annualVideo": "Annual plans save credits on select videos",
+	"pricing.benefits.bonus": "{percent}% more credits per pack",
+	"pricing.benefits.images": "Images",
+	"pricing.benefits.videos": "Videos",
+	"pricing.benefits.billedMonthly": "Billed monthly",
+	"pricing.benefits.details": "Details",
+	"pricing.benefits.modelsFor": "Models in {plan}",
 	"pricing.recommended": "Recommended",
 	"pricing.subscriberBonus": "Subscribers get +{percent}% credits at the same price",
 	"pricing.subscriberBonusAmount": "Subscriber bonus: {credits}",
@@ -91,77 +96,6 @@ vi.mock("next/link", () => ({
 	),
 }));
 
-vi.mock("@repo/config/client", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@repo/config/client")>()),
-	PUBLIC_CREDIT_PACKS: [
-		{
-			packKey: "credits-1500",
-			baseCredits: 1500,
-			subscriberCredits: 1800,
-			subscriberBonusPercent: 20,
-			price: { amount: 59, currency: "USD" },
-			expiryMonths: 6,
-		},
-		{
-			packKey: "credits-3000",
-			baseCredits: 3000,
-			subscriberCredits: 3600,
-			subscriberBonusPercent: 20,
-			price: { amount: 109, currency: "USD" },
-			expiryMonths: 6,
-		},
-		{
-			packKey: "credits-5000",
-			baseCredits: 5000,
-			subscriberCredits: 6000,
-			subscriberBonusPercent: 20,
-			price: { amount: 169, currency: "USD" },
-			expiryMonths: 6,
-		},
-		{
-			packKey: "credits-8000",
-			baseCredits: 8000,
-			subscriberCredits: 9600,
-			subscriberBonusPercent: 20,
-			price: { amount: 259, currency: "USD" },
-			expiryMonths: 6,
-		},
-	],
-	getPlanUsageEstimate: (planId: string) =>
-		({
-			free: {
-				minimumImageEdits: 5,
-				maximumImageEdits: 5,
-				minimumCreditsPerImage: 5,
-				maximumCreditsPerImage: 5,
-			},
-			starter: {
-				minimumImageEdits: 14,
-				maximumImageEdits: 50,
-				minimumCreditsPerImage: 5,
-				maximumCreditsPerImage: 17,
-			},
-			creator: {
-				minimumImageEdits: 41,
-				maximumImageEdits: 140,
-				minimumCreditsPerImage: 5,
-				maximumCreditsPerImage: 17,
-			},
-			ultimate: {
-				minimumImageEdits: 105,
-				maximumImageEdits: 360,
-				minimumCreditsPerImage: 5,
-				maximumCreditsPerImage: 17,
-			},
-			studio: {
-				minimumImageEdits: 176,
-				maximumImageEdits: 600,
-				minimumCreditsPerImage: 5,
-				maximumCreditsPerImage: 17,
-			},
-		})[planId],
-}));
-
 vi.mock("@shared/hooks/router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@shared/lib/orpc-query-utils", () => ({
 	orpc: {
@@ -188,6 +122,7 @@ vi.mock("@tanstack/react-query", () => ({
 			: { data: undefined, isPending: true, isError: false, isSuccess: false, refetch: vi.fn() },
 }));
 
+import { planVideoCatalog } from "../lib/plan-model-catalog.server";
 import { PublicPricingPlans } from "./PublicPricingPlans";
 
 describe("PublicPricingPlans", () => {
@@ -224,8 +159,8 @@ describe("PublicPricingPlans", () => {
 			[294, 294],
 			[474, 474],
 		]) {
-			expect(visibleText).toContain(
-				`Billed $${total} yearly · save $${savings} (50%) vs 12 monthly payments`,
+			expect(visibleText.replaceAll(/\s+/g, " ")).toContain(
+				`Billed $${total} yearly Save $${savings} (50%) vs 12 monthly payments`,
 			);
 		}
 		for (const credits of [700, 1800, 3000]) {
@@ -242,7 +177,9 @@ describe("PublicPricingPlans", () => {
 	});
 
 	it("adds Starter to monthly without changing the other prices, credits or cadence", () => {
-		const markup = renderToStaticMarkup(<PublicPricingPlans locale="en-US" initialView="month" />);
+		const markup = renderToStaticMarkup(
+			<PublicPricingPlans locale="en-US" videoCatalog={planVideoCatalog()} initialView="month" />,
+		);
 		const visibleText = markup.replaceAll(/<[^>]+>/g, " ");
 		expect(markup.match(/data-test="public-pricing-plan"/g)).toHaveLength(4);
 		expect(visibleText).toContain("Starter");
@@ -258,6 +195,8 @@ describe("PublicPricingPlans", () => {
 			expect(markup).toContain(`href="/pricing?plan=${planId}&amp;interval=month"`);
 		}
 		expect(markup).not.toContain("annual-summary");
+		expect(visibleText).not.toMatch(/\d+\s+(?:images?|clips?|videos?|edits?)\b|720p|full balance/i);
+		expect(visibleText).not.toContain("Annual plans save credits on select videos");
 	});
 
 	it.each(["fr", "de", "es"])(
@@ -273,13 +212,30 @@ describe("PublicPricingPlans", () => {
 		},
 	);
 
-	it("shows stable product capabilities without provider or cost details", () => {
-		const markup = renderToStaticMarkup(<PublicPricingPlans locale="en-US" />);
+	it("shows model families without output counts or supplier costs", () => {
+		const markup = renderToStaticMarkup(
+			<PublicPricingPlans locale="en-US" videoCatalog={planVideoCatalog()} />,
+		);
 		const visibleText = markup.replaceAll(/<[^>]+>/g, " ");
 
-		expect(visibleText).toContain("Editing capabilities");
-		expect(visibleText).toContain("Nano Banana 2 Lite 1K");
 		expect(visibleText).toContain("All available image models");
+		for (const name of [
+			"GPT Image",
+			"Nano Banana",
+			"MiniMax",
+			"Seedream",
+			"HappyWan",
+			"Seedance",
+			"Kling",
+			"Veo",
+		]) {
+			expect(visibleText).toContain(name);
+		}
+		expect(visibleText).not.toMatch(/\d+\s+(?:images?|clips?|videos?|edits?)\b|720p|full balance/i);
+		expect(visibleText).toContain("Annual plans save credits on select videos");
+		expect(visibleText).toContain("20% more credits per pack");
+		expect(markup.match(/data-test="plan-model-details"/g)).toHaveLength(3);
+		expect(markup).toContain('aria-label="Details · Models in Pro"');
 		expect(visibleText).toContain("Private assets");
 		expect(visibleText).toContain("Private edit history");
 		expect(visibleText).not.toContain("concurrent edits");
@@ -292,6 +248,7 @@ describe("PublicPricingPlans", () => {
 	it("retains static credit-pack pricing for SSR without mounting checkout on the annual view", () => {
 		const markup = renderToStaticMarkup(<PublicPricingPlans locale="en-US" />);
 		expect(markup.match(/data-test="public-credit-pack"/g)).toHaveLength(4);
+		expect(markup).toContain("Use your pack for AI images and videos. No subscription required.");
 		for (const [base, total, price] of [
 			["1,500", "1,800", "$59"],
 			["3,000", "3,600", "$109"],

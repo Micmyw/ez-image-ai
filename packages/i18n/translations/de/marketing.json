@@ -674,7 +674,7 @@
 			},
 			"editExamples": "Beispiele für Fotobearbeitung ansehen",
 			"referenceGuide": "So verwendest du ein Referenzbild",
-			"pricingTitle": "Credits und Tarife für die Bilderstellung",
+			"pricingTitle": "Tarife für Bilder und Videos",
 			"faq": {
 				"title": "Häufige Fragen zum KI-Bildgenerator",
 				"description": "Erfahre, wann du dich anmelden musst, wie Credits funktionieren und was du mit einem Referenzfoto erstellen kannst."
@@ -986,7 +986,7 @@
 			}
 		},
 		"pricing": {
-			"title": "Kostenlose KI-Bildbearbeitung und kostenpflichtige Tarife",
+			"title": "Tarife für KI-Bilder und Videos",
 			"description": "Berechtigte Konten erhalten einmalig 8 EzImageAI Credits ohne monatliche Auffüllung. GPT Image 2 1K kostet 5 Credits pro Bild. Hast du noch gültige Credits aus einem Kauf, kannst du Premium-Bildmodelle und höhere Auflösungen auch ohne Abo nutzen. Dein verfügbares Gesamtguthaben muss für die gewählte Option ausreichen. Das Bildpaket für 2,99 USD bietet außerdem 5 erfolgreiche Bilder mit den enthaltenen Bildmodellen und Größen, ohne Abo."
 		},
 		"guides": {

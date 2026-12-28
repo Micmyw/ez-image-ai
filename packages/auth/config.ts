@@ -66,6 +66,7 @@ export const config = {
 			"photo-to-figurine",
 			"what-animal-do-i-look-like-ai",
 			"fashion-show-front-row-ai",
+			"hungry-cat-at-5-am-ai",
 			"portrait-packs",
 			"christmas-wallpaper",
 			"gta-6-wallpaper",

@@ -8,6 +8,7 @@ import { PRICING_FAQ_KEYS } from "../../../modules/landing/lib/faq";
 import { PublicPricingPlans } from "../../../modules/payments/components/PublicPricingPlans";
 import { parseCreditPackSelection } from "../../../modules/payments/lib/credit-pack-selection";
 import { sanitizeEditorReturnPath } from "../../../modules/payments/lib/editor-upgrade";
+import { planVideoCatalog } from "../../../modules/payments/lib/plan-model-catalog.server";
 import { PublicPageShell } from "../../../modules/public-content/components/PublicPageShell";
 import type { PublicMetadataProps } from "../../../modules/public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../../modules/public-content/lib/metadata";
@@ -35,7 +36,7 @@ export default async function PricingPage({ searchParams }: PublicMetadataProps)
 	const offer = IMAGE_PASS_OFFER_SUMMARY;
 
 	return (
-		<PublicPageShell title={t("pricing.title")} description={t("pricing.description")}>
+		<PublicPageShell compact title={t("pricing.title")} description={t("pricing.benefits.tagline")}>
 			{returnTo && (
 				<div className="mb-6 text-center">
 					<Link
@@ -47,35 +48,36 @@ export default async function PricingPage({ searchParams }: PublicMetadataProps)
 					</Link>
 				</div>
 			)}
+			<PublicPricingPlans
+				key={initialPack ? `${initialPack.packKey}:${initialPack.provider}` : undefined}
+				initialPack={initialPack}
+				videoCatalog={planVideoCatalog()}
+				locale={locale}
+				initialView={interval === "month" || interval === "year" ? interval : undefined}
+			/>
 			<section
 				aria-label={t("imagePass.bannerLabel")}
 				data-test="pricing-image-pass"
-				className="mb-6 gap-5 border-violet-300/20 from-violet-400/10 to-white/[0.03] p-6 sm:p-7 flex flex-wrap items-center justify-between rounded-3xl border bg-gradient-to-r"
+				className="mt-8 gap-4 p-5 sm:px-6 max-w-4xl border-white/12 bg-white/[0.035] mx-auto flex flex-wrap items-center justify-between rounded-2xl border"
 			>
 				<div className="gap-4 flex items-start">
 					<SparklesIcon className="mt-1 size-6 text-violet-200 shrink-0" aria-hidden />
 					<div>
-						<h2 className="text-xl font-semibold text-white">
+						<h2 className="text-lg font-semibold text-white">
 							{t("imagePass.bannerTitle", { units: offer.units, amount: offer.amount })}
 						</h2>
-						<p className="mt-2 text-sm leading-6 text-slate-300">{t("imagePass.bannerDetail")}</p>
+						<p className="mt-1 text-sm leading-6 text-slate-300">{t("imagePass.bannerDetail")}</p>
 					</div>
 				</div>
 				<IntentPrefetchLink
 					href="/image-pass"
-					className="min-h-11 gap-2 bg-violet-500 px-5 text-sm font-semibold text-white hover:bg-violet-400 inline-flex items-center rounded-xl transition"
+					className="min-h-11 gap-2 px-5 text-sm font-semibold text-violet-100 hover:bg-violet-300/15 border-violet-300/30 inline-flex items-center rounded-xl border transition"
 				>
 					{t("imagePass.buy")}
 					<ArrowRightIcon className="size-4" aria-hidden />
 				</IntentPrefetchLink>
 			</section>
-			<PublicPricingPlans
-				key={initialPack ? `${initialPack.packKey}:${initialPack.provider}` : undefined}
-				initialPack={initialPack}
-				locale={locale}
-				initialView={interval === "month" || interval === "year" ? interval : undefined}
-			/>
-			<section aria-labelledby="pricing-faq-title" className="mt-20 max-w-3xl mx-auto">
+			<section aria-labelledby="pricing-faq-title" className="mt-14 max-w-3xl mx-auto">
 				<div className="text-center">
 					<h2 id="pricing-faq-title" className="text-3xl font-semibold text-white">
 						{t("pricing.pricingFaqTitle")}

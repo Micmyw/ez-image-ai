@@ -7,6 +7,7 @@ import type { NextConfig } from "next";
 import nextIntlPlugin from "next-intl/plugin";
 
 import { resolvePrecompiledWasmExternal } from "./cloudflare/wasm-external.mjs";
+import { references } from "./modules/hungry-cat/references";
 import { resolveMediaCspTransportPolicy } from "./storage-connect-origin";
 
 const withNextIntl = nextIntlPlugin("./modules/i18n/request.ts");
@@ -49,12 +50,17 @@ const securityHeaders = [
 		: []),
 ];
 
+const catPlayerSources = references.map(({ player }) => player.split("?")[0]).join(" ");
+
 const nextConfig: NextConfig = {
 	...(process.env.EZPIC_STANDALONE_BUILD === "true"
 		? { output: "standalone", outputFileTracingRoot: path.resolve(import.meta.dirname, "../..") }
 		: {}),
 	transpilePackages: ["@repo/api", "@repo/auth", "@repo/database", "@repo/logs", "@repo/ui"],
 	experimental: {
+		// Keep Webpack from merging unrelated studio and account styles with
+		// the homepage feedback trigger and pricing cards. Turbopack uses its default.
+		cssChunking: Boolean(process.env.TURBOPACK),
 		optimizePackageImports: ["@repo/ui"],
 	},
 	...(isWorkersBuild
@@ -84,6 +90,18 @@ const nextConfig: NextConfig = {
 	async headers() {
 		return [
 			{ source: "/(.*)", headers: securityHeaders },
+			{
+				source: "/hungry-cat-at-5-am-ai",
+				headers: [
+					{
+						key: "Content-Security-Policy",
+						value: contentSecurityPolicy.replace(
+							"frame-src ",
+							"frame-src " + catPlayerSources + " ",
+						),
+					},
+				],
+			},
 			...[
 				"/docs/api/:path*",
 				"/docs/og/:path*",

@@ -21,7 +21,15 @@ const starterEntries = [
 	"pricing_page",
 	"plan_picker",
 ];
+const tikToks = ["tk_black", "tk_skit", "tk_original"];
+const catReferences = ["ig_siamese", "ig_calico", "ig_ginger", ...tikToks];
 const properties = {
+	cat_display: { event: "hungry_cat_reference_viewed", values: catReferences },
+	cat_select: { event: "hungry_cat_reference_selected", values: catReferences },
+	cat_error: { event: "hungry_cat_reference_error", values: catReferences },
+	cat_open: { event: "hungry_cat_reference_opened", values: catReferences },
+	cat_play: { event: "hungry_cat_tiktok_played", values: tikToks },
+	cat_quality: { event: "hungry_cat_quality_selected", values: ["768p", "2k"] },
 	example: {
 		event: "photo_example_selected",
 		values: ["watercolor", "portrait_lighting", "product_background"],
@@ -35,6 +43,10 @@ const properties = {
 		values: [...portraitEntries, "quick_start", "image_tools"],
 	},
 	front_row_entry: { event: "front_row_clicked", values: [...portraitEntries, "video_templates"] },
+	hungry_cat_entry: {
+		event: "hungry_cat_clicked",
+		values: [...portraitEntries.filter((entry) => entry !== "homepage_popup"), "video_templates"],
+	},
 };
 const day = (date) => date.toISOString().slice(0, 10);
 const pageStep = (value) => ({ type: "page", value });

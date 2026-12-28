@@ -48,5 +48,14 @@ export function portraitLinkEvents(href: string, entry: PortraitLinkEntry) {
 			properties: { portrait: { tool, step: "clicked", entry } },
 		});
 	}
-	return { onClick: record, onAuxClick: record };
+	// Only the cat document permits its six original players. A client-side
+	// transition from another document would retain that page's stricter CSP.
+	const onNavigate =
+		tool === "hungry-cat"
+			? (event: { preventDefault: () => void }) => {
+					event.preventDefault();
+					window.location.assign(href);
+				}
+			: undefined;
+	return { onClick: record, onAuxClick: record, onNavigate };
 }

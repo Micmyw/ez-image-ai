@@ -4,10 +4,15 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 import { animalPrompt } from "../modules/portrait-trends/lib/animal";
-import { ANIMAL_PATH, ANIMALS, FRONT_ROW_PATH } from "../modules/portrait-trends/lib/paths";
+import {
+	ANIMAL_PATH,
+	ANIMALS,
+	FRONT_ROW_PATH,
+	HUNGRY_CAT_PATH,
+} from "../modules/portrait-trends/lib/paths";
 import { mockGuestChallenge } from "./fixtures/guest-challenge";
-import { captureConsentedGrowthEvents, type CapturedGrowthEvent } from "./growth-events";
 import { happyWanSandbox } from "./helpers/happywan-sandbox";
+import { portraitObservations } from "./helpers/portrait-observations";
 import { addSessionCookieHint } from "./helpers/session-cookie";
 
 const image = path.resolve(__dirname, "../public/images/animal-twin/fox-photo.webp");
@@ -43,48 +48,6 @@ test.beforeEach(async ({ page, context, baseURL }) => {
 		route.fulfill({ json: { json: { available: false } } }),
 	);
 });
-
-async function portraitObservations(page: Page, consent = true) {
-	if (consent) await captureConsentedGrowthEvents(page);
-	const events: string[] = [];
-	await page.route("**/api/analytics/events", (route) => {
-		const request = route.request();
-		const { path, observations } = request.postDataJSON();
-		for (const { event } of observations as { event: CapturedGrowthEvent }[]) {
-			const { portrait, generation, homepageIdea, homepagePlacement } = event.properties;
-			if (
-				portrait ||
-				event.name === "portrait_showcase_viewed" ||
-				homepageIdea === "animal-twin" ||
-				homepageIdea === "front-row" ||
-				(event.name === "generation_action_observed" &&
-					generation?.mediaKind === "video" &&
-					["quote", "confirm"].includes(generation.phase))
-			) {
-				expect(observations).toHaveLength(1);
-				expect(request.headers().referer).toBeUndefined();
-				expect(request.postData()).not.toMatch(
-					/fox-photo|\.webp|local-animal-job|videoResume|look=|happywan-owner|sealed-frame|original-v1|Image1|@example/,
-				);
-				if (portrait)
-					events.push(
-						[
-							path,
-							portrait.tool,
-							portrait.step,
-							...(portrait.step === "clicked" ? [portrait.entry] : []),
-						].join(" "),
-					);
-				else if (homepageIdea)
-					events.push([path, homepageIdea, event.name, homepagePlacement].join(" "));
-				else if (generation) events.push([path, generation.phase].join(" "));
-				else events.push([path, event.name].join(" "));
-			}
-		}
-		return route.fulfill({ json: { accepted: true } });
-	});
-	return events;
-}
 
 async function capture(page: Page, name: string, fullPage = false) {
 	if (process.env.PORTRAIT_TRENDS_CAPTURE !== "true") return;
@@ -225,7 +188,7 @@ for (const [slug, route, title] of [
 	);
 }
 
-test("the English home page, menus and footer lead to both public tools", async ({ page }) => {
+test("the English home page, menus and footer lead to the featured tools", async ({ page }) => {
 	const state = await happyWanSandbox(page);
 	await page.addLocatorHandler(
 		page.locator('[data-test="homepage-showcase"][open]'),
@@ -238,19 +201,27 @@ test("the English home page, menus and footer lead to both public tools", async 
 	for (const [group, footer, shelf, route] of [
 		["image", "tools", "#image-tools", ANIMAL_PATH],
 		["video", "video", '[aria-labelledby="video-template-heading"]', FRONT_ROW_PATH],
+		["video", "video", '[aria-labelledby="video-template-heading"]', HUNGRY_CAT_PATH],
 	] as const) {
 		const selector = 'a[href="' + route + '"]';
 		const card = page.locator(shelf).locator(selector);
 		await expect(card).toHaveCount(1);
 		await card.scrollIntoViewIfNeeded();
 		await expect
-			.poll(() =>
-				card
-					.locator("img")
-					.first()
-					.evaluate((node) => (node as HTMLImageElement).naturalWidth),
+			.poll(
+				() =>
+					card
+						.locator("img")
+						.first()
+						.evaluate((node) => (node as HTMLImageElement).naturalWidth),
+				{ timeout: 15000, message: "Homepage image for " + route },
 			)
 			.toBeGreaterThan(0);
+		if (route === HUNGRY_CAT_PATH && process.env.CAT_CAPTURE === "true") {
+			const dir = path.resolve(__dirname, "../../../output/playwright/hungry-cat");
+			await mkdir(dir, { recursive: true });
+			await card.screenshot({ path: path.join(dir, "home-card.png"), animations: "disabled" });
+		}
 		await expect(
 			page.locator('[data-footer-group="' + footer + '"]').locator(selector),
 		).toHaveCount(1);
@@ -263,14 +234,19 @@ test("the English home page, menus and footer lead to both public tools", async 
 	const grid = page.locator('[aria-labelledby="video-template-heading"]');
 	await expect(grid).toContainText("a front row seat at a fashion show");
 	const front = grid.locator('a[href="' + FRONT_ROW_PATH + '"]');
+	const cat = grid.locator('a[href="' + HUNGRY_CAT_PATH + '"]');
 	const other = grid.locator('a[href*="/video-templates/"]').first();
 	for (const width of [1440, 390, 320]) {
 		await page.setViewportSize({ width, height: 844 });
 		await front.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
 		await expect(front).toBeInViewport({ ratio: 1 });
 		const featuredBox = (await front.boundingBox())!;
+		const catBox = (await cat.boundingBox())!;
+		expect(catBox.width).toBeCloseTo(featuredBox.width, 0);
+		expect(catBox.x + catBox.width).toBeLessThanOrEqual(width);
 		const siblingBox = (await other.boundingBox())!;
 		if (width < 1024) {
+			expect(catBox.y + catBox.height).toBeLessThanOrEqual(featuredBox.y);
 			expect(featuredBox.width).toBeGreaterThan(siblingBox.width * 2);
 			expect(featuredBox.y + featuredBox.height).toBeLessThanOrEqual(siblingBox.y);
 		} else {
@@ -279,10 +255,23 @@ test("the English home page, menus and footer lead to both public tools", async 
 		expect(featuredBox.x + featuredBox.width).toBeLessThanOrEqual(width);
 		if (width !== 320) await capture(page, "home-video-" + width);
 	}
+	// Client transitions retain the home document's CSP. Require a new
+	// document so the player can load without weakening the homepage.
+	const documentResponse = page.waitForResponse(
+		(response) =>
+			response.request().resourceType() === "document" &&
+			new URL(response.url()).pathname === HUNGRY_CAT_PATH,
+	);
+	await cat.click();
+	expect((await documentResponse).headers()["content-security-policy"]).toContain(
+		"https://www.instagram.com/reel/",
+	);
+	await expect(page.getByRole("region", { name: "Trend references" })).toBeVisible();
 	await page.goto("/?lang=de");
 	await expect(grid).toContainText("Gib deinen Fotos eine Rolle.");
 	await expect(grid).toContainText("Rap-, Tanz- und Tiervorlagen.");
 	await expect(front).toHaveCount(0);
+	await expect(cat).toHaveCount(0);
 	expect(state.uploads).toBe(0);
 	expect(state.received).toHaveLength(0);
 });
@@ -370,12 +359,20 @@ test("translated recommendations fit a narrow screen and identify English destin
 
 test("recommendation links keep their own placement and require a real click", async ({ page }) => {
 	const state = await happyWanSandbox(page);
+	// Loading a route for the first time can trigger a dev-server reload of the
+	// opener between clicks. Compile each local destination before measuring it.
+	for (const path of [ANIMAL_PATH, FRONT_ROW_PATH, HUNGRY_CAT_PATH]) {
+		const response = await page.request.get(path);
+		expect(response.status()).toBe(200);
+		await response.dispose();
+	}
 	const received = await portraitObservations(page);
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto("/#quick-start");
 	await expect(page.locator("#landing-source-image[data-ready]")).toBeAttached();
 	const animal = `a[href="${ANIMAL_PATH}"]`;
 	const front = `a[href="${FRONT_ROW_PATH}"]`;
+	const cat = `a[href="${HUNGRY_CAT_PATH}"]`;
 	const photoCard = page.locator("#image-tools " + animal);
 	await photoCard.hover();
 	await page.locator('[data-test="studio-image-menu"]').click();
@@ -383,18 +380,21 @@ test("recommendation links keep their own placement and require a real click", a
 	await expect(menu).toBeVisible();
 	expect(received).toHaveLength(0);
 	async function newTab(link: ReturnType<Page["locator"]>, middle = false) {
+		await expect(page.locator("#landing-source-image[data-ready]")).toBeAttached();
 		const href = await link.getAttribute("href");
 		// Browser-initiated background tabs can have a null opener.
 		const opened = page.context().waitForEvent("page", { timeout: 30_000 });
 		await link.click(middle ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
 		const tab = await opened;
-		await expect(tab).toHaveURL((url) => url.pathname === href);
+		await expect(tab).toHaveURL((url) => url.pathname === href, { timeout: 45_000 });
 		await tab.close();
 	}
 	await newTab(menu);
 	await newTab(photoCard);
 	await newTab(page.locator('[aria-labelledby="video-template-heading"] ' + front));
 	await newTab(page.locator('[data-footer-group="video"] ' + front), true);
+	await newTab(page.locator('[aria-labelledby="video-template-heading"] ' + cat));
+	await newTab(page.locator('[data-footer-group="video"] ' + cat), true);
 	await newTab(page.locator('[data-quick-start="animal-twin"]'));
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.locator('[data-test="header-navigation-trigger"]').click();
@@ -409,6 +409,8 @@ test("recommendation links keep their own placement and require a real click", a
 			"/ animal-twin clicked image_tools",
 			"/ front-row clicked video_templates",
 			"/ front-row clicked footer",
+			"/ hungry-cat clicked video_templates",
+			"/ hungry-cat clicked footer",
 			"/ animal-twin homepage_idea_selected quick-start",
 			"/ front-row clicked mobile_menu",
 		]);
@@ -764,84 +766,94 @@ test("a local portrait survives login, then one confirmed video retries with the
 	expect(state.errors).toEqual([]);
 });
 
-test("the ready clip requires separate authorizations for playback and download", async ({
-	page,
-}) => {
-	const state = await happyWanSandbox(page, true);
-	const jobId = "front-row-accepted";
-	const calls: unknown[] = [];
-	const url = "/api/video-v1/jobs/" + jobId + "/content";
-	const fixture = "/videos/happywan/red-canyon.mp4";
-	const fixturePath = path.resolve(__dirname, "../public" + fixture);
-	await page.route("**/api/rpc/videoV1/jobs/get**", (route) =>
-		route.fulfill({
-			json: {
-				json: {
-					jobId,
-					stage: "READY",
-					credits: "120",
-					creditState: "SETTLED",
-					canPlay: true,
-					failureCode: null,
-					updatedAt: new Date().toISOString(),
-				},
-			},
-		}),
+for (const cat of [false, true]) {
+	test(
+		(cat ? "Hungry cat " : "") +
+			"the ready clip requires separate authorizations for playback and download",
+		async ({ page }) => {
+			const state = await happyWanSandbox(page, true, cat ? "hungry-cat" : "happywan");
+			const jobId = cat ? "hungry-cat-accepted" : "front-row-accepted";
+			const calls: unknown[] = [];
+			const url = "/api/video-v1/jobs/" + jobId + "/content";
+			const fixture = "/videos/happywan/red-canyon.mp4";
+			const fixturePath = path.resolve(__dirname, "../public" + fixture);
+			await page.route("**/api/rpc/videoV1/jobs/get**", (route) =>
+				route.fulfill({
+					json: {
+						json: {
+							jobId,
+							stage: "READY",
+							credits: cat ? "181" : "120",
+							creditState: "SETTLED",
+							canPlay: true,
+							failureCode: null,
+							updatedAt: new Date().toISOString(),
+						},
+					},
+				}),
+			);
+			await page.route("**/api/rpc/videoV1/jobs/playback**", (route) => {
+				const body = route.request().postDataJSON().json;
+				calls.push(body);
+				// Chromium handles anchors with download outside Playwright interception.
+				// Use a local MP4 as the separate download response, never a real job.
+				return route.fulfill({
+					json: {
+						json: {
+							url: body.download ? fixture : url + "?ticket=inline",
+							expiresAt: new Date(Date.now() + 60000).toISOString(),
+						},
+					},
+				});
+			});
+			await page.route("**" + url + "?ticket=inline", (route) =>
+				route.fulfill({
+					path: fixturePath,
+					contentType: "video/mp4",
+				}),
+			);
+			await page.goto((cat ? HUNGRY_CAT_PATH : FRONT_ROW_PATH) + "?videoJob=" + jobId);
+			const result = page.locator('[data-test="video-job"]');
+			await expect(result.locator("video")).toHaveAttribute("src", url + "?ticket=inline", {
+				timeout: 30000,
+			});
+			await expect
+				.poll(() =>
+					result.locator("video").evaluate((node) => (node as HTMLVideoElement).readyState),
+				)
+				.toBeGreaterThanOrEqual(1);
+			const storyboard = page.getByRole("figure", {
+				name: cat ? "Breakfast storyboard" : "Front row storyboard",
+			});
+			const back = page.getByRole("button", { name: "Back to my video" });
+			await page.getByRole("button", { name: "View storyboard" }).click();
+			await expect(storyboard).toBeVisible();
+			await expect(result).toBeHidden();
+			await back.click();
+			await expect(result).toBeVisible();
+			if (!cat) {
+				await page.getByRole("button", { name: /Keep my outfit.*ivory jacket/ }).click();
+				await expect(storyboard.locator("div > img").last()).toHaveAttribute(
+					"src",
+					/original-seat.webp$/,
+				);
+				await back.click();
+				await expect(result).toBeVisible();
+			}
+			await expect(page).toHaveURL((url) => url.searchParams.get("videoJob") === jobId);
+			const downloaded = page.waitForEvent("download");
+			await result.getByRole("button", { name: /download/i }).click();
+			const file = await downloaded;
+			expect(file.suggestedFilename()).toBe("ezimage-video-" + jobId + ".mp4");
+			expect(await file.failure()).toBeNull();
+			expect((await readFile(await file.path())).equals(await readFile(fixturePath))).toBe(true);
+			expect(calls).toEqual([{ jobId }, { jobId, download: true }]);
+			expect(state.uploads).toBe(0);
+			expect(state.received).toEqual([]);
+			expect(state.errors).toEqual([]);
+		},
 	);
-	await page.route("**/api/rpc/videoV1/jobs/playback**", (route) => {
-		const body = route.request().postDataJSON().json;
-		calls.push(body);
-		// Chromium handles anchors with download outside Playwright interception.
-		// Use a local MP4 as the separate download response, never a real job.
-		return route.fulfill({
-			json: {
-				json: {
-					url: body.download ? fixture : url + "?ticket=inline",
-					expiresAt: new Date(Date.now() + 60000).toISOString(),
-				},
-			},
-		});
-	});
-	await page.route("**" + url + "?ticket=inline", (route) =>
-		route.fulfill({
-			path: fixturePath,
-			contentType: "video/mp4",
-		}),
-	);
-	await page.goto(FRONT_ROW_PATH + "?videoJob=" + jobId);
-	const result = page.locator('[data-test="video-job"]');
-	await expect(result.locator("video")).toHaveAttribute("src", url + "?ticket=inline", {
-		timeout: 30000,
-	});
-	await expect
-		.poll(() => result.locator("video").evaluate((node) => (node as HTMLVideoElement).readyState))
-		.toBeGreaterThanOrEqual(1);
-	const storyboard = page.getByRole("figure", { name: "Front row storyboard" });
-	const back = page.getByRole("button", { name: "Back to my video" });
-	await page.getByRole("button", { name: "View storyboard" }).click();
-	await expect(storyboard).toBeVisible();
-	await expect(result).toBeHidden();
-	await back.click();
-	await expect(result).toBeVisible();
-	await page.getByRole("button", { name: /Keep my outfit.*ivory jacket/ }).click();
-	await expect(storyboard.locator("div > img").last()).toHaveAttribute(
-		"src",
-		/original-seat.webp$/,
-	);
-	await back.click();
-	await expect(result).toBeVisible();
-	await expect(page).toHaveURL(/videoJob=front-row-accepted/);
-	const downloaded = page.waitForEvent("download");
-	await result.getByRole("button", { name: /download/i }).click();
-	const file = await downloaded;
-	expect(file.suggestedFilename()).toBe("ezimage-video-front-row-accepted.mp4");
-	expect(await file.failure()).toBeNull();
-	expect((await readFile(await file.path())).equals(await readFile(fixturePath))).toBe(true);
-	expect(calls).toEqual([{ jobId }, { jobId, download: true }]);
-	expect(state.uploads).toBe(0);
-	expect(state.received).toEqual([]);
-	expect(state.errors).toEqual([]);
-});
+}
 
 test("an expired sign-in photo is removed without uploading or generating", async ({
 	page,

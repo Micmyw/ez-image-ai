@@ -20,6 +20,7 @@ await mkdir(out, { recursive: true });
 const messages = require(path.join(repo, "packages/i18n/translations/en/shared.json"));
 const stubs = {
 	"next-intl": `const messages=${JSON.stringify(messages)}; export const useLocale=()=>"en"; export const useTranslations=(ns="")=>(key,values={})=>{let value=(ns?ns+".":"")+key;let found=value.split('.').reduce((v,k)=>v?.[k],messages);return typeof found==='string'?found.replace(/\\{([^}]+)\\}/g,(_,k)=>values[k]??k):value;};`,
+	"next/image": `export default function Image({unoptimized, ...props}){return <img {...props} />;}`,
 	"next/link": `export default function Link(props){return <a {...props} />;}`,
 	"next/dynamic": `export default ()=>()=>null;`,
 	CreditPackCheckoutActions: `export const CreditPackPaymentOptions=()=>null;export const CreditPackCheckoutActions=()=>null;`,
@@ -50,6 +51,7 @@ createRoot(document.getElementById('root')).render(<Fixture />);`,
 	},
 	bundle: true,
 	write: false,
+	outfile: path.join(out, "app.js"),
 	platform: "browser",
 	format: "esm",
 	jsx: "automatic",
@@ -86,10 +88,14 @@ const report = {
 };
 try {
 	server = createServer(async (req, res) => {
-		if (req.url === "/app.js")
+		if (req.url === "/app.js" || req.url === "/app.css") {
+			const asset = bundle.outputFiles.find(
+				(file) => path.basename(file.path) === req.url.slice(1),
+			);
 			return res
-				.writeHead(200, { "Content-Type": "text/javascript" })
-				.end(bundle.outputFiles[0].text);
+				.writeHead(200, { "Content-Type": req.url === "/app.js" ? "text/javascript" : "text/css" })
+				.end(asset.text);
+		}
 		if (req.url === "/api/analytics/events") {
 			let raw = "";
 			for await (const part of req) raw += part;
@@ -99,7 +105,7 @@ try {
 		res
 			.writeHead(200, { "Content-Type": "text/html" })
 			.end(
-				`<!doctype html><html><meta charset="utf-8"><style>body{font:16px system-ui;margin:20px}button,a{margin:6px} .h-px{height:1px} [hidden]{display:none} [data-test=public-pricing-plans]{max-width:900px} article{border:1px solid #ddd;padding:12px;margin:12px}</style><div id="root"></div><script>window.__allowed=false;window.__events=[];window.addEventListener('ezpic:growth-event',e=>window.__events.push(e.detail));</script><script type="module" src="/app.js"></script></html>`,
+				`<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><style>body{font:16px system-ui;margin:20px} .h-px{height:1px} [hidden]{display:none} [data-test=public-pricing-plans]{max-width:900px}</style><div id="root"></div><script>window.__allowed=false;window.__events=[];window.addEventListener('ezpic:growth-event',e=>window.__events.push(e.detail));</script><script type="module" src="/app.js"></script></html>`,
 			);
 	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

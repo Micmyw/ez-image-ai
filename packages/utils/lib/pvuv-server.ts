@@ -1,4 +1,7 @@
 import {
+	type CAT_SCRIPT_STEPS,
+	type CAT_TIKTOK_REFERENCES,
+	type CatReference,
 	PVUV_ORIGIN,
 	PVUV_SITE,
 	type PortraitAction,
@@ -14,8 +17,19 @@ export type PortraitPvuvEvent =
 			name:
 				| "portrait_showcase_viewed"
 				| `${"animal_twin" | "front_row"}_${PortraitAction | "preview_selected"}`
-				| "front_row_confirm_clicked";
+				| "front_row_confirm_clicked"
+				| `hungry_cat_${PortraitAction | "confirm_clicked" | (typeof CAT_SCRIPT_STEPS)[number]}`;
 	  }
+	| { name: "hungry_cat_clicked"; props: { hungry_cat_entry: PortraitEntry } }
+	| { name: "hungry_cat_reference_viewed"; props: { cat_display: CatReference } }
+	| { name: "hungry_cat_reference_selected"; props: { cat_select: CatReference } }
+	| { name: "hungry_cat_reference_error"; props: { cat_error: CatReference } }
+	| { name: "hungry_cat_reference_opened"; props: { cat_open: CatReference } }
+	| {
+			name: "hungry_cat_tiktok_played";
+			props: { cat_play: (typeof CAT_TIKTOK_REFERENCES)[number] };
+	  }
+	| { name: "hungry_cat_quality_selected"; props: { cat_quality: "768p" | "2k" } }
 	| { name: "animal_twin_clicked"; props: { animal_twin_entry: PortraitEntry } }
 	| { name: "front_row_clicked"; props: { front_row_entry: PortraitEntry } };
 

@@ -16,7 +16,13 @@ const legalLinks = [
 	{ href: "/contact#report-content", labelKey: "publicContent.contact.reporting.footerLabel" },
 ] as const;
 
-export function PublicFooterLinks({ className }: { className?: string }) {
+export function PublicFooterLinks({
+	className,
+	internalContact = false,
+}: {
+	className?: string;
+	internalContact?: boolean;
+}) {
 	const t = useTranslations();
 	const locale = useLocale();
 	const featuredPhotoIdeas = getFeaturedPhotoIdeas(locale, 2);
@@ -40,12 +46,18 @@ export function PublicFooterLinks({ className }: { className?: string }) {
 						</Link>
 					))}
 				</div>
-				{config.supportEmail && (
-					<a href={`mailto:${config.supportEmail}`} className="public-footer-support">
-						{t("common.footer.support")}: {config.supportEmail}
-					</a>
+				{internalContact ? (
+					<Link href="/contact" prefetch={false} className="public-footer-support">
+						{t("common.footer.support")}
+					</Link>
+				) : (
+					config.supportEmail && (
+						<a href={`mailto:${config.supportEmail}`} className="public-footer-support">
+							{t("common.footer.support")}: {config.supportEmail}
+						</a>
+					)
 				)}
-				<FeedbackButton supportEmail={config.supportEmail} variant="footer" />
+				{!internalContact && <FeedbackButton supportEmail={config.supportEmail} variant="footer" />}
 			</div>
 		</div>
 	);

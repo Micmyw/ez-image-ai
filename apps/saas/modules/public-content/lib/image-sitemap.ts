@@ -9,7 +9,12 @@ import { SHOWCASE_ITEMS } from "../../landing/lib/showcase-items";
 import type { InspirationKey } from "../../models/lib/model-artwork";
 import modelVariants from "../../models/lib/model-artwork-variants.json";
 import { MODEL_PAGES, modelPath, modelRecommendations } from "../../models/lib/model-pages";
-import { ANIMALS, ANIMAL_PATH, FRONT_ROW_PATH } from "../../portrait-trends/lib/paths";
+import {
+	ANIMALS,
+	ANIMAL_PATH,
+	FRONT_ROW_PATH,
+	HUNGRY_CAT_PATH,
+} from "../../portrait-trends/lib/paths";
 import { getAllPublishedBlogPosts, getPublishedPhotoIdeaBySlug } from "./content";
 
 function modelImage(artwork: InspirationKey) {
@@ -54,6 +59,22 @@ export function getPublicImageSitemapEntries(baseUrl: string) {
 			images: ANIMALS.flatMap((animal) =>
 				["photo", "portrait"].map((shot) => `/images/animal-twin/${animal}-${shot}.webp`),
 			),
+		},
+		{
+			path: HUNGRY_CAT_PATH,
+			images: [
+				"photo",
+				"bed",
+				"breakfast",
+				"stare",
+				"scratch",
+				"march",
+				"sob",
+				"ask",
+				"scream",
+				"bat",
+				"bottle",
+			].map((shot) => `/images/hungry-cat/${shot}.webp`),
 		},
 		{
 			path: FRONT_ROW_PATH,

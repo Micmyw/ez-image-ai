@@ -99,6 +99,7 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 		pathname === "/magi-2" ||
 		pathname === "/happywan" ||
 		pathname === "/fashion-show-front-row-ai" ||
+		pathname === "/hungry-cat-at-5-am-ai" ||
 		pathname === "/seedance-2-6";
 	const [panel, setPanel] = useState<StudioPanel | null>(null);
 	const [navigationOpen, setNavigationOpen] = useState(false);
@@ -324,7 +325,8 @@ function StudioShellContent({ children, brandName }: { children: ReactNode; bran
 									<span className="studio-workspace-title">
 										{pathname.startsWith("/video") ||
 										pathname === "/happywan" ||
-										pathname === "/fashion-show-front-row-ai"
+										pathname === "/fashion-show-front-row-ai" ||
+										pathname === "/hungry-cat-at-5-am-ai"
 											? accountMenu("video")
 											: t("create")}
 									</span>

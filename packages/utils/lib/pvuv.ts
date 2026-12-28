@@ -18,6 +18,28 @@ export const PORTRAIT_ACTIONS = [
 ] as const;
 export type PortraitAction = (typeof PORTRAIT_ACTIONS)[number];
 
+// Stable, public categories only. Player URLs, creator handles and post IDs stay off the wire.
+export const CAT_TIKTOK_REFERENCES = ["tk_black", "tk_skit", "tk_original"] as const;
+export const CAT_REFERENCES = [
+	"ig_siamese",
+	"ig_calico",
+	"ig_ginger",
+	...CAT_TIKTOK_REFERENCES,
+] as const;
+export type CatReference = (typeof CAT_REFERENCES)[number];
+export const CAT_REFERENCE_STEPS = [
+	"reference_viewed",
+	"reference_selected",
+	"reference_error",
+	"reference_opened",
+] as const;
+export const CAT_SCRIPT_STEPS = [
+	"storyboard_selected",
+	"script_opened",
+	"captions_clicked",
+	"clock_clicked",
+] as const;
+
 export const PVUV_SITE = "rTVWLsSg";
 export const PVUV_ORIGIN = "https://ezimageai.com";
 

@@ -6,7 +6,12 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, type MouseEvent, type MouseEventHandler, type ReactNode } from "react";
 
 import { FIGURINE_PATH, isFigurinePreset } from "../../../figurine/lib/presets";
-import { ANIMAL_PATH, FRONT_ROW_PATH, animalChoice } from "../../../portrait-trends/lib/paths";
+import {
+	ANIMAL_PATH,
+	FRONT_ROW_PATH,
+	HUNGRY_CAT_PATH,
+	animalChoice,
+} from "../../../portrait-trends/lib/paths";
 import { isVideoEffectPath } from "../../../video-effects/lib/paths";
 import { videoEffectSignInHref } from "../../../video-effects/lib/sign-in";
 
@@ -17,7 +22,8 @@ function studioSignInHref(
 	search: Pick<URLSearchParams, "getAll"> = new URLSearchParams(),
 ) {
 	if (pathname === "/happywan") return "/login?redirectTo=%2Fhappywan";
-	if (pathname === FRONT_ROW_PATH) return `/login?redirectTo=${encodeURIComponent(pathname)}`;
+	if (pathname === FRONT_ROW_PATH || pathname === HUNGRY_CAT_PATH)
+		return `/login?redirectTo=${encodeURIComponent(pathname)}`;
 	if (pathname === ANIMAL_PATH) {
 		const looks = search.getAll("look");
 		const returnPath = imageToolReturnHref({
@@ -50,6 +56,7 @@ export function StudioSignInLink({ children, className }: Props) {
 	const draftTool =
 		pathname === ANIMAL_PATH ||
 		pathname === FRONT_ROW_PATH ||
+		pathname === HUNGRY_CAT_PATH ||
 		pathname === FIGURINE_PATH ||
 		pathname === REFERENCE_EDITOR_PATH ||
 		pathname === "/seedance-2-6" ||

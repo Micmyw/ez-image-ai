@@ -32,6 +32,10 @@ import {
 	readGrowthAnalyticsSessionHash,
 } from "./growth-analytics-cookie";
 import {
+	CAT_REFERENCES,
+	CAT_REFERENCE_STEPS,
+	CAT_SCRIPT_STEPS,
+	CAT_TIKTOK_REFERENCES,
 	isStarterEventName,
 	PORTRAIT_ACTIONS,
 	PORTRAIT_LINK_ENTRIES,
@@ -191,7 +195,8 @@ export const publicImageToolObservationSchema = z
 			: value.page === "/gta-loading-screen-generator" && value.sourceMode === "photo",
 	);
 
-const portraitTool = z.enum(["animal-twin", "front-row"]);
+const portraitTool = z.enum(["animal-twin", "front-row", "hungry-cat"]);
+const catTool = z.literal("hungry-cat");
 const portraitObservation = z.discriminatedUnion("step", [
 	z
 		.object({
@@ -201,6 +206,20 @@ const portraitObservation = z.discriminatedUnion("step", [
 		})
 		.strict(),
 	z.object({ tool: portraitTool, step: z.enum(PORTRAIT_ACTIONS) }).strict(),
+	z
+		.object({ tool: catTool, step: z.enum(CAT_REFERENCE_STEPS), reference: z.enum(CAT_REFERENCES) })
+		.strict(),
+	z
+		.object({
+			tool: catTool,
+			step: z.literal("tiktok_played"),
+			reference: z.enum(CAT_TIKTOK_REFERENCES),
+		})
+		.strict(),
+	z
+		.object({ tool: catTool, step: z.literal("quality_selected"), quality: z.enum(["768p", "2k"]) })
+		.strict(),
+	z.object({ tool: catTool, step: z.enum(CAT_SCRIPT_STEPS) }).strict(),
 ]);
 
 export const growthAnalyticsPropertiesSchema = z

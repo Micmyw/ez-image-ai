@@ -130,6 +130,7 @@ export function StudioToolNavigation({
 				href={"localized" in link ? localizedPublicHref(link.href, lang) : link.href}
 				prefetch={false}
 				onAuxClick={portrait?.onAuxClick}
+				onNavigate={portrait?.onNavigate}
 				onClick={(event) => {
 					portrait?.onClick(event);
 					if (link.href === "/create")

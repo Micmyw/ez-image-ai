@@ -6,12 +6,23 @@ import type { ReactNode } from "react";
 import { PublicFooterLinks } from "../../public-content/components/PublicFooterLinks";
 import { publicPageIndexing, type PublicSearchParams } from "../../public-content/lib/indexing";
 import { createPublicPageMetadata } from "../../public-content/lib/metadata";
-import { ANIMAL_PATH, FRONT_ROW_PATH } from "../lib/paths";
+import { ANIMAL_PATH, FRONT_ROW_PATH, HUNGRY_CAT_PATH } from "../lib/paths";
 import { PortraitLink } from "./PortraitLink";
 
 import styles from "./trends.module.css";
 
 const pages = {
+	cat: {
+		path: HUNGRY_CAT_PATH,
+		name: "Hungry Cat at 5 AM AI",
+		title: "Hungry Cat at 5 AM AI Video Generator",
+		description:
+			"Make the My Cat at 5 AM meme from one photo. Your cat goes from a wake-up stare to a baseball bat in five jump cuts. 15 seconds, English dialogue, 768P or 2K.",
+		cover: "/images/hungry-cat/share.webp",
+		alt: "A calico cat stares into the phone, sobs in the corner and comes back with a baseball bat",
+		category: "Video generator",
+		parent: "/create?mode=video",
+	},
 	animal: {
 		path: ANIMAL_PATH,
 		name: "Animal Twin AI",
@@ -100,9 +111,9 @@ export function TrendPage({
 					<span aria-current="page">{name}</span>
 				</nav>
 				{children}
-				{trend === "animal" ? <AnimalGuide /> : <FashionGuide />}
+				{trend === "animal" ? <AnimalGuide /> : trend === "cat" ? <CatGuide /> : <FashionGuide />}
 				<footer className={styles.footer}>
-					<PublicFooterLinks />
+					<PublicFooterLinks internalContact={trend === "cat"} />
 				</footer>
 			</div>
 		</main>
@@ -154,6 +165,65 @@ function Guide({
 			</section>
 			<p className={styles.related}>{related}</p>
 		</>
+	);
+}
+
+function CatGuide() {
+	return (
+		<Guide
+			title="How to make a My Cat at 5 AM video"
+			steps={[
+				[
+					"Pick one clear photo",
+					"Use a clear photo of one cat facing you. Include the ears, paws and as much of the coat as possible. The dark bedroom and phone flash are part of the scene.",
+				],
+				[
+					"Choose the detail you want",
+					"Start with 768P for a phone post. Choose 2K for a larger screen or a closer crop. Both use the same script and 15-second running time.",
+				],
+				[
+					"Confirm and download",
+					"Sign in, check the credit total and confirm. Play the finished clip with sound, then download it from this page or your video history.",
+				],
+			]}
+			share={
+				<>
+					<h3>Try this post caption</h3>
+					<p>POV: You hit snooze. Your cat found the bat.</p>
+				</>
+			}
+			questions={[
+				[
+					"What is the Hungry Cat at 5 AM trend?",
+					"From your pillow, you see a cat in your face at 5:00am. At 5:03 it scratches the wall. At 5:06 it sobs in the corner. At 5:08 it screams at the ceiling. By 5:10 it’s back with a baseball bat and an eye on your water bottle.",
+				],
+				[
+					"Do I need to be in the photo?",
+					"Just your cat. A landscape, square or portrait photo can guide the cat’s appearance. The camera sees the bedroom from your pillow, so you stay off screen.",
+				],
+				[
+					"Will it sound like the viral clip?",
+					"Your cat gets fresh English lines and a sleepy reply from off camera. The storyboard is silent. Voices, markings, actions and the little time labels can vary in the video. You can download the English captions and adjust them to match your clip.",
+				],
+				[
+					"How many credits does a video cost?",
+					"Each resolution shows its own estimate. Your signed-in account price appears before you confirm. Video uses account credits. An Image Pass covers still images only.",
+				],
+			]}
+			related={
+				<>
+					For a different scene,{" "}
+					<Link href="/create?mode=video" prefetch={false}>
+						write your own video prompt
+					</Link>
+					. For a portrait of you and your animal lookalike, try{" "}
+					<PortraitLink href={ANIMAL_PATH} entry="related_tool">
+						Animal Twin AI
+					</PortraitLink>
+					.
+				</>
+			}
+		/>
 	);
 }
 

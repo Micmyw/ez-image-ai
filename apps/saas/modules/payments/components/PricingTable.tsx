@@ -10,12 +10,7 @@ import {
 } from "@payments/lib/annual-plan-pricing";
 import { upgradeHref, type UpgradeSelection } from "@payments/lib/upgrade-selection";
 import type { PlanId } from "@payments/types";
-import {
-	getPlanEntitlement,
-	IMAGE_SKU_CREDIT_COSTS,
-	isPaidPlanId,
-	PAID_PLAN_IDS,
-} from "@repo/config/client";
+import { getPlanEntitlement, isPaidPlanId, PAID_PLAN_IDS } from "@repo/config/client";
 import { config as paymentsConfig } from "@repo/payments/config";
 import { cn } from "@repo/ui";
 import { Button } from "@repo/ui/components/button";
@@ -356,11 +351,7 @@ export function PricingTable({
 											count: Math.floor(starterPlan.monthlyCredits / editorCost),
 											cost: editorCost,
 										})
-									: t("pricing.upgrade.starterExample", {
-											count: Math.floor(
-												starterPlan.monthlyCredits / IMAGE_SKU_CREDIT_COSTS["gpt-image-2-1k"],
-											),
-										})}
+									: t("pricing.upgrade.starterExample")}
 							</p>
 						</div>
 						<button

@@ -1,19 +1,19 @@
 // A short-lived, tab-bound file for an explicit guest sign-in. Nothing here authorizes
 // an upload. Consume once into the local preview, then ask the signed-in user to use it.
-const key = "front-row:sign-in-photo";
+type PhotoTool = "front-row" | "hungry-cat";
 const ttl = 15 * 60_000;
 
-function openStore() {
+function openStore(tool: PhotoTool) {
 	return new Promise<IDBDatabase>((resolve, reject) => {
-		const request = indexedDB.open("ezimage-front-row-sign-in", 1);
+		const request = indexedDB.open(`ezimage-${tool}-sign-in`, 1);
 		request.onupgradeneeded = () => request.result.createObjectStore("photos");
 		request.onsuccess = () => resolve(request.result);
 		request.onerror = () => reject(request.error);
 	});
 }
 
-async function transfer(id: string, file?: File) {
-	const db = await openStore();
+async function transfer(tool: PhotoTool, id: string, file?: File) {
+	const db = await openStore(tool);
 	try {
 		return await new Promise<File | null>((resolve, reject) => {
 			const tx = db.transaction("photos", "readwrite");
@@ -43,28 +43,30 @@ async function transfer(id: string, file?: File) {
 	}
 }
 
-export async function saveLoginPhoto(file?: File) {
-	await discardLoginPhoto();
+export async function saveLoginPhoto(file?: File, tool: PhotoTool = "front-row") {
+	await discardLoginPhoto(tool);
 	if (!file) return;
 	const id = Date.now() + "-" + crypto.randomUUID();
-	await transfer(id, file);
+	await transfer(tool, id, file);
 	try {
-		sessionStorage.setItem(key, id);
+		sessionStorage.setItem(tool + ":sign-in-photo", id);
 	} catch (error) {
-		await transfer(id);
+		await transfer(tool, id);
 		throw error;
 	}
 }
 
-export async function discardLoginPhoto() {
+export async function discardLoginPhoto(tool: PhotoTool = "front-row") {
+	const key = tool + ":sign-in-photo";
 	const id = sessionStorage.getItem(key);
 	if (!id) return;
 	sessionStorage.removeItem(key);
-	await transfer(id);
+	await transfer(tool, id);
 }
 
-export async function takeLoginPhoto() {
+export async function takeLoginPhoto(tool: PhotoTool = "front-row") {
+	const key = tool + ":sign-in-photo";
 	const id = sessionStorage.getItem(key);
 	sessionStorage.removeItem(key);
-	return id ? transfer(id) : null;
+	return id ? transfer(tool, id) : null;
 }

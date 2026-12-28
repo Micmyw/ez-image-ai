@@ -674,7 +674,7 @@
 			},
 			"editExamples": "Voir des exemples de retouche photo",
 			"referenceGuide": "Comment utiliser une image de référence",
-			"pricingTitle": "Crédits et forfaits de génération d’images",
+			"pricingTitle": "Forfaits image et vidéo",
 			"faq": {
 				"title": "Questions fréquentes sur le générateur d’images IA",
 				"description": "Découvrez quand vous connecter, comment fonctionnent les crédits et ce que vous pouvez créer avec une photo de référence."
@@ -986,7 +986,7 @@
 			}
 		},
 		"pricing": {
-			"title": "Retouche d’images IA gratuite et forfaits payants",
+			"title": "Forfaits pour images et vidéos IA",
 			"description": "Les comptes éligibles reçoivent 8 EzImageAI Credits une seule fois sans renouvellement mensuel. GPT Image 2 1K coûte 5 crédits par image. Tu peux utiliser tes crédits achetés encore valables pour les modèles d’image premium et les résolutions plus élevées, sans abonnement, si ton solde couvre l’option choisie. Le pack à 2,99 USD propose aussi 5 images réussies avec les modèles et formats d’image inclus, sans abonnement."
 		},
 		"guides": {

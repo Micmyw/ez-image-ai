@@ -1,12 +1,14 @@
 export const PORTRAIT_TOOL_PATHS = {
 	"animal-twin": "/what-animal-do-i-look-like-ai",
 	"front-row": "/fashion-show-front-row-ai",
+	"hungry-cat": "/hungry-cat-at-5-am-ai",
 } as const;
 export type PortraitTool = keyof typeof PORTRAIT_TOOL_PATHS;
 
 export function portraitToolForPath(path: string | null) {
 	if (path === PORTRAIT_TOOL_PATHS["animal-twin"]) return "animal-twin";
 	if (path === PORTRAIT_TOOL_PATHS["front-row"]) return "front-row";
+	if (path === PORTRAIT_TOOL_PATHS["hungry-cat"]) return "hungry-cat";
 	return null;
 }
 

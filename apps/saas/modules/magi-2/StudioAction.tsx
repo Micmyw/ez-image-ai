@@ -14,7 +14,7 @@ import { trackGenerationAction, useGenerationAnalytics } from "@shared/hooks/gen
 import { useQuery } from "@tanstack/react-query";
 import { Check, Clapperboard, Coins, Copy, LoaderCircle, Sparkles, X } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { validateVideoDraft } from "../video-v1/model";
 import type { useVideoWorkspace } from "../video-v1/VideoWorkspace";
@@ -38,8 +38,8 @@ export function StudioAction({
 	model: string;
 	tryPrompt: () => void;
 	canGenerate: boolean;
-	copy: () => void;
-	copied: boolean;
+	copy?: () => void;
+	copied?: boolean;
 	reading: boolean;
 	appearance?: {
 		prefix: string;
@@ -47,6 +47,7 @@ export function StudioAction({
 		styles: Record<string, string>;
 		autoLabel?: string;
 		compact?: boolean;
+		shortfallAction?: (balance: string) => ReactNode;
 	};
 }) {
 	const t = useTranslations("magi");
@@ -70,7 +71,7 @@ export function StudioAction({
 	const credits = quote?.credits ?? w.previewCredits;
 	const waiting = w.catalogPending || Boolean(w.busy);
 	const canSubmit = w.registered && w.enabled && !w.invalidFrame && Boolean(credits);
-	const showCopy = !canGenerate && !w.confirmation && !w.catalogError && !waiting;
+	const showCopy = Boolean(copy) && !canGenerate && !w.confirmation && !w.catalogError && !waiting;
 	const empty = !draft.prompt.trim();
 	// Use the header's owner-scoped balance for guidance. Only server admission
 	// can authorize a reservation, and a pending request always keeps its identity.
@@ -131,7 +132,7 @@ export function StudioAction({
 		}
 		if (showCopy) {
 			if (empty) tryPrompt();
-			else copy();
+			else copy?.();
 			return;
 		}
 		if (!w.registered) {
@@ -234,7 +235,7 @@ export function StudioAction({
 					!w.catalogError &&
 					(short ? (
 						<p data-test={prefix + "-shortfall"} data-clarity-mask="true">
-							{balanceText}{" "}
+							{balanceText} {balance && appearance?.shortfallAction?.(balance)}
 							{alternative && (
 								<button
 									type="button"
@@ -300,7 +301,10 @@ export function StudioAction({
 					{draft.aspectRatio === "adaptive"
 						? (appearance?.autoLabel ?? draft.aspectRatio)
 						: draft.aspectRatio}{" "}
-					· {draft.resolution === "4k" ? "4K" : draft.resolution}
+					·{" "}
+					{draft.hungryCat || draft.resolution === "4k"
+						? draft.resolution.toUpperCase()
+						: draft.resolution}
 				</strong>
 				<p>
 					{v(draft.inputAssetId ? "imageMode" : "textMode")} ·{" "}

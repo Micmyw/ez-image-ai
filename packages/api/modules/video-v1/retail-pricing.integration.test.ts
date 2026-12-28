@@ -5,6 +5,8 @@ import {
 	FRONT_ROW_SELECTION,
 	frontRowPrompt,
 } from "@repo/config/front-row";
+import { HUNGRY_CAT_SELECTION, HUNGRY_CAT_TITLE } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_CONTRACT, HUNGRY_CAT_PROMPT } from "@repo/config/hungry-cat.server";
 import {
 	VIDEO_EFFECT_RETAIL_PRICE_VERSION,
 	HOTEL_LOBBY_LONG_TEMPLATE_VERSION,
@@ -330,6 +332,121 @@ async function pauseGeneration(
 }
 
 describe("ordinary and annual video pricing through protected RPC and PostgreSQL", () => {
+	it.each([
+		["768p", "181", "132"],
+		["2k", "511", "293"],
+	] as const)(
+		"hungry cat %s freezes the preset server-side and reserves the confirmed rate once",
+		async (resolution, standard, annual) => {
+			const photo = await client.mediaAsset.create({
+				data: {
+					ownerId,
+					ownerType: "USER",
+					kind: "INPUT",
+					status: "VERIFYING",
+					verificationEngine: "video-workflow-v1",
+					objectKey: "test/cat/" + crypto.randomUUID() + ".png",
+					mimeType: "image/png",
+					width: 1024,
+					height: 768,
+					byteSize: 125000n,
+					checksum: "a".repeat(64),
+					storageEtag: "cat-photo",
+					finalizedAt: new Date(),
+				},
+			});
+			const selection = {
+				...HUNGRY_CAT_SELECTION,
+				resolution,
+				inputAssetId: photo.id,
+				prompt: HUNGRY_CAT_TITLE,
+			};
+			const input = {
+				request: selection,
+				idempotencyKey: crypto.randomUUID(),
+				expectedCredits: standard,
+				expectedPricing: null,
+			};
+			const submit = () => scoped(() => call(videoV1Router.jobs.submit, input, ctx));
+			await expect(
+				scoped(() =>
+					call(
+						videoV1Router.jobs.submit,
+						{ ...input, request: { ...selection, prompt: "replace the script" } },
+						ctx,
+					),
+				),
+			).rejects.toThrow("VIDEO_MODEL_SELECTION_UNSUPPORTED");
+			await expect(
+				scoped(() => call(videoV1Router.quote, { ...selection, inputAssetId: "other-photo" }, ctx)),
+			).rejects.toThrow("VIDEO_INPUT_NOT_AVAILABLE");
+			const current = await scoped(() => call(videoV1Router.quote, selection, ctx));
+			expect(current).toMatchObject({
+				credits: annual,
+				pricing: { audience: "annual", standardCredits: standard, annualCredits: annual },
+			});
+			const changed = await submit();
+			expect(changed).toMatchObject({ kind: "quote_only", quote: { credits: annual } });
+			if (changed.kind !== "quote_only") throw new Error("Expected price confirmation");
+			const confirm = {
+				request: selection,
+				quoteId: changed.quote.quoteId,
+				idempotencyKey: crypto.randomUUID(),
+			};
+			await expect(
+				scoped(() =>
+					call(
+						videoV1Router.jobs.create,
+						{
+							...confirm,
+							request: { ...selection, resolution: resolution === "2k" ? "768p" : "2k" },
+						},
+						ctx,
+					),
+				),
+			).rejects.toThrow();
+			expect(await client.creditReservation.count({ where: { accountId } })).toBe(0);
+			const fresh = {
+				...input,
+				idempotencyKey: crypto.randomUUID(),
+				expectedCredits: annual,
+				expectedPricing: current.pricing!,
+			};
+			const create = async () => {
+				if (resolution === "2k") return scoped(() => call(videoV1Router.jobs.create, confirm, ctx));
+				const result = await scoped(() => call(videoV1Router.jobs.submit, fresh, ctx));
+				if (result.kind !== "created") throw new Error("Expected atomic job");
+				return result.state;
+			};
+			const job = await create();
+			expect(await create()).toMatchObject({ jobId: job.jobId, credits: annual });
+			const row = await client.generationJob.findUniqueOrThrow({
+				where: { id: job.jobId },
+				include: { videoExecution: true },
+			});
+			expect(row).toMatchObject({
+				productKey: selection.productKey,
+				creditsReserved: BigInt(annual),
+				executionEngine: "video-workflow-v1",
+				inputSnapshot: {
+					...selection,
+					prompt: HUNGRY_CAT_PROMPT,
+					modelContractVersion: HUNGRY_CAT_CONTRACT,
+					inputIdentity: {
+						assetId: photo.id,
+						objectKey: photo.objectKey,
+						checksum: photo.checksum,
+					},
+					audioSafetyPolicy: { mode: "not_requested" },
+				},
+				pricingSnapshot: { pricingDetails: { funding: { mode: "shared-media-credits-v1" } } },
+			});
+			expect(row.videoExecution).not.toBeNull();
+			expect(await client.creditLedgerEntry.count({ where: { accountId, type: "RESERVE" } })).toBe(
+				1,
+			);
+		},
+	);
 	it.each(["original-v1", "couture-v1"] as const)(
 		"front row %s binds a single sealed portrait and freezes one shared-credit reservation",
 		async (frontRow) => {
