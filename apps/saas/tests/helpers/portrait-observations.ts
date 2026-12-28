@@ -22,7 +22,7 @@ export async function portraitObservations(page: Page, consent = true, catPrevie
 				expect(observations).toHaveLength(1);
 				expect(request.headers().referer).toBeUndefined();
 				expect(request.postData()).not.toMatch(
-					/five-am-pov|bowl.s empty|hear you breathing|water can wait|fox-photo|\.webp|local-animal-job|videoResume|look=|happywan-owner|sealed-frame|original-v1|Image1|@example|instagram\.com|tiktok\.com|almushlily|pisukhd|7722848069514988807|DhNiZkwh5Jv/,
+					/five-am-pov|starving|Five more minutes|Can I eat now|It can wait|water can wait|fox-photo|\.webp|local-animal-job|videoResume|look=|happywan-owner|sealed-frame|original-v1|Image1|@example|instagram\.com|tiktok\.com|almushlily|pisukhd|7722848069514988807|DhNiZkwh5Jv/,
 				);
 				if (
 					portrait?.tool === "hungry-cat" &&

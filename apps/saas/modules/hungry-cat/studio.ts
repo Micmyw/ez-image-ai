@@ -94,9 +94,10 @@ export function storyFrame(position: number, poster = false) {
 // An actual performance may have slightly different timing.
 export const cues = [
 	{ at: timing.wake, text: lines.wake },
+	{ at: timing.stare, text: lines.snooze },
 	{ at: HUNGRY_CAT_BEATS[1].at, text: "[Scratching]" },
 	{ at: timing.turn, text: lines.wall },
-	{ at: HUNGRY_CAT_BEATS[2].at, text: "[Sobbing]" },
+	{ at: HUNGRY_CAT_BEATS[2].at, text: "[Sobs fade to silence]" },
 	{ at: timing.ask, text: lines.ask },
 	{ at: timing.reply, text: lines.reply },
 	{ at: timing.yowl, text: "[Yowling]" },

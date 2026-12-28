@@ -9,9 +9,11 @@ import { catCaptions, catClockTrack } from "./studio";
 import styles from "./studio.module.css";
 
 const script = [
-	<>Your cat jumps onto the bed. “{lines.wake}”</>,
+	<>
+		Your cat jumps onto the bed. “{lines.wake}” You mumble off camera, “{lines.snooze}”
+	</>,
 	<>It scratches the wall, then turns. “{lines.wall}”</>,
-	<>In the corner, it covers its eyes and sobs.</>,
+	<>It covers its eyes in the corner. A few sobs, then silence.</>,
 	<>
 		“{lines.ask}” You answer off camera, “{lines.reply}” Cue the howl.
 	</>,

@@ -1,4 +1,4 @@
-import { HUNGRY_CAT_RESOLUTIONS } from "@repo/config/hungry-cat";
+import { HUNGRY_CAT_LINES, HUNGRY_CAT_RESOLUTIONS } from "@repo/config/hungry-cat";
 import { describe, expect, it } from "vitest";
 
 import matrix from "../../../../packages/config/fixtures/video-retail-approved-2026-10-08.json";
@@ -104,9 +104,14 @@ describe("cat photo workspace", () => {
 	it("exports editable cues across the full 15-second storyboard", () => {
 		const srt = catCaptions();
 		expect(srt.split("-->")).toHaveLength(cues.length + 1);
-		expect(srt).toContain("00:00:00,450 --> 00:00:02,700");
+		expect(srt).toContain("00:00:00,450 --> 00:00:01,650");
+		expect(srt).toContain("00:00:01,650 --> 00:00:02,700\r\nFive more minutes.");
+		expect(srt).toContain("00:00:09,450 --> 00:00:10,450\r\nIt can wait.");
 		expect(srt).toContain("00:00:14,150 --> 00:00:15,000");
-		expect(cues).toHaveLength(9);
+		expect(cues).toHaveLength(10);
+		expect(cues.filter(({ text }) => !text.startsWith("[")).map(({ text }) => text)).toEqual(
+			Object.values(HUNGRY_CAT_LINES),
+		);
 		for (const cue of cues) expect(srt).toContain(cue.text);
 	});
 	it("keeps the editable clock centered and replaces it on the exact cut", () => {

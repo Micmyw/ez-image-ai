@@ -172,6 +172,10 @@ test("cat public page, single-photo storyboard, captions, SEO and mobile fit", a
 	await page.getByText("See the script and time stamps").click();
 	const script = page.locator("#video-editor details");
 	await expect(script.locator("dt")).toHaveText(["5:00am", "5:03am", "5:06am", "5:08am", "5:10am"]);
+	await expect(script.locator("dd").first()).toContainText(
+		/Yo\. I'm starving\..*off camera.*Five more minutes\./,
+	);
+	await expect(script.locator("dd").nth(1)).toContainText("I'm starving over here!");
 	await expect(script).toContainText(/Can I eat now\?.*off camera.*It can wait\./);
 	const clock = page.waitForEvent("download");
 	await page.getByRole("link", { name: /Centered clock/ }).click();
@@ -186,7 +190,10 @@ test("cat public page, single-photo storyboard, captions, SEO and mobile fit", a
 	expect(captions.suggestedFilename()).toBe("hungry-cat-at-5am.srt");
 	if (process.env.CAT_CAPTURE === "true")
 		await captions.saveAs(path.join(report, "hungry-cat-at-5am.srt"));
-	expect(await readFile(await captions.path(), "utf8")).toContain("Okay. Your water can wait too.");
+	const srt = await readFile(await captions.path(), "utf8");
+	expect(srt).toContain("00:00:01,650 --> 00:00:02,700\r\nFive more minutes.");
+	expect(srt).toContain("00:00:09,450 --> 00:00:10,450\r\nIt can wait.");
+	expect(srt).toContain("Okay. Your water can wait too.");
 	await file(page).setInputFiles(photo);
 	await expect(page.getByRole("img", { name: "Your selected cat" })).toBeVisible();
 	expect(events).toEqual([]);
