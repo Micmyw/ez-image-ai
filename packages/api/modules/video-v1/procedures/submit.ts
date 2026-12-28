@@ -1,3 +1,4 @@
+import { resolveVideoPreset } from "@repo/config/hungry-cat.server";
 import { videoSubmissionInputSchema } from "@repo/config/video-submission";
 import { submitVideoJob } from "@repo/jobs/video-v1/admission";
 import { getVideoWorkflowReadinessBindings } from "@repo/jobs/video-v1/workflow-binding";
@@ -18,23 +19,26 @@ export const submit = protectedProcedure
 		description:
 			"Atomically create a quote and job when the displayed price matches; return a quote for explicit confirmation when it changes. Stable owner-scoped keys recover the original task.",
 	})
-	// Enable new submissions after the consumer deployment.
-	.input(videoSubmissionInputSchema.refine(({ request }) => !("hungryCat" in request)))
+	.input(videoSubmissionInputSchema)
 	.output(videoSubmitResultSchema)
 	.handler(({ context: { user }, input }) =>
 		videoAction(async () => {
 			const requestReceivedAt = new Date();
 			await enforceMediaRateLimit(user.id, "video-v1:submit");
-			return submitVideoJob({ userId: user.id, role: user.role }, input, {
-				requestReceivedAt,
-				bindings: getVideoWorkflowReadinessBindings(),
-				loadLimits: async () => {
-					const entitlement = await loadUserPlanEntitlement(user.id);
-					return {
-						maximumStorageBytes: maximumMediaStorageBytes(),
-						maximumInputBytes: entitlement.maximumInputBytes,
-					};
+			return submitVideoJob(
+				{ userId: user.id, role: user.role },
+				{ ...input, request: resolveVideoPreset(input.request) },
+				{
+					requestReceivedAt,
+					bindings: getVideoWorkflowReadinessBindings(),
+					loadLimits: async () => {
+						const entitlement = await loadUserPlanEntitlement(user.id);
+						return {
+							maximumStorageBytes: maximumMediaStorageBytes(),
+							maximumInputBytes: entitlement.maximumInputBytes,
+						};
+					},
 				},
-			});
+			);
 		}),
 	);

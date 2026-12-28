@@ -7,6 +7,7 @@ import type { NextConfig } from "next";
 import nextIntlPlugin from "next-intl/plugin";
 
 import { resolvePrecompiledWasmExternal } from "./cloudflare/wasm-external.mjs";
+import { references } from "./modules/hungry-cat/references";
 import { resolveMediaCspTransportPolicy } from "./storage-connect-origin";
 
 const withNextIntl = nextIntlPlugin("./modules/i18n/request.ts");
@@ -49,6 +50,8 @@ const securityHeaders = [
 		: []),
 ];
 
+const catPlayerSources = references.map(({ player }) => player.split("?")[0]).join(" ");
+
 const nextConfig: NextConfig = {
 	...(process.env.EZPIC_STANDALONE_BUILD === "true"
 		? { output: "standalone", outputFileTracingRoot: path.resolve(import.meta.dirname, "../..") }
@@ -84,6 +87,18 @@ const nextConfig: NextConfig = {
 	async headers() {
 		return [
 			{ source: "/(.*)", headers: securityHeaders },
+			{
+				source: "/hungry-cat-at-5-am-ai",
+				headers: [
+					{
+						key: "Content-Security-Policy",
+						value: contentSecurityPolicy.replace(
+							"frame-src ",
+							"frame-src " + catPlayerSources + " ",
+						),
+					},
+				],
+			},
 			...[
 				"/docs/api/:path*",
 				"/docs/og/:path*",

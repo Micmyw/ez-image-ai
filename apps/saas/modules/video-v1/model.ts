@@ -20,6 +20,7 @@ import type { VideoCreateInput, VideoQuote, VideoRequest, VideoState } from "./a
 export type VideoDraft = VideoModelSelection & {
 	prompt: string;
 	frontRow?: VideoModelInput["frontRow"];
+	hungryCat?: VideoModelInput["hungryCat"];
 	inputAssetId: string | null;
 	/** UI preference only; never included in a quote or receipt. */
 	variantSelections?: Record<string, { base: string; selected: string }>;
@@ -291,6 +292,7 @@ export function videoRequestFor(draft: VideoDraft): VideoModelInput {
 		...(draft.mode === "image-to-video" ? { inputAssetId: draft.inputAssetId! } : {}),
 		...(draft.veoTier === undefined ? {} : { veoTier: draft.veoTier }),
 		...(draft.frontRow === undefined ? {} : { frontRow: draft.frontRow }),
+		...(draft.hungryCat === undefined ? {} : { hungryCat: draft.hungryCat }),
 	};
 }
 

@@ -19,6 +19,22 @@
 	--ground: #111219;
 	--surface: #1c1d29;
 }
+.page[data-trend="cat"] {
+	--ground: #101724;
+	--surface: #1b283b;
+	--ink: #fbf9f3;
+	--sub: #b6c3d5;
+	--bright: #ffc565;
+	--display: var(--font-sans, Arial), sans-serif;
+}
+.page[data-trend="cat"] :is(.guide, .faq) h2 {
+	font-weight: 650;
+}
+@container portrait (max-width: 430px) {
+	.page[data-trend="cat"] .crumbs {
+		display: none;
+	}
+}
 :global(.studio-main):has(> .page) :global(.studio-topbar-shell) {
 	background: #14131bfa;
 }

@@ -7,6 +7,7 @@ import {
 import {
 	HAPPYWAN_RETAIL_PRICE_VERSION,
 	resolveHappyWanRetailCredits,
+	VIDEO_RETAIL_PRICE_VERSION,
 } from "@repo/config/video-pricing.server";
 
 import { addSessionCookieHint } from "./session-cookie";
@@ -18,13 +19,24 @@ type Request = {
 	mode: "text-to-video" | "image-to-video";
 	sound: boolean;
 };
-function costs(input: Request, annual: boolean) {
-	const { standardCredits, annualCredits } = resolveHappyWanRetailCredits(input);
+function costs(
+	input: Request | (Omit<Request, "productKey"> & { productKey: "video-minimax-h3" }),
+	annual: boolean,
+) {
+	const { standardCredits, annualCredits } =
+		input.productKey === "video-minimax-h3"
+			? input.resolution === "768p"
+				? { standardCredits: 181n, annualCredits: 132n }
+				: { standardCredits: 511n, annualCredits: 293n }
+			: resolveHappyWanRetailCredits(input);
 	const credits = annual ? annualCredits : standardCredits;
 	return {
 		credits: String(credits),
 		pricing: {
-			policyVersion: HAPPYWAN_RETAIL_PRICE_VERSION,
+			policyVersion:
+				input.productKey === "video-minimax-h3"
+					? VIDEO_RETAIL_PRICE_VERSION
+					: HAPPYWAN_RETAIL_PRICE_VERSION,
 			audience: annual ? "annual" : "standard",
 			credits: String(credits),
 			standardCredits: String(standardCredits),
@@ -35,8 +47,13 @@ function costs(input: Request, annual: boolean) {
 	};
 }
 
-export async function happyWanSandbox(page: Page, signedIn = false) {
+export async function happyWanSandbox(
+	page: Page,
+	signedIn = false,
+	studio: "happywan" | "hungry-cat" = "happywan",
+) {
 	if (signedIn) await addSessionCookieHint(page);
+	const products = studio === "hungry-cat" ? (["video-minimax-h3"] as const) : HAPPYWAN_VIDEO_KEYS;
 	const state = {
 		signedIn,
 		balance: "5000",
@@ -112,13 +129,19 @@ export async function happyWanSandbox(page: Page, signedIn = false) {
 					maxInputBytes: 10_000_000,
 					reasons: [],
 					pricingValidUntil: null,
-					models: HAPPYWAN_VIDEO_KEYS.map((productKey) => ({
+					models: products.map((productKey) => ({
 						productKey,
 						available: true,
 						reasons: [],
 						options: (["text-to-video", "image-to-video"] as const).flatMap((mode) =>
 							getVideoModelOptions(productKey, mode)
-								.filter((option) => option.aspectRatio === "16:9")
+								.filter((option) =>
+									studio === "hungry-cat"
+										? mode === "image-to-video" &&
+											option.aspectRatio === "source" &&
+											option.duration === 15
+										: option.aspectRatio === "16:9",
+								)
 								.map((option) => ({
 									...option,
 									mode,
@@ -147,7 +170,7 @@ export async function happyWanSandbox(page: Page, signedIn = false) {
 				});
 		}
 		const job = {
-			jobId: "happywan-accepted",
+			jobId: studio + "-accepted",
 			stage: "GENERATING",
 			credits: state.price,
 			creditState: "RESERVED",

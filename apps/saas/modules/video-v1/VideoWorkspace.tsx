@@ -3,6 +3,7 @@
 import { useSession } from "@auth/hooks/use-session";
 import { useGenerationMode, useGeneratorSignInDraft } from "@media/lib/generation-mode-context";
 import { videoJobUrl, validVideoJobId } from "@media/lib/generator-navigation";
+import { validHungryCatPhoto } from "@repo/config/hungry-cat";
 import {
 	getVideoModel,
 	isHappyWanVideo,
@@ -45,7 +46,12 @@ import { VideoComposer } from "./VideoComposer";
 type VideoOperation = { epoch: number };
 
 type VideoTool = {
-	scope: "magi-2" | "happywan" | "seedance-2-6" | "fashion-show-front-row-ai";
+	scope:
+		| "magi-2"
+		| "happywan"
+		| "seedance-2-6"
+		| "fashion-show-front-row-ai"
+		| "hungry-cat-at-5-am-ai";
 	resolvingOwner: boolean;
 	locale: string;
 	initialDraft: VideoDraft;
@@ -365,7 +371,7 @@ export function useVideoWorkspace(
 			quotedRequest.current = null;
 			// A reloaded retry may carry a sealed portrait solely in its receipt.
 			// Do not authorize another clip from a photo the user can no longer see.
-			if (tool?.initialDraft.frontRow && !upload.preview)
+			if ((tool?.initialDraft.frontRow || tool?.initialDraft.hungryCat) && !upload.preview)
 				setDraft(
 					(current) =>
 						current && changeVideoDraft(current, { mode: "image-to-video", inputAssetId: null }),
@@ -390,6 +396,8 @@ export function useVideoWorkspace(
 		upload.dimensions &&
 		((isHappyWanVideo(draft.productKey) &&
 			!validHappyWanFrame(upload.dimensions.width, upload.dimensions.height)) ||
+			(draft.hungryCat &&
+				!validHungryCatPhoto(upload.dimensions.width, upload.dimensions.height)) ||
 			(draft.productKey === SEEDANCE_26_VIDEO_KEY &&
 				!validSeedance26Frame(upload.dimensions.width, upload.dimensions.height))),
 	);

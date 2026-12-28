@@ -8,6 +8,8 @@ function entryClick(
 	entry: PortraitLinkEntry | "homepage_popup" | "quick_start",
 ): PortraitPvuvEvent {
 	// PVUV aggregates property values across goals. Use a distinct dimension for each tool.
+	if (tool === "hungry-cat")
+		return { name: "hungry_cat_clicked", props: { hungry_cat_entry: entry } };
 	return tool === "animal-twin"
 		? { name: "animal_twin_clicked", props: { animal_twin_entry: entry } }
 		: { name: "front_row_clicked", props: { front_row_entry: entry } };
@@ -49,16 +51,54 @@ export function portraitEvent(
 			const { entry } = portrait;
 			if (entry === "related_tool" && !current) return false;
 			if (entry === "image_tools" && (path !== "/" || tool !== "animal-twin")) return false;
-			if (entry === "video_templates" && (path !== "/" || tool !== "front-row")) return false;
+			if (entry === "video_templates" && (path !== "/" || tool === "animal-twin")) return false;
 			// Shared menus also appear on public pages outside the first-party path list.
 			return entryClick(tool, entry);
 		}
-		if (current !== tool || (tool === "front-row" && step === "generate_clicked")) return false;
+		if (current !== tool || (tool !== "animal-twin" && step === "generate_clicked")) return false;
+		if (tool === "hungry-cat") {
+			switch (step) {
+				case "reference_viewed":
+					return {
+						name: "hungry_cat_reference_viewed",
+						props: { cat_display: portrait.reference },
+					};
+				case "reference_selected":
+					return {
+						name: "hungry_cat_reference_selected",
+						props: { cat_select: portrait.reference },
+					};
+				case "reference_error":
+					return { name: "hungry_cat_reference_error", props: { cat_error: portrait.reference } };
+				case "reference_opened":
+					return { name: "hungry_cat_reference_opened", props: { cat_open: portrait.reference } };
+				case "tiktok_played":
+					return { name: "hungry_cat_tiktok_played", props: { cat_play: portrait.reference } };
+				case "quality_selected":
+					return { name: "hungry_cat_quality_selected", props: { cat_quality: portrait.quality } };
+				default:
+					return { name: `hungry_cat_${step}` };
+			}
+		}
 		return { name: `${tool === "animal-twin" ? "animal_twin" : "front_row"}_${step}` };
 	}
 
 	// The shared video action emits these only for an actual review or confirmation click.
 	// Keep balance offers, catalog retries, passive price updates and replay out of the totals.
+	if (
+		current === "hungry-cat" &&
+		name === "generation_action_observed" &&
+		generation?.mediaKind === "video" &&
+		generation.publicModel === "video-minimax-h3" &&
+		generation.inputCount === 1 &&
+		generation.duration === 15 &&
+		(generation.resolution === "768p" || generation.resolution === "2k") &&
+		generation.aspectRatio === "9:16" &&
+		generation.sound === true
+	) {
+		if (generation.phase === "quote") return { name: "hungry_cat_generate_clicked" };
+		if (generation.phase === "confirm") return { name: "hungry_cat_confirm_clicked" };
+	}
 	if (
 		current === "front-row" &&
 		name === "generation_action_observed" &&

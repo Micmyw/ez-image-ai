@@ -2,15 +2,14 @@
 
 import {
 	getPlanEntitlement,
-	getPlanUsageEstimate,
 	PAID_PLAN_IDS,
 	PUBLIC_CREDIT_PACKS,
+	type PaidPlanId,
 } from "@repo/config/client";
 import { useGrowthExperiment } from "@shared/hooks/use-growth-experiment";
 import {
 	ArrowRightIcon,
 	CalendarClockIcon,
-	CheckIcon,
 	CoinsIcon,
 	CropIcon,
 	CrownIcon,
@@ -19,12 +18,12 @@ import {
 	Loader2Icon,
 	LockKeyholeIcon,
 	SparklesIcon,
-	WandSparklesIcon,
+	StarIcon,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { type ComponentType, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { usePaymentAction } from "../hooks/use-payment-action";
 import { usePricingExposure } from "../hooks/use-pricing-exposure";
@@ -36,8 +35,12 @@ import {
 } from "../lib/annual-plan-pricing";
 import { trackPricingSelection, trackStarterClick } from "../lib/conversion";
 import { takeCreditPackSelection, type CreditPackSelection } from "../lib/credit-pack-selection";
+import { sharedPackBonus, type PlanVideoGroup } from "../lib/plan-benefits";
 import { upgradeHref } from "../lib/upgrade-selection";
+import { PlanBenefits } from "./PlanBenefits";
 import { useUpgrade } from "./upgrade-context";
+
+import styles from "./pricing.module.css";
 
 const CreditPackPaymentOptions = dynamic(
 	() => import("./CreditPackCheckoutActions").then((module) => module.CreditPackPaymentOptions),
@@ -60,6 +63,7 @@ export function PublicPricingPlans({
 	locale,
 	initialView,
 	initialPack,
+	videoCatalog,
 	starterEntry = "pricing_page",
 	hideViewToggle = false,
 	active = true,
@@ -69,15 +73,20 @@ export function PublicPricingPlans({
 	locale: string;
 	initialView?: PricingView;
 	initialPack?: CreditPackSelection;
+	videoCatalog?: readonly PlanVideoGroup[];
 	starterEntry?: "homepage_pricing" | "create_pricing" | "pricing_page";
 	hideViewToggle?: boolean;
 	active?: boolean;
 }) {
 	const t = useTranslations();
+	// HTML arrives before the click handlers on the editor pages. Checkout links still
+	// work through their href, but preview controls need the mounted client.
+	const [interactive, setInteractive] = useState(false);
 	const [restoredPack, setRestoredPack] = useState(initialPack);
 	const [selectedView, setSelectedView] = useState<PricingView | undefined>(
 		initialPack ? "credit-packs" : initialView,
 	);
+	const [previewPlan, setPreviewPlan] = useState<PaidPlanId>();
 	const [earlyChoice, setEarlyChoice] = useState(false);
 	const experiment = useGrowthExperiment(
 		"pricing-default-v1",
@@ -91,6 +100,7 @@ export function PublicPricingPlans({
 	};
 	const [creditPacksOpened, setCreditPacksOpened] = useState(selectedView === "credit-packs");
 	useEffect(() => {
+		setInteractive(true);
 		if (initialPack || hideViewToggle) return;
 		const restore = () => {
 			const selection = takeCreditPackSelection();
@@ -139,6 +149,32 @@ export function PublicPricingPlans({
 			: null;
 	const showingCreditPacks = view === "credit-packs";
 	const subscriptionId = `${hideViewToggle ? "upgrade" : "public"}-subscription-pricing`;
+	const cards = visiblePlans.flatMap(({ entitlement, planId }) => {
+		const monthlyPrice = entitlement.prices.find((price) => price.interval === "month");
+		const annualBilling = calculateAnnualBillingPrice(entitlement.prices);
+		if (!monthlyPrice || (view === "year" && !annualBilling)) return [];
+		const annualPricing = calculateAnnualPlanPricing(entitlement.prices);
+		const showAnnualPrice = view === "year" && annualBilling !== null;
+		const recommended = planId === "ultimate";
+		const displayAmount = showAnnualPrice ? annualBilling.monthlyEquivalent : monthlyPrice.amount;
+		const displayCurrency = showAnnualPrice ? annualBilling.currency : monthlyPrice.currency;
+		const name = t(`pricing.products.${planId}.title`);
+
+		return [
+			{
+				planId,
+				name,
+				monthlyPrice,
+				showAnnualPrice,
+				annualBilling,
+				annualPricing,
+				recommended,
+				displayPrice: formatCurrency(locale, displayAmount, displayCurrency),
+			},
+		];
+	});
+	const activePreview =
+		cards.find(({ planId }) => planId === previewPlan)?.planId ?? cards[0]?.planId;
 	const creditPackId = `${hideViewToggle ? "upgrade" : "public"}-credit-pack-pricing`;
 	const packs = restoredPack
 		? [...PUBLIC_CREDIT_PACKS].sort(
@@ -147,14 +183,14 @@ export function PublicPricingPlans({
 			)
 		: PUBLIC_CREDIT_PACKS;
 	const creditPackCards = (
-		<div className="credit-pack-grid mt-3 gap-3 md:grid-cols-2 xl:grid-cols-4 grid">
+		<div className={`credit-pack-grid ${styles.packGrid}`}>
 			{packs.map((pack) => (
 				<article
 					key={pack.packKey}
 					data-pack-key={pack.packKey}
 					data-test="public-credit-pack"
 					data-restored-pack={pack.packKey === restoredPack?.packKey ? "true" : undefined}
-					className="data-[restored-pack=true]:border-violet-300 data-[restored-pack=true]:bg-violet-400/10 border-white/9 bg-white/[0.035] p-5 hover:-translate-y-1 hover:bg-white/[0.055] flex min-h-[23rem] flex-col rounded-[1.5rem] border shadow-[inset_0_1px_0_rgba(255,255,255,0.035)] transition hover:border-[#a98bff]/35 hover:shadow-[0_24px_60px_-42px_rgba(136,100,255,0.9)] motion-reduce:transform-none"
+					className={styles.pack}
 				>
 					{pack.packKey === restoredPack?.packKey && (
 						<p className="mb-2 text-sm font-semibold text-violet-200">
@@ -171,18 +207,16 @@ export function PublicPricingPlans({
 							})}
 						</PlanHeading>
 					</div>
-					<p className="mt-5 text-white flex items-end">
-						<strong className="text-4xl font-semibold leading-none tracking-[-0.05em]">
-							{formatCurrency(locale, pack.price.amount, pack.price.currency)}
-						</strong>
-						<span className="mb-0.5 ml-2 text-xs text-[#9f94a8]">{t("pricing.oneTime")}</span>
+					<p className={styles.price}>
+						<strong>{formatCurrency(locale, pack.price.amount, pack.price.currency)}</strong>
+						<span>{t("pricing.oneTime")}</span>
 					</p>
-					<p className="mt-3 text-sm font-semibold leading-5 text-[#c7b8ff]">
+					<p className={styles.packTotal}>
 						{t("pricing.subscriberReceives", {
 							credits: formatNumber(locale, pack.subscriberCredits),
 						})}
 					</p>
-					<ul className="mt-5 space-y-3 text-sm leading-5 text-[#d8cfdd]">
+					<ul className="space-y-3 text-sm leading-5 text-[#d8cfdd]">
 						<li className="gap-2.5 flex items-start">
 							<Layers3Icon className="mt-0.5 size-4 shrink-0 text-[#bcaaff]" aria-hidden="true" />
 							{t("pricing.baseCredits", {
@@ -213,17 +247,18 @@ export function PublicPricingPlans({
 
 	return (
 		<div ref={experiment.exposureRef} className={className} data-test="public-pricing-plans">
-			<div className="border-white/9 p-3 sm:p-5 lg:p-7 overflow-hidden rounded-[2.25rem] border bg-[radial-gradient(circle_at_50%_-12rem,rgba(151,116,255,0.18),transparent_31rem),linear-gradient(145deg,rgba(29,20,42,0.98),rgba(20,14,30,0.98))] shadow-[0_36px_110px_-70px_rgba(141,104,255,0.95),inset_0_1px_0_rgba(255,255,255,0.055)]">
-				<div className="flex justify-center" hidden={hideViewToggle}>
+			<div className={styles.pricing} data-embedded={hideViewToggle || undefined}>
+				<div className={styles.viewSwitch} hidden={hideViewToggle}>
 					<fieldset
 						ref={pricingExposure}
 						disabled={Boolean(payment.action)}
-						className="border-white/10 p-1 min-w-0 inline-flex max-w-full overflow-x-auto rounded-full border bg-[#0f0a17]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+						className={styles.tabs}
 					>
 						<legend className="sr-only">
 							{t("pricing.monthly")}, {t("pricing.yearly")}, {t("pricing.creditPacks")}
 						</legend>
 						<PricingViewButton
+							disabled={!interactive}
 							active={view === "month"}
 							onClick={() => setView("month")}
 							dataTest="public-pricing-interval-month"
@@ -232,6 +267,7 @@ export function PublicPricingPlans({
 							{t("pricing.monthly")}
 						</PricingViewButton>
 						<PricingViewButton
+							disabled={!interactive}
 							active={view === "year"}
 							onClick={() => setView("year")}
 							dataTest="public-pricing-interval-year"
@@ -239,12 +275,11 @@ export function PublicPricingPlans({
 						>
 							{t("pricing.yearly")}
 							{sharedSavingsPercent !== null && (
-								<span className="px-1.5 py-0.5 sm:px-2 font-bold text-white rounded-full bg-[#b93b54] text-[0.68rem]">
-									-{sharedSavingsPercent}%
-								</span>
+								<span className={styles.discount}>-{sharedSavingsPercent}%</span>
 							)}
 						</PricingViewButton>
 						<PricingViewButton
+							disabled={!interactive}
 							active={showingCreditPacks}
 							onClick={() => {
 								setCreditPacksOpened(true);
@@ -260,153 +295,85 @@ export function PublicPricingPlans({
 					</fieldset>
 				</div>
 
-				{view === "year" && monthlyStarter && (
-					<a
-						ref={exposure}
-						data-test="starter-monthly-shortcut"
-						href={upgradeHref({ planId: "starter", interval: "month" }, locale)}
-						aria-disabled={Boolean(payment.action)}
-						onClick={(event) => {
-							if (payment.action) {
-								event.preventDefault();
-								return;
-							}
-							trackStarterClick(starterEntry, event.currentTarget);
-							experiment.trackClick();
-							if (
-								openUpgrade &&
-								!event.metaKey &&
-								!event.ctrlKey &&
-								!event.shiftKey &&
-								!event.altKey
-							) {
-								event.preventDefault();
-								openUpgrade({ planId: "starter", interval: "month" });
-							}
-						}}
-						className="mt-5 gap-x-3 gap-y-1 px-4 py-3 text-sm flex flex-wrap items-center justify-center rounded-2xl border border-[#bba2ff]/25 bg-[#aa85fa]/10 text-center text-[#d8cdea] transition hover:bg-[#aa85fa]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d6c6ff] aria-disabled:opacity-50"
+				{!showingCreditPacks && (
+					<fieldset
+						className={styles.planPicker}
+						disabled={!interactive || Boolean(payment.action)}
+						data-test="plan-preview-picker"
 					>
-						<span>
-							{t("pricing.upgrade.monthlyAlternative", { credits: starter.monthlyCredits })}
-						</span>
-						<strong className="gap-2 text-white inline-flex items-center">
-							{t("pricing.products.starter.title")} ·{" "}
-							{formatCurrency(locale, monthlyStarter.amount, monthlyStarter.currency)}/
-							{t("pricing.month", { count: 1 })}
-							<ArrowRightIcon className="size-4" aria-hidden />
-						</strong>
-					</a>
+						<legend className="sr-only">{t("pricing.upgrade.comparePlans")}</legend>
+						{cards.map(({ planId, name, displayPrice }) => (
+							<button
+								key={planId}
+								type="button"
+								aria-pressed={planId === activePreview}
+								aria-controls={`${subscriptionId}-${planId}`}
+								aria-label={`${name} · ${displayPrice} / ${t("pricing.month", { count: 1 })}`}
+								onClick={() => {
+									setPreviewPlan(planId);
+									setView(view);
+								}}
+							>
+								<span>{name}</span>
+								<strong>{displayPrice}</strong>
+							</button>
+						))}
+					</fieldset>
 				)}
 				<div
 					id={subscriptionId}
 					hidden={showingCreditPacks}
-					className={`mt-6 gap-3 grid items-stretch ${view === "month" ? "md:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3"}`}
+					className={styles.planGrid}
+					data-billing={view}
 				>
-					{visiblePlans.map(({ entitlement, planId }) => {
-						const monthlyPrice = entitlement.prices.find((price) => price.interval === "month");
-						const annualBilling = calculateAnnualBillingPrice(entitlement.prices);
-						if (!monthlyPrice || (view === "year" && !annualBilling)) return null;
-						const annualPricing = calculateAnnualPlanPricing(entitlement.prices);
-						const showAnnualPrice = view === "year" && annualBilling !== null;
-						const usage = getPlanUsageEstimate(entitlement.id);
-						const hasAllImageModels = entitlement.allowedProducts.length > 1;
-						const recommended = planId === "ultimate";
-						const benefits = [
-							t("pricing.monthlyCredits", { credits: entitlement.monthlyCredits }),
-							usage.minimumImageEdits === usage.maximumImageEdits
-								? t("pricing.monthlyFixedImageAllowance", {
-										count: usage.maximumImageEdits,
-										credits: usage.minimumCreditsPerImage,
-									})
-								: t("pricing.monthlyImageAllowance", {
-										minimum: usage.minimumImageEdits,
-										maximum: usage.maximumImageEdits,
-										minimumCredits: usage.minimumCreditsPerImage,
-										maximumCredits: usage.maximumCreditsPerImage,
-									}),
-							t("pricing.maximumInputSize", {
-								megabytes: Math.round(entitlement.maximumInputBytes / 1024 / 1024),
-							}),
-						];
-						const displayAmount = showAnnualPrice
-							? annualBilling.monthlyEquivalent
-							: monthlyPrice.amount;
-						const displayCurrency = showAnnualPrice
-							? annualBilling.currency
-							: monthlyPrice.currency;
-
-						return (
-							<article
-								key={planId}
-								data-plan-id={planId}
-								data-recommended={recommended ? "true" : undefined}
-								data-test="public-pricing-plan"
-								className={`p-5 sm:p-6 relative flex min-h-[36rem] flex-col overflow-hidden rounded-[1.6rem] border ${
-									recommended
-										? "border-[#9f83ff]/70 bg-[linear-gradient(165deg,rgba(72,51,108,0.88),rgba(43,29,65,0.96))] shadow-[0_24px_65px_-38px_rgba(143,108,255,0.95),inset_0_1px_0_rgba(255,255,255,0.1)]"
-										: "border-white/9 bg-white/[0.035] shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]"
-								}`}
-							>
-								{recommended && (
-									<div
-										className="-top-24 -right-16 blur-3xl size-60 pointer-events-none absolute rounded-full bg-[#b09bff]/18"
-										aria-hidden="true"
-									/>
-								)}
-								<div className="relative flex h-full flex-col">
-									<div className="gap-2 flex flex-wrap items-start justify-between">
-										<PlanHeading className="text-2xl font-semibold text-white tracking-[-0.035em]">
-											{t(`pricing.products.${planId}.title`)}
-										</PlanHeading>
-										{recommended && (
-											<span className="px-2.5 py-1 font-bold shrink-0 rounded-full border border-[#d6cbff]/25 bg-[#bcaaff]/14 text-[0.66rem] tracking-[0.07em] text-[#ede8ff] uppercase">
-												{t("pricing.recommended")}
-											</span>
+					{cards.map(
+						({
+							planId,
+							name,
+							monthlyPrice,
+							showAnnualPrice,
+							annualBilling,
+							annualPricing,
+							recommended,
+							displayPrice,
+						}) => {
+							return (
+								<article
+									key={planId}
+									id={`${subscriptionId}-${planId}`}
+									data-preview={activePreview === planId || undefined}
+									data-plan-id={planId}
+									data-recommended={recommended ? "true" : undefined}
+									data-test="public-pricing-plan"
+									className={styles.plan}
+								>
+									{recommended && (
+										<span className={styles.recommended}>
+											<StarIcon size={11} fill="currentColor" aria-hidden />
+											{t("pricing.recommended")}
+										</span>
+									)}
+									<div className={styles.planName}>
+										<PlanHeading>{name}</PlanHeading>
+										{showAnnualPrice && annualPricing && (
+											<span className={styles.discount}>-{annualPricing.savingsPercent}%</span>
 										)}
 									</div>
-									<p className="mt-2 min-h-11 text-sm leading-5 text-[#bdb3c5]">
-										{t(`pricing.products.${planId}.description`)}
-									</p>
-
-									<div className="mt-5">
+									<p className={styles.price}>
 										{showAnnualPrice && annualPricing && (
-											<p className="text-xs text-[#94899e] line-through" aria-hidden="true">
+											<del aria-hidden="true">
 												{formatCurrency(locale, monthlyPrice.amount, monthlyPrice.currency)}
-											</p>
+											</del>
 										)}
-										<p className="mt-0.5 text-white flex flex-wrap items-end">
-											<strong
-												className="font-semibold text-[clamp(2rem,3.4vw,2.8rem)] leading-none tracking-[-0.055em]"
-												data-test={`public-pricing-${planId}-price`}
-											>
-												{formatCurrency(locale, displayAmount, displayCurrency)}
-											</strong>
-											<span className="mb-1 ml-1 text-sm text-[#9f94a8]">
-												/{t("pricing.month", { count: 1 })}
-											</span>
-										</p>
-										{showAnnualPrice && annualPricing && (
-											<p
-												className="mt-2 min-h-10 text-xs leading-5 text-[#c2b7ca]"
-												data-test={`public-pricing-${planId}-annual-summary`}
-											>
-												{t("pricing.annualSummary", {
-													total: formatCurrency(
-														locale,
-														annualPricing.total,
-														annualPricing.currency,
-													),
-													savings: formatCurrency(
-														locale,
-														annualPricing.savings,
-														annualPricing.currency,
-													),
-													percent: annualPricing.savingsPercent,
-												})}
-											</p>
-										)}
-										{showAnnualPrice && !annualPricing && (
-											<p className="mt-2 min-h-10 text-xs leading-5 text-[#c2b7ca]">
+										<strong data-test={`public-pricing-${planId}-price`}>{displayPrice}</strong>
+										<span>/{t("pricing.month", { count: 1 })}</span>
+									</p>
+									{showAnnualPrice && annualBilling ? (
+										<p
+											className={styles.billing}
+											data-test={`public-pricing-${planId}-annual-summary`}
+										>
+											<span>
 												{t("pricing.annualTotal", {
 													total: formatCurrency(
 														locale,
@@ -414,10 +381,20 @@ export function PublicPricingPlans({
 														annualBilling.currency,
 													),
 												})}
-											</p>
-										)}
-									</div>
-
+											</span>{" "}
+											{annualPricing &&
+												t("pricing.annualSummary", {
+													savings: formatCurrency(
+														locale,
+														annualPricing.savings,
+														annualPricing.currency,
+													),
+													percent: annualPricing.savingsPercent,
+												})}
+										</p>
+									) : (
+										<p className={styles.billing}>{t("pricing.benefits.billedMonthly")}</p>
+									)}
 									<Link
 										ref={planId === "starter" ? exposure : undefined}
 										prefetch={false}
@@ -447,50 +424,73 @@ export function PublicPricingPlans({
 												openUpgrade({ planId, interval: showAnnualPrice ? "year" : "month" });
 											}
 										}}
-										className={`mt-3 min-h-11 px-5 text-sm font-semibold focus-visible:outline-violet-200 inline-flex w-full items-center justify-center rounded-xl border transition focus-visible:outline-2 focus-visible:outline-offset-2 aria-disabled:cursor-wait aria-disabled:opacity-50 ${
-											recommended
-												? "text-white border-transparent bg-[#7453ff] shadow-[0_14px_32px_-18px_rgba(116,83,255,1)] hover:bg-[#8267ff]"
-												: "border-white/12 bg-white/[0.055] text-white hover:bg-white/[0.09] hover:border-[#a98bff]/35"
-										}`}
+										className={styles.select}
 									>
-										{t("pricing.upgrade.selectPlan", {
-											plan: t(`pricing.products.${planId}.title`),
-										})}
-										<ArrowRightIcon className="ml-2 size-4" aria-hidden="true" />
+										{t("pricing.upgrade.selectPlan", { plan: name })}
 									</Link>
-
-									<CapabilityRail hasAllImageModels={hasAllImageModels} />
-
-									<ul className="border-white/8 mt-5 space-y-2.5 pt-5 text-sm leading-5 border-t text-[#d8cfdd]">
-										{benefits.map((benefit) => (
-											<li key={benefit} className="gap-2.5 flex items-start">
-												<CheckIcon
-													className="mt-0.5 size-4 shrink-0 text-[#bcaaff]"
-													strokeWidth={2.25}
-													aria-hidden="true"
-												/>
-												<span>{benefit}</span>
-											</li>
-										))}
-									</ul>
-								</div>
-							</article>
-						);
-					})}
+									<PlanBenefits
+										disabled={!interactive || Boolean(payment.action)}
+										planId={planId}
+										yearly={showAnnualPrice}
+										videoCatalog={videoCatalog}
+									/>
+								</article>
+							);
+						},
+					)}
 				</div>
-
+				{view === "year" && monthlyStarter && (
+					<a
+						ref={exposure}
+						data-test="starter-monthly-shortcut"
+						href={upgradeHref({ planId: "starter", interval: "month" }, locale)}
+						aria-disabled={Boolean(payment.action)}
+						onClick={(event) => {
+							if (payment.action) {
+								event.preventDefault();
+								return;
+							}
+							trackStarterClick(starterEntry, event.currentTarget);
+							experiment.trackClick();
+							if (
+								openUpgrade &&
+								!event.metaKey &&
+								!event.ctrlKey &&
+								!event.shiftKey &&
+								!event.altKey
+							) {
+								event.preventDefault();
+								openUpgrade({ planId: "starter", interval: "month" });
+							}
+						}}
+						className={styles.shortcut}
+					>
+						<span>
+							{t("pricing.upgrade.monthlyAlternative", { credits: starter.monthlyCredits })}
+						</span>
+						<strong className={styles.shortcutLink}>
+							{t("pricing.products.starter.title")} ·{" "}
+							{formatCurrency(locale, monthlyStarter.amount, monthlyStarter.currency)}/
+							{t("pricing.month", { count: 1 })}
+							<ArrowRightIcon className="size-4" aria-hidden />
+						</strong>
+					</a>
+				)}
 				<div
 					id={creditPackId}
 					data-test="public-pricing-credit-packs"
 					hidden={!showingCreditPacks}
-					className="mt-6"
+					className={styles.packs}
 				>
-					<div className="gap-3 px-4 py-3 sm:px-5 text-sm font-semibold flex items-center justify-center rounded-2xl border border-[#b79cff]/16 bg-[#b79cff]/[0.055] text-center text-[#eee9ff]">
-						<CrownIcon className="size-5 shrink-0 text-[#c7b8ff]" aria-hidden="true" />
-						{t("pricing.subscriberBonus", {
-							percent: PUBLIC_CREDIT_PACKS[0]?.subscriberBonusPercent ?? 20,
-						})}
-					</div>
+					{sharedPackBonus && (
+						<div className={styles.packNote}>
+							<CrownIcon className="size-5 shrink-0 text-[#c7b8ff]" aria-hidden="true" />
+							{t("pricing.subscriberBonus", {
+								percent: sharedPackBonus,
+							})}
+						</div>
+					)}
+					<p className={styles.packAccess}>{t("pricing.benefits.packAccess")}</p>
 					{creditPacksOpened ? (
 						<CreditPackPaymentOptions
 							active={active && showingCreditPacks}
@@ -504,43 +504,24 @@ export function PublicPricingPlans({
 				</div>
 			</div>
 			{!showingCreditPacks && (
-				<p className="mt-5 text-sm leading-6 text-center text-[#9f93aa]">
-					{t("pricing.creditExpiry")}
-				</p>
+				<div className={styles.shared}>
+					<ul>
+						<li>
+							<LockKeyholeIcon size={16} aria-hidden />
+							{t("pricing.privateAssets")}
+						</li>
+						<li>
+							<HistoryIcon size={16} aria-hidden />
+							{t("pricing.editHistory")}
+						</li>
+						<li>
+							<CropIcon size={16} aria-hidden />
+							{t("pricing.aspectRatios")}
+						</li>
+					</ul>
+					<p>{t("pricing.creditExpiry")}</p>
+				</div>
 			)}
-		</div>
-	);
-}
-
-function CapabilityRail({ hasAllImageModels }: { hasAllImageModels: boolean }) {
-	const t = useTranslations();
-	const capabilities: Array<{
-		icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
-		label: string;
-	}> = [
-		{ icon: WandSparklesIcon, label: t("pricing.nanoModel") },
-		...(hasAllImageModels ? [{ icon: SparklesIcon, label: t("pricing.allImageModels") }] : []),
-		{ icon: LockKeyholeIcon, label: t("pricing.privateAssets") },
-		{ icon: HistoryIcon, label: t("pricing.editHistory") },
-		{ icon: CropIcon, label: t("pricing.aspectRatios") },
-	];
-
-	return (
-		<div className="mt-5" aria-label={t("pricing.capabilitiesLabel")}>
-			<p className="font-bold text-[0.66rem] tracking-[0.12em] text-[#978b9f] uppercase">
-				{t("pricing.capabilitiesLabel")}
-			</p>
-			<div className="mt-2 gap-1.5 flex flex-wrap">
-				{capabilities.map(({ icon: Icon, label }) => (
-					<span
-						key={label}
-						className="border-white/8 bg-black/15 gap-1.5 px-2 py-1.5 inline-flex items-center rounded-lg border text-[0.68rem] leading-none text-[#d9cfdf]"
-					>
-						<Icon className="size-3.5 shrink-0 text-[#bcaaff]" aria-hidden={true} />
-						{label}
-					</span>
-				))}
-			</div>
 		</div>
 	);
 }
@@ -562,6 +543,7 @@ function CreditPackCheckoutLoading({ compact = false }: { compact?: boolean }) {
 }
 
 function PricingViewButton({
+	disabled,
 	active,
 	children,
 	controls,
@@ -570,6 +552,7 @@ function PricingViewButton({
 	onMouseEnter,
 	onFocus,
 }: {
+	disabled: boolean;
 	active: boolean;
 	children: ReactNode;
 	controls: string;
@@ -581,17 +564,14 @@ function PricingViewButton({
 	return (
 		<button
 			type="button"
+			disabled={disabled}
 			aria-controls={controls}
 			aria-pressed={active}
 			data-test={dataTest}
 			onClick={onClick}
 			onMouseEnter={onMouseEnter}
 			onFocus={onFocus}
-			className={`min-h-11 gap-1 px-2 text-xs sm:gap-2 sm:px-5 sm:text-sm font-semibold focus-visible:outline-violet-200 inline-flex shrink-0 items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 ${
-				active
-					? "bg-[#f4efff] text-[#2d2140] shadow-[0_8px_22px_-14px_rgba(255,255,255,0.9)]"
-					: "hover:bg-white/[0.055] hover:text-white text-[#afa4b7]"
-			}`}
+			className={styles.tab}
 		>
 			{children}
 		</button>

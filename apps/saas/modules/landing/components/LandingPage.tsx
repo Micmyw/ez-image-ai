@@ -4,6 +4,7 @@ import {
 } from "@media/components/GenerationWorkspace";
 import { ImagePassBanner } from "@payments/components/ImagePassBanner";
 import { PublicPricingPlans } from "@payments/components/PublicPricingPlans";
+import { planVideoCatalog } from "@payments/lib/plan-model-catalog.server";
 import { getPublicConfig } from "@repo/config/client";
 import { Logo } from "@repo/ui/components/logo";
 import { StudioShell } from "@shared/components/studio/StudioShell";
@@ -310,21 +311,25 @@ export async function LandingPage({
 							<h2 className="text-4xl font-semibold text-white sm:text-5xl tracking-[-0.045em]">
 								{t(workspace ? "home.create.pricingTitle" : "home.pricing.title")}
 							</h2>
-							<p className="mt-5 text-base leading-7 sm:text-lg text-[#b7acbf]">
-								{t("home.pricing.description")}
+							<p className="mt-4 text-base leading-7 sm:text-lg text-[#b7acbf]">
+								{t("pricing.description")}
 							</p>
 						</div>
+						<PublicPricingPlans
+							locale={locale}
+							headingLevel={3}
+							videoCatalog={planVideoCatalog()}
+							className="mt-7"
+							starterEntry={workspace ? "create_pricing" : "homepage_pricing"}
+						/>
 						{!workspace && (
 							<div className="mt-6">
 								<ImagePassBanner />
 							</div>
 						)}
-						<PublicPricingPlans
-							locale={locale}
-							headingLevel={3}
-							className="mt-10 sm:mt-12"
-							starterEntry={workspace ? "create_pricing" : "homepage_pricing"}
-						/>
+						<p className="max-w-3xl mt-5 text-sm leading-6 mx-auto text-center text-[#b7acbf]">
+							{t("home.pricing.description")}
+						</p>
 					</div>
 				</section>
 

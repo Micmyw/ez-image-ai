@@ -1,6 +1,6 @@
 import { FIGURINE_PATH } from "../../../figurine/lib/presets";
 import { freeToolGroup } from "../../../free-tools/catalog";
-import { ANIMAL_PATH, FRONT_ROW_PATH } from "../../../portrait-trends/lib/paths";
+import { ANIMAL_PATH, FRONT_ROW_PATH, HUNGRY_CAT_PATH } from "../../../portrait-trends/lib/paths";
 import { PUBLIC_PAGE_LANGUAGES, publicPagePath } from "../../../public-content/lib/indexing";
 
 export function localizedPublicHref(path: string, locale: string | null) {
@@ -47,6 +47,12 @@ export const PUBLIC_NAVIGATION_GROUPS = [
 				href: "/create?mode=video",
 				labelKey: "studio.tools.videoGenerator",
 				descriptionKey: "studio.tools.videoGeneratorDescription",
+				icon: "video",
+			},
+			{
+				href: HUNGRY_CAT_PATH,
+				englishLabel: "Hungry Cat at 5 AM AI",
+				englishDescription: "Give your cat 15 seconds to demand breakfast.",
 				icon: "video",
 			},
 			{

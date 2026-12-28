@@ -47,7 +47,7 @@ export const generationDiagnosticsSchema = z
 			])
 			.optional(),
 		resolution: z
-			.enum(["default", "480p", "720p", "1080p", "2k", "4k", "1K", "2K", "4K"])
+			.enum(["default", "480p", "720p", "768p", "1080p", "2k", "4k", "1K", "2K", "4K"])
 			.optional(),
 		duration: z.number().int().min(1).max(30).optional(),
 		sound: z.boolean().optional(),

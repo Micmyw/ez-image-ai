@@ -284,6 +284,72 @@ await test("portrait clicks separate people, actions and entry placements withou
 	assert.doesNotMatch(view, /private|undefined|NaN/);
 });
 
+await test("Hungry Cat reports only supported entries and has no popup preview", async () => {
+	const events = inventory({
+		events: [
+			{ name: "hungry_cat_clicked", visitors: 4, events: 7 },
+			{ name: "hungry_cat_confirm_clicked", visitors: 2, events: 3 },
+		],
+	});
+	assert.deepEqual(propertyDimensions(events), ["hungry_cat_entry"]);
+	const dim = "prop:hungry_cat_entry";
+	const rows = dimension(
+		{
+			dim,
+			rows: [
+				{ key: "video_templates", uv: 3, events: 6 },
+				{ key: "homepage_popup", uv: 2, events: 3 },
+				{ key: "private", uv: 2, events: 3 },
+			],
+		},
+		dim,
+		catalog,
+	);
+	assert.deepEqual(rows, [{ key: "video_templates", visitors: 3, count: 6 }]);
+	const html = await details(events, { hungry_cat_entry: rows }, [
+		{ path: "/hungry-cat-at-5-am-ai", uv: 6, pv: 13 },
+	]);
+	assert.match(html, /催饭猫/);
+	assert.match(html, /切换到弹窗预览<\/td><td>—<\/td><td>—<\/td><td>不适用/);
+	assert.match(html, /访问内页<\/td><td>—<\/td><td>—<\/td><td>.*?6 人.*?13 次/);
+	assert.match(html, /确认视频积分<\/td><td>不适用<\/td><td>—<\/td><td>.*?2 人.*?3 次/);
+	assert.match(html, /视频推荐区<\/td><td>—<\/td><td>—<\/td><td>.*?3 人.*?6 次/);
+});
+
+await test("original references distinguish visibility from TikTok playback and limit properties", async () => {
+	const events = inventory({
+		events: [
+			{ name: "hungry_cat_reference_viewed", visitors: 5, events: 8 },
+			{ name: "hungry_cat_tiktok_played", visitors: 1, events: 3 },
+			{ name: "hungry_cat_quality_selected", visitors: 2, events: 2 },
+		],
+	});
+	assert.deepEqual(propertyDimensions(events).sort(), ["cat_display", "cat_play", "cat_quality"]);
+	const dim = "prop:cat_play";
+	const plays = dimension(
+		{
+			dim,
+			rows: [
+				{ key: "tk_black", uv: 1, events: 3 },
+				{ key: "ig_siamese", uv: 3, events: 9 },
+				{ key: "private", uv: 2, events: 2 },
+			],
+		},
+		dim,
+		catalog,
+	);
+	assert.deepEqual(plays, [{ key: "tk_black", visitors: 1, count: 3 }]);
+	const html = await details(events, {
+		cat_play: plays,
+		cat_display: [{ key: "ig_siamese", visitors: 5, count: 8 }],
+		cat_quality: [{ key: "2k", visitors: 2, count: 2 }],
+	});
+	assert.match(html, /IG 暹罗猫.*?5 人.*?8 次.*?不可测/);
+	assert.match(html, /TikTok 黑猫.*?1 人.*?3 次/);
+	assert.match(html, /手动选择 2K.*?2 人.*?2 次/);
+	assert.doesNotMatch(html, /private|undefined|NaN/);
+});
+
 await test("Starter details distinguish missing entries, clicks, redirects and site-wide payments", async () => {
 	const clicks = { starter_plan_clicked: { visitors: 2, count: 4 } };
 	const props = { starter_entry: [{ key: "homepage_popup", visitors: 2, count: 4 }] };

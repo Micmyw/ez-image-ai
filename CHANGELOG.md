@@ -2,6 +2,9 @@
 
 ## Unreleased — Plans, public site and guest uploads
 
+- Turn one cat photo into the 15-second Hungry Cat at 5 AM meme. Watch the original Instagram and TikTok posts, preview the five time stamps and English dialogue, then choose 768P or 2K. Download editable captions and a centered clock track.
+- Compare monthly and annual plan benefits, check included image and video models and see how credits work across both editors.
+
 - Create an Animal Twin portrait from one photo. Let the editor pick a surprise partner or choose a fox, deer, cat or snow leopard. Download your vertical portrait and try another pairing.
 - Turn a portrait into an eight-second Fashion Show Front Row video. Keep your outfit or try show styling, choose silence or room sound, and check the credit cost before you generate.
 

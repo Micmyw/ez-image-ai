@@ -23,7 +23,7 @@ describe("organization slug boundary", () => {
 		expect(isForbiddenOrganizationSlug("site.webmanifest")).toBe(true);
 	});
 
-	it.each(["docs", "models", "video"])(
+	it.each(["docs", "models", "video", "hungry-cat-at-5-am-ai"])(
 		"rejects direct organization creation for the %s slug",
 		async (slug) => {
 			const validation = validateOrganizationSlugBeforeCreate({

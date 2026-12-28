@@ -45,6 +45,7 @@ const paths = {
 	"/christmas-wallpaper": "圣诞壁纸",
 	"/what-animal-do-i-look-like-ai": "动物搭档写真",
 	"/fashion-show-front-row-ai": "时装秀前排视频",
+	"/hungry-cat-at-5-am-ai": "清晨催饭猫视频",
 	"/photo-to-coloring-page": "照片转涂色页",
 	"/photo-to-figurine": "照片转手办",
 	"/portrait-packs": "人像套装",
@@ -422,7 +423,12 @@ function sortRows(rows) {
 
 function pageGroup(path) {
 	if (/^\/(blog|docs)(\/|$)/.test(path)) return "文章与文档";
-	if (/^\/video/.test(path) || path === "/fashion-show-front-row-ai") return "视频";
+	if (
+		/^\/video/.test(path) ||
+		path === "/fashion-show-front-row-ai" ||
+		path === "/hungry-cat-at-5-am-ai"
+	)
+		return "视频";
 	if (/^\/(models|gpt-|nano-|minimax-|seedream-|magi-)/.test(path)) return "模型";
 	if (/^\/(pricing|image-pass|terms|privacy|changelog|contact)$/.test(path)) return "价格与站务";
 	return "创作与工具";
@@ -503,6 +509,7 @@ function portraitDetails(r) {
 	const columns = [
 		["", "动物写真"],
 		["", "秀场前排"],
+		["", "催饭猫"],
 	];
 	const seen = r.events.portrait_showcase_viewed;
 	const views = (path) => {
@@ -513,11 +520,17 @@ function portraitDetails(r) {
 		label,
 		key === "confirm_clicked" ? "不适用" : totals(r.events["animal_twin_" + key]),
 		totals(r.events["front_row_" + key]),
+		key === "preview_selected" ? "不适用" : totals(r.events["hungry_cat_" + key]),
 	];
 	const actions = [
 		action("preview_selected", "切换到弹窗预览"),
 		action("clicked", "点击站内入口"),
-		["访问内页", views("/what-animal-do-i-look-like-ai"), views("/fashion-show-front-row-ai")],
+		[
+			"访问内页",
+			views("/what-animal-do-i-look-like-ai"),
+			views("/fashion-show-front-row-ai"),
+			views("/hungry-cat-at-5-am-ai"),
+		],
 		action("upload_clicked", "打开选图器"),
 		action("photo_selected", "选好照片"),
 		action("sign_in_clicked", "点击登录继续"),
@@ -533,17 +546,58 @@ function portraitDetails(r) {
 		mobile_menu: "手机菜单",
 		sidebar: "侧栏",
 		footer: "页脚",
-		related_tool: "另一人像工具",
+		related_tool: "其他工具内页",
 	}).flatMap(([key, label]) => {
 		const animal = r.props?.animal_twin_entry?.find((p) => p.key === key);
 		const video = r.props?.front_row_entry?.find((p) => p.key === key);
-		return animal || video ? [[label, totals(animal), totals(video)]] : [];
+		const cat = r.props?.hungry_cat_entry?.find((p) => p.key === key);
+		return animal || video || cat ? [[label, totals(animal), totals(video), totals(cat)]] : [];
 	});
 	return `<div class="grid">
-	<section>${title("人像工具点击")}${gridTable([["", "操作"], ...columns], actions)}
+	<section>${title("照片模板点击")}${gridTable([["", "操作"], ...columns], actions)}
 	<p class="tip">${seen ? "弹窗推荐栏可见满 1 秒，记录 " + fmt(seen.visitors) + " 人、" + fmt(seen.count) + " 次。" : "本期暂无弹窗推荐栏的展示记录。"}内页访问包括搜索和直接访问。每行独立去重。点击生成或确认积分不代表任务成功。</p></section>
 	<section>${title("从哪里点进工具")}${entries.length ? gridTable([["", "入口"], ...columns], entries) : empty("本期暂无入口点击明细")}
 	<p class="tip">仅统计首页弹窗、推荐卡片、菜单、页脚和工具互链等站内入口。同一人可能使用多个入口，人数不能相加。破折号表示缺少记录。</p></section></div>`;
+}
+
+function catDetails(r) {
+	const prop = (dim, key) => totals(r.props?.[dim]?.find((p) => p.key === key));
+	const references = Object.entries({
+		ig_siamese: "IG 暹罗猫",
+		ig_calico: "IG 三花猫",
+		ig_ginger: "IG 橘猫",
+		tk_black: "TikTok 黑猫",
+		tk_skit: "TikTok 真人演猫",
+		tk_original: "TikTok 猫狗原梗",
+	}).map(([key, label]) => [
+		label,
+		prop("cat_display", key),
+		prop("cat_select", key),
+		key.startsWith("tk_") ? prop("cat_play", key) : "不可测",
+		prop("cat_error", key),
+		prop("cat_open", key),
+	]);
+	const steps = [
+		["手动选择 768P", prop("cat_quality", "768p")],
+		["手动选择 2K", prop("cat_quality", "2k")],
+		["切换到分镜", totals(r.events.hungry_cat_storyboard_selected)],
+		["展开台词和时间", totals(r.events.hungry_cat_script_opened)],
+		["点击对白字幕", totals(r.events.hungry_cat_captions_clicked)],
+		["点击时间轨", totals(r.events.hungry_cat_clock_clicked)],
+	];
+	return `<div class="grid"><section>${title("催饭猫参考原片")}${gridTable(
+		["原片", "展示", "选择", "播放", "加载失败", "原帖点击"].map((name) => ["", name]),
+		references,
+	)}
+	<p class="tip">播放器就绪且至少一半连续可见 1 秒才计展示。播放只认 TikTok 返回的播放状态。原帖点击仅统计站内的原帖链接。</p></section>
+	<section>${title("催饭猫画质和脚本")}${gridTable(
+		[
+			["", "操作"],
+			["", "人数和次数"],
+		],
+		steps,
+	)}
+	<p class="tip">默认画质和恢复草稿不计选择。缺少记录时显示破折号。</p></section></div>`;
 }
 
 function starterDetails(r) {
@@ -574,7 +628,7 @@ function features(r) {
 	}).flatMap(([k, label]) =>
 		(r.props?.[k] ?? []).map((p) => [label, propLabels[p.key], fmt(p.visitors), fmt(p.count)]),
 	);
-	return `${portraitDetails(r)}${starterDetails(r)}<div class="grid"><div class="stack">
+	return `${portraitDetails(r)}${catDetails(r)}${starterDetails(r)}<div class="grid"><div class="stack">
 	<section>${title("功能使用明细")}${actionsTable(r, [...imageActions, ...accountActions])}
 	<p class="tip">同一个人可操作多次。看到结果代表预览已显示，不能据此统计生成任务总量。</p></section>
 	<section>${title("案例和版本偏好")}${gridTable(

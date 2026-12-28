@@ -23,6 +23,7 @@ export function studioQuote(workspace: Workspace) {
 export function shorterWithinBalance(workspace: Workspace, balance: string) {
 	if (
 		workspace.draft.frontRow ||
+		workspace.draft.hungryCat ||
 		!workspace.enabled ||
 		workspace.confirmation ||
 		!/^\d+$/.test(balance)

@@ -2,9 +2,33 @@ import "next/dist/server/node-environment-baseline";
 import { unstable_getResponseFromNextConfig } from "next/experimental/testing/server";
 import { describe, expect, it } from "vitest";
 
+import { references } from "./modules/hungry-cat/references";
 import nextConfig from "./next.config";
 
 describe("Turnstile content security policy", () => {
+	it("grants just the six original frames on the cat tool, with no platform scripts", async () => {
+		const response = await unstable_getResponseFromNextConfig({
+			url: "https://ezimageai.com/hungry-cat-at-5-am-ai",
+			nextConfig,
+		});
+		const csp = response.headers.get("content-security-policy")!.split("; ");
+		const frames = csp.filter((line) => line.startsWith("frame-src "));
+		expect(frames).toHaveLength(1);
+		const players = references.map(({ player }) => player.split("?")[0]);
+		expect(new Set(players).size).toBe(6);
+		for (const player of players)
+			expect(player).toMatch(
+				/^https:\/\/www\.(instagram\.com\/reel\/[\w-]+\/embed\/|tiktok\.com\/player\/v1\/\d{19})$/,
+			);
+		expect(frames[0].split(" ").slice(1)).toEqual([
+			...players,
+			"https://challenges.cloudflare.com",
+			"https://accounts.google.com/gsi/",
+		]);
+		expect(csp.filter((line) => !line.startsWith("frame-src ")).join(" ")).not.toMatch(
+			/instagram|tiktok/,
+		);
+	});
 	it.each([
 		"/",
 		"/try",

@@ -1,4 +1,5 @@
 import { frontRowPresetSchema } from "@repo/config/front-row";
+import { hungryCatPreset } from "@repo/config/hungry-cat";
 import {
 	getVideoModel,
 	validateVideoModelSelection,
@@ -26,6 +27,7 @@ const savedSchema = z
 				sound: z.boolean(),
 				veoTier: videoVeoTierSchema.optional(),
 				frontRow: frontRowPresetSchema.optional(),
+				hungryCat: hungryCatPreset.optional(),
 				variantSelections: z
 					.record(z.string(), z.object({ base: z.string(), selected: z.string() }).strict())
 					.refine((preferences) =>

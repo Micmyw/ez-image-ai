@@ -19,7 +19,7 @@ describe("public image sitemap", () => {
 		vi.stubEnv("NEXT_PUBLIC_SAAS_URL", baseUrl);
 		const pageUrls = new Set(sitemap().map(({ url }) => url));
 		const entries = getPublicImageSitemapEntries(baseUrl);
-		expect(entries).toHaveLength(26);
+		expect(entries).toHaveLength(27);
 		expect(new Set(entries.map(({ url }) => url)).size).toBe(entries.length);
 		for (const entry of entries) {
 			expect(pageUrls.has(entry.url), entry.url).toBe(true);
@@ -30,7 +30,7 @@ describe("public image sitemap", () => {
 				const url = new URL(image);
 				expect(url.origin).toBe(baseUrl);
 				expect(url.pathname).toMatch(
-					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine|animal-twin|front-row|image-tools(?:\/guides)?)\/.+\.webp$/,
+					/^\/images\/(?:(landing|models)\/variants|models\/(?:minimax-h3|nano-banana-3|seedream-5-5)|effects\/(?:1980s-ai-photo|sheru-bhai-ai-photo)|figurine|animal-twin|front-row|hungry-cat|image-tools(?:\/guides)?)\/.+\.webp$/,
 				);
 				expect(url.search).toBe("");
 				expect(existsSync(path.join(publicRoot, url.pathname)), image).toBe(true);
@@ -60,8 +60,23 @@ describe("public image sitemap", () => {
 			expect(pages.filter(({ images }) => images.includes(shot))).toHaveLength(1);
 		}
 	});
-	it("lists only the public portrait pairs and storyboard frames on the two generators", () => {
+	it("lists only the public portrait pairs and storyboard frames on the generators", () => {
 		const pages = getPublicImageSitemapEntries(baseUrl);
+		expect(pages.find(({ url }) => url === baseUrl + "/hungry-cat-at-5-am-ai")?.images).toEqual(
+			[
+				"photo",
+				"bed",
+				"breakfast",
+				"stare",
+				"scratch",
+				"march",
+				"sob",
+				"ask",
+				"scream",
+				"bat",
+				"bottle",
+			].map((shot) => baseUrl + "/images/hungry-cat/" + shot + ".webp"),
+		);
 		const animal = pages.find(({ url }) => url === baseUrl + "/what-animal-do-i-look-like-ai");
 		const fashion = pages.find(({ url }) => url === baseUrl + "/fashion-show-front-row-ai");
 		expect(animal?.images).toEqual(

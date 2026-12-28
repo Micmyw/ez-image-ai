@@ -35,6 +35,22 @@ export const portraitEvents = [
 		].map((step) => tool + "_" + step),
 	),
 	"front_row_confirm_clicked",
+	"hungry_cat_clicked",
+	"hungry_cat_reference_viewed",
+	"hungry_cat_reference_selected",
+	"hungry_cat_reference_error",
+	"hungry_cat_reference_opened",
+	"hungry_cat_tiktok_played",
+	"hungry_cat_quality_selected",
+	"hungry_cat_script_opened",
+	"hungry_cat_storyboard_selected",
+	"hungry_cat_captions_clicked",
+	"hungry_cat_clock_clicked",
+	"hungry_cat_upload_clicked",
+	"hungry_cat_photo_selected",
+	"hungry_cat_sign_in_clicked",
+	"hungry_cat_generate_clicked",
+	"hungry_cat_confirm_clicked",
 ];
 
 function check(condition) {
